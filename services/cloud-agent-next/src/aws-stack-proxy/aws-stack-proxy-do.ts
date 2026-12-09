@@ -4,6 +4,7 @@ import { awsRegionSchema } from '@kilocode/worker-utils/aws-byoc';
 import { awsEc2AccountIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import {
   AWS_STACK_PROXY_FRESHNESS_MS,
+  AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS,
   AWS_STACK_PROXY_MAX_GRANTS,
   awsStackProxyGrantSchema,
   awsStackProxyInstallationIdSchema,
@@ -24,9 +25,18 @@ import { answerStackProxyRequest } from './stack-proxy-requests.js';
 const LINK_TAG = 'link';
 /**
  * One GitHub GraphQL SCM decision carries a base64 body of the 6 MiB policy cap, so the JSON
- * message is larger than every other link message.
+ * message is larger than every other link message. The fixed envelope holds ids, method, URL and
+ * at most two credential headers bounded at 16 KiB each, which JSON escaping can double; 128 KiB
+ * covers that, so this cap stays above the schema cap.
  */
-const MAX_MESSAGE_BYTES = 9 * 1024 * 1024;
+const MESSAGE_ENVELOPE_BYTES = 128 * 1024;
+const MAX_MESSAGE_BYTES = AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS + MESSAGE_ENVELOPE_BYTES;
+/**
+ * A body-carrying decision holds the raw frame, the base64 field and the decoded body while it
+ * awaits its owner, about 25 MiB at the cap against the 128 MB object limit. Four fit; a fifth is
+ * refused so one stack cannot reset the object and drop the link for every sandbox on it.
+ */
+export const AWS_STACK_PROXY_MAX_BODY_DECISIONS = 4;
 const MAX_UNPROVEN_LINKS = 4;
 /** Durable Object storage accepts at most 128 keys per delete call. */
 const DELETE_BATCH = 128;
@@ -94,6 +104,8 @@ function nonce() {
 export class AwsStackProxy extends DurableObject<Env> {
   private grants: Map<string, AwsStackProxyGrant> | undefined;
   private activeLinkCache: ActiveLink | null | undefined;
+  /** Body-carrying decisions in flight. Interleaved handlers share it, so it bounds memory. */
+  private bodyDecisions = 0;
   async fetch(request: Request): Promise<Response> {
     const installationId = awsStackProxyInstallationIdSchema.safeParse(this.ctx.id.name);
     if (!installationId.success) return new Response('Not found', { status: 404 });
@@ -124,6 +136,8 @@ export class AwsStackProxy extends DurableObject<Env> {
       const parsed = awsStackProxyMessageSchema.safeParse(JSON.parse(data));
       if (!parsed.success) return socket.close(CLOSE.protocol, 'protocol error');
       message = parsed.data;
+      // Release the raw frame: the parsed message owns the fields it needs.
+      data = '';
     } catch {
       return socket.close(CLOSE.protocol, 'protocol error');
     }
@@ -139,11 +153,34 @@ export class AwsStackProxy extends DurableObject<Env> {
         await this.ctx.storage.delete(KEYS.revocation(message.address, message.allocationId));
         return;
       case 'audit':
-      case 'scm':
       case 'secret': {
         const grant = await this.grantFor(message.sandboxId, message.allocationId);
         const reply = await answerStackProxyRequest(this.env, grant, message);
         if (socket.readyState === WebSocket.OPEN) this.send(socket, reply);
+        return;
+      }
+      case 'scm': {
+        if (
+          message.body !== undefined &&
+          this.bodyDecisions >= AWS_STACK_PROXY_MAX_BODY_DECISIONS
+        ) {
+          if (socket.readyState === WebSocket.OPEN)
+            this.send(socket, {
+              type: 'scm_result',
+              id: message.id,
+              result: { kind: 'deny', status: 503 },
+            });
+          return;
+        }
+        const carriesBody = message.body !== undefined;
+        if (carriesBody) this.bodyDecisions += 1;
+        try {
+          const grant = await this.grantFor(message.sandboxId, message.allocationId);
+          const reply = await answerStackProxyRequest(this.env, grant, message);
+          if (socket.readyState === WebSocket.OPEN) this.send(socket, reply);
+        } finally {
+          if (carriesBody) this.bodyDecisions -= 1;
+        }
         return;
       }
       default:

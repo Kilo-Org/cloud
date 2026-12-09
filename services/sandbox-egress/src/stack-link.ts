@@ -22,7 +22,10 @@ import {
 } from '@kilocode/worker-utils/egress-audit';
 import { cleanEgressHeaders } from '@kilocode/worker-utils/egress-http';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
-import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
+import {
+  ACCEPTED_CAPABILITY_PREFIXES,
+  STANDARD_SCM_HOSTS,
+} from '@kilocode/worker-utils/scm-capability-contract';
 import { ControlPlaneUnavailable } from './egress-lease.js';
 import { createGrantRegistry } from './grants.js';
 
@@ -75,8 +78,23 @@ export function workerOrigin(value: string): URL {
 }
 
 /**
+ * GraphQL bodies are the only sandbox payload the proxy buffers. Four in flight at the 6 MiB
+ * policy cap hold about 88 MiB at peak (body, base64 string and JSON frame per request), which
+ * the proxy host serves next to normal traffic. A burst above this fails that request fast
+ * instead of queueing, so the buffered bytes stay bounded process-wide.
+ */
+export const MAX_BODY_CARRYING_DECISIONS = 4;
+/** A stalled body read would hold its decision slot until the request's 120 s deadline. */
+const BODY_READ_DEADLINE_MS = 15_000;
+/** Bodies start small and grow to the cap, so a short query does not reserve 6 MiB. */
+const INITIAL_BODY_BUFFER_BYTES = 64 * 1024;
+
+/** The proxy runs one link, so a module counter is the process-wide in-flight count. */
+let bodyDecisions = 0;
+
+/**
  * The body the token service's GitHub policy inspects, for the one request kind that needs it.
- * Only a GitHub GraphQL POST qualifies; every other SCM request keeps streaming upstream.
+ * Only a managed GitHub GraphQL POST qualifies; every other SCM request keeps streaming upstream.
  */
 type DecisionBody =
   /** The policy reads no body. */
@@ -86,7 +104,9 @@ type DecisionBody =
   /** The policy needs the body but the link cannot carry it; the stream is still intact. */
   | { kind: 'omitted' }
   /** Reading consumed the stream, so the request cannot be forwarded. */
-  | { kind: 'unreadable' };
+  | { kind: 'unreadable' }
+  /** Too many bodies are in flight; refusing now keeps memory bounded. */
+  | { kind: 'overloaded' };
 
 function isGitHubGraphqlPost(request: Request, target: URL): boolean {
   return (
@@ -96,44 +116,82 @@ function isGitHubGraphqlPost(request: Request, target: URL): boolean {
   );
 }
 
+/**
+ * True when the request presents a managed GitHub capability, so the Worker will inspect its body.
+ * The sandbox's own credential must keep its body between the proxy and GitHub.
+ */
+function presentsGitHubCapability(headers: Headers): boolean {
+  const managed = (alias: string | undefined) =>
+    alias !== undefined &&
+    ACCEPTED_CAPABILITY_PREFIXES.github.some(prefix => alias.startsWith(prefix));
+  const carrier = headers.get('authorization')?.trim();
+  const api = carrier?.match(/^(?:token|bearer)[ \t]+(\S+)$/i);
+  if (managed(api?.[1])) return true;
+  const basic = carrier?.match(/^basic[ \t]+(\S+)$/i);
+  if (basic) {
+    const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
+    const separator = decoded.indexOf(':');
+    if (separator !== -1 && managed(decoded.slice(separator + 1))) return true;
+  }
+  return managed(headers.get('private-token')?.trim());
+}
+
+/**
+ * Reads a body into one growable buffer while applying `maxBytes` and a read deadline; returns
+ * `undefined` when either bound is reached.
+ */
 async function readBodyBounded(
   body: ReadableStream<Uint8Array>,
   maxBytes: number
 ): Promise<Uint8Array<ArrayBuffer> | undefined> {
   const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<'expired'>(resolve => {
+    deadline = setTimeout(() => resolve('expired'), BODY_READ_DEADLINE_MS);
+  });
+  let buffer = new Uint8Array(Math.min(INITIAL_BODY_BUFFER_BYTES, maxBytes));
   let total = 0;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+      const read = await Promise.race([reader.read(), expired]);
+      if (read === 'expired') return undefined;
+      if (read.done) break;
+      const value = read.value;
       if (value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) return undefined;
+      if (total + value.byteLength > buffer.byteLength) {
+        const next = new Uint8Array(
+          Math.min(maxBytes, Math.max(buffer.byteLength * 2, total + value.byteLength))
+        );
+        next.set(buffer.subarray(0, total));
+        buffer = next;
+      }
+      buffer.set(value, total);
       total += value.byteLength;
-      if (total > maxBytes) return undefined;
-      chunks.push(value);
     }
   } catch {
     return undefined;
   } finally {
+    clearTimeout(deadline);
     reader.cancel().catch(() => {});
-    reader.releaseLock();
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
+  return total === buffer.byteLength ? buffer : buffer.slice(0, total);
+}
+
+/** Drops a stream the link never read; a carried or failed body is already consumed. */
+async function discardUnreadBody(request: Request): Promise<void> {
+  const body = request.body;
+  if (body !== null && !body.locked) await body.cancel().catch(() => {});
 }
 
 /**
- * Reads the JSON body of a GitHub GraphQL POST so the Worker can apply the capability's
+ * Reads the JSON body of a managed GitHub GraphQL POST so the Worker can apply the capability's
  * repository-binding policy. A declared body over the cap stays on the stream: the Worker decides
  * without it, and a managed capability fails closed while an unmanaged request forwards intact.
  */
 async function decisionBody(request: Request, target: URL): Promise<DecisionBody> {
   if (!isGitHubGraphqlPost(request, target)) return { kind: 'none' };
+  if (!presentsGitHubCapability(request.headers)) return { kind: 'none' };
   const contentType = request.headers.get('content-type');
   if (contentType?.split(';', 1)[0].trim().toLowerCase() !== 'application/json')
     return { kind: 'none' };
@@ -144,8 +202,14 @@ async function decisionBody(request: Request, target: URL): Promise<DecisionBody
     (!/^[0-9]+$/.test(declared) || Number(declared) > AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES)
   )
     return { kind: 'omitted' };
+  if (bodyDecisions >= MAX_BODY_CARRYING_DECISIONS) return { kind: 'overloaded' };
+  bodyDecisions += 1;
   const bytes = await readBodyBounded(request.body, AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES);
-  return bytes === undefined ? { kind: 'unreadable' } : { kind: 'body', contentType, bytes };
+  if (bytes === undefined) {
+    bodyDecisions -= 1;
+    return { kind: 'unreadable' };
+  }
+  return { kind: 'body', contentType, bytes };
 }
 
 /**
@@ -354,37 +418,47 @@ export function createStackLink(input: {
       return value === null ? [] : [[name, value] as [typeof name, string]];
     });
     const body = await decisionBody(request, target);
+    if (body.kind === 'overloaded') return new Response(null, { status: 503 });
     if (body.kind === 'unreadable') {
-      await request.body?.cancel();
+      await discardUnreadBody(request);
       return new Response(null, { status: 502 });
     }
-    const reply = await ask(
-      'scm_result',
-      id => ({
-        type: 'scm',
-        id,
-        sandboxId: grant.sandboxId,
-        allocationId: grant.allocationId,
-        method: request.method,
-        url: target.href,
-        headers: credentials,
-        ...(body.kind === 'body'
-          ? {
-              body: {
-                contentType: body.contentType,
-                base64: Buffer.from(body.bytes).toString('base64'),
-              },
-            }
-          : {}),
-      }),
-      signal
-    ).catch((error: unknown) => {
-      if (error instanceof UnsendableRequest) return undefined;
-      throw error;
-    });
+    let reply: Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }> | undefined;
+    try {
+      reply = await ask(
+        'scm_result',
+        id => ({
+          type: 'scm',
+          id,
+          sandboxId: grant.sandboxId,
+          allocationId: grant.allocationId,
+          method: request.method,
+          url: target.href,
+          headers: credentials,
+          ...(body.kind === 'body'
+            ? {
+                body: {
+                  contentType: body.contentType,
+                  base64: Buffer.from(
+                    body.bytes.buffer,
+                    body.bytes.byteOffset,
+                    body.bytes.byteLength
+                  ).toString('base64'),
+                },
+              }
+            : {}),
+        }),
+        signal
+      ).catch((error: unknown) => {
+        if (error instanceof UnsendableRequest) return undefined;
+        throw error;
+      });
+    } finally {
+      if (body.kind === 'body') bodyDecisions -= 1;
+    }
     const result = reply?.result ?? { kind: 'deny', status: 400 };
     if (result.kind === 'deny') {
-      await request.body?.cancel();
+      await discardUnreadBody(request);
       return new Response(null, { status: result.status });
     }
     const headers = cleanEgressHeaders(request.headers);

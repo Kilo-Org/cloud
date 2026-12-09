@@ -13,7 +13,7 @@ import {
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
-import { createStackLink, type LinkSocket } from './stack-link.js';
+import { createStackLink, MAX_BODY_CARRYING_DECISIONS, type LinkSocket } from './stack-link.js';
 import { createOwnershipMonitor } from './stack-proxy.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 const installationId = '00000000-0000-4000-8000-000000000000';
@@ -364,7 +364,10 @@ describe('stack proxy link', () => {
     const response = await lease.forwardScm(
       new Request('https://api.github.com/graphql', {
         method: 'POST',
-        headers: { authorization: 'Bearer placeholder', 'content-type': 'application/json' },
+        headers: {
+          authorization: 'token kgh2.placeholder',
+          'content-type': 'application/json',
+        },
         body: payload,
       }),
       new AbortController().signal
@@ -430,7 +433,7 @@ describe('stack proxy link', () => {
       new Request('https://api.github.com/graphql', {
         method: 'POST',
         headers: {
-          authorization: 'Bearer placeholder',
+          authorization: 'Bearer kgh2.placeholder',
           'content-type': 'application/json',
           'content-length': String(oversized),
         },
@@ -462,7 +465,10 @@ describe('stack proxy link', () => {
     const response = await lease.forwardScm(
       new Request('https://api.github.com/graphql', {
         method: 'POST',
-        headers: { authorization: 'Bearer placeholder', 'content-type': 'application/json' },
+        headers: {
+          authorization: 'Bearer kgh2.placeholder',
+          'content-type': 'application/json',
+        },
         body: new Uint8Array(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES + 1),
       }),
       new AbortController().signal
@@ -489,7 +495,10 @@ describe('stack proxy link', () => {
     const response = await lease.forwardScm(
       new Request('https://api.github.com/graphql', {
         method: 'POST',
-        headers: { authorization: 'Bearer placeholder', 'content-type': 'application/json' },
+        headers: {
+          authorization: 'Bearer kgh2.placeholder',
+          'content-type': 'application/json',
+        },
         body: JSON.stringify({
           query: 'mutation { createCommitOnBranch(input: {}) { commit { oid } } }',
         }),
@@ -498,6 +507,97 @@ describe('stack proxy link', () => {
     );
     expect(response.status).toBe(403);
     expect(f.upstream).not.toHaveBeenCalled();
+    lease.release();
+    await f.stop();
+  });
+
+  it('keeps an unmanaged GitHub GraphQL body off the link and streams it upstream', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    authorizeScm(socket, { kind: 'forward', headers: [['authorization', 'token real']] });
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const payload = JSON.stringify({ query: 'query { viewer { login } }' });
+    const response = await lease.forwardScm(
+      new Request('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ghp_placeholder', 'content-type': 'application/json' },
+        body: payload,
+      }),
+      new AbortController().signal
+    );
+    expect(await response.text()).toBe('git-response');
+    const scm = socket.sent.find(message => message.type === 'scm');
+    expect(scm).toBeDefined();
+    expect(scm).not.toHaveProperty('body');
+    const [request] = f.upstream.mock.calls[0];
+    expect(await request.text()).toBe(payload);
+    lease.release();
+    await f.stop();
+  });
+
+  it('refuses a carried body over the in-flight limit and frees its slot after the decision', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const sent: Array<Extract<AwsStackProxyMessage, { type: 'scm' }>> = [];
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      send(data);
+      const message = JSON.parse(data) as AwsStackProxyMessage;
+      if (message.type === 'scm') sent.push(message);
+    };
+    const lease = await f.stack.grants.acquire(
+      '10.0.1.20',
+      'api.github.com',
+      () => {},
+      new AbortController().signal
+    );
+    const call = () =>
+      lease.forwardScm(
+        new Request('https://api.github.com/graphql', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer kgh2.placeholder',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ query: 'query { viewer { login } }' }),
+        }),
+        new AbortController().signal
+      );
+    const held = Array.from({ length: MAX_BODY_CARRYING_DECISIONS }, call);
+    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS));
+    const refused = await call();
+    expect(refused.status).toBe(503);
+    expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS);
+
+    socket.receive({
+      type: 'scm_result',
+      id: sent[0].id,
+      result: { kind: 'forward', headers: [] },
+    });
+    await expect(held[0].then(response => response.text())).resolves.toBe('git-response');
+    const retried = call();
+    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS + 1));
+    socket.receive({
+      type: 'scm_result',
+      id: sent[MAX_BODY_CARRYING_DECISIONS].id,
+      result: { kind: 'deny', status: 403 },
+    });
+    expect((await retried).status).toBe(403);
+    for (const message of sent.slice(1, MAX_BODY_CARRYING_DECISIONS)) {
+      socket.receive({
+        type: 'scm_result',
+        id: message.id,
+        result: { kind: 'deny', status: 403 },
+      });
+    }
+    await Promise.all(held.slice(1));
     lease.release();
     await f.stop();
   });

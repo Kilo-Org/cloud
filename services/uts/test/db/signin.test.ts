@@ -1158,6 +1158,34 @@ describe('device grant', () => {
     expect(stored.rows[0].poll_interval_seconds).toBe(10);
   });
 
+  it('consumes the DPoP proof of a live pending poll, and spends none on an unknown code', async () => {
+    const { code } = await deviceCode();
+    const jkt = randomBytes(32);
+    const jti = randomUUID();
+    const poll = exchangeInput(code, { proof: { jkt, jti } });
+    expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('authorization_pending');
+    const before = await owner.query(
+      'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+      [sha256(code)]
+    );
+    expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('dpop_replay');
+    const after = await owner.query(
+      'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+      [sha256(code)]
+    );
+    expect(after.rows).toEqual(before.rows);
+
+    // An unknown code allocates no replay row, so the same proof still serves a real poll.
+    const proof = { jkt, jti: randomUUID() };
+    expect((await signIn.exchangeDeviceCode(exchangeInput(token(), { proof }))).outcome).toBe(
+      'invalid_grant'
+    );
+    const live = await deviceCode();
+    expect((await signIn.exchangeDeviceCode(exchangeInput(live.code, { proof }))).outcome).toBe(
+      'authorization_pending'
+    );
+  });
+
   it('approves only with a recent sign-in or a passkey step-up of the session (tier B)', async () => {
     const accountId = await insertAccount(owner);
     const stale = await browserSession(accountId, 20);
@@ -1987,6 +2015,44 @@ describe('anonymous write limits', () => {
               uts.anonymous_writer(NULL)::text AS none`
     );
     expect(writers.rows).toEqual([{ v4: '192.0.2.77/32', v6: '2001:db8:1::/48', none: null }]);
+  });
+
+  it('admits exactly the fifth pending code under concurrent starts from one address', async () => {
+    const [first, second] = randomBytes(2);
+    const clientIp = `172.${16 + (first % 16)}.${second}.9`;
+    for (let code = 0; code < 4; code++) {
+      expect((await create(clientIp)).outcome).toBe('created');
+    }
+    // Each concurrent start gets its own app connection, or the single client would serialize them.
+    const connections: pg.Client[] = [];
+    const starts = await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        const connection = await db.connect('uts_app_a');
+        connections.push(connection);
+        const store = identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso, {
+          freshOrgs: authorityFixture.orgs,
+        });
+        return await store.createDeviceCode({
+          deviceCodeHash: sha256(token()),
+          userCodeHash: randomBytes(32),
+          clientId: 'kilo-cli',
+          scopes: ['gateway:models.read'],
+          network: { ...network, clientIp },
+        });
+      })
+    );
+    expect(starts.map(start => start.outcome).sort()).toEqual([
+      'created',
+      'too_many_pending',
+      'too_many_pending',
+    ]);
+    const stored = await owner.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM uts.device_codes
+       WHERE anonymous_writer = uts.anonymous_writer($1::inet) AND status = 'pending'`,
+      [clientIp]
+    );
+    expect(stored.rows).toEqual([{ count: 5 }]);
+    await Promise.all(connections.map(connection => connection.end()));
   });
 
   it('holds at most 5 pending device codes per IPv6 /48, whatever /64 each came from', async () => {

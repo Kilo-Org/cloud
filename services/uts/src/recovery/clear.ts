@@ -28,10 +28,13 @@ import type { ClearCredentialRecoveryOutcome } from './store';
  * entry and the account update in one transaction; the feed then publishes the entry. A store that
  * did not confirm the write, or a publish no feed object confirmed, answers 503, never 200: a
  * repeat of the same operation id finds its own receipt and answers its live entry, so a retry
- * with the caller's stable id is safe. An account that is not quarantined (or whose clear another action already made) is a clean
- * `not_quarantined` refusal; a prepared authority hold or an unresolved mailbox move is
- * `hold_active` / `mailbox_pending`; a block younger than a minute is `block_too_recent` with its
- * wait, the same rule the app's own unblock keeps, and distinct from every 503.
+ * with the caller's stable id is safe. The one repeat that is not a replay is a receipt whose
+ * account a newer quarantine holds again: that is a terminal `operation_conflict` 409, and the
+ * newer quarantine stands. An account that is not quarantined (or whose clear another action
+ * already made) is a clean `not_quarantined` refusal; a prepared authority hold or an unresolved
+ * mailbox move is `hold_active` / `mailbox_pending`; a block younger than a minute is
+ * `block_too_recent` with its wait, the same rule the app's own unblock keeps, and distinct from
+ * every 503.
  */
 export type ClearRecoveryDeps = {
   /** The STS check of the route's one scope (src/subjects/service-tokens.ts). */

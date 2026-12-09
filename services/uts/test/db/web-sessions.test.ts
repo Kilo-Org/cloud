@@ -97,11 +97,17 @@ type WebCode = { code: string; verifier: string; challenge: string };
 async function issueWebCode(
   accountId: string,
   browserSessionId: string,
-  options: { authTime?: Date; codeChallenge?: string; orgId?: string } = {}
+  options: {
+    authTime?: Date;
+    codeChallenge?: string;
+    orgId?: string;
+    scopes?: string[];
+  } = {}
 ): Promise<WebCode> {
   const code = token();
   const verifier = token();
   const challenge = options.codeChallenge ?? sha256(verifier).toString('base64url');
+  const scopes = options.scopes ?? [SCOPE];
   const outcome = await grants.issueCode({
     environment,
     codeHash: sha256(code),
@@ -109,8 +115,8 @@ async function issueWebCode(
     accountId,
     browserSessionId,
     redirectUri: REDIRECT,
-    audiences: ['uts'],
-    scopes: [SCOPE],
+    audiences: [...new Set(scopes.map(scope => scope.split(':', 1)[0]))],
+    scopes,
     orgId: options.orgId ?? null,
     codeChallenge: challenge,
     authTime: options.authTime ?? new Date(Date.now() - 120_000),
@@ -490,6 +496,56 @@ describe('kilo-web code exchange', () => {
     expect(
       (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome
     ).toBe('active');
+  });
+
+  it('never walks a later passkey step-up back when an older code is exchanged', async () => {
+    const { accountId, sessionId } = await webSession();
+    // The code is issued first; the session then completes a passkey step-up, which moves its
+    // handle proof forward without touching the code. Exchanging the older code must keep it.
+    const code = await issueWebCode(accountId, sessionId);
+    const {
+      rows: [stepUp],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions
+       SET handle_auth_time = now(),
+           handle_amr = array(
+             SELECT DISTINCT method FROM unnest(handle_amr || '{passkey}'::uts.auth_method[]) method
+           )
+       WHERE id = $1 RETURNING handle_auth_time AS auth_time`,
+      [sessionId]
+    );
+    const rotated = await exchange(code, token());
+    expect(rotated.outcome).toBe('issued');
+    if (rotated.outcome !== 'issued') return;
+    expect(rotated.session.authTime).toEqual(stepUp.auth_time);
+    expect([...rotated.session.amr].sort()).toEqual(['oauth', 'passkey']);
+    const stored = await sessionRow(sessionId);
+    expect(stored.handle_auth_time).toEqual(stepUp.auth_time);
+    expect(stored.handle_amr).toContain('passkey');
+  });
+
+  it('refuses a per-session-only runtime control scope before consuming the code or rotating the handle', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const before = await sessionRow(sessionId);
+    const scope = PERSONAL_RUNTIME_CONTROL_SCOPES.interruptSession;
+    const code = await issueWebCode(accountId, sessionId, { scopes: [scope] });
+    expect(await exchange(code, token())).toEqual({ outcome: 'invalid_scope' });
+    // Neither the code nor the working browser handle was touched.
+    const stored = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+      [sha256(code.code)]
+    );
+    expect(stored.rows).toEqual([{ status: 'issued' }]);
+    const after = await sessionRow(sessionId);
+    expect(after.handle_hash).toEqual(before.handle_hash);
+    expect(after.handle_amr).toEqual(before.handle_amr);
+    expect(
+      (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
+    ).toBe('active');
+    // The live browser session still mints the same scope through its own route.
+    expect(
+      await sessions.mint({ ...handleInput(handle), scope, stepUp: false, orgId: null })
+    ).toMatchObject({ outcome: 'issued', scopes: [scope] });
   });
 
   it('refuses a code whose browser session ended or a subject revocation covers', async () => {

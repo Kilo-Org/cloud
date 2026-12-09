@@ -73,7 +73,14 @@ export type StartFlowInput = {
 
 export type StartFlowResult =
   | { outcome: 'started'; workosConnectionId: string | null }
-  | { outcome: 'no_session' | 'gate_required' | 'no_sso_connection' | 'sso_changed' };
+  | {
+      outcome:
+        | 'no_session'
+        | 'gate_required'
+        | 'no_sso_connection'
+        | 'sso_changed'
+        | 'sso_unavailable';
+    };
 
 /**
  * What the provider showed about the person beyond the identity: the OAuth client the provider
@@ -158,6 +165,8 @@ export type CompleteFlowResult =
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
   | { outcome: 'linked'; returnTo: string }
   | { outcome: 'invalid_state' }
+  /** The live SSO authority read failed; the flow stays issued and a retry can complete it. */
+  | { outcome: 'authority_unavailable' }
   | {
       outcome:
         | AccountRefusal

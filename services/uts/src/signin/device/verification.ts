@@ -72,6 +72,52 @@ async function approvalSession(cookie: string): Promise<string> {
   return base64url(await sha256(`uts-device-approval:${cookie}`));
 }
 
+/**
+ * The proof that a first-party approval page showed this source for this code in this browser.
+ * The decision only echoes `source`, so without this a page rendered for a code that arrived in a
+ * link could approve it as typed and skip the passkey tier B check the link requires. The value
+ * rides in a short-lived `HttpOnly` cookie of its own, one per code, so several pending approvals
+ * in one browser do not overwrite each other. A first-party decision finds its code by its
+ * `user_code_hash`, so binding the normalized code binds the same row the statement will decide.
+ */
+function firstPartyApprovalCookieName(userCodeHash: Uint8Array): string {
+  const hex = Array.from(userCodeHash.subarray(0, 8), byte =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+  return `uts_device_approval_${hex}`;
+}
+
+async function firstPartyApprovalBinding(
+  key: UserCodeKey,
+  context: Pick<ApprovalContext, 'cookie' | 'code' | 'source'>
+): Promise<string> {
+  return base64url(
+    await userCodeHash(key, JSON.stringify(['uts-first-party-device-approval', context]))
+  );
+}
+
+function firstPartyApprovalCookie(name: string, value: string): string {
+  return `${name}=${value}; Path=${UTS_DEVICE_VERIFICATION_PATH}; Max-Age=600; Secure; HttpOnly; SameSite=Lax`;
+}
+
+function approvalBindingCookie(request: Request, name: string): string | null {
+  const header = request.headers.get('Cookie');
+  if (header === null) return null;
+  const values = header
+    .split(';')
+    .map(part => part.trim())
+    .filter(part => part.startsWith(`${name}=`))
+    .map(part => part.slice(name.length + 1));
+  if (values.length !== 1) return null;
+  const [value] = values;
+  return BindingSchema.safeParse(value).success ? value : null;
+}
+
+function sameBinding(left: string, right: string): boolean {
+  const encoder = new TextEncoder();
+  return timingSafeEqual(encoder.encode(left), encoder.encode(right));
+}
+
 type ApprovalContext = {
   cookie: string;
   code: string;
@@ -194,7 +240,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
       case 'pending': {
         const client = identifyClient(read.clientId);
         const name = client.kind === 'first_party' ? client.client.name : read.clientId;
-        return deviceApprovalPage(
+        const page = deviceApprovalPage(
           formatUserCode(normalized),
           source,
           name,
@@ -202,6 +248,14 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           deps.config.relyingParty.rpId,
           await approvalSession(cookie)
         );
+        page.headers.append(
+          'Set-Cookie',
+          firstPartyApprovalCookie(
+            firstPartyApprovalCookieName(entry.userCodeHash),
+            await firstPartyApprovalBinding(key, { cookie, code: normalized, source })
+          )
+        );
+        return page;
       }
       case 'pending_third_party': {
         if (deps.thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
@@ -331,7 +385,20 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
     }
     const consent = body.third_party;
     const key = await importUserCodeKey(deps.userCodeSecret);
-    if (consent !== undefined) {
+    const codeHash = await userCodeHash(key, normalized);
+    if (consent === undefined) {
+      // A first-party decision proves the source its approval page showed; the page's own binding
+      // cookie names this code, so a link page cannot approve as typed and skip the passkey check.
+      const presented = approvalBindingCookie(request, firstPartyApprovalCookieName(codeHash));
+      const expected = await firstPartyApprovalBinding(key, {
+        cookie,
+        code: normalized,
+        source: body.source,
+      });
+      if (presented === null || !sameBinding(presented, expected)) {
+        return jsonResponse({ error: 'client_denied' }, 404);
+      }
+    } else {
       if (deps.thirdParty === undefined) return jsonResponse({ error: 'client_denied' }, 404);
       const context = {
         cookie,
@@ -345,12 +412,10 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
         consent.page_binding,
         body.approve ? consent.organization : 'deny'
       );
-      const encoder = new TextEncoder();
-      if (!timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))) {
+      if (!sameBinding(consent.binding, expected)) {
         return jsonResponse({ error: 'client_denied' }, 404);
       }
     }
-    const codeHash = await userCodeHash(key, normalized);
     const sessionHash = await sha256(cookie);
     const outcome = await deps.signIn(store =>
       store.decideDeviceCode({

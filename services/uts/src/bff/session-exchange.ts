@@ -186,14 +186,20 @@ export async function exchangeWebCode(
           lte(stepUps.completedAt, code.createdAt)
         )
       );
+    const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`;
+    // A passkey step-up completed after this code was issued already moved the session's proof
+    // forward. Exchanging the older code must not walk it back, and the timestamp and the methods
+    // stay one pair: the newer pair is the stronger proof the session carries.
+    const stepUpSince = sql`${browserSessions.handleAuthTime}::timestamptz > ${candidateAuthTime}`;
+    const candidateAmr =
+      step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
     const [updated] = await tx
       .update(browserSessions)
       .set({
         handleHash,
         handleIssuedAt: sql`now()`,
-        handleAuthTime: sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`,
-        handleAmr:
-          step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr,
+        handleAuthTime: sql`case when ${stepUpSince} then ${browserSessions.handleAuthTime} else ${candidateAuthTime} end`,
+        handleAmr: sql`case when ${stepUpSince} then ${browserSessions.handleAmr} else ${sql.param(candidateAmr)}::uts.auth_method[] end`,
         lastSeenAt: sql`now()`,
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })

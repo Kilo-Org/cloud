@@ -16,6 +16,8 @@ import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   browserSessionSatisfiesOrgSsoById,
+  orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
@@ -112,32 +114,43 @@ async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
 }
 
 /**
- * Whether a device-approved family still holds its selected organization's SSO authority. The
+ * Whether a family still holds its selected organization's live authority. A device-approved
  * family carries no activation of its own, so it binds to the browser session that approved it:
- * rotating the organization's current activation then invalidates the family.
+ * rotating the organization's current activation then invalidates the family. Every other
+ * org-bound family (an authorization-code grant) carries the proof it was issued under, which must
+ * still name the organization's live authority; a missing membership or a changed connection
+ * refuses it. A policy that requires SSO is decided by the live proof, never by a stored one.
  */
-export async function deviceFamilyOrgAuthorityIsCurrent(
+export async function familyOrgAuthorityIsCurrent(
   tx: UtsDb,
   family: {
     accountId: string;
     orgId: string | null;
-    amr: string[];
+    amr: readonly string[];
     browserSessionId: string | null;
+    connection: string | null;
+    organization: string | null;
   },
   authority: OrgAuthorityAnswer | null
 ): Promise<boolean> {
-  if (family.orgId === null || !family.amr.includes('device_grant')) return true;
-  const requirement = selectedOrgSsoRequirement(authority);
-  if (requirement === 'not_member') return false;
-  if (requirement !== 'required') return true;
-  return family.browserSessionId !== null
-    ? await browserSessionSatisfiesOrgSsoById(
-        tx,
-        authority,
-        family.browserSessionId,
-        family.accountId
-      )
-    : false;
+  if (family.orgId === null) return true;
+  if (family.amr.includes('device_grant')) {
+    const requirement = selectedOrgSsoRequirement(authority);
+    if (requirement === 'not_member') return false;
+    if (requirement !== 'required') return true;
+    return family.browserSessionId !== null
+      ? await browserSessionSatisfiesOrgSsoById(
+          tx,
+          authority,
+          family.browserSessionId,
+          family.accountId
+        )
+      : false;
+  }
+  return selectedOrgAuthorityIsCurrent(authority, {
+    connection: family.connection,
+    organization: family.organization,
+  });
 }
 
 export async function refreshThirdParty(
@@ -205,9 +218,10 @@ export async function refreshThirdParty(
   }
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
-  if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant, authority)))
+  if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority)))
     return { outcome: 'invalid_grant', feedEntries: [] };
-  const chosen = selectTokenScopes(grant.scopes, input, null);
+  const role = orgAuthorityRole(authority);
+  const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
   await tx.insert(thirdPartyRotatedTokens).values({
@@ -253,7 +267,7 @@ export async function refreshThirdParty(
     subjectId: grant.accountId,
     familyId: grant.id,
     orgId: grant.orgId,
-    orgRole: null,
+    orgRole: role,
     authTime: new Date(grant.authTime),
     amr: grant.amr,
     scopes: chosen.scopes,

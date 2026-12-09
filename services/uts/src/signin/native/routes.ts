@@ -993,6 +993,8 @@ function flowRefusal(outcome: Exclude<CompleteFlowResult['outcome'], 'signed_in'
       return refusal('method_in_use', 'this sign-in method belongs to another account');
     case 'sso_refused':
       return refusal('sso_required', 'the organization sign-in did not match');
+    case 'authority_unavailable':
+      return retryLater();
     case 'invalid_state':
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     default:

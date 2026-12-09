@@ -186,6 +186,51 @@ describe('the credential-recovery clear', () => {
     expect(after[0]?.status_version).toBe(versions[0]?.status_version);
   });
 
+  it('answers a reused operation id under a newer quarantine as a terminal conflict', async () => {
+    const account = await insertQuarantined();
+    const operationId = randomUUID();
+    const first = await clear(account.subject, account.statusVersion + 1, operationId);
+    expect(first.status).toBe('cleared');
+
+    // A newer block quarantines the account again and moves the fence past the first clear.
+    const owner = await db.connectAsOwner();
+    const reQuarantinedVersion = account.statusVersion + 6;
+    await owner.query(
+      `UPDATE uts.accounts
+          SET status = 'blocked', blocked_at = now() - interval '2 minutes',
+            credential_recovery_required = true, status_version = $2, updated_at = now()
+        WHERE id = $1`,
+      [account.subject, reQuarantinedVersion]
+    );
+    // The caller re-read the account, so its version is current: only the receipt is in the way.
+    const retry = await clear(account.subject, reQuarantinedVersion, operationId);
+    expect(retry).toEqual({ status: 'refused', error: 'operation_conflict' });
+
+    // The newer quarantine stands and the conflict wrote nothing.
+    const accountRow = await owner.query<{
+      status: string;
+      credential_recovery_required: boolean;
+      status_version: bigint;
+    }>(
+      `SELECT status, credential_recovery_required, status_version
+         FROM uts.accounts WHERE id = $1`,
+      [account.subject]
+    );
+    expect(accountRow.rows[0]).toEqual({
+      status: 'blocked',
+      credential_recovery_required: true,
+      status_version: BigInt(reQuarantinedVersion),
+    });
+    const receipts = await owner.query(
+      'SELECT operation_id FROM uts.subject_operations WHERE target = $1',
+      [account.subject]
+    );
+    expect(receipts.rows).toEqual([{ operation_id: operationId }]);
+
+    // A fresh operation clears the newer quarantine.
+    expect((await clear(account.subject, reQuarantinedVersion)).status).toBe('cleared');
+  });
+
   it('does not answer an ordinary unblock as a replay of the staff clear', async () => {
     const owner = await db.connectAsOwner();
     const subject = `oauth/unblocked-${randomUUID()}`;

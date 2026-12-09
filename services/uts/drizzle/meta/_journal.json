@@ -400,6 +400,20 @@
       "when": 1796768735704,
       "tag": "0056_drop_org_authority_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796789440495,
+      "tag": "0057_workflow_grant_migration_durability",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796789450927,
+      "tag": "0058_workflow_grant_migration_access_and_recovery_idempotency",
+      "breakpoints": true
     }
   ]
 }

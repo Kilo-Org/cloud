@@ -3,7 +3,7 @@ import {
   type UtsEnvironment,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -104,8 +104,17 @@ export type ThirdPartyStore = {
    * answers `blocked`.
    */
   saveClient(input: SaveClientInput): Promise<CachedClient>;
-  /** Moves the cache time of a document its host revalidated with `304`. */
-  extendClient(clientId: string, cacheSeconds: number): Promise<void>;
+  /**
+   * Moves the cache time of a document its host revalidated with `304`, but only while the row is
+   * still active and still carries the ETag that was revalidated. Answers the authoritative row:
+   * a client blocked (or a document replaced) while the revalidation was in flight keeps its
+   * current status and redirect URIs. Null when the row no longer exists.
+   */
+  extendClient(
+    clientId: string,
+    cacheSeconds: number,
+    expectedEtag: string | null
+  ): Promise<CachedClient | null>;
   /**
    * The account's organizations, each with its name, and the most recent active organization
    * consent for this client. The list is the live Web answer; `retry` throws a retryable store
@@ -271,15 +280,31 @@ export function identityStoreThirdParty(
       });
     },
 
-    async extendClient(clientId, cacheSeconds) {
+    async extendClient(clientId, cacheSeconds, expectedEtag) {
       const window = cacheWindow(cacheSeconds);
-      await store.transaction(async tx => {
-        await tx
+      return store.transaction(async tx => {
+        const [extended] = await tx
           .update(thirdPartyClients)
           .set(window)
           .where(
-            and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active'))
-          );
+            and(
+              eq(thirdPartyClients.clientId, clientId),
+              eq(thirdPartyClients.status, 'active'),
+              expectedEtag === null
+                ? isNull(thirdPartyClients.etag)
+                : eq(thirdPartyClients.etag, expectedEtag)
+            )
+          )
+          .returning({ ...clientFields, fresh: sql<boolean>`true` });
+        if (extended) return cachedClient(clientId, extended);
+        // Another isolate blocked the client or replaced its document while the 304 was in
+        // flight. The row it wrote decides: a blocked client is refused, and a replaced document
+        // answers its current redirect URIs.
+        const [current] = await tx
+          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
+          .from(thirdPartyClients)
+          .where(eq(thirdPartyClients.clientId, clientId));
+        return current ? cachedClient(clientId, current) : null;
       });
     },
 

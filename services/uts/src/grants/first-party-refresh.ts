@@ -29,10 +29,7 @@ import type {
   IntrospectInput,
   IntrospectResult,
 } from './store';
-import {
-  deviceFamilyOrgAuthorityIsCurrent,
-  selectedOrgMcpGrantIsCurrent,
-} from './third-party-refresh';
+import { familyOrgAuthorityIsCurrent, selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
 
 const selectedOrgProof = {
   accountId: refreshGrants.accountId,
@@ -198,7 +195,7 @@ export async function introspectRefresh(
   if (input.proof === null) {
     const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
     if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
-    if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant, authority))) {
+    if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
       return { outcome: 'inactive' };
     }
     if (
@@ -242,6 +239,9 @@ export async function introspectRefresh(
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
   if (grant === undefined || !grant.live) return { outcome: 'inactive' };
+  // The same prepared-removal fence refreshFirstParty reads, so introspection and refresh agree
+  // during a credential removal hold instead of introspection answering active.
+  if (await subjectAuthorityHeld(tx, grant.accountId)) return { outcome: 'inactive' };
   const proof = {
     connection: grant.selectedSsoConnection,
     organization: grant.selectedSsoOrganization,

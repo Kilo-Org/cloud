@@ -2485,6 +2485,7 @@ export const workflowGrants = uts.table(
       .default(sql`'active'::uts.grant_status`),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     sourceBound: boolean('source_bound').notNull().default(false),
+    serverMigration: boolean('server_migration').notNull().default(false),
   },
   table => [
     index('workflow_grants_account_idx').using('btree', table.accountId),
@@ -2531,6 +2532,17 @@ export const retiredSandboxSessions = uts.table(
     ),
   ]
 );
+
+/**
+ * The durable cancellation tombstone of one abandoned server-migration grant. The feed's
+ * `revocations` entry expires with its 20-minute window, so a delayed mint more than that window
+ * after the retirement would otherwise recreate the grant the backfill abandoned. A row here names
+ * a grant id that must never exist.
+ */
+export const retiredWorkflowMigrations = uts.table('retired_workflow_migrations', {
+  grantId: uuid('grant_id').primaryKey().notNull(),
+  retiredAt: timestamp('retired_at', { withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
 
 export const runtimeHandles = uts.table(
   'runtime_handles',

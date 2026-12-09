@@ -675,19 +675,58 @@ describe('device verification page', () => {
     country: 'DE',
     city: 'Berlin',
   };
-  const approvalPageHtml = async (cookie: string) => {
+  const approvalPage = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
     const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
     const page = await handleDevicePage(
-      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie }),
+      pageForm(
+        '/device',
+        {
+          user_code: 'BCDF-GHJK',
+          ...(source === 'link' ? { linked_code: 'BCDF-GHJK' } : {}),
+        },
+        { cookie }
+      ),
       deviceDeps(store.deps)
     );
-    return await page.text();
+    const html = await page.text();
+    const setCookie = page.headers.get('Set-Cookie') ?? '';
+    const approvalBinding = /^(uts_device_approval_[0-9a-f]{16}=[A-Za-z0-9_-]{43});/.exec(
+      setCookie
+    )?.[1];
+    return {
+      html,
+      approvalSession: /data-approval-session="([^"]+)"/.exec(html)?.[1],
+      approvalBinding,
+    };
   };
-  const approvalSessionOf = async (cookie: string) => {
-    const binding = /data-approval-session="([^"]+)"/.exec(await approvalPageHtml(cookie))?.[1];
+  const approvalPageHtml = async (cookie: string) => (await approvalPage(cookie)).html;
+  const approvalSessionOf = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
+    const binding = (await approvalPage(cookie, source)).approvalSession;
     if (binding === undefined) throw new Error('expected an approval session');
     return binding;
   };
+  const approvalBindingOf = async (cookie: string, source: 'typed' | 'link') => {
+    const binding = (await approvalPage(cookie, source)).approvalBinding;
+    if (binding === undefined) throw new Error('expected an approval binding cookie');
+    return binding;
+  };
+  /** A decision POST from the approval page, carrying its session cookie and, when given, its binding. */
+  const decisionRequest = (
+    cookie: string,
+    body: Record<string, unknown>,
+    approvalBinding?: string
+  ) =>
+    new Request(`${config.endpoints.issuer}/device/decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: ORIGIN,
+        Cookie: `__Host-uts_session=${cookie}${
+          approvalBinding === undefined ? '' : `; ${approvalBinding}`
+        }`,
+      },
+    });
   const signOutFormOf = async (cookie: string): Promise<Record<string, string>> => {
     const binding = /name="approval_session" value="([^"]+)"/.exec(
       await approvalPageHtml(cookie)
@@ -883,9 +922,13 @@ describe('device verification page', () => {
     expect(html).not.toContain('<script>alert');
     expect(store.calls.map(call => call.method)).toEqual(['readDeviceCode']);
     expect(EntryInputSchema.parse(store.calls[0].input[0]).clientIp).toBe('198.51.100.7');
-    // The page after a lookup ends the tab's code (src/signin/script.ts).
+    // The page after a lookup ends the tab's code (src/signin/script.ts) and carries the proof of
+    // the source it showed for this code; no session cookie is set here.
     expect(html).toContain('data-page="device-approval"');
-    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(response.headers.get('Set-Cookie')).toMatch(
+      /^uts_device_approval_[0-9a-f]{16}=[A-Za-z0-9_-]{43}; Path=\/device; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/
+    );
+    expect(response.headers.get('Set-Cookie')).not.toContain('__Host-uts_session');
   });
 
   it('treats a code that differs from the linked one, or with no link, as typed', async () => {
@@ -1065,6 +1108,7 @@ describe('device verification page', () => {
 
   it('answers each decision outcome with its status, and passes the code source on', async () => {
     const binding = await approvalSessionOf(COOKIE);
+    const linkBinding = await approvalBindingOf(COOKIE, 'link');
     for (const [outcome, status] of [
       ['approved', 200],
       ['denied', 200],
@@ -1075,10 +1119,10 @@ describe('device verification page', () => {
     ] as const) {
       const store = fakeSignIn({ decideDeviceCode: async () => outcome });
       const response = await handleDeviceDecision(
-        pageJson(
-          '/device/decision',
+        decisionRequest(
+          COOKIE,
           { user_code: 'BCDF-GHJK', source: 'link', approval_session: binding, approve: true },
-          { cookie: COOKIE }
+          linkBinding
         ),
         deviceDeps(store.deps)
       );
@@ -1106,6 +1150,46 @@ describe('device verification page', () => {
     );
     expect(invalid.status).toBe(400);
     expect([...crossOrigin.calls, ...sourceless.calls]).toEqual([]);
+  });
+
+  it('refuses a first-party decision that claims another source than its approval page showed', async () => {
+    const binding = await approvalSessionOf(COOKIE);
+    const linkBinding = await approvalBindingOf(COOKIE, 'link');
+    const store = fakeSignIn({ decideDeviceCode: async () => 'approved' });
+    // The page came from a link, so approving it needs a passkey: claiming it was typed fails
+    // before the decision statement runs, and nothing is approved.
+    const spoofed = await handleDeviceDecision(
+      decisionRequest(
+        COOKIE,
+        { user_code: 'BCDF-GHJK', source: 'typed', approval_session: binding, approve: true },
+        linkBinding
+      ),
+      deviceDeps(store.deps)
+    );
+    expect(spoofed.status).toBe(404);
+    expect(await spoofed.json()).toEqual({ error: 'client_denied' });
+    // Without the page's binding cookie the decision is refused too.
+    const missing = await handleDeviceDecision(
+      pageJson(
+        '/device/decision',
+        { user_code: 'BCDF-GHJK', source: 'link', approval_session: binding, approve: true },
+        { cookie: COOKIE }
+      ),
+      deviceDeps(store.deps)
+    );
+    expect(missing.status).toBe(404);
+    expect(store.calls).toEqual([]);
+    // The source the page showed is accepted.
+    const accepted = await handleDeviceDecision(
+      decisionRequest(
+        COOKIE,
+        { user_code: 'BCDF-GHJK', source: 'link', approval_session: binding, approve: true },
+        linkBinding
+      ),
+      deviceDeps(store.deps)
+    );
+    expect(accepted.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
   });
 });
 
@@ -1228,6 +1312,50 @@ describe('device grant at the token endpoint', () => {
     const body = TokenResponseSchema.parse(await response.json());
     expect(body.refresh_token).toMatch(/^kilo_rt_/);
     expect(body.refresh_token_expires_in).toBeGreaterThan(29 * 86_400);
+  });
+
+  it('derives one refresh credential from the device code and its DPoP key', async () => {
+    const result: DeviceExchangeResult = {
+      outcome: 'issued',
+      subjectId: 'oauth/runtime-user',
+      grantId: crypto.randomUUID(),
+      orgRole: null,
+      orgId: null,
+      authTime: new Date(Date.now() - 60_000),
+      amr: ['passkey', 'device_grant'],
+      tokenIds: [crypto.randomUUID()],
+      scopes: ['gateway:models.read'],
+      refreshExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+    };
+    const { grant: hook, store } = grant(result);
+    const deps = oauthDeps(fakeGrants().access, {
+      device: { status: 'served', grant: hook, pages: deviceDeps(store.deps) },
+    });
+    const key = await dpopKey();
+    const request = async () =>
+      formRequest(
+        '/token',
+        {
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          device_code: deviceCode,
+          client_id: 'kilo-cli',
+        },
+        { DPoP: await dpopProof(key) }
+      );
+    // Two overlapping polls with the same code and key carry different proofs but must answer the
+    // one refresh credential the grant holds, so the later answer never breaks the earlier one.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect((await handleOAuthRequest(await request(), '/token', deps))?.status).toBe(200);
+    }
+    const hashes = store.calls
+      .filter(call => call.method === 'exchangeDeviceCode')
+      .map(
+        call =>
+          z.object({ refreshTokenHash: z.instanceof(Uint8Array) }).parse(call.input[0])
+            .refreshTokenHash
+      );
+    expect(hashes).toHaveLength(2);
+    expect(Buffer.from(hashes[1]).equals(Buffer.from(hashes[0]))).toBe(true);
   });
 });
 

@@ -177,6 +177,9 @@ export async function startFlow(
       workosOrganizationId: source.authority.organization,
     };
   } else if (input.provider === 'workos') {
+    // A failed live read is not an absence: the caller answers retryably instead of telling the
+    // employee their domain has no connection.
+    if (authority?.kind === 'unavailable') return { outcome: 'sso_unavailable' };
     if (authority === null || authority.kind !== 'ok') return { outcome: 'no_sso_connection' };
     const target =
       input.ssoConnectionId === null
@@ -305,6 +308,10 @@ export async function completeFlow(
     identity.emailProven,
     input.sessionTokenHash
   );
+  // The live authority read failed: answer retryably and leave the flow issued, so a retry can
+  // still complete it. Marking it consumed would turn a transient outage into a terminal refusal.
+  if (provider === 'workos' && input.authority?.kind === 'unavailable')
+    return { outcome: 'authority_unavailable' };
   const verifiedEmail = identity.emailProven || provider === 'workos' ? identity.email : null;
   const [flow] = await tx
     .update(f)

@@ -913,6 +913,70 @@ describe('authorization endpoint', () => {
     expect(issued.codeChallenge).toBe(base.code_challenge);
   });
 
+  it('honors a public client max_age and refuses malformed values', async () => {
+    let pending: PendingAuthorization | undefined;
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const deps = oauthDeps(grants.access, {
+      handoff: async (request, next) => {
+        pending = next;
+        return await approve(request, next);
+      },
+    });
+    const issued = await call(authorizeUrl({ ...base, max_age: '600' }), deps);
+    expect(redirectOf(issued).searchParams.get('code')).not.toBeNull();
+    expect(pending?.freshAfterMs).toBeGreaterThan(Date.now() - 700_000);
+    expect(pending?.freshAfterMs).toBeLessThanOrEqual(Date.now() - 500_000);
+
+    for (const maxAge of ['-1', 'abc', '1.5', '']) {
+      const refused = await call(authorizeUrl({ ...base, max_age: maxAge }), deps);
+      expect(redirectOf(refused).searchParams.get('error')).toBe('invalid_request');
+    }
+    const repeated = await call(authorizeUrl({ ...base, max_age: ['600', '600'] }), deps);
+    expect(redirectOf(repeated).searchParams.get('error')).toBe('invalid_request');
+    expect(grants.calls).toHaveLength(1);
+  });
+
+  it('refuses a stale approval for a public max_age and allows a selected organization', async () => {
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const stale = await call(
+      authorizeUrl({ ...base, max_age: '60' }),
+      oauthDeps(grants.access, {
+        handoff: async () => ({
+          status: 'approved',
+          approval: {
+            accountId: 'oauth/user',
+            browserSessionId: null,
+            authTime: new Date(Date.now() - 120_000),
+            amr: ['oauth'],
+            orgId: null,
+            clientKind: 'first_party',
+          },
+        }),
+      })
+    );
+    expect(redirectOf(stale).searchParams.get('error')).toBe('access_denied');
+    expect(grants.calls).toEqual([]);
+
+    const org = crypto.randomUUID();
+    const approved = await call(
+      authorizeUrl({ ...base, max_age: '60', org }),
+      oauthDeps(grants.access, {
+        handoff: async () => ({
+          status: 'approved',
+          approval: {
+            accountId: 'oauth/user',
+            browserSessionId: null,
+            authTime: new Date(),
+            amr: ['passkey'],
+            orgId: org,
+            clientKind: 'first_party',
+          },
+        }),
+      })
+    );
+    expect(redirectOf(approved).searchParams.get('code')).not.toBeNull();
+  });
+
   it('accepts an AI gateway endpoint URL as the resource of a gateway inference request', async () => {
     const resource = gatewayEndpointResource(config.environment, '/api/v1/messages');
     if (resource === null) throw new Error('missing AI gateway endpoint resource');

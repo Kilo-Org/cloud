@@ -4,11 +4,13 @@ import {
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import {
+  accounts,
   authorizationCodes,
   browserSessions,
   deviceSessions,
@@ -40,12 +42,57 @@ import {
 import type { ExchangeCodeInput, ExchangeResult, IssueCodeInput, IssueCodeResult } from './store';
 import { createThirdPartyFamily, createThirdPartyRefresh } from './third-party-family';
 
+/**
+ * The shared half of the subject advisory lock `revokeSubject` takes exclusively. A statement that
+ * holds it makes a reset wait until it commits, and a reset that already committed makes it see
+ * the new revocation; either order, a credential approved before the reset cannot redeem after it.
+ */
+function lockSubjectShared(tx: UtsDb, subject: string) {
+  return tx.execute(
+    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
+  );
+}
+
+/**
+ * Whether the subject still stands unrevoked as of `issued`: `subjectNotRevoked` is a WHERE-clause
+ * predicate, so it runs here against the subject's own account row, the same way the session and
+ * ticket statements read it. A reset stamps `revoked_before`, which refuses a credential approved
+ * before it; a sign-in after the reset is newer than the stamp and passes.
+ */
+async function subjectIsUnrevoked(tx: UtsDb, accountId: string, issued: SQL): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, issued)));
+  return row !== undefined;
+}
+
 export async function issueCode(
   tx: UtsDb,
   input: IssueCodeInput,
   authority: OrgAuthorityAnswer | null
 ): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
+  await lockSubjectShared(tx, accountId);
+  if (!(await subjectIsUnrevoked(tx, accountId, sql`${input.authTime.toISOString()}::timestamptz`)))
+    return { outcome: 'access_denied' };
+  // A browser approval is only as live as the session that rendered it, so an ended or expired
+  // session cannot mint a code even where the request needs no organization proof.
+  if (browserSessionId !== null) {
+    const [session] = await tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(
+        and(
+          eq(browserSessions.id, browserSessionId),
+          eq(browserSessions.accountId, accountId),
+          eq(browserSessions.status, 'active'),
+          sql`now() < least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`
+        )
+      )
+      .for('share');
+    if (!session) return { outcome: 'access_denied' };
+  }
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
   const extension = client.clientId === 'kilo-extension' && orgId !== null;
@@ -202,6 +249,19 @@ export async function exchangeCode(
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
+  const [identified] = await tx
+    .select({ accountId: authorizationCodes.accountId, authTime: authorizationCodes.authTime })
+    .from(authorizationCodes)
+    .where(key);
+  if (!identified) return { outcome: 'invalid_grant', feedEntries: [] };
+  // The reset holds the exclusive subject lock and sweeps issued codes; this statement takes the
+  // shared half first, so a code whose approval predates the reset cannot redeem after it and
+  // cannot be swept while it redeems.
+  await lockSubjectShared(tx, identified.accountId);
+  if (
+    !(await subjectIsUnrevoked(tx, identified.accountId, sql`${identified.authTime}::timestamptz`))
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   const selected =
     binding.kind === 'third_party'
       ? and(

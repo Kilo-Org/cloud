@@ -89,10 +89,10 @@ export async function grantAuthority(
 
 export function selectedOrgCurrent(
   authority: OrgAuthorityAnswer | null,
-  { clientId, orgId }: Pick<Exchange, 'clientId' | 'orgId'>,
+  { orgId }: Pick<Exchange, 'orgId'>,
   grant: GrantAuthority | undefined
 ) {
-  if (clientId !== 'kilo-extension' || orgId === null) return true;
+  if (orgId === null) return true;
   if (grant === undefined || grant.boundOrg !== orgId.toLowerCase()) return false;
   return selectedOrgAuthorityIsCurrent(authority, grant);
 }

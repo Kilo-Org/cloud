@@ -87,6 +87,15 @@ export async function exchangeDeviceCode(
     if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
+      // A live poll of a first-party code is a DPoP-bound request like the exchange itself: its
+      // proof is consumed here, after the code matched and before any poll state changes, so a
+      // replayed proof cannot advance the interval or the last-poll time. A third-party poll
+      // carries no DPoP proof, and an unknown or refused code spends nothing.
+      if (firstParty !== undefined) {
+        const jkt = bytes(firstParty.proof.jkt);
+        if (!(await consumeProof(tx, jkt, firstParty.proof.jti)))
+          return { outcome: 'dpop_replay', feedEntries: [] };
+      }
       await tx
         .update(code)
         .set({
@@ -191,7 +200,12 @@ export async function exchangeDeviceCode(
       .where(eq(grant.id, grantId))
       .for('update');
     if (current?.status !== 'active') return { outcome: 'invalid_grant', feedEntries: [] };
-    await tx.update(grant).set({ tokenHash: refresh }).where(eq(grant.id, grantId));
+    // The refresh credential is derived from this code and this DPoP key, so a retry arrives with
+    // the hash the grant already holds and writes nothing. Only a grant written under a different
+    // derivation (a code approved before this rule) updates its stored hash here.
+    if (!current.tokenHash.equals(refresh)) {
+      await tx.update(grant).set({ tokenHash: refresh }).where(eq(grant.id, grantId));
+    }
     refreshExpiresAt = current.expires;
     previous = current.tokenHash;
   }

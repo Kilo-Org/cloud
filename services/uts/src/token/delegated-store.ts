@@ -17,9 +17,18 @@ import {
   thirdPartyGrantFamilies,
 } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
-import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
+import {
+  familyOrgAuthorityIsCurrent,
+  selectedOrgMcpGrantIsCurrent,
+} from '../grants/third-party-refresh';
+import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
+import {
+  cliOrgAuthorityIsCurrent,
+  isCliOrgPermissionPolicy,
+  orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
+} from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
 
 const account = accounts;
@@ -34,6 +43,9 @@ function firstParty(tx: UtsDb, input: DelegatedExchangeInput) {
       AND ${account.status} = 'active' AND ${grant.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
       held: sql<boolean>`${grant.allowedScopes} @> ARRAY[${input.subjectScope}]::text[]`,
       consented: sql<boolean>`true`,
+      scopes: grant.allowedScopes,
+      connection: grant.selectedSsoConnection,
+      organization: grant.selectedSsoOrganization,
     })
     .from(grant)
     .innerJoin(deviceSessions, eq(deviceSessions.id, grant.deviceSessionId))
@@ -57,6 +69,10 @@ function thirdParty(tx: UtsDb, input: DelegatedExchangeInput) {
       AND ${family.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
       held: sql<boolean>`${family.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
       consented: sql<boolean>`${consent.status} = 'active' AND ${consent.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
+      amr: family.amr,
+      browserSessionId: family.selectedSsoBrowserSessionId,
+      connection: family.selectedSsoConnection,
+      organization: family.selectedSsoOrganization,
     })
     .from(family)
     .innerJoin(consent, eq(consent.id, family.consentId))
@@ -93,26 +109,6 @@ export async function exchangeDelegated(
   ) {
     return { outcome: 'invalid_grant' };
   }
-  if (clientKind === 'first_party' && input.clientId === 'kilo-extension' && input.orgId !== null) {
-    const orgId = input.orgId;
-    const [source] = await tx
-      .select({
-        connection: grant.selectedSsoConnection,
-        organization: grant.selectedSsoOrganization,
-        activation: grant.selectedSsoActivation,
-      })
-      .from(grant)
-      .where(
-        and(
-          eq(grant.id, grantId),
-          eq(grant.accountId, accountId),
-          eq(grant.clientId, input.clientId),
-          eq(grant.orgId, orgId)
-        )
-      );
-    if (!source || !selectedOrgAuthorityIsCurrent(authority, source))
-      return { outcome: 'invalid_grant' };
-  }
   if (
     !Number.isInteger(input.lifetimeSeconds) ||
     input.lifetimeSeconds < 1 ||
@@ -128,6 +124,30 @@ export async function exchangeDelegated(
   const [grantState] = await (clientKind === 'third_party'
     ? thirdParty(tx, input)
     : firstParty(tx, input));
+  if (input.orgId !== null && grantState !== undefined) {
+    // Every organization-bound exchange re-checks the organization's live authority: a membership
+    // removed, an SSO proof that no longer names the organization's connection, or a failed read
+    // refuses the exchange for every client, not only the extension.
+    const current =
+      'amr' in grantState
+        ? await familyOrgAuthorityIsCurrent(
+            tx,
+            {
+              accountId,
+              orgId: input.orgId,
+              amr: grantState.amr,
+              browserSessionId: grantState.browserSessionId,
+              connection: grantState.connection,
+              organization: grantState.organization,
+            },
+            authority
+          )
+        : selectedOrgAuthorityIsCurrent(authority, grantState) &&
+          (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes) ||
+            cliOrgAuthorityIsCurrent(authority, grantState));
+    if (!current || !roleAllowsScopes([scope], orgAuthorityRole(authority)))
+      return { outcome: 'invalid_grant' };
+  }
   let refusal: 'invalid_grant' | 'invalid_scope' | undefined;
   if (!grantState?.live) {
     refusal = 'invalid_grant';

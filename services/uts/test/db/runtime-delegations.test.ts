@@ -58,6 +58,7 @@ import {
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
 import { liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
+import { selectedOrgCurrent } from '../../src/exchange/personal-runtime-authority';
 import { maintainRows } from '../../src/audit/outbox';
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
@@ -1629,6 +1630,25 @@ describe('Cloud Agent runtime delegation', () => {
     expect((await act(id)).status).toBe(200);
     authorityFixture.removeOrganizationMembers(orgId);
     await invalidGrant(await act(id));
+  });
+
+  it('re-checks every organization-bound renewal authority, not only the extension', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const authority = await authorityFixture.orgAuthority(accountId, orgId);
+    expect(authority).toEqual({ kind: 'not_member' });
+    const grant = {
+      boundOrg: orgId,
+      live: true,
+      scopeHeld: true,
+      connection: null,
+      organization: null,
+      activation: null,
+    };
+    expect(selectedOrgCurrent(authority, { orgId }, grant)).toBe(false);
+    expect(selectedOrgCurrent(authority, { orgId }, undefined)).toBe(false);
+    // A personal lease reads no organization authority.
+    expect(selectedOrgCurrent(authority, { orgId: null }, grant)).toBe(true);
   });
 
   it('refuses a read-scope subject and stores no delegation', async () => {

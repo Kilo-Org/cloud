@@ -15,6 +15,7 @@ import {
 import type { MintClient } from '../../scopes/policy';
 import type { ThirdPartyClients } from '../../third-party/clients';
 import {
+  base64url,
   firstPartyRefreshToken,
   grantIdOfCode,
   isRandomCredential,
@@ -32,6 +33,28 @@ const PENDING_ERRORS = {
   access_denied: 'the user denied the device',
   expired_token: 'the device code expired; start again',
 } as const;
+
+/**
+ * Separates the device refresh secret derivation from every other derivation and hash. The secret
+ * is SHA-256 over this label, the device code and the DPoP key, so every exchange of one device
+ * code by the key it was approved for returns the same refresh credential: overlapping polls that
+ * both see the approved code answer the one credential the grant holds, instead of the later
+ * answer overwriting the earlier one. The device code and the key thumbprint are the only inputs,
+ * and the store keeps only the SHA-256 of the result. A retry with another key is refused before
+ * this derivation (the grant's recorded key decides).
+ */
+const DEVICE_REFRESH_SECRET_LABEL = 'kilo-uts-first-party-device-refresh:';
+
+async function firstPartyDeviceRefreshToken(
+  grantId: string,
+  deviceCode: string,
+  jkt: Uint8Array
+): Promise<string> {
+  const secret = base64url(
+    await sha256(`${DEVICE_REFRESH_SECRET_LABEL}${deviceCode}:${base64url(jkt)}`)
+  );
+  return firstPartyRefreshToken(grantId, secret);
+}
 
 /**
  * RFC 8628 token exchange. First-party clients bind the grant to their DPoP key, which can retry
@@ -72,7 +95,7 @@ export function deviceCodeGrant(
       if (proof instanceof Response) return proof;
       const grantId = await grantIdOfCode(deviceCode);
       firstParty = { clientClass: identity.client.clientClass, device, proof, grantId };
-      refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+      refreshToken = await firstPartyDeviceRefreshToken(grantId, deviceCode, proof.jkt);
     } else {
       const refused = refuseThirdPartyProof(request);
       if (refused !== null) return refused;

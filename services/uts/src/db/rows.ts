@@ -564,6 +564,7 @@ export const WorkflowGrantRowSchema = z.strictObject({
   status: z.enum(enums.GRANT_STATUSES),
   revoked_at: timestamp.nullable(),
   source_bound: z.boolean(),
+  server_migration: z.boolean(),
 });
 
 export const RevocationRowSchema = z.strictObject({
@@ -844,6 +845,10 @@ export const IDENTITY_STORE_TABLES = {
   }),
   session_ingest_runtime_parents: SessionIngestRuntimeParentRowSchema,
   workflow_grants: WorkflowGrantRowSchema,
+  retired_workflow_migrations: z.strictObject({
+    grant_id: uuid,
+    retired_at: timestamp,
+  }),
   work_sources: z.strictObject({
     grant_id: uuid,
     environment: UtsEnvironmentSchema,

@@ -189,7 +189,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (request.method !== 'GET' && request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET, POST' });
   }
-  const params = paramsOf(new URL(request.url).searchParams);
+  const searchParams = new URL(request.url).searchParams;
+  const params = paramsOf(searchParams);
 
   const clientIdParam = params.one('client_id');
   const redirectParam = params.one('redirect_uri');
@@ -410,8 +411,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   let freshAfterMs: number | undefined;
   if (webKeys !== undefined) {
     if (
-      params.one('max_age').status !== 'absent' ||
-      params.one('fresh_after').status !== 'absent'
+      searchParams.getAll('max_age').length > 0 ||
+      searchParams.getAll('fresh_after').length > 0
     ) {
       return refuse('invalid_request', 'browser recovery requires a signed request');
     }
@@ -436,6 +437,18 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       }
       recoveryRequest = requestObject.value;
       freshAfterMs = proof.freshAfterMs;
+    }
+  } else {
+    // RFC 9470: a public client may ask for a sign-in made within `max_age` seconds. Read the raw
+    // values: `paramsOf` drops an empty one, and `max_age=` is a malformed request, not an absent
+    // parameter. Only a decimal count is accepted; a repeated value is refused too.
+    const maxAges = searchParams.getAll('max_age');
+    const maxAge = maxAges.length === 1 ? (maxAges[0] ?? null) : null;
+    if (maxAges.length > 1 || (maxAge !== null && !/^\d{1,9}$/.test(maxAge))) {
+      return refuse('invalid_request', 'max_age must be one non-negative integer');
+    }
+    if (maxAge !== null) {
+      freshAfterMs = Date.now() - Number(maxAge) * 1000;
     }
   }
 
@@ -501,10 +514,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       : refuse(decision.error, 'the authorization could not be completed');
   }
   const { approval } = decision;
-  if (
-    freshAfterMs !== undefined &&
-    (approval.authTime.getTime() <= freshAfterMs || approval.orgId !== null)
-  ) {
+  if (freshAfterMs !== undefined && approval.authTime.getTime() <= freshAfterMs) {
+    return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  // A recovery request restores one personal session; an approval that selected an organization
+  // is a different action and would mint a code the signed request never asked for.
+  if (recoveryRequest !== undefined && approval.orgId !== null) {
     return fail('access_denied', 'a fresh browser sign-in is required');
   }
   if (isExtension && approval.orgId !== orgHint) {

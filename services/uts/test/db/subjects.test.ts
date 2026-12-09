@@ -2153,6 +2153,105 @@ describe('round-2 review fixes', () => {
     }
   );
 
+  it('refuses a code approved before a subject reset and lets a fresh sign-in through', async () => {
+    const accountId = await insertAccount(owner);
+    const redirectUri = 'http://127.0.0.1:4100/callback';
+    const issue = (authTime: Date, browserSessionId: string | null = null) => {
+      const code = token();
+      const challenge = sha256(token()).toString('base64url');
+      const jkt = randomBytes(32);
+      const codeHash = sha256(code);
+      return {
+        issue: grants.issueCode({
+          environment,
+          codeHash,
+          client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt },
+          accountId,
+          browserSessionId,
+          redirectUri,
+          audiences: ['gateway'],
+          scopes: ['gateway:models.read'],
+          orgId: null,
+          codeChallenge: challenge,
+          authTime,
+          amr: ['passkey'],
+        }),
+        redeem: () =>
+          grants.exchangeCode({
+            environment,
+            codeHash,
+            clientId: 'kilo-cli',
+            redirectUri,
+            codeChallenge: challenge,
+            binding: {
+              kind: 'first_party',
+              proof: { jkt, jti: randomUUID() },
+              clientClass: 'desktop',
+              device,
+            },
+            grantId: randomUUID(),
+            refreshTokenHash: sha256(token()),
+            scopes: null,
+            resources: null,
+          }),
+      };
+    };
+    const beforeReset = new Date(Date.now() - 3_600_000);
+    expect((await operation('revoke', accountId, 'account_reset', 1)).outcome).toBe('applied');
+
+    // A browser approval taken before the reset: the code statement refuses it.
+    const stale = issue(beforeReset);
+    await expect(stale.issue).resolves.toEqual({ outcome: 'access_denied' });
+
+    // The same code inserted after the reset's sweep, as a racing approval that lands late does:
+    // redeeming it must not mint a grant dated before the reset.
+    const racedCode = token();
+    const racedChallenge = sha256(token()).toString('base64url');
+    const racedJkt = randomBytes(32);
+    const racedHash = sha256(racedCode);
+    await owner.query(
+      `INSERT INTO uts.authorization_codes
+       (code_hash, client_id, client_kind, account_id, redirect_uri, scopes, code_challenge,
+         dpop_jkt, auth_time, amr, expires_at)
+       VALUES ($1, 'kilo-cli', 'first_party', $2, $3, ARRAY['gateway:models.read'], $4, $5, $6,
+         '{passkey}', now() + interval '60 seconds')`,
+      [racedHash, accountId, redirectUri, racedChallenge, racedJkt, beforeReset]
+    );
+    await expect(
+      grants.exchangeCode({
+        environment,
+        codeHash: racedHash,
+        clientId: 'kilo-cli',
+        redirectUri,
+        codeChallenge: racedChallenge,
+        binding: {
+          kind: 'first_party',
+          proof: { jkt: racedJkt, jti: randomUUID() },
+          clientClass: 'desktop',
+          device,
+        },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+
+    // A sign-in after the reset issues and redeems normally.
+    const fresh = issue(new Date(Date.now() + 1_000));
+    await expect(fresh.issue).resolves.toMatchObject({ outcome: 'issued' });
+    await expect(fresh.redeem()).resolves.toMatchObject({ outcome: 'issued' });
+
+    // A browser session that has expired cannot mint a code, whatever the request asks for.
+    const expiredSessionId = await insertBrowserSession(owner, accountId);
+    await owner.query(
+      "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
+      [expiredSessionId]
+    );
+    const expired = issue(new Date(Date.now() + 2_000), expiredSessionId);
+    await expect(expired.issue).resolves.toEqual({ outcome: 'access_denied' });
+  });
+
   it('drops the old address as an email sign-in method, and waits for an address another subject still holds', async () => {
     const first = await insertAccount(owner);
     const second = await insertAccount(owner);

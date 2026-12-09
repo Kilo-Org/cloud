@@ -842,6 +842,32 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
+  it('keeps the flow binder cookie when the flow read fails retryably before the provider exchange', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const callback = () =>
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      });
+    for (const [failure, cleared] of [
+      ['retryable', false],
+      ['permanent', true],
+    ] as const) {
+      const { methods } = methodsWith({
+        readFlow: async () => {
+          throw storeFailure(failure);
+        },
+      });
+      const response = await finishFlow(callback(), methods, 'google', state, async () => {
+        throw new Error('the provider code must not be exchanged');
+      });
+      expect(response.status).toBe(cleared ? 500 : 503);
+      const setCookie = response.headers.get('Set-Cookie');
+      if (cleared) expect(setCookie).toContain('Max-Age=0');
+      else expect(setCookie).toBeNull();
+    }
+  });
+
   it('answers a provider denial with 400, a broken answer with 502 and an outage with 503', async () => {
     const state = 'S'.repeat(43);
     const flowCookie = flowCookieName(await sha256(state));

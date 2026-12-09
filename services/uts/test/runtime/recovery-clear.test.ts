@@ -236,8 +236,8 @@ describe('the credential-recovery clear route', () => {
     expect(published).toEqual([]);
   });
 
-  it.each(['hold_active', 'mailbox_pending'] as const)(
-    'answers the %s precondition as a named 409 without publishing',
+  it.each(['hold_active', 'mailbox_pending', 'operation_conflict'] as const)(
+    'answers the %s refusal as a named 409 without publishing',
     async error => {
       const { published, route } = deps({ outcome: { status: 'refused', error } });
       const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);

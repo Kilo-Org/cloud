@@ -101,9 +101,15 @@ async function refresh(
       if (cached?.status !== 'active') {
         return remember(deps, clientId, { kind: 'refused', reason: 'unexpected 304' });
       }
-      await deps.store(store => store.extendClient(clientId, fetched.cacheSeconds));
+      const extended = await deps.store(store =>
+        store.extendClient(clientId, fetched.cacheSeconds, cached.etag)
+      );
       deps.failures.delete(clientId);
-      return served(cached);
+      // The row the conditional extension read is authoritative: a client blocked or a document
+      // replaced while this 304 was in flight answers its current status, never the stale copy.
+      return extended === null
+        ? remember(deps, clientId, { kind: 'unavailable', retryAfterSeconds: 1 })
+        : served(extended);
     }
     case 'document': {
       const saved = await deps.store(store =>

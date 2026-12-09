@@ -663,7 +663,10 @@ export async function beginConnectionFlow(
 type FlowStart =
   | { kind: 'started'; flow: NewFlow; workosConnectionId: string | null }
   | { kind: 'rate_limited'; retryAfter: number }
-  | { kind: 'refused'; outcome: Exclude<StartFlowResult['outcome'], 'started' | 'sso_changed'> }
+  | {
+      kind: 'refused';
+      outcome: Exclude<StartFlowResult['outcome'], 'started' | 'sso_changed' | 'sso_unavailable'>;
+    }
   | { kind: 'changed' }
   | { kind: 'failed'; retryable: boolean };
 
@@ -727,7 +730,9 @@ async function startStoredFlow(
     ? { kind: 'started', flow, workosConnectionId: started.workosConnectionId }
     : started.outcome === 'sso_changed'
       ? { kind: 'changed' }
-      : { kind: 'refused', outcome: started.outcome };
+      : started.outcome === 'sso_unavailable'
+        ? { kind: 'failed', retryable: true }
+        : { kind: 'refused', outcome: started.outcome };
 }
 
 /**
@@ -809,7 +814,10 @@ export async function finishFlow(
   try {
     flow = await methods.store(store => store.readFlow(stateHash, binderHash, provider));
   } catch (error) {
-    return withCleared(unavailablePage(classifyFailure(error, 'signin_flow_read') === 'retryable'));
+    // A retryable read failure happens before the provider code is exchanged: keep the binder
+    // cookie so the callback can be retried. Only a terminal failure ends it.
+    if (classifyFailure(error, 'signin_flow_read') === 'retryable') return unavailablePage(true);
+    return withCleared(unavailablePage(false));
   }
   // A cancelled callback (no identity) has no back target without its flow; an expired one gets
   // the cancellation page exactly as before.
@@ -977,9 +985,14 @@ export async function finishFlow(
   }
   if (sessionBeforeSso !== null && result.outcome !== 'signed_in') {
     await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
-    return redirectWithCookies(cliOrgSsoReturnTo(flow.returnTo, sessionBeforeSso, 'refused'), [
-      cleared,
-    ]);
+    return redirectWithCookies(
+      cliOrgSsoReturnTo(
+        flow.returnTo,
+        sessionBeforeSso,
+        result.outcome === 'authority_unavailable' ? 'unavailable' : 'refused'
+      ),
+      [cleared]
+    );
   }
   // A return path to the device page leaves with no code in it (src/signin/device/continuation.ts).
   switch (result.outcome) {
@@ -1007,6 +1020,10 @@ export async function finishFlow(
     case 'invalid_state':
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
       return withCleared(refusalPage('invalid_state', null));
+    case 'authority_unavailable':
+      // The flow stayed issued and the binder cookie stays, so the callback can be retried.
+      await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
+      return unavailablePage(true, plainReturnPath(flow.returnTo));
     default:
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
       return withCleared(refusalPage(result.outcome, plainReturnPath(result.returnTo)));

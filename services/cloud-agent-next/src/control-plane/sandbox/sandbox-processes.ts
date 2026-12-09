@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { SandboxProcessInventoryEntry } from '../../shared/control-plane-protocol.js';
 import { sandboxProcesses as sandboxProcessesTable } from './sqlite-schema.js';
@@ -28,6 +28,7 @@ export type SandboxProcessRecord = {
   lastSeq: number;
   pendingSignal: string | null;
   pendingSignalExpiresAt: number | null;
+  pendingSignalRequestId: string | null;
   updatedAt: number;
 };
 
@@ -58,6 +59,7 @@ function toRecord(row: SandboxProcessRow): SandboxProcessRecord {
     lastSeq: row.last_seq,
     pendingSignal: row.pending_signal,
     pendingSignalExpiresAt: row.pending_signal_expires_at,
+    pendingSignalRequestId: row.pending_signal_request_id,
     updatedAt: row.updated_at,
   };
 }
@@ -162,6 +164,7 @@ export function recordSandboxProcessStart(
       last_seq: 0,
       pending_signal: null,
       pending_signal_expires_at: null,
+      pending_signal_request_id: null,
       updated_at: input.startedAt,
     })
     .run();
@@ -223,6 +226,7 @@ export function recordSandboxProcessExit(
       updated_at: input.endedAt,
       pending_signal: null,
       pending_signal_expires_at: null,
+      pending_signal_request_id: null,
     })
     .where(eq(sandboxProcessesTable.pid, input.pid))
     .run();
@@ -231,16 +235,18 @@ export function recordSandboxProcessExit(
 
 /**
  * A signal the DO wants delivered. It is persisted first so a stop that races
- * eviction is not lost; the wrapper confirms it by reporting the process exit.
+ * eviction is not lost; the wrapper confirms delivery with a correlated result.
  */
 export function recordSandboxProcessSignal(
   db: SandboxProcessDatabase,
-  input: { pid: string; signal: string; expiresAt: number }
+  input: { pid: string; signal: string; expiresAt: number; requestId: string; allocationId: string }
 ): SandboxProcessRecord | null {
   db.update(sandboxProcessesTable)
     .set({
+      allocation_generation: input.allocationId,
       pending_signal: input.signal,
       pending_signal_expires_at: input.expiresAt,
+      pending_signal_request_id: input.requestId,
       updated_at: Date.now(),
     })
     .where(eq(sandboxProcessesTable.pid, input.pid))
@@ -253,10 +259,41 @@ export function clearSandboxProcessSignal(
   pid: string
 ): SandboxProcessRecord | null {
   db.update(sandboxProcessesTable)
-    .set({ pending_signal: null, pending_signal_expires_at: null, updated_at: Date.now() })
+    .set({
+      pending_signal: null,
+      pending_signal_expires_at: null,
+      pending_signal_request_id: null,
+      updated_at: Date.now(),
+    })
     .where(eq(sandboxProcessesTable.pid, pid))
     .run();
   return readSandboxProcess(db, pid);
+}
+
+export function acknowledgeSandboxProcessSignal(
+  db: SandboxProcessDatabase,
+  requestId: string,
+  allocationId: string
+): boolean {
+  return (
+    db
+      .update(sandboxProcessesTable)
+      .set({
+        pending_signal: null,
+        pending_signal_expires_at: null,
+        pending_signal_request_id: null,
+        updated_at: Date.now(),
+      })
+      .where(
+        and(
+          eq(sandboxProcessesTable.pending_signal_request_id, requestId),
+          eq(sandboxProcessesTable.allocation_generation, allocationId),
+          gt(sandboxProcessesTable.pending_signal_expires_at, Date.now())
+        )
+      )
+      .returning({ pid: sandboxProcessesTable.pid })
+      .get() !== undefined
+  );
 }
 
 export type ProcessInventoryReconciliation = {
@@ -325,6 +362,7 @@ export function reconcileSandboxProcesses(
         last_seq: 0,
         pending_signal: null,
         pending_signal_expires_at: null,
+        pending_signal_request_id: null,
         updated_at: now,
       })
       .onConflictDoNothing()

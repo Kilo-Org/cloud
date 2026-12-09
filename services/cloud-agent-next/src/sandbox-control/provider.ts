@@ -153,6 +153,7 @@ export type ProviderLaunchOptions = {
   snapshot?: SnapshotRestoreRequest;
   deadlineAt?: number;
   nativeImage?: NativeRuntimeImage;
+  leaseAtLeastMs?: number;
   snapshotDiagnostic?: SnapshotLaunchDiagnosticContext;
 };
 
@@ -246,10 +247,12 @@ export type ProviderAdapter = {
   logs(ref: string): Promise<string>;
   /** A retained workspace supplies its own disk, so snapshot selection is skipped on a wake. */
   readonly retainedWorkspace?: {
-    available(): Promise<boolean>;
+    available(verifiedRef?: string): Promise<boolean>;
     generation(): Promise<string | undefined>;
     /** Verify the current allocation has a recoverable retained disk. */
     verifyCurrentDisk?(ref: string): Promise<boolean>;
+    /** Stop only the admitted instance with the verified retained root. */
+    stopVerified?(ref: string): Promise<StopResult>;
     destroy(generation: string): Promise<StopResult>;
   };
   /**

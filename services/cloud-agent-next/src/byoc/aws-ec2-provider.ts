@@ -146,8 +146,15 @@ export function createByocAwsEc2ProviderAdapter(input: {
       return '';
     },
     retainedWorkspace: {
-      available: () => controller.hasRetainedWorkspace(),
+      async available(verifiedRef) {
+        if (verifiedRef === undefined) return controller.hasRetainedWorkspace();
+        const parsed = parseRef(verifiedRef);
+        if (parsed?.sandboxId !== input.sandboxId) throw new ProviderCreationError('stopping');
+        return controller.hasRetainedWorkspace(parsed.generation);
+      },
       verifyCurrentDisk: ref => controller.verifyCurrentDisk(ref),
+      stopVerified: async ref =>
+        (await controller.stopVerified(ref)) === 'ready' ? 'terminal' : 'retryable',
       generation: async () => (await controller.read())?.generation,
       destroy: async generation =>
         (await controller.destroy(generation)) === 'ready' ? 'terminal' : 'retryable',

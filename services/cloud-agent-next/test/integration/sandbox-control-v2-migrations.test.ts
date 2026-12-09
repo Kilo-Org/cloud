@@ -87,6 +87,7 @@ const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
 const SANDBOX_PROCESSES_MIGRATION_AT = 1796776474014;
 const WORKSPACE_PREPARE_GRANT_MIGRATION_AT = 1796781611850;
 const SANDBOX_PROCESS_TERMINAL_MIGRATION_AT = 1796786439180;
+const SANDBOX_PROCESS_SIGNAL_MIGRATION_AT = 1796790070886;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -252,6 +253,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         'last_seq',
         'pending_signal',
         'pending_signal_expires_at',
+        'pending_signal_request_id',
         'pid',
         'request_sha256',
         'signal',
@@ -302,6 +304,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: SANDBOX_PROCESSES_MIGRATION_AT },
         { hash: '', created_at: WORKSPACE_PREPARE_GRANT_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_PROCESS_TERMINAL_MIGRATION_AT },
+        { hash: '', created_at: SANDBOX_PROCESS_SIGNAL_MIGRATION_AT },
       ]);
       const applied = appliedMigrations(db);
       await migrate(db, migrations);
@@ -350,6 +353,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: SANDBOX_PROCESSES_MIGRATION_AT },
         { hash: '', created_at: WORKSPACE_PREPARE_GRANT_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_PROCESS_TERMINAL_MIGRATION_AT },
+        { hash: '', created_at: SANDBOX_PROCESS_SIGNAL_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

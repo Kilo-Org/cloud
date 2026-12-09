@@ -651,6 +651,18 @@ describe('provider-specific contract differences', () => {
     expect(harness.leaseCalls()).toBe(1);
   });
 
+  it('sets the workspace lease on managed launch before any wrapper heartbeat', async () => {
+    const harness = containersHarness();
+    const ref = await harness.create();
+    const leaseAtLeastMs = 31 * 60_000;
+    await harness.adapter.launch(
+      ref,
+      { command: supervisorStartup(), env: {} },
+      { leaseAtLeastMs }
+    );
+    expect(harness.leaseMs()).toEqual([leaseAtLeastMs]);
+  });
+
   it('forwards an environment snapshot start and reports a backend stop outcome verbatim', async () => {
     const harness = containersHarness();
     const ref = await harness.create();

@@ -158,5 +158,6 @@ export const sandboxProcesses = sqliteTable('sandbox_processes', {
   last_seq: integer('last_seq').notNull().default(0),
   pending_signal: text('pending_signal'),
   pending_signal_expires_at: integer('pending_signal_expires_at'),
+  pending_signal_request_id: text('pending_signal_request_id'),
   updated_at: integer('updated_at').notNull(),
 });

@@ -13,6 +13,7 @@ import m0010 from './0010_mute_doctor_doom.sql';
 import m0011 from './0011_condemned_mercury.sql';
 import m0012 from './0012_parallel_magma.sql';
 import m0013 from './0013_flowery_harrier.sql';
+import m0014 from './0014_lean_pepper_potts.sql';
 
 export default {
   journal,
@@ -31,5 +32,6 @@ export default {
     m0011,
     m0012,
     m0013,
+    m0014,
   },
 };

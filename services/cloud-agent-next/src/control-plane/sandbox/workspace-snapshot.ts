@@ -160,18 +160,21 @@ export function writeWorkspaceSnapshotAllocation(db: RouteDatabase, value: unkno
  */
 export function retainedWorkspaceRestore(
   previous: WorkspaceSnapshotAllocation | undefined,
-  owner: WorkspaceSnapshotIdentity
+  owner: WorkspaceSnapshotIdentity,
+  verifiedAllocationId?: string
 ): { sourceAllocationId: string; confirmed: true } | undefined {
   if (previous === undefined || !sameWorkspaceSnapshotIdentity(previous.owner, owner))
     return undefined;
-  if (previous.prepared === true) {
-    return previous.idleConnectionId === undefined
-      ? undefined
-      : { sourceAllocationId: previous.allocationId, confirmed: true };
+  const verified = previous.allocationId === verifiedAllocationId;
+  if (previous.prepared === true && (verified || previous.idleConnectionId !== undefined)) {
+    return { sourceAllocationId: previous.allocationId, confirmed: true };
   }
-  return previous.restore?.confirmed === true
-    ? { sourceAllocationId: previous.restore.sourceAllocationId, confirmed: true }
-    : undefined;
+  if (previous.prepared !== true && previous.restore?.confirmed === true) {
+    return { sourceAllocationId: previous.restore.sourceAllocationId, confirmed: true };
+  }
+  // The provider proved this root belongs to the previous allocation. The
+  // wrapper must still check the stamp, including after a lost prepare reply.
+  return verified ? { sourceAllocationId: previous.allocationId, confirmed: true } : undefined;
 }
 
 /**
@@ -433,6 +436,7 @@ export function fenceWorkspaceSnapshot(
   writeWorkspaceSnapshotAllocation(db, {
     ...disk,
     invalidationGeneration: generation,
+    captureId: undefined,
     idleConnectionId: undefined,
     attemptedIdleAt: undefined,
     lastMutationAt: Date.now(),

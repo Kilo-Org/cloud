@@ -289,6 +289,8 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.workspace().allocation).not.toHaveProperty('env');
     await f.controller.validateAdmission(ref);
     await f.controller.confirmAdmission(ref);
+    expect(await f.controller.verifyCurrentDisk('retired-ref')).toBe(false);
+    expect(await f.controller.verifyCurrentDisk(ref)).toBe(true);
     expect(f.documents.has(firstKey)).toBe(false);
     expect(await f.controller.stop(firstAllocation)).toBe('pending');
     await expect(f.controller.reserve(nextAllocation)).rejects.toMatchObject({ code: 'stopping' });
@@ -460,6 +462,18 @@ describe('EC2 retained workspace lifecycle', () => {
     });
     expect(f.objects.putLaunch).not.toHaveBeenCalled();
     expect(f.egress.grant).not.toHaveBeenCalled();
+  });
+
+  it('refuses to verify a live root disk that fails the retained volume checks', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.makeUnencrypted();
+    await expect(f.controller.verifyCurrentDisk(ref)).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+    expect(f.ec2.stop).not.toHaveBeenCalled();
   });
 
   it('refuses admission once the grant is gone', async () => {

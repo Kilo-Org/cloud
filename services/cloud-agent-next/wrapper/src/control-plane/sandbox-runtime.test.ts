@@ -17,6 +17,7 @@ beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'sandbox-runtime-'));
   workspace = path.join(root, 'ws');
   await fs.mkdir(workspace, { recursive: true });
+  await fs.mkdir(path.join(root, 'wrapper-home'));
 });
 
 afterEach(async () => {
@@ -42,6 +43,45 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
     await new Promise(resolve => setTimeout(resolve, 10));
   }
 }
+
+describe('sandbox runtime readiness', () => {
+  it('clears readiness when a new preparation cannot protect the private home', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    let home = path.join(root, 'wrapper-home');
+    const preparation = {
+      prepareSandbox: async () => ({
+        outcome: 'blank' as const,
+        setupExecuted: false,
+        commandFailures: 0,
+        home,
+      }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: path.join(root, 'workload-home'),
+      },
+      allowUnseparatedIdentityForTest: true,
+      send: frame => frames.push(frame),
+    });
+    try {
+      runtime.handle({ type: 'sandbox.prepare', requestId: 'ready', spec: spec() });
+      await waitFor(() => frames.length === 1);
+      expect(frames[0]).toMatchObject({ requestId: 'ready', ok: true });
+      home = path.join(root, 'missing-private-home');
+      runtime.handle({ type: 'sandbox.prepare', requestId: 'failed', spec: spec() });
+      await waitFor(() => frames.length === 2);
+      expect(frames[1]).toMatchObject({ requestId: 'failed', ok: false });
+      runtime.handle({ type: 'sandbox.changes', requestId: 'changes' });
+      expect(frames[2]).toMatchObject({ ok: false, error: { code: 'not_ready' } });
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+});
 
 describe('sandbox runtime process inventory', () => {
   it('replays retained terminal results on reconnect without a live entry', async () => {

@@ -269,7 +269,7 @@ export function beginWorkspacePrepare(
   input: { allocationGeneration: string; deadlineAt: number }
 ): WorkspaceSpecRecord | null {
   const existing = readWorkspaceSpec(db);
-  if (existing === null) return null;
+  if (existing === null || existing.desiredState === 'deleted') return null;
   return update(db, {
     desired_state: 'preparing',
     allocation_generation: input.allocationGeneration,

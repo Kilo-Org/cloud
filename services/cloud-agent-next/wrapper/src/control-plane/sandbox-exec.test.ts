@@ -37,7 +37,13 @@ type Harness = {
   text(): string;
 };
 
-function harness(options: { initialCreditBytes?: number } = {}): Harness {
+function harness(
+  options: {
+    initialCreditBytes?: number;
+    perProcessRingBytes?: number;
+    aggregateRingBytes?: number;
+  } = {}
+): Harness {
   const output: ControlPlaneSandboxProcessOutputFrame[] = [];
   const exits: Array<{ processId: string; exit: SandboxProcessExit }> = [];
   const exec = new SandboxExec({
@@ -50,6 +56,8 @@ function harness(options: { initialCreditBytes?: number } = {}): Harness {
     },
     allowUnseparatedIdentityForTest: true,
     initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
+    perProcessRingBytes: options.perProcessRingBytes,
+    aggregateRingBytes: options.aggregateRingBytes,
     send: frame => {
       output.push(frame);
       return true;
@@ -382,21 +390,29 @@ describe('process capacity and inventory', () => {
 });
 
 describe('aggregate ring pressure', () => {
-  it('bounds many zero-credit rings and tolerates an exited peer with a closed ring', async () => {
-    const test = harness({ initialCreditBytes: 0 });
-    const write = 'dd if=/dev/zero bs=1024 count=3500 2>/dev/null | tr "\\0" a';
-    for (let index = 0; index < 5; index += 1) {
-      start(test, ['sh', '-c', write], { processId: `p-${index}` });
+  it('bounds small live rings after pruning an exited peer with a closed ring', async () => {
+    const aggregateRingBytes = 5_000;
+    const test = harness({ initialCreditBytes: 0, perProcessRingBytes: 8_000, aggregateRingBytes });
+    const write = 'dd if=/dev/zero bs=1024 count=1 2>/dev/null';
+    try {
+      expect(start(test, ['sh', '-c', write], { processId: 'p-done' }).ok).toBe(true);
+      await waitFor(() => test.exits.some(exit => exit.processId === 'p-done'));
+      for (let index = 0; index < 5; index += 1) {
+        const marker = path.join(workspace, `ready-${index}`);
+        expect(
+          start(test, ['sh', '-c', `${write}; touch "$1"; sleep 30`, 'sh', marker], {
+            processId: `p-${index}`,
+          }).ok
+        ).toBe(true);
+        await waitFor(() => fsSync.existsSync(marker));
+      }
+      // The combined live output alone exceeds the aggregate budget.
+      await waitFor(() => test.exec.ringBytes >= 4_000);
+      expect(test.exec.liveProcesses).toBe(5);
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(aggregateRingBytes);
+    } finally {
+      await test.exec.abortAll();
     }
-    start(test, ['sh', '-c', 'true'], { processId: 'p-done' });
-    await waitFor(() => test.exits.some(exit => exit.processId === 'p-done'));
-    // The exited peer keeps its ring on disk with a closed descriptor. A new
-    // writer forces aggregate trimming, which must not close or reopen it.
-    start(test, ['sh', '-c', write], { processId: 'p-late' });
-    await waitFor(() => test.exec.ringBytes > 0);
-    await new Promise(resolve => setTimeout(resolve, 1_000));
-    expect(test.exec.ringBytes).toBeLessThanOrEqual(SANDBOX_EXEC_AGGREGATE_RING_BYTES);
-    await test.exec.abortAll();
   });
 });
 

@@ -86,6 +86,7 @@ const COMMIT_READ_SUBTYPE_MIGRATION_AT = 1796209881345;
 const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
 const SANDBOX_PROCESSES_MIGRATION_AT = 1796776474014;
 const WORKSPACE_PREPARE_GRANT_MIGRATION_AT = 1796781611850;
+const SANDBOX_PROCESS_TERMINAL_MIGRATION_AT = 1796786439180;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -245,6 +246,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         'argv_json',
         'cwd',
         'ended_at',
+        'error',
         'exit_code',
         'idempotency_key',
         'last_seq',
@@ -255,6 +257,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         'signal',
         'started_at',
         'status',
+        'timed_out',
         'updated_at',
       ]);
       expect(columnSignatures(db, 'workspace_prepare_grant')).toEqual([
@@ -298,6 +301,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_PROCESSES_MIGRATION_AT },
         { hash: '', created_at: WORKSPACE_PREPARE_GRANT_MIGRATION_AT },
+        { hash: '', created_at: SANDBOX_PROCESS_TERMINAL_MIGRATION_AT },
       ]);
       const applied = appliedMigrations(db);
       await migrate(db, migrations);
@@ -345,6 +349,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_PROCESSES_MIGRATION_AT },
         { hash: '', created_at: WORKSPACE_PREPARE_GRANT_MIGRATION_AT },
+        { hash: '', created_at: SANDBOX_PROCESS_TERMINAL_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

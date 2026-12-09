@@ -743,7 +743,9 @@ async function main(
     wrapperId: connection.wrapperId,
     runtimes,
   });
+  const sandboxWorkload = resolveWorkloadIdentity(env);
   preparationRef.current = createPreparationManager({
+    ...(sandboxWorkload === null ? {} : { sandboxWorkload }),
     timers,
     onNativeDiagnostic: projector,
     allocationId,
@@ -781,7 +783,7 @@ async function main(
   });
   sandboxRef.current = createSandboxRuntime({
     preparation: preparationRef,
-    workload: resolveWorkloadIdentity(env),
+    workload: sandboxWorkload,
     send: frame => connection.send(frame),
     log: logToFile,
   });

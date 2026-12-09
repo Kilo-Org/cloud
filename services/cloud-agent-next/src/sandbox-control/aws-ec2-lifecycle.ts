@@ -427,6 +427,24 @@ export function createAwsEc2Lifecycle(deps: {
         return capture(workspace);
       });
     },
+    verifyCurrentDisk(ref: string) {
+      return serialized(async () => {
+        const workspace = await read();
+        if (!workspace || awsEc2Ref(workspace) !== ref || workspace.phase !== 'active')
+          return false;
+        const { ec2 } = await deps.runtime(workspace.config);
+        const vm = await findVm(workspace, ec2);
+        if (vm?.state !== 'running') return false;
+        assertAwsEc2Instance(
+          vm,
+          workspace.config,
+          workspace.generation,
+          workspace.imageId,
+          instanceType
+        );
+        return (await checkedRoot(workspace, vm, ec2)) !== undefined;
+      });
+    },
     hasRetainedWorkspace() {
       return serialized(async () => {
         let workspace = await read();

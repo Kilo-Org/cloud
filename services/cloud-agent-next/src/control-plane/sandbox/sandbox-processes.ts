@@ -23,6 +23,8 @@ export type SandboxProcessRecord = {
   endedAt: number | null;
   exitCode: number | null;
   signal: string | null;
+  timedOut: boolean;
+  error: string | null;
   lastSeq: number;
   pendingSignal: string | null;
   pendingSignalExpiresAt: number | null;
@@ -51,6 +53,8 @@ function toRecord(row: SandboxProcessRow): SandboxProcessRecord {
     endedAt: row.ended_at,
     exitCode: row.exit_code,
     signal: row.signal,
+    timedOut: row.timed_out,
+    error: row.error,
     lastSeq: row.last_seq,
     pendingSignal: row.pending_signal,
     pendingSignalExpiresAt: row.pending_signal_expires_at,
@@ -197,6 +201,8 @@ export function recordSandboxProcessExit(
     pid: string;
     exitCode: number | null;
     signal: string | null;
+    timedOut: boolean;
+    error: string | null;
     endedAt: number;
   }
 ): SandboxProcessRecord | null {
@@ -211,6 +217,8 @@ export function recordSandboxProcessExit(
       status: 'exited',
       exit_code: input.exitCode,
       signal: input.signal,
+      timed_out: input.timedOut,
+      error: input.error,
       ended_at: input.endedAt,
       updated_at: input.endedAt,
       pending_signal: null,

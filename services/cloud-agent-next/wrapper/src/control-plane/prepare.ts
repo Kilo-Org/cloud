@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import type { HistoryPageRequest } from './history-requests.js';
 import { createWorkspaceHistoryPreloader } from './workspace-history.js';
 import { runSetupScript } from '../setup-script.js';
@@ -161,6 +162,8 @@ export type PrepareRuntimePort = {
   release(key: string): void;
 };
 
+import type { WorkloadIdentity } from './workload-identity.js';
+
 export type PrepareDeps = {
   timers: ControlPlaneTimers;
   emit: (frame: ControlPlaneWrapperFrame) => void;
@@ -186,6 +189,7 @@ export type PrepareDeps = {
     env: Record<string, string>
   ) => Promise<Record<string, string>>;
   runGit?: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
+  sandboxWorkload?: WorkloadIdentity;
   runSetup?: (
     command: string,
     directory: string,
@@ -448,7 +452,33 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     return second.expiresAt >= first.expiresAt ? second : first;
   }
 
-  const runGit = deps.runGit ?? ((args, options) => git(args, options));
+  const runGit =
+    deps.runGit ??
+    (async (args: string[], options?: ProcessOptions) => {
+      const workload = deps.sandboxWorkload;
+      if (
+        workload === undefined ||
+        options?.cwd === undefined ||
+        (await fs.stat(options.cwd).catch(() => null))?.uid !== workload.uid
+      ) {
+        return git(args, options);
+      }
+      // A sandbox hands the checkout to its workload user. During restoration
+      // and chat attachment, read its Git configuration under that same UID.
+      // In particular, the child never needs the wrapper's credential HOME.
+      return git(args, {
+        ...options,
+        inheritEnv: false,
+        env: {
+          PATH: inheritedEnv.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+          HOME: workload.home,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_TERMINAL_PROMPT: '0',
+        },
+        spawn: (command, argv, opts) =>
+          spawn(command, argv, { ...opts, uid: workload.uid, gid: workload.gid }),
+      });
+    });
   const runSetup =
     deps.runSetup ??
     ((command, directory, env, onOutput, signal) =>
@@ -1043,7 +1073,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
      * `session.events`; a zero-chat workspace preparation must not create a
      * Session DO, so it passes a no-op.
      */
-    report: (frame: ControlPlaneWrapperFrame) => void = deps.emit
+    report: (frame: ControlPlaneWrapperFrame) => void = deps.emit,
+    workspaceId = spec.kilo?.scopeId
   ): Promise<{
     outcome: ControlPlaneWorkspaceOutcome;
     deferredStamps: Array<{ directory: string; commit: string; workspacePrepared?: false }> | null;
@@ -1063,7 +1094,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           stamp: sessionStamp,
           snapshot: spec.workspaceSnapshot,
           directory: spec.directory,
-          scopeId: spec.kilo?.scopeId,
+          scopeId: workspaceId,
           allocationId: deps.allocationId,
         });
       const gitRoots = roots.filter(root => root.spec.git !== undefined);
@@ -1124,7 +1155,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       );
       if (sessionInspection === 'same' || sessionStamp?.allocationId === deps.allocationId)
         return { outcome: 'same', deferredStamps: null, commandFailures: [] };
-      emitProgress(spec.sessionId, 'restore', 'Using workspace snapshot');
+      if (report === deps.emit) emitProgress(spec.sessionId, 'restore', 'Using workspace snapshot');
       await withinStep('restore', timers.restoreMs, signal, async stepSignal => {
         for (const root of roots) {
           if (!root.spec.git) continue;
@@ -2056,7 +2087,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       directory: input.directory,
       createdOnPlatform: 'sandbox-v1',
       attemptId: input.attemptId,
-      ...(input.git === undefined ? {} : { git: input.git }),
+      ...(input.git === undefined ? {} : { git: { ...input.git, token: credentials?.git?.token } }),
       ...(input.branch === undefined ? {} : { branch: input.branch }),
       ...(input.branchMode === undefined ? {} : { branchMode: input.branchMode }),
       ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
@@ -2091,8 +2122,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     log(`control-plane sandbox prepare received directory=${input.directory} mode=${input.mode}`);
     try {
       await mkdir(input.directory);
-      const result = await withWorkspaceLock(input.directory, () =>
-        prepareWorkspace(
+      await mkdir(home);
+      const result = await withWorkspaceLock(input.directory, async () => {
+        const prepared = await prepareWorkspace(
           routeSpec,
           roots,
           home,
@@ -2103,13 +2135,35 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           signal,
           undefined,
           [],
-          () => undefined
-        )
-      );
-      const commands = (input.setupCommands?.length ?? 0) + (input.startCommands?.length ?? 0);
+          () => undefined,
+          input.workspaceId
+        );
+        if (routeSpec.workspaceSnapshot !== undefined) {
+          for (const root of roots) {
+            if (root.directory === input.directory) continue;
+            await writeStamp(root.directory, {
+              allocationId: deps.allocationId,
+              commit: await headCommit(root.directory, env, signal),
+            });
+          }
+        }
+        await writeStamp(input.directory, {
+          allocationId: deps.allocationId,
+          commit: await headCommit(input.directory, env, signal),
+          workspaceId: input.workspaceId,
+          directory: input.directory,
+        });
+        return prepared;
+      });
+      const commands =
+        Math.max(
+          0,
+          (input.setupCommands?.length ?? 0) - (input.environmentSetupCommandCount ?? 0)
+        ) + (input.startCommands?.length ?? 0);
       return {
         outcome: input.mode === 'blank' ? 'blank' : result.outcome,
-        setupExecuted: result.outcome !== 'same' && commands > 0,
+        setupExecuted:
+          input.workspaceSnapshot === undefined && result.outcome !== 'same' && commands > 0,
         commandFailures: result.commandFailures.length,
         home,
       };

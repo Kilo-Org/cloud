@@ -100,6 +100,7 @@ type ProcessState = {
   killTimer: ReturnType<typeof setTimeout> | null;
   detached: boolean;
   pumps: Promise<void>[];
+  outputAbort: AbortController;
   /** Ring bytes dropped to keep the per-process and aggregate budgets. */
   droppedBytes: number;
   outputGaps: SandboxOutputGap[];
@@ -299,6 +300,7 @@ export class SandboxExec {
         stdin: frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
         stdout: 'pipe',
         stderr: 'pipe',
+        detached: true,
         uid: identity.uid,
         gid: identity.gid,
       });
@@ -326,6 +328,7 @@ export class SandboxExec {
       killTimer: null,
       detached: frame.detached === true,
       pumps: [],
+      outputAbort: new AbortController(),
       droppedBytes: 0,
       outputGaps: [],
     };
@@ -350,15 +353,19 @@ export class SandboxExec {
     readable: ReadableStream<Uint8Array>
   ): Promise<void> {
     const reader = readable.getReader();
+    const signal = state.outputAbort.signal;
+    const cancel = () => void reader.cancel().catch(() => undefined);
+    signal.addEventListener('abort', cancel, { once: true });
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || state.exited) break;
         if (value !== undefined && value.byteLength > 0) this.ingest(state, stream, value);
       }
     } catch {
       // A killed process closes its streams; the exit frame is authoritative.
     } finally {
+      signal.removeEventListener('abort', cancel);
       reader.releaseLock();
     }
   }
@@ -386,18 +393,21 @@ export class SandboxExec {
     fs.writeSync(state.ringFd, line);
     state.ringBytes += bytes;
     if (state.ringBytes > this.perProcessCap()) this.trimRing(state);
-    if (this.ringBytes > this.aggregateCap()) this.trimLargest(state);
+    if (this.ringBytes > this.aggregateCap()) this.trimAggregate();
   }
 
-  /** Keeps every ring inside the aggregate budget by trimming the largest peer. */
-  private trimLargest(exclude: ProcessState): void {
+  /** Prune completed rings first, then trim live rings to the remaining budget. */
+  private trimAggregate(): void {
     const peers = [...this.processes.values()]
-      .filter(candidate => candidate !== exclude && candidate.ringBytes > 0)
-      .sort((left, right) => right.ringBytes - left.ringBytes);
+      .filter(candidate => candidate.ringBytes > 0)
+      .sort(
+        (left, right) =>
+          Number(right.exited) - Number(left.exited) || right.ringBytes - left.ringBytes
+      );
     for (const peer of peers) {
-      if (this.ringBytes <= this.aggregateCap()) return;
-      // Aggregate pressure may drop unsent output; the exit frame reports it.
-      this.trimRing(peer, Math.max(1024, this.perProcessCap() / 4), true);
+      const excess = this.ringBytes - this.aggregateCap();
+      if (excess <= 0) return;
+      this.trimRing(peer, Math.max(0, peer.ringBytes - excess), true);
     }
   }
 
@@ -536,19 +546,27 @@ export class SandboxExec {
   }
 
   private terminate(state: ProcessState, signal: 'TERM' | 'KILL' | 'INT'): void {
-    try {
-      state.child.kill(signal === 'INT' ? 'SIGINT' : signal === 'KILL' ? 'SIGKILL' : 'SIGTERM');
-    } catch {
-      return;
-    }
+    this.signalGroup(
+      state,
+      signal === 'INT' ? 'SIGINT' : signal === 'KILL' ? 'SIGKILL' : 'SIGTERM'
+    );
     if (signal === 'KILL' || state.killTimer !== null) return;
-    state.killTimer = setTimeout(() => {
+    state.killTimer = setTimeout(
+      () => this.signalGroup(state, 'SIGKILL'),
+      SANDBOX_EXEC_KILL_GRACE_MS
+    );
+  }
+
+  private signalGroup(state: ProcessState, signal: NodeJS.Signals): void {
+    try {
+      process.kill(-state.child.pid, signal);
+    } catch {
       try {
-        state.child.kill('SIGKILL');
+        state.child.kill(signal);
       } catch {
-        // Already gone.
+        // The process has already exited.
       }
-    }, SANDBOX_EXEC_KILL_GRACE_MS);
+    }
   }
 
   private async awaitExit(state: ProcessState): Promise<void> {
@@ -561,13 +579,15 @@ export class SandboxExec {
     // The child's exit does not mean its pipes are drained: a large final write
     // can still be in flight. Drain with a bound, then flush what the current
     // credit allows before the terminal frame.
-    await Promise.race([
-      Promise.allSettled(state.pumps),
-      new Promise(resolve => {
-        const timer = setTimeout(resolve, SANDBOX_EXEC_DRAIN_MS);
-        timer.unref?.();
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const drained = await Promise.race([
+      Promise.allSettled(state.pumps).then(() => true),
+      new Promise<false>(resolve => {
+        drainTimer = setTimeout(() => resolve(false), SANDBOX_EXEC_DRAIN_MS);
+        drainTimer.unref?.();
       }),
     ]);
+    if (drainTimer !== undefined) clearTimeout(drainTimer);
     state.exited = true;
     if (state.timer !== null) clearTimeout(state.timer);
     if (state.killTimer !== null) clearTimeout(state.killTimer);
@@ -577,6 +597,11 @@ export class SandboxExec {
       signal: signaled === null ? null : typeof signaled === 'string' ? signaled : String(signaled),
       timedOut: false,
     };
+    if (!drained) {
+      this.signalGroup(state, 'SIGKILL');
+      state.outputAbort.abort();
+      exit.error = 'output_drain_timeout';
+    }
     if (state.droppedBytes > 0) {
       exit.droppedBytes = state.droppedBytes;
       exit.outputGaps = [...state.outputGaps];

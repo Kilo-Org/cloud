@@ -12,6 +12,7 @@ import m0009 from './0009_route_failure_subtype.sql';
 import m0010 from './0010_mute_doctor_doom.sql';
 import m0011 from './0011_condemned_mercury.sql';
 import m0012 from './0012_parallel_magma.sql';
+import m0013 from './0013_flowery_harrier.sql';
 
 export default {
   journal,
@@ -29,5 +30,6 @@ export default {
     m0010,
     m0011,
     m0012,
+    m0013,
   },
 };

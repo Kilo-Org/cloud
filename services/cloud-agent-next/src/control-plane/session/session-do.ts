@@ -635,6 +635,7 @@ export const controlPlaneSessionRegistrationSchema = z
     sandboxSelection: controlPlaneSandboxSelectionSchema.optional(),
     /** The admitted repository environment; DO-private, for snapshot selection only. */
     environment: environmentReferenceSchema.optional(),
+    profileId: z.uuid().optional(),
   })
   .strict();
 export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSessionRegistrationSchema>;
@@ -6124,6 +6125,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             ? { sandboxSelection: registration.sandboxSelection }
             : {}),
           ...(registration.environment ? { environment: registration.environment } : {}),
+          ...(registration.profileId ? { profileId: registration.profileId } : {}),
           stopEpoch: this.workspaceStop.epoch,
           ...(intent === undefined ? {} : { intentAt: intent.createdAt }),
         })

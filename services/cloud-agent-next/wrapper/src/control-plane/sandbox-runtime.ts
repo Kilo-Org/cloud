@@ -11,6 +11,7 @@ import {
   ensureWorkloadHome,
   handOverWorkspace,
   protectWrapperState,
+  separatesFromWrapper,
   type WorkloadIdentity,
 } from './workload-identity.js';
 
@@ -63,6 +64,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
   let directory: string | null = null;
   let exec: SandboxExec | null = null;
   let files: SandboxFiles | null = null;
+  let ready = false;
   let preparing: Promise<ControlPlaneSandboxResultFrame> | null = null;
 
   function ensure(directoryValue: string): { exec: SandboxExec; files: SandboxFiles } {
@@ -118,21 +120,29 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         retryable: true,
       });
     }
-    const outcome = await manager.prepareSandbox(spec, credentials);
-    ensure(spec.directory);
     const workload = options.workload;
-    if (workload !== null) {
-      ensureWorkloadHome(workload);
-      try {
-        await handOverWorkspace(workload, spec.directory);
-        await protectWrapperState([outcome.home]);
-      } catch (error) {
-        options.log?.('sandbox_workload_handover_failed');
-        // A workspace the workload cannot write is not prepared: fail instead
-        // of returning a sandbox whose exec will fail every write.
-        throw error;
-      }
+    if (
+      workload === null ||
+      (!options.allowUnseparatedIdentityForTest &&
+        (!separatesFromWrapper(workload) || process.getuid?.() !== 0))
+    ) {
+      return result('', false, {
+        code: 'sandbox_exec_isolation_unavailable',
+        message: 'Workload isolation is unavailable',
+        retryable: false,
+      });
     }
+    const outcome = await manager.prepareSandbox(spec, credentials);
+    try {
+      ensureWorkloadHome(workload);
+      await handOverWorkspace(workload, spec.directory);
+      await protectWrapperState([outcome.home]);
+    } catch (error) {
+      options.log?.('sandbox_workload_handover_failed');
+      throw error;
+    }
+    ensure(spec.directory);
+    ready = true;
     options.log?.(`sandbox_prepare_finished:${outcome.outcome}`);
     // `home` is wrapper-private; the wire result carries only the public fields.
     return result('', true, {
@@ -146,7 +156,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     handle(frame) {
       switch (frame.type) {
         case 'sandbox.prepare': {
-          if (preparing !== null) {
+          if (preparing !== null || (exec?.liveProcesses ?? 0) > 0) {
             options.send(
               result(frame.requestId, false, {
                 code: 'busy',
@@ -156,6 +166,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             );
             return true;
           }
+          ready = false;
+          files?.abortAll();
           preparing = prepare(frame.spec, frame.credentials).finally(() => {
             preparing = null;
           });
@@ -173,7 +185,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.changes': {
-          const root = directory;
+          const root = ready ? directory : null;
           if (root === null) {
             options.send(
               result(frame.requestId, false, {
@@ -202,7 +214,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.process.start': {
-          const runtime = directory === null ? null : ensure(directory);
+          const runtime = ready && exec !== null && files !== null ? { exec, files } : null;
           if (runtime === null) {
             options.send(
               result(frame.requestId, false, {
@@ -256,7 +268,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.op': {
-          const runtime = directory === null ? null : ensure(directory);
+          const runtime = ready && exec !== null && files !== null ? { exec, files } : null;
           if (runtime === null) {
             options.send(
               result(frame.requestId, false, {
@@ -287,7 +299,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.write.begin': {
-          const runtime = directory === null ? null : ensure(directory);
+          const runtime = ready && exec !== null && files !== null ? { exec, files } : null;
           if (runtime === null) {
             options.send(
               result(frame.requestId, false, {
@@ -303,14 +315,14 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         }
         case 'sandbox.file.write.chunk': {
           try {
-            files?.writeChunk(frame);
+            if (ready) files?.writeChunk(frame);
           } catch {
             options.log?.('sandbox_file_chunk_rejected');
           }
           return true;
         }
         case 'sandbox.file.write.end': {
-          const runtime = directory === null ? null : ensure(directory);
+          const runtime = ready && exec !== null && files !== null ? { exec, files } : null;
           if (runtime === null) return true;
           options.send(runtime.files.endWrite(frame));
           return true;
@@ -341,8 +353,11 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         });
       }
     },
-    busy: () => (exec?.liveProcesses ?? 0) > 0,
+    busy: () => preparing !== null || (exec?.liveProcesses ?? 0) > 0,
     async shutdown() {
+      ready = false;
+      await preparing?.catch(() => undefined);
+      ready = false;
       await exec?.abortAll();
       exec = null;
       files?.abortAll();
@@ -364,12 +379,13 @@ async function workspaceChanges(
   // The workspace belongs to the workload after prepare; Git runs under that
   // identity with its own HOME and no wrapper environment, so a trusted
   // checkout's repository configuration never enters a privileged command.
+  if (workload === null) throw new Error('Workload isolation is unavailable');
   const env = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-    HOME: workload?.home ?? process.env.HOME ?? '/',
+    HOME: workload.home,
     GIT_CONFIG_NOSYSTEM: '1',
   };
-  const identity = workload === null ? {} : { uid: workload.uid, gid: workload.gid };
+  const identity = { uid: workload.uid, gid: workload.gid };
   const diff = Bun.spawn({
     cmd: ['git', '-C', root, 'diff', '--no-color', '--no-ext-diff', '--no-textconv'],
     env,
@@ -378,23 +394,56 @@ async function workspaceChanges(
     stderr: 'ignore',
   });
   const status = Bun.spawn({
-    cmd: ['git', '-C', root, 'status', '--porcelain', '-z', '--untracked-files=all'],
+    cmd: [
+      'git',
+      '-C',
+      root,
+      'status',
+      '--porcelain',
+      '-z',
+      '--no-renames',
+      '--untracked-files=all',
+    ],
     env,
     ...identity,
     stdout: 'pipe',
     stderr: 'ignore',
   });
-  const [text, porcelain] = await Promise.all([
-    new Response(diff.stdout).text(),
-    new Response(status.stdout).text(),
+  const [output, files] = await Promise.all([
+    readBoundedDiff(diff.stdout, maxBytes),
+    countStatusEntries(status.stdout),
     diff.exited,
     status.exited,
   ]);
-  if (diff.exitCode !== 0) throw new Error('git diff failed');
-  const files = porcelain.split('\0').filter(entry => entry.trim() !== '').length;
+  if (diff.exitCode !== 0 || status.exitCode !== 0) throw new Error('git changes failed');
+  return { ...output, files };
+}
+
+async function readBoundedDiff(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number
+): Promise<{ diff: string; truncated: boolean }> {
+  const decoder = new TextDecoder();
+  let remaining = maxBytes;
+  let text = '';
+  let truncated = false;
+  for await (const chunk of stream) {
+    const size = Math.min(chunk.byteLength, remaining);
+    if (size > 0) text += decoder.decode(chunk.subarray(0, size), { stream: true });
+    remaining -= size;
+    if (size < chunk.byteLength) truncated = true;
+  }
+  if (!truncated) text += decoder.decode();
   return {
-    diff: text.length > maxBytes ? text.slice(0, maxBytes) : text,
-    files,
-    truncated: text.length > maxBytes,
+    diff: text,
+    truncated,
   };
+}
+
+async function countStatusEntries(stream: ReadableStream<Uint8Array>): Promise<number> {
+  let files = 0;
+  for await (const chunk of stream) {
+    for (const byte of chunk) if (byte === 0) files += 1;
+  }
+  return files;
 }

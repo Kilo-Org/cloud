@@ -38,8 +38,9 @@ export type SandboxFileError = {
 export type SandboxFileResult<T> = { ok: true; value: T } | { ok: false; error: SandboxFileError };
 
 export type SandboxFileTransferPorts = {
-  /** Last bound connection, read at transfer time so a reconnect picks the new socket. */
+  /** The connection that accepted this upload. */
   send(frame: ControlPlaneSandboxFileWriteChunkFrame): boolean;
+  finishWrite?(requestId: string): void;
   request(
     frame:
       | ControlPlaneSandboxFileOperationFrame
@@ -289,6 +290,7 @@ export class SandboxFileTransfers {
         value: { size: size ?? content.byteLength },
       };
     } finally {
+      this.ports.finishWrite?.(requestId);
       this.release(requestId);
     }
   }

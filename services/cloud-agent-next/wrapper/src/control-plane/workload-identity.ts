@@ -168,20 +168,10 @@ export async function handOverWorkspace(identity: WorkloadIdentity, root: string
  */
 export async function protectWrapperState(paths: readonly string[]): Promise<void> {
   for (const target of paths) {
-    try {
-      const stat = await fsp.stat(target);
-      if (!stat.isDirectory()) continue;
-      if ((stat.mode & 0o077) !== 0) await fsp.chmod(target, 0o700);
-      const protectedStat = await fsp.stat(target);
-      // Fail closed: a workload that can still read this directory can read the
-      // wrapper's credential records.
-      if ((protectedStat.mode & 0o077) !== 0)
-        throw new Error('The wrapper state could not be protected');
-    } catch (error) {
-      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT')
-        continue;
-      throw error;
-    }
+    const stat = await fsp.lstat(target);
+    if (!stat.isDirectory() || stat.uid !== process.getuid?.())
+      throw new Error('The wrapper does not own its state directory');
+    if ((stat.mode & 0o077) !== 0) await fsp.chmod(target, 0o700);
   }
 }
 

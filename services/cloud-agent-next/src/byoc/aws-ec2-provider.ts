@@ -147,6 +147,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
     },
     retainedWorkspace: {
       available: () => controller.hasRetainedWorkspace(),
+      verifyCurrentDisk: ref => controller.verifyCurrentDisk(ref),
       generation: async () => (await controller.read())?.generation,
       destroy: async generation =>
         (await controller.destroy(generation)) === 'ready' ? 'terminal' : 'retryable',

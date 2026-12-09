@@ -248,6 +248,8 @@ export type ProviderAdapter = {
   readonly retainedWorkspace?: {
     available(): Promise<boolean>;
     generation(): Promise<string | undefined>;
+    /** Verify the current allocation has a recoverable retained disk. */
+    verifyCurrentDisk?(ref: string): Promise<boolean>;
     destroy(generation: string): Promise<StopResult>;
   };
   /**

@@ -2138,7 +2138,15 @@ export const sandboxPrepareSpecSchema = z
     setupCommands: setupCommandsSchema.optional(),
     startCommands: setupCommandsSchema.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine(checkRootsInsideDirectory)
+  .refine(
+    spec =>
+      spec.roots?.every(root =>
+        root.directory.split('/').every(segment => segment !== '.' && segment !== '..')
+      ) ?? true,
+    { path: ['roots'], message: 'workspace root must be normalized' }
+  );
 export type SandboxPrepareSpec = z.infer<typeof sandboxPrepareSpecSchema>;
 
 export const sandboxPrepareOutcomeSchema = z.enum(['cloned', 'same', 'adopted', 'blank']);

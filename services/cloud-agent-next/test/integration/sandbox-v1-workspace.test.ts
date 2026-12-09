@@ -1,5 +1,14 @@
-import { env, evictDurableObject, reset, runInDurableObject } from 'cloudflare:test';
+import { generateKeyPairSync } from 'node:crypto';
+import { encryptWithPublicKey } from '../../src/utils/encryption.js';
+import {
+  env,
+  evictDurableObject,
+  reset,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import {
@@ -7,8 +16,17 @@ import {
   reconcileSandboxProcesses,
   recordSandboxProcessStart,
 } from '../../src/control-plane/sandbox/sandbox-processes.js';
-import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
-import { writeWorkspaceSnapshotAllocation } from '../../src/control-plane/sandbox/workspace-snapshot.js';
+import {
+  markWorkspaceDeleted,
+  type WorkspaceSpecPayload,
+} from '../../src/control-plane/sandbox/workspace-spec.js';
+import {
+  readWorkspaceSnapshot,
+  readWorkspaceSnapshotAllocation,
+  writeWorkspaceSnapshotAllocation,
+} from '../../src/control-plane/sandbox/workspace-snapshot.js';
+import { awsEgressFixture } from '../fixtures/aws-egress.js';
+import { awsEc2Ref } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
 import type { ProviderAdapter, ProviderCreateIntent } from '../../src/sandbox-control/provider.js';
 import {
   networkSecretSnapshots as networkSecretSnapshotsTable,
@@ -18,10 +36,13 @@ import {
 } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import {
   createFakeCredentialBroker,
+  fakeOutboundContainerId,
+  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
   FAKE_DOWNLOADED_RUNTIME_ENV,
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 
 const SANDBOX_ID = 'sbx__sandbox_v1_spec';
@@ -102,13 +123,17 @@ const prepareSpec = {
   attemptId: 'attempt-1',
 };
 
-async function adoptedStub() {
+async function adoptedStub(
+  overrides: Partial<WorkspaceSpecPayload> = {},
+  testEnv: Record<string, unknown> = {}
+) {
   const provider = fakeProvider();
   const stub = sandboxNamespace.getByName(SANDBOX_ID);
   await runInDurableObject(stub, async instance => {
     await instance.getAllocationState();
     installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
       RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2ReleaseDescriptor(),
+      ...testEnv,
     });
     Object.assign(instance, {
       createProviderAdapter: () => provider.adapter,
@@ -119,7 +144,7 @@ async function adoptedStub() {
     workspaceId: WORKSPACE_ID,
     contract: 'sandbox_v1',
     origin: 'sandbox-v1',
-    spec: spec(),
+    spec: spec(overrides),
   });
   return { stub, provider };
 }
@@ -141,11 +166,12 @@ async function connect(provider: { launchEnvs: Record<string, string>[] }, extra
 async function prepareToReady(
   stub: Awaited<ReturnType<typeof adoptedStub>>['stub'],
   provider: { launchEnvs: Record<string, string>[] },
-  wrapperId = 'wr_new'
+  wrapperId = 'wr_new',
+  workspaceSnapshots = false
 ) {
   await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
   const { wrapper, allocationId } = await connect(provider);
-  await wrapper.hello({ wrapperId, allocationId, sandboxV1: true });
+  await wrapper.hello({ wrapperId, allocationId, sandboxV1: true, workspaceSnapshots });
   const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
   if (frame?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
   wrapper.send({
@@ -220,7 +246,7 @@ describe('sandbox v1 workspace spec', () => {
     expect((error as Error).message).toContain('already serves another workspace');
   });
 
-  it('sends provider-confirmed restore provenance with a later preparation', async () => {
+  it('sends simulated provider provenance to the wrapper without assuming restore success', async () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await prepareToReady(stub, provider);
     const allocation = await runInDurableObject(stub, async instance => {
@@ -249,15 +275,8 @@ describe('sandbox v1 workspace spec', () => {
       workspaceId: WORKSPACE_ID,
       directory: DIRECTORY,
     });
-    wrapper.send({
-      type: 'sandbox.result',
-      requestId: frame.requestId,
-      ok: true,
-      result: { outcome: 'same', setupExecuted: false },
-    });
-    await waitFor(async () => {
-      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready');
-    });
+    expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('preparing');
+    wrapper.close();
   });
 
   it('refuses a chat selection that would re-place the workspace', async () => {
@@ -291,6 +310,75 @@ describe('sandbox v1 workspace spec', () => {
       return stored;
     });
     expect(placement.provider).toBe('cloudflare-containers');
+  });
+
+  it('enforces first-chat repository, environment and profile pins, then opens the admitted checkout', async () => {
+    const profileId = '22222222-2222-4222-8222-222222222222';
+    const { stub, provider } = await adoptedStub({ profileId });
+    const { wrapper } = await prepareToReady(stub, provider);
+    const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    await runInDurableObject(stub, async instance => {
+      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+        userId: USER_ID,
+        kiloSessionId,
+      }));
+      Object.assign(instance, {
+        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+      });
+    });
+    const chat = {
+      spec: {
+        sessionId: prepareSpec.sessionId,
+        kiloSessionId,
+        directory: DIRECTORY,
+        attemptId: 'chat-first',
+        setupCommands: ['touch duplicate-setup'],
+      },
+      credentials: {
+        userId: USER_ID,
+        kiloSessionId,
+        workspaceId: WORKSPACE_ID,
+        scopeId: WORKSPACE_ID,
+        kiloToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+      },
+    };
+    for (const conflict of [
+      chat,
+      {
+        ...chat,
+        profileId,
+        spec: { ...chat.spec, git: { url: 'https://github.com/o/r', platform: 'github' as const } },
+      },
+      {
+        ...chat,
+        profileId,
+        environment: {
+          environmentId: '33333333-3333-4333-8333-333333333333',
+          owner: { type: 'user' as const, id: USER_ID },
+          configurationRevision: 1,
+          repositories: [
+            {
+              identity: { platform: 'github' as const, repoFullName: 'o/r' },
+              repoFullName: 'o/r',
+              leaf: 'r',
+              branch: 'main',
+            },
+          ],
+        },
+      },
+    ]) {
+      await expect(stub.prepare(conflict)).resolves.toMatchObject({
+        state: 'failed',
+        reason: 'invalid_configuration',
+      });
+    }
+    await expect(stub.prepare({ ...chat, profileId })).resolves.toMatchObject({
+      state: 'preparing',
+    });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+    expect(frame).toMatchObject({ type: 'session.prepare', spec: { directory: DIRECTORY } });
+    if (frame?.type === 'session.prepare') expect(frame.spec.setupCommands).toBeUndefined();
+    wrapper.close();
   });
 
   it('refuses a wrapper without the workspace-first runtime', async () => {
@@ -355,13 +443,18 @@ describe('sandbox v1 workspace spec', () => {
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready');
     });
 
-    const exec = stub.execWorkspaceCommand({ processId: 'p-exec', argv: ['echo', 'hi'] });
+    const exec = stub.execWorkspaceCommand({
+      processId: 'p-exec',
+      argv: ['echo', 'hi'],
+      cwd: `${DIRECTORY}/src`,
+    });
     const start = await wrapper.nextSkipping([
       'heartbeat_ack',
       'sandbox.process.credit',
       'sandbox.file.data',
     ]);
     if (start?.type !== 'sandbox.process.start') throw new Error('expected process start');
+    expect(start.cwd).toBe('src');
     wrapper.send({
       type: 'sandbox.result',
       requestId: start.requestId,
@@ -494,6 +587,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
     const started = stub.startWorkspaceProcess({
       processId: 'p-evicted',
       argv: ['sleep', '30'],
+      cwd: '/workspace/src',
       timeoutMs: 60_000,
     });
     const startFrame = await step(
@@ -501,6 +595,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
       wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
     );
     if (startFrame?.type !== 'sandbox.process.start') throw new Error('expected start');
+    expect(startFrame.cwd).toBe('src');
     wrapper.send({
       type: 'sandbox.result',
       requestId: startFrame.requestId,
@@ -543,6 +638,28 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     await expect(write).resolves.toEqual({ ok: true, value: { size: 10 } });
 
+    const read = stub.readWorkspaceFile('after-eviction.txt');
+    const readFrame = await step(
+      'read-frame',
+      wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
+    );
+    if (readFrame?.type !== 'sandbox.file.op' || readFrame.op !== 'read')
+      throw new Error('expected read');
+    wrapper.send({
+      type: 'sandbox.file.data',
+      requestId: readFrame.requestId,
+      seq: 0,
+      data: Buffer.from('still here').toString('base64'),
+    });
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: readFrame.requestId,
+      ok: true,
+      result: { size: 10 },
+    });
+    const received = await step('inbound file data', read);
+    expect(received.ok && Buffer.from(received.value).toString()).toBe('still here');
+
     wrapper.send({
       type: 'sandbox.process.output',
       processId: 'p-evicted',
@@ -553,7 +670,10 @@ describe('sandbox v1 lifecycle and eviction', () => {
     wrapper.send({ type: 'sandbox.process.exit', processId: 'p-evicted', exitCode: 0 });
     await waitFor(async () => {
       const processes = await stub.getWorkspaceProcesses();
-      expect(processes.find(process => process.pid === 'p-evicted')?.status).toBe('exited');
+      expect(processes.find(process => process.pid === 'p-evicted')).toMatchObject({
+        status: 'exited',
+        lastSeq: 1,
+      });
     });
   });
 
@@ -580,9 +700,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
     const firstSignal = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
     expect(firstSignal?.type).toBe('sandbox.process.signal');
 
-    console.log('DBG before evict');
     await evictDurableObject(stub);
-    console.log('DBG after evict');
     const reconnect = await FakeWrapper.connect({
       sandboxId: SANDBOX_ID,
       credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
@@ -595,13 +713,158 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     const redelivered = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
     expect(redelivered?.type).toBe('sandbox.process.signal');
-    reconnect.send({ type: 'sandbox.process.exit', processId: 'p-signal', signal: 'SIGTERM' });
+    reconnect.send({
+      type: 'sandbox.process.exit',
+      processId: 'p-signal',
+      signal: 'SIGTERM',
+      timedOut: true,
+      error: 'output_drain_timeout',
+    });
     await waitFor(async () => {
       const record = (await stub.getWorkspaceProcesses()).find(
         process => process.pid === 'p-signal'
       );
-      expect(record?.status).toBe('exited');
-      expect(record?.pendingSignal).toBeNull();
+      expect(record).toMatchObject({
+        status: 'exited',
+        pendingSignal: null,
+        timedOut: true,
+        error: 'output_drain_timeout',
+      });
+    });
+  });
+
+  it('resumes a deletion after eviction between the tombstone and provider cleanup', async () => {
+    const { stub } = await adoptedStub();
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() + 60_000);
+      markWorkspaceDeleted(drizzle(state.storage, { logger: false }));
+    });
+    await evictDurableObject(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await waitFor(async () => {
+      await runInDurableObject(stub, async instance => {
+        const internals = instance as unknown as {
+          workspaceDeletionPending(record: unknown): Promise<boolean>;
+          workspaceSpec(): unknown;
+        };
+        expect(await internals.workspaceDeletionPending(internals.workspaceSpec())).toBe(false);
+      });
+    });
+    expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
+  });
+
+  it('never sends a preparation paused before its queued handoff when deletion wins', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const frames: string[] = [];
+    wrapper.onFrame(frame => frames.push(frame.type));
+    await runInDurableObject(stub, async instance => {
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const internals = instance as unknown as {
+        workspacePrepareSpecWithProvenance(spec: typeof prepareSpec): Promise<typeof prepareSpec>;
+      };
+      const original = internals.workspacePrepareSpecWithProvenance.bind(instance);
+      internals.workspacePrepareSpecWithProvenance = async value => {
+        entered.resolve();
+        await resume.promise;
+        return value;
+      };
+      try {
+        await instance.prepareWorkspaceSandbox({ spec: prepareSpec });
+        await entered.promise;
+        await instance.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID });
+      } finally {
+        resume.resolve();
+        internals.workspacePrepareSpecWithProvenance = original;
+      }
+    });
+    expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
+    expect(frames).not.toContain('sandbox.prepare');
+  });
+
+  it('requires a current durable capture and fences mutations until the stop transition', async () => {
+    const idleTimeoutMs = 1_800_000;
+    const { stub, provider } = await adoptedStub({ idleTimeoutMs });
+    let duringCapture: (() => Promise<void>) | undefined;
+    let stops = 0;
+    let captures = 0;
+    let succeed = false;
+    Object.assign(provider.adapter, {
+      workspaceSnapshots: {
+        provider: 'cloudflare-containers',
+        compatibleBase: async () => ({ currentBaseImage: 'image-test' }),
+        capture: async (_ref: string, request: { isCurrent(): Promise<boolean> }) => {
+          captures += 1;
+          if (!succeed) return { status: 'failed', reason: 'provider_unavailable' };
+          await duringCapture?.();
+          expect(await request.isCurrent()).toBe(true);
+          return {
+            status: 'stored',
+            snapshotId: 'fixture-snapshot',
+            capturedAt: Date.now(),
+            baseImage: 'image-test',
+            durationMs: 1,
+          };
+        },
+      },
+      stop: async () => {
+        stops += 1;
+        return 'terminal';
+      },
+    });
+    const { wrapper, allocationId } = await prepareToReady(stub, provider, 'wr_durable', true);
+    wrapper.heartbeat(false, false, []);
+    await waitFor(async () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+        expect(disk).toMatchObject({ allocationId, prepared: true });
+        expect(disk?.idleConnectionId).toBeTruthy();
+      })
+    );
+    await runInDurableObject(stub, async instance => {
+      // Exercise the allocation alarm's tick with the actual persisted idle deadline.
+      const state = await instance.getAllocationState();
+      const at = Date.now();
+      await instance['writeAllocation'](
+        { ...state, lastActivityAt: at - idleTimeoutMs + 5000 },
+        state
+      );
+      await instance['applyEvent']({ type: 'tick', at });
+      expect(instance['workspaceStopFlight']).toBeNull();
+      await instance['writeAllocation'](
+        { ...state, lastActivityAt: at - idleTimeoutMs - 5000 },
+        state
+      );
+      await instance['applyEvent']({ type: 'tick', at });
+      expect(instance['workspaceStopFlight']).not.toBeNull();
+      await expect(instance['workspaceStopFlight']).resolves.toBe(false);
+      expect(captures).toBeGreaterThan(0);
+      expect(stops).toBe(0);
+      await expect(instance.stopWorkspaceSandbox()).resolves.toMatchObject({
+        stopRequested: false,
+        error: { code: 'capture_failed', retryable: true },
+      });
+      expect((await instance.getAllocationState()).kind).toBe('connected');
+      expect(stops).toBe(0);
+      succeed = true;
+      duringCapture = async () => {
+        await expect(
+          instance.writeWorkspaceFile('during-capture', Buffer.from('data'))
+        ).resolves.toMatchObject({
+          ok: false,
+          error: { code: 'workspace_stopping' },
+        });
+        expect((await instance.getAllocationState()).kind).toBe('connected');
+        expect(stops).toBe(0);
+      };
+      await expect(instance.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    });
+    await waitFor(() => expect(stops).toBe(1));
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(
+        readWorkspaceSnapshot(drizzle(state.storage, { logger: false }), WORKSPACE_ID)
+      ).toMatchObject({ sourceAllocationId: allocationId, snapshotId: 'fixture-snapshot' });
     });
   });
 
@@ -760,6 +1023,247 @@ describe('sandbox v1 process and prepare fencing', () => {
 });
 
 describe('sandbox v1 workspace credential grant', () => {
+  it('renews, replaces, expires and revokes a managed workspace alias without minting a chat grant', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const { stub, provider } = await adoptedStub({}, { AGENT_ENV_VARS_PRIVATE_KEY: privateKey });
+    const secret = (value: string) => ({
+      SERVICE_TOKEN: {
+        envelope: encryptWithPublicKey(value, publicKey),
+        allowedHosts: ['api.example.com'],
+        locations: ['header'],
+      },
+    });
+    const original = secret('first-fixture-value');
+    const prepare = (networkSecrets: ReturnType<typeof secret>) =>
+      stub.prepareWorkspaceSandbox({
+        spec: prepareSpec,
+        credentials: { sessionId: prepareSpec.sessionId, networkSecrets },
+      });
+    await prepare(original);
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_egress', allocationId, sandboxV1: true });
+    async function acknowledgePrepare() {
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+      if (frame?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
+      expect(frame.credentials).not.toHaveProperty('kilo');
+      wrapper.send({
+        type: 'sandbox.result',
+        requestId: frame.requestId,
+        ok: true,
+        result: { outcome: 'blank', setupExecuted: false },
+      });
+      await waitFor(async () =>
+        expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+      );
+      const alias = frame.spec.env?.SERVICE_TOKEN;
+      if (alias === undefined) throw new Error('Expected a workspace network alias');
+      return alias;
+    }
+    const resolve = (
+      credential: string,
+      outboundContainerId = fakeOutboundContainerId(SANDBOX_ID)
+    ) =>
+      stub.resolveCredential({
+        credential,
+        outboundContainerId,
+        method: 'GET',
+        url: 'https://api.example.com/data',
+      });
+    const initial = await acknowledgePrepare();
+    await expect(resolve(initial)).resolves.toMatchObject({
+      type: 'network',
+      value: 'first-fixture-value',
+    });
+    await expect(resolve(initial, 'wrong-container')).resolves.toBeNull();
+
+    await prepare(original);
+    expect(await acknowledgePrepare()).toBe(initial);
+    await prepare(secret('replacement-fixture-value'));
+    const replacement = await acknowledgePrepare();
+    expect(replacement).not.toBe(initial);
+    await expect(resolve(initial)).resolves.toBeNull();
+    await expect(resolve(replacement)).resolves.toMatchObject({
+      type: 'network',
+      value: 'replacement-fixture-value',
+    });
+    const started = stub.startWorkspaceProcess({
+      processId: 'p-with-egress',
+      argv: ['true'],
+      timeoutMs: 5000,
+    });
+    const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('Expected the process frame');
+    expect(start.env).toEqual({ SERVICE_TOKEN: replacement });
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: true,
+      result: { processId: start.processId },
+    });
+    wrapper.send({ type: 'sandbox.process.exit', processId: start.processId, exitCode: 0 });
+    await expect(started).resolves.toMatchObject({ ok: true });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      expect(db.select().from(routesTable).all()).toEqual([]);
+      expect(db.select().from(networkSecretSnapshotsTable).all()[0]?.scope_id).toBe(
+        `sandbox-v1/${WORKSPACE_ID}`
+      );
+      db.update(workspacePrepareGrantTable)
+        .set({ expires_at: Date.now() - 1 })
+        .where(eq(workspacePrepareGrantTable.workspace_id, WORKSPACE_ID))
+        .run();
+    });
+    await expect(resolve(replacement)).resolves.toBeNull();
+    await prepare(original);
+    const live = await acknowledgePrepare();
+    await stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID });
+    await expect(resolve(live)).resolves.toBeNull();
+  });
+
+  it('pins EC2 proxy hosts and uses only the live workspace parameter version', async () => {
+    const fixture = await awsEgressFixture();
+    const awsWorkspace = fixture.context.workspace!;
+    awsWorkspace.sandboxId = SANDBOX_ID;
+    fixture.context.sandboxId = SANDBOX_ID;
+    fixture.context.allocation.providerRef = awsEc2Ref(awsWorkspace);
+    fixture.context.grants = [];
+    fixture.context.liveSessionIds = [];
+    const { stub, provider } = await adoptedStub({
+      provider: 'aws-ec2',
+      allocation: 'aws-ec2-8g',
+      providerBinding: { kind: 'aws-ec2', source: { kind: 'byoc', ...fixture.context.byoc } },
+    });
+    await runInDurableObject(stub, async instance => {
+      Reflect.set(instance, 'awsEgressAdmission', fixture.api);
+    });
+    const installation = fixture.config.installation;
+    const parameter = `/kilo/${installation}/secrets/22222222-2222-4222-8222-222222222222`;
+    const prepare = (version: number) =>
+      stub.prepareWorkspaceSandbox({
+        spec: prepareSpec,
+        credentials: {
+          sessionId: prepareSpec.sessionId,
+          networkSecrets: {
+            SERVICE_TOKEN: {
+              aws: { installation, parameter, version },
+              allowedHosts: ['api.example.com'],
+              locations: ['header'],
+            },
+          },
+        },
+      });
+    await prepare(1);
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_aws_egress', allocationId, sandboxV1: true });
+    async function finish() {
+      const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+      if (frame?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
+      wrapper.send({
+        type: 'sandbox.result',
+        requestId: frame.requestId,
+        ok: true,
+        result: { outcome: 'blank', setupExecuted: false },
+      });
+      await waitFor(async () =>
+        expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+      );
+      const alias = frame.spec.env?.SERVICE_TOKEN;
+      if (alias === undefined) throw new Error('Expected a workspace alias');
+      return alias;
+    }
+    const resolve = (credential: string) =>
+      stub.resolveAwsNetworkSecret(fixture.proof, {
+        credential,
+        method: 'GET',
+        url: 'https://api.example.com/data',
+      });
+    const initial = await finish();
+    await runInDurableObject(stub, async instance => {
+      expect(Reflect.get(instance, 'providerPin')).toMatchObject({
+        provider: 'aws-ec2',
+        configuration: { instanceType: 'm7i.large' },
+        networkSecretHosts: ['api.example.com'],
+      });
+    });
+    await expect(resolve(initial)).resolves.toMatchObject({
+      kind: 'resolved',
+      secret: { aws: { version: 1 } },
+    });
+    await prepare(1);
+    expect(await finish()).toBe(initial);
+    await prepare(2);
+    const replacement = await finish();
+    await expect(resolve(initial)).resolves.toEqual({ kind: 'unknown' });
+    await expect(resolve(replacement)).resolves.toMatchObject({
+      kind: 'resolved',
+      secret: { aws: { version: 2 } },
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage, { logger: false })
+        .update(workspacePrepareGrantTable)
+        .set({ expires_at: Date.now() - 1 })
+        .where(eq(workspacePrepareGrantTable.workspace_id, WORKSPACE_ID))
+        .run();
+    });
+    await expect(resolve(replacement)).resolves.toEqual({ kind: 'unknown' });
+    await prepare(2);
+    const live = await finish();
+    await stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID });
+    await expect(resolve(live)).resolves.toEqual({ kind: 'unknown' });
+  });
+
+  it('refuses a private clone without fresh credentials and rejects credential-bearing URLs', async () => {
+    const { stub, provider } = await adoptedStub({
+      mode: 'repository',
+      repositories: [{ fullName: 'o/r' }],
+    });
+    const repository = {
+      ...prepareSpec,
+      mode: 'repository' as const,
+      git: { url: 'https://github.com/o/r' },
+    };
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.prepareWorkspaceSandbox({ spec: repository })).rejects.toThrow(
+        'fresh Git credential'
+      );
+      await expect(
+        instance.prepareWorkspaceSandbox({
+          spec: { ...repository, git: { url: 'https://github.com/o/r?token=fixture' } },
+        })
+      ).rejects.toThrow('credential-free HTTP URL');
+    });
+    expect(provider.launchEnvs).toHaveLength(0);
+    await stub.prepareWorkspaceSandbox({
+      spec: repository,
+      credentials: { sessionId: prepareSpec.sessionId, git: { token: 'git-fixture' } },
+    });
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({ wrapperId: 'wr_repo', allocationId, sandboxV1: true });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    expect(frame).toMatchObject({
+      type: 'sandbox.prepare',
+      credentials: { git: { token: 'git-fixture' } },
+    });
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
+      preparing: false,
+      error: { code: 'credential_expired' },
+    });
+    expect(provider.launchEnvs).toHaveLength(1);
+    await expect(
+      stub.wakeWorkspaceSandbox({
+        credentials: { sessionId: prepareSpec.sessionId, git: { token: 'fresh-git-fixture' } },
+      })
+    ).resolves.toMatchObject({ preparing: true });
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
+  });
+
   it('stores the least-privilege grant and revokes it with the workspace', async () => {
     const { stub, provider } = await adoptedStub();
     await stub.prepareWorkspaceSandbox({

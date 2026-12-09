@@ -233,7 +233,7 @@ GET https://uts.kiloapps.io/authorize
 | `code_challenge` | Yes | `BASE64URL(SHA256(ASCII(code_verifier)))`, 43 characters. |
 | `code_challenge_method` | Yes | `S256` |
 | `state` | Recommended | A fresh unpredictable value per attempt, at most 1024 characters, returned unchanged on the callback. |
-| `org` | No | A Kilo organization UUID to preselect on the consent screen, used when the user has no earlier active consent for your app. |
+| `org` | No | A Kilo organization UUID to preselect on the consent screen, used when the user has no earlier active organization consent for your app. |
 
 Every parameter may appear at most once, except `resource`, which may repeat. A parameter sent
 without a value counts as absent.
@@ -347,9 +347,10 @@ Once the browser is inside the sign-in and consent hand-off, Kilo answers the br
 a failure there renders an HTML page for the user and never JSON or a redirect. That covers an
 unavailable identity store (`503`), a form post from another origin (`403`), a passkey requirement
 the session cannot satisfy (`403`), a malformed form body (`400`), a sign-in request too long to
-resume (`400`), and an unticked required scope box (`400`). A missing or mismatched confirmation
-field is not an error page: Kilo re-renders the consent page, or the "Continue to the app" page, with
-`200` under the current session. Your app sees none of these responses; the browser does.
+resume (`400`), and an unticked required scope box (`400`). For inference requests, a missing or
+mismatched confirmation field is not an error page: Kilo re-renders the consent page, or the
+"Continue to the app" page, with `200` under the current session (pinned-organization scopes instead
+return `access_denied`). Your app sees none of these HTML responses; the browser does.
 
 After the user acts, errors return to your `redirect_uri` as query parameters with `state` and `iss`:
 `access_denied` (the user denied, or the requested organization binding cannot be minted),
@@ -529,6 +530,7 @@ where it is present, `error.code`. One literal string is not enough. The bodies 
 - `{"error":"<text>","error_type":"<type>"}` for a rate limit or a temporarily unavailable service.
 - `{"error":{"code":"<code>","message":"<text>"},"error_type":"<type>"}` for a missing or rejected
   credential.
+- `{"message":"<text>","error_type":"<type>"}` on `/api/v1/systemone` errors.
 
 | Status | Body | Meaning |
 |---|---|---|
@@ -536,8 +538,8 @@ where it is present, `error.code`. One literal string is not enough. The bodies 
 | `401` | `{"success":false,"error":"invalid_token"}`, with `WWW-Authenticate: Bearer error="invalid_token"`, or `{"error":{"code":"INVALID_TOKEN",...},"error_type":"authentication_required"}` | The token you sent is malformed, expired or revoked. Refresh and retry. |
 | `403` | `{"success":false,"error":"org_mismatch"}` | The organization header or the token's binding does not match. |
 | `403` | `{"success":false,"error":"access_denied"}`, or `{"success":false,"error":"Access denied (R1)"}` and its `R0` form | SSO is required, or the account or its domain is blocked. The blocked cases put a message in `error`, so branch on the status. |
-| `429` | `{"error":"Rate limit exceeded","error_type":"rate_limit_exceeded",...}`, or a promotion-limit envelope with `error.code` | Back off and retry. |
-| `503` | `{"success":false,"error":"temporarily_unavailable"}` with `Retry-After`; or `{"error":"Service Unavailable","error_type":"temporarily_unavailable"}` with no `Retry-After` | The account or policy check is unavailable, or the upstream service is. The first carries `Retry-After`; for the second, back off on your own schedule. |
+| `429` | `{"error":"Rate limit exceeded","error_type":"rate_limit_exceeded",...}`, or a promotion-limit envelope with `error.code` | Honor `x-should-retry`: back off and retry standard rate limits, and do not retry when `x-should-retry: false` (such as a free-model promotion limit). |
+| `503` | `{"success":false,"error":"temporarily_unavailable"}` with `Retry-After`; `{"error":"Service Unavailable","error_type":"temporarily_unavailable"}` (no `Retry-After`); or `{"message":"...","error_type":"..."}` on `/api/v1/systemone` | The account or policy check is unavailable, or the upstream service is. Honor `Retry-After` when present; otherwise back off on your own schedule. |
 
 Public free models can admit a request that sends no `Authorization` header at all, so a `401` for a
 missing credential only appears on models that need a signed-in caller.

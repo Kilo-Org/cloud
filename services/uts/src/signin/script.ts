@@ -1344,14 +1344,10 @@ const SCRIPT = `'use strict';
     let noPasskey = false;
     let choice = null;
     // The selected organization decides whether Allow needs the step-up: one whose exact consent
-    // the store reuses allows at once. A page with no picker, or one whose every option already
-    // has its consent, has no step-up to move, so this answers null there.
+    // the store reuses allows at once. A page with no picker has no selection to read, so this
+    // answers null there.
     const syncStepUp = () => {
-      if (
-        orgSelect === null ||
-        allowButton === null ||
-        orgSelect.querySelector('option[data-step-up]') === null
-      ) {
+      if (orgSelect === null || allowButton === null) {
         return null;
       }
       const selected = orgSelect.selectedOptions?.[0] ?? null;
@@ -1380,7 +1376,10 @@ const SCRIPT = `'use strict';
       if (!allowing) allowButton.disabled = noPasskey && needed;
       return needed;
     };
-    if (orgSelect !== null) orgSelect.addEventListener('change', syncStepUp);
+    if (orgSelect !== null) {
+      orgSelect.addEventListener('change', syncStepUp);
+      syncStepUp();
+    }
     const release = () => {
       allowing = false;
       dropChoice(choice);

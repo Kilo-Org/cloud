@@ -74,11 +74,6 @@ describe('shipped ci-deploy-factory policy', () => {
               scope: 'account',
             },
             {
-              id: 'bf7481a1826f439697cb59a20b22293e',
-              name: 'Workers R2 Storage Write',
-              scope: 'account',
-            },
-            {
               id: '28f4b596e7d643029c524985477ae49a',
               name: 'Workers Routes Write',
               scope: 'zone',
@@ -122,6 +117,16 @@ describe('shipped ci-deploy-factory policy', () => {
     expect(await verify({ ...claims(), repository_id: '999999999' })).toMatchObject({
       status: 'denied',
     });
+  });
+
+  it('refuses deploy.yml when another workflow calls it', async () => {
+    const { verify } = await fixture('production');
+    expect(
+      await verify({
+        ...claims(),
+        workflow_ref: 'Kilo-Org/factory/.github/workflows/release.yml@refs/heads/main',
+      })
+    ).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
   });
 
   it('is not served from staging STS', async () => {

@@ -1,5 +1,6 @@
-# Kilo-Org/factory production deploy job (deploy.yml on main, GitHub environment production):
-# deploys container-free Workers (`factory` and `factory-vault`) with R2 and Custom Domain.
+# Before the first CI deploy, create both Workers with product-level Workers Admin.
+# The STS token can update existing Workers but cannot create them. Provision the
+# R2 buckets separately; deploying bindings to existing buckets needs no R2 grant.
 workload: ci-deploy-factory
 environments: [production]
 identity:
@@ -18,7 +19,6 @@ dynamic:
     permissionSet: factory-workers-deploy
     permissionGroups:
       - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
-      - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
       - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
       - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
     zones: ['9f7103cbcadbe93a052c120f231e8507'] # kiloapps.io

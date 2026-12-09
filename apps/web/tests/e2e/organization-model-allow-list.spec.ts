@@ -202,7 +202,6 @@ test.describe('organization model allow list', () => {
       expect(input).toEqual({
         organizationId: id,
         model_changes: { enable: [modelB], disable: [] },
-        model_deny_list: [],
         provider_allow_list: [providerAlpha, providerBeta],
       });
 

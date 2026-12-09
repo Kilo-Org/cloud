@@ -258,7 +258,6 @@ describe('modelAccessSave', () => {
     ).toEqual({
       kind: 'ready',
       providerAllowList: [],
-      modelDenyList: ['openai/gpt'],
       modelChanges: { enable: [], disable: ['openai/gpt'] },
     });
   });
@@ -275,7 +274,6 @@ describe('modelAccessSave', () => {
     ).toEqual({
       kind: 'ready',
       providerAllowList: ['anthropic'],
-      modelDenyList: ['openai/gpt'],
       modelChanges: { enable: [], disable: ['openai/gpt'] },
     });
   });
@@ -311,7 +309,6 @@ describe('modelAccessSave', () => {
         models: [],
       })
     ).toMatchObject({
-      modelDenyList: ['openai/gpt'],
       modelChanges: { enable: ['meta/llama'], disable: [] },
     });
   });
@@ -326,7 +323,6 @@ describe('modelAccessSave', () => {
     ).toEqual({
       kind: 'ready',
       providerAllowList: ['anthropic'],
-      modelDenyList: ['meta/llama'],
       modelChanges: undefined,
     });
   });
@@ -359,7 +355,6 @@ describe('modelAccessSave', () => {
     ).toEqual({
       kind: 'ready',
       providerAllowList: undefined,
-      modelDenyList: everyModelDenied,
       modelChanges: undefined,
     });
   });
@@ -374,7 +369,6 @@ describe('modelAccessSave', () => {
     ).toEqual({
       kind: 'ready',
       providerAllowList: undefined,
-      modelDenyList: ['meta/llama'],
       modelChanges: { enable: [], disable: ['meta/llama'] },
     });
   });
@@ -389,7 +383,6 @@ describe('modelAccessSave', () => {
     ).toEqual({
       kind: 'ready',
       providerAllowList: undefined,
-      modelDenyList: ['openai/gpt'],
       modelChanges: { enable: [], disable: ['openai/gpt'] },
     });
   });

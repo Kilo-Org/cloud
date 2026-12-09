@@ -77,8 +77,8 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
-  // A policy that maps scripts grants only per-Worker tokens. A request that names none must
-  // never fall back to the account-wide `Workers Scripts Write` set.
+  // A policy that maps scripts grants only named tokens. A request that names none must never
+  // fall back to the account-wide `Workers Scripts Write` set; the object refuses that too.
   if (grant.scriptTags !== undefined && parsed.data.script === undefined) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };

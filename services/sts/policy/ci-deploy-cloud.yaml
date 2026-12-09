@@ -33,9 +33,6 @@ dynamic:
       - { id: 366f57075ffc42689627bcf8242a1b6d, name: Queues Write, scope: account }
       - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
       - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
-      # o11y binds two Pipelines streams (services/o11y/wrangler.jsonc); its per-Worker deploy
-      # uploads a version with those bindings.
-      - { id: e34111af393449539859485aa5ddd5bd, name: Pipelines Write, scope: account }
     # Only the zones of the committed production route and custom-domain configs.
     zones:
       - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io
@@ -82,11 +79,17 @@ dynamic:
       - uts-feed
       # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
       - user-data-export
+    # o11y is the one Worker here whose version upload keeps the account-wide Workers Scripts
+    # Write: it binds two Basin Pipelines streams (services/o11y/wrangler.jsonc), and Cloudflare
+    # refuses that upload with `Individual Workers Editor` ([code: 10164]). Every other Worker
+    # deploys with its own tag below. Remove this entry once Cloudflare scopes a Pipelines binding
+    # to a per-Worker role.
+    accountWideScripts: [o11y]
     # Each Worker's Cloudflare script tag, from `GET /accounts/<account>/workers/scripts` on
     # 2026-12-08 (non-secret resource ids, like the zone ids above). A deploy job that names its
     # Worker gets a token scoped to that one tag (`Individual Workers Editor`) instead of the
-    # account-wide Workers Scripts Write. A Worker missing here, or a name outside this mapping,
-    # is refused rather than minted account-wide.
+    # account-wide Workers Scripts Write. A Worker missing from both lists, or a name outside
+    # them, is refused rather than minted account-wide.
     scriptTags:
       audit-relay: '154c59e51d944e0bbd17e07a3eb5e334'
       auto-routing: 'b1c7fc7e1dc64dbbbf775550bef6a86b'
@@ -112,7 +115,6 @@ dynamic:
       models-health-check: '4154bc6c9b014dbca6d75be9df574849'
       notifications: 'fa80d7059fe04d2cba772ef978f4fd4a'
       nteract-pages-outputs: '6047c7e689be4dd189485ea30e53a8a4'
-      o11y: 'fa9a63ef34fa44b0b1864607e03bcb56'
       pages-dev: '7ea4c926712940f7b876f0696958075e'
       security-auto-analysis: '526d83d6de6f4c3399040eb22cae456f'
       session-ingest: '091660b37a55478bb50d404ae783bdee'

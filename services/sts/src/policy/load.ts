@@ -38,8 +38,9 @@ export type PolicySnapshotEntry = {
    * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
    * with each group's id, scope and name sorted by id, then the sorted zone ids, then the sorted
    * `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
-   * grant sets it and `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
-   * `scriptTags`. Every field that changes what the policy grants or reviews moves the hash.
+   * grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
+   * `scriptTags`, and `:accountWide:<json>` (the sorted Workers) when it lists
+   * `accountWideScripts`. Every field that changes what the policy grants or reviews moves the hash.
    * Absent when the policy has none, so the snapshot and its hash stay what a reader without
    * leases expects (a rollback to it then parses the stored snapshot).
    */
@@ -81,7 +82,11 @@ function dynamicKey(entry: DynamicGrant): string {
       : `:tags:${JSON.stringify(
           Object.entries(entry.scriptTags).sort(([left], [right]) => left.localeCompare(right))
         )}`;
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}`;
+  const accountWide =
+    entry.accountWideScripts === undefined
+      ? ''
+      : `:accountWide:${JSON.stringify([...entry.accountWideScripts].sort())}`;
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${accountWide}`;
 }
 
 /**

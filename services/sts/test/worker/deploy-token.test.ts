@@ -66,6 +66,8 @@ const PLAIN_WORKFLOW = 'acme/bouncer/.github/workflows/lint.yml@refs/heads/main'
 const RUNS_WORKFLOW = 'acme/runs/.github/workflows/deploy.yml@refs/heads/main';
 /** A deploy workflow whose policy maps its Workers to script tags, so a mint can name one. */
 const SCRIPTED_WORKFLOW = 'acme/scripted/.github/workflows/deploy.yml@refs/heads/main';
+/** A deploy workflow with one tagged Worker and one account-wide exemption. */
+const ACCOUNT_WIDE_WORKFLOW = 'acme/account-wide/.github/workflows/deploy.yml@refs/heads/main';
 const ACCOUNT_ID = '0123456789abcdef0123456789abcdef';
 const SCRIPTS_GROUP = 'a'.repeat(32);
 const CONTAINERS_GROUP = 'b'.repeat(32);
@@ -173,8 +175,20 @@ const authority: MintAuthority = {
       bouncer: '${SCRIPT_TAG}'
       bouncer-watch: '${OTHER_SCRIPT_TAG}'`
         ),
-      'ci-bouncer-lint.yaml': `
-workload: ci-bouncer-lint
+      // One Worker keeps its tag, the other stays account-wide: the explicit exemption.
+      'ci-deploy-account-wide.yaml': deployPolicy(
+        'ci-deploy-account-wide',
+        'acme/account-wide',
+        ACCOUNT_WIDE_WORKFLOW,
+        ['325', '654']
+      ).replace(
+        '    intendedScripts: [bouncer, bouncer-watch]',
+        `    intendedScripts: [bouncer, bouncer-watch]
+    accountWideScripts: [bouncer-watch]
+    scriptTags:
+      bouncer: '${SCRIPT_TAG}'`
+      ),
+      'ci-bouncer-lint.yaml': `workload: ci-bouncer-lint
 environments: [staging]
 identity:
   kind: github-oidc
@@ -522,6 +536,19 @@ function scriptedClaims(runId = '8001'): Record<string, string> {
     repository: 'acme/scripted',
     repository_id: '324',
     job_workflow_ref: SCRIPTED_WORKFLOW,
+    run_id: runId,
+    run_attempt: '1',
+  };
+}
+
+/** A job of the deploy workflow whose policy exempts one Worker from per-Worker scoping. */
+function accountWideClaims(runId = '8101'): Record<string, string> {
+  return {
+    ...JOB_CLAIMS,
+    sub: 'repo:acme@654/account-wide@325:environment:production',
+    repository: 'acme/account-wide',
+    repository_id: '325',
+    job_workflow_ref: ACCOUNT_WIDE_WORKFLOW,
     run_id: runId,
     run_attempt: '1',
   };
@@ -897,6 +924,54 @@ describe('mint', () => {
       script: 'bouncer',
       permissionGroups: [CONTAINERS_GROUP, PER_WORKER_GROUP, ROUTES_GROUP],
     });
+  });
+
+  it('keeps the account-wide script group for a Worker the policy exempts, and audits it', async () => {
+    const cloudflare = installFakes(github);
+    const { status, result } = await mint(accountWideClaims(), '{"script":"bouncer-watch"}');
+    expect(status).toBe(200);
+    const [create] = cloudflare.creates();
+    const body = create.body as { policies: unknown };
+    expect(body.policies).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: SCRIPTS_GROUP }, { id: CONTAINERS_GROUP }],
+        resources: { [`com.cloudflare.api.account.${ACCOUNT_ID}`]: '*' },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [{ id: ROUTES_GROUP }],
+        resources: { [`com.cloudflare.api.account.zone.${ZONE_ID}`]: '*' },
+      },
+    ]);
+    // No nested per-Worker resource: the exemption is account-wide, and no other Worker is named.
+    expect(JSON.stringify(body.policies)).not.toContain(PER_WORKER_GROUP);
+    const [minted] = await deployTokenEvents('minted');
+    expect(minted.data.attributes).toMatchObject({
+      script: 'bouncer-watch',
+      permissionGroups: [SCRIPTS_GROUP, CONTAINERS_GROUP, ROUTES_GROUP],
+    });
+    // The window still expects only that Worker.
+    const token = issued(result);
+    expect(await intendedScriptsOf(token.tokenId)).toEqual(['bouncer-watch']);
+  });
+
+  it('still scopes the policy’s tagged Worker while another is exempt', async () => {
+    const cloudflare = installFakes(github);
+    expect((await mint(accountWideClaims(), '{"script":"bouncer"}')).status).toBe(200);
+    const body = cloudflare.creates()[0].body as { policies: unknown };
+    expect(JSON.stringify(body.policies)).not.toContain(SCRIPTS_GROUP);
+    expect(JSON.stringify(body.policies)).toContain(PER_WORKER_GROUP);
+    expect(JSON.stringify(body.policies)).toContain(SCRIPT_TAG);
+  });
+
+  it('refuses a Worker neither the tags nor the exemption list, with no Cloudflare call', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { status, result } = await mint(accountWideClaims(), '{"script":"other-worker"}');
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    expect(cloudflare.calls).toEqual([]);
   });
 
   it('refuses an unscoped mint on a policy that maps scripts, with no Cloudflare call', async () => {
@@ -2675,6 +2750,20 @@ dynamic:${value.grant}
     const index = load(policyFile({ grant: mapped }));
     expect(index.snapshot('production')[0].dynamic).toEqual([
       `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::["x"]:[]:tags:[["x","${SCRIPT_TAG}"]]`,
+    ]);
+    // The exemption is part of what the policy grants, so the snapshot names it too.
+    const exempted = load(
+      policyFile({
+        grant: base.grant
+          .replace('    intendedScripts: [x]', '    intendedScripts: [x, y]')
+          .replace(
+            '    maxPerHour: 2',
+            `    maxPerHour: 2\n    accountWideScripts: [y]\n    scriptTags:\n      x: '${SCRIPT_TAG}'`
+          ),
+      })
+    );
+    expect(exempted.snapshot('production')[0].dynamic).toEqual([
+      `cloudflare-deploy:x-deploy:3600:1:2:${SCRIPTS_GROUP}:account:Workers Scripts Write::["x","y"]:[]:tags:[["x","${SCRIPT_TAG}"]]:accountWide:["y"]`,
     ]);
     expect(() => load(policyFile({ grant: mapped.replace("      x: '", "      y: '") }))).toThrow(
       'which intendedScripts does not list'

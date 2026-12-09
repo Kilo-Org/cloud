@@ -115,7 +115,6 @@ describe('Kilo-Org/cloud deploy policies', () => {
           ['Queues Write', 'account'],
           ['D1 Write', 'account'],
           ['Workers R2 Storage Write', 'account'],
-          ['Pipelines Write', 'account'],
         ],
       ],
       [
@@ -155,14 +154,19 @@ describe('Kilo-Org/cloud deploy policies', () => {
     });
   });
 
-  it('maps every production Worker to a distinct script tag for a per-Worker mint', () => {
+  it('maps every production Worker to a distinct script tag or the account-wide exemption', () => {
     const grant = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
     const tags = grant.scriptTags ?? {};
-    expect(Object.keys(tags).sort()).toEqual([...grant.intendedScripts].sort());
+    const accountWide = grant.accountWideScripts ?? [];
+    // The two lists are disjoint and together map every Worker the policy deploys.
+    expect([...Object.keys(tags), ...accountWide].sort()).toEqual(
+      [...grant.intendedScripts].sort()
+    );
+    expect(accountWide.filter(script => Object.hasOwn(tags, script))).toEqual([]);
     expect(Object.values(tags).every(tag => /^[0-9a-f]{32}$/.test(tag))).toBe(true);
     // Two Workers sharing one tag would scope a token to the wrong script.
-    expect(new Set(Object.values(tags)).size).toBe(grant.intendedScripts.length);
+    expect(new Set(Object.values(tags)).size).toBe(Object.keys(tags).length);
     // The account-wide group stays declared: a per-Worker mint replaces it, and Cloudflare's
     // response must show that replacement (`grant_mismatch` otherwise).
     expect(
@@ -173,43 +177,128 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ).toBe(true);
   });
 
-  it('grants o11y Pipelines Write in its per-Worker deploy token', () => {
+  it('mints o11y with the account-wide Workers Scripts Write group and no Pipelines Write', () => {
     const grant = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
-    const tag = grant.scriptTags?.o11y;
-    if (tag === undefined) throw new Error('o11y has no script tag');
-    const account = 'e115e769bcdd4c3d66af59d3332cb394';
-    const policies = deployTokenPolicies(account, grant, {
-      scriptTag: tag,
-      pins: CLOUDFLARE_DEPLOY_PINS,
-    });
-    const accountPolicy = policies.find(
-      policy => policy.resources[`com.cloudflare.api.account.${account}`] === '*'
-    );
-    // o11y's version upload carries the Worker's Pipelines bindings, so its token needs
-    // Pipelines Write; the per-Worker mint keeps every declared account group and replaces only
-    // Workers Scripts Write.
-    expect(accountPolicy?.permission_groups.map(group => group.id)).toContain(
+    const scriptsWrite = CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId;
+    expect(grant.accountWideScripts).toEqual(['o11y']);
+    expect(grant.scriptTags?.o11y).toBeUndefined();
+    // A Basin Pipelines binding needs the account-wide group; Pipelines Write does not help
+    // (Cloudflare `[code: 10164]`), so no deploy token may carry it.
+    expect(grant.permissionGroups.map(group => group.id)).not.toContain(
       'e34111af393449539859485aa5ddd5bd'
     );
-    expect(accountPolicy?.permission_groups.map(group => group.id)).not.toContain(
-      CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId
-    );
-    const scoped = policies.find(policy =>
-      Object.values(policy.resources).some(
-        value =>
-          typeof value === 'object' &&
-          Object.hasOwn(value, `com.cloudflare.edge.worker.script.${tag}`)
-      )
-    );
-    expect(scoped?.permission_groups.map(group => group.id)).toEqual([
-      CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id,
-    ]);
+    const account = 'e115e769bcdd4c3d66af59d3332cb394';
+    // The object mints an exempted Worker with no script tag: account-wide groups, no nested one.
+    const policies = deployTokenPolicies(account, grant, { pins: CLOUDFLARE_DEPLOY_PINS });
+    expect(policies).toHaveLength(2);
+    expect(policies[0].resources[`com.cloudflare.api.account.${account}`]).toBe('*');
+    expect(policies[0].permission_groups.map(group => group.id)).toContain(scriptsWrite);
+    expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id);
+    expect(JSON.stringify(policies)).not.toContain('com.cloudflare.edge.worker.script.');
+  });
+
+  it('keeps every other production Worker on its own per-Worker tag', () => {
+    const grant = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
+    const account = 'e115e769bcdd4c3d66af59d3332cb394';
+    const scriptsWrite = CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId;
+    for (const script of ['sts', 'uts', 'cloud-agent-next']) {
+      const tag = grant.scriptTags?.[script];
+      expect(tag, script).toBeDefined();
+      expect(grant.accountWideScripts, script).not.toContain(script);
+      const policies = deployTokenPolicies(account, grant, {
+        scriptTag: tag,
+        pins: CLOUDFLARE_DEPLOY_PINS,
+      });
+      // The account-wide script group is replaced; only the nested per-Worker policy authorizes
+      // a script, on this Worker's own tag.
+      expect(JSON.stringify(policies)).not.toContain(scriptsWrite);
+      const scoped = policies.find(policy =>
+        Object.values(policy.resources).some(
+          value =>
+            typeof value === 'object' &&
+            Object.hasOwn(value, `com.cloudflare.edge.worker.script.${tag}`)
+        )
+      );
+      expect(scoped?.permission_groups).toEqual([
+        { id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id },
+      ]);
+      expect(scoped?.resources).toEqual({
+        [`com.cloudflare.api.account.${account}`]: {
+          [`com.cloudflare.edge.worker.script.${tag}`]: '*',
+        },
+      });
+    }
+  });
+
+  it('refuses an account-wide exemption that breaks a rule', () => {
+    const tag = (hex: string) => hex.repeat(32);
+    const rest = (dynamic: string) => `secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: ${SCRIPTS}, name: Workers Scripts Write, scope: account }
+${dynamic}
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40
+`;
+    // A disjoint pair of lists that covers intendedScripts loads.
     expect(
-      CLOUDFLARE_DEPLOY_PINS.allowedGroups.some(
-        group => group.id === 'e34111af393449539859485aa5ddd5bd' && group.scope === 'account'
-      )
+      load(
+        deployPolicy({
+          rest: rest(`    intendedScripts: [x, y]
+    accountWideScripts: [y]
+    scriptTags:
+      x: '${tag('3')}'`),
+        })
+      ).has('ci-deploy-x')
     ).toBe(true);
+    // The same Worker in both lists.
+    expect(() =>
+      load(
+        deployPolicy({
+          rest: rest(`    intendedScripts: [x, y]
+    accountWideScripts: [x]
+    scriptTags:
+      x: '${tag('3')}'
+      y: '${tag('4')}'`),
+        })
+      )
+    ).toThrow('which scriptTags also maps');
+    // An entry outside intendedScripts.
+    expect(() =>
+      load(
+        deployPolicy({
+          rest: rest(`    intendedScripts: [x, y]
+    accountWideScripts: [y, z]
+    scriptTags:
+      x: '${tag('3')}'`),
+        })
+      )
+    ).toThrow('which intendedScripts does not list');
+    // An intended Worker that neither list maps.
+    expect(() =>
+      load(
+        deployPolicy({
+          rest: rest(`    intendedScripts: [x, y, z]
+    accountWideScripts: [y]
+    scriptTags:
+      x: '${tag('3')}'`),
+        })
+      )
+    ).toThrow('which scriptTags and accountWideScripts do not map');
+    // accountWideScripts without scriptTags.
+    expect(() =>
+      load(
+        deployPolicy({
+          rest: rest(`    intendedScripts: [x]
+    accountWideScripts: [x]`),
+        })
+      )
+    ).toThrow('accountWideScripts needs scriptTags');
   });
 
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {

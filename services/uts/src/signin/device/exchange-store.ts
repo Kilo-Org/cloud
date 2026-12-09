@@ -1,4 +1,8 @@
-import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, type UtsOrgRole } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsOrgRole,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -20,6 +24,7 @@ import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
+import { orgScopeRefusal } from '../../scopes/policy';
 import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
@@ -201,8 +206,6 @@ export async function exchangeDeviceCode(
   }
 
   if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
-  const chosen = selectTokenScopes(stored.scopes, input);
-  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses
   // the exchange even where the reset's sweep of approved codes is not visible on this row.
@@ -223,6 +226,10 @@ export async function exchangeDeviceCode(
     const granted = await grantAuthority(tx, accountId, authority);
     if (!granted.active) return { outcome: 'invalid_grant', feedEntries: [] };
     orgRole = granted.role;
+    // A member whose role the requested scopes do not admit never mints, before the code is
+    // consumed or any grant or audit row is written.
+    if (orgScopeRefusal(stored.scopes, orgId, orgRole, utsScopeEntry) !== null)
+      return { outcome: 'invalid_grant', feedEntries: [] };
     const orgProof = {
       connection: stored.selectedSsoConnection,
       organization: stored.selectedSsoOrganization,
@@ -236,6 +243,8 @@ export async function exchangeDeviceCode(
       : selectedOrgAuthorityIsCurrent(authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  const chosen = selectTokenScopes(stored.scopes, input);
+  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
   let refreshExpiresAt: string;
   let previous: Buffer | undefined;

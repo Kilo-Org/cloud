@@ -1273,9 +1273,10 @@ describe('device verification page', () => {
         return true;
       })
     );
-    expect(asked).toEqual(['example.test']);
+    expect(asked).toEqual([]);
     expect(html).toContain('id="device-no-first-party-organization"');
     expect(html).toContain('id="device-organization-sso-form"');
+    expect(html).toContain('name="sso_org" value="1"');
     expect(html).not.toContain('id="device-approve"');
   });
 
@@ -1302,6 +1303,20 @@ describe('device verification page', () => {
     expect(html).toContain('Your account is not a member of this organization.');
     expect(html).not.toContain('device-organization-sso-form');
     expect(html).not.toContain('id="device-approve"');
+  });
+
+  it('refuses an organization SSO start that its page did not bind', async () => {
+    const store = fakeSignIn();
+    const response = await handleDevicePage(
+      pageForm(
+        '/device',
+        { user_code: 'BCDF-GHJK', sso_org: '1', approval_session: 'b'.repeat(43) },
+        { cookie: COOKIE }
+      ),
+      { ...deviceDeps(store.deps), methods: ssoMethods(async () => true) }
+    );
+    expect(response.status).toBe(403);
+    expect(store.calls).toEqual([]);
   });
 
   it('offers the typed code to a recent link page without an SSO read', async () => {

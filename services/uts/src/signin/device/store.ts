@@ -1,3 +1,4 @@
+import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
@@ -21,6 +22,7 @@ import {
   browserSessionSatisfiesOrgSso,
   isCliOrgPermissionPolicy,
   orgAuthorityIsMember,
+  orgAuthorityRole,
   selectedCliOrgAuthority,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
@@ -37,6 +39,7 @@ import type {
   UserCodeEntry,
 } from '../store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
+import { DeviceAuthorityPrefetchMissing } from './exchange-store';
 
 const now = sql<string>`now()`;
 const c = deviceCodes;
@@ -138,7 +141,18 @@ export async function readDeviceCode(
   const organization =
     code.orgId === null
       ? undefined
-      : organizationOf(code.orgId, authority, live, code.accountEmail);
+      : (() => {
+          // The page would judge an organization it never read. The caller resolves the live
+          // authority outside the transaction and renders the page again.
+          if (authority === null) {
+            throw new DeviceAuthorityPrefetchMissing(live.accountId, code.orgId, false);
+          }
+          return organizationOf(
+            { clientId: code.clientId, orgId: code.orgId, scopes: code.scopes },
+            authority,
+            live
+          );
+        })();
   const view = {
     ...code,
     deviceCodeId,
@@ -158,42 +172,42 @@ export async function readDeviceCode(
 }
 
 /**
- * What the approval page shows of the code's organization. A membership, the organization's
- * required SSO and, for `kilo-cli`'s permission-policy grant, the same strict authority
- * `/authorize` checks decide whether the session may approve. A failed authority read refuses
- * through `selectedOrgSsoRequirement`, which the page answers as a retryable failure.
+ * What the approval page shows of the code's organization. Membership, the member's role for the
+ * requested scopes, the organization's required SSO and, for `kilo-cli`'s permission-policy grant
+ * only, the same strict authority `/authorize` checks decide whether the session may approve. A
+ * failed authority read refuses through `selectedOrgSsoRequirement`, which the page answers as a
+ * retryable failure.
  */
 function organizationOf(
-  orgId: string,
-  authority: OrgAuthorityAnswer | null,
-  session: { ssoConnectionId: string | null; ssoOrganizationId: string | null },
-  accountEmail: string
+  code: { clientId: string; orgId: string; scopes: readonly string[] },
+  authority: OrgAuthorityAnswer,
+  session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
 ) {
   const requirement = selectedOrgSsoRequirement(authority);
   const member = orgAuthorityIsMember(authority);
+  const role = orgAuthorityRole(authority);
   const ssoSatisfied = browserSessionSatisfiesOrgSso(authority, session);
-  const cli = selectedCliOrgAuthority(authority);
-  const domain = accountEmail.split('@')[1]?.toLowerCase() ?? null;
+  const cli = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
+    ? selectedCliOrgAuthority(authority)
+    : null;
+  // The selected-organization flow completes only for one live connection with a verified
+  // domain, whether or not the scope is the CLI permission policy.
+  const recovery = selectedCliOrgAuthority(authority);
   return {
-    id: orgId,
-    name: authority?.kind === 'member' ? authority.organization.name : null,
+    id: code.orgId,
+    name: authority.kind === 'member' ? authority.organization.name : null,
     member,
     ssoRequired: requirement === 'required',
     eligible:
       member &&
       ssoSatisfied &&
-      cli.kind !== 'not_member' &&
-      cli.kind !== 'invalid_sso',
+      orgScopeRefusal(code.scopes, code.orgId, role, utsScopeEntry) === null &&
+      cli?.kind !== 'not_member' &&
+      cli?.kind !== 'invalid_sso',
+    // The recovery is the selected-organization flow, which the same authority starts: only a
+    // requirement it can satisfy offers it.
     canStartSso:
-      member &&
-      requirement === 'required' &&
-      !ssoSatisfied &&
-      authority?.kind === 'member' &&
-      authority.sso.kind === 'ok' &&
-      domain !== null &&
-      authority.sso.verifiedDomains.some(
-        verified => verified.toLowerCase() === domain
-      ),
+      member && requirement === 'required' && !ssoSatisfied && recovery.kind === 'required',
   };
 }
 
@@ -252,8 +266,12 @@ export async function decideDeviceCode(
     .where(and(pendingUserCode(userCodeHash), eq(c.id, checked.row.id)))
     .for('update');
   if (!code) return 'unknown_code';
+  if (code.orgId !== null && authority === null) {
+    throw new DeviceAuthorityPrefetchMissing(live.accountId, code.orgId, false);
+  }
   const thirdParty = identifyClient(code.clientId).kind === 'third_party';
   if (thirdParty && input.thirdParty === undefined) return 'client_denied';
+  if (!thirdParty && input.thirdParty !== undefined) return 'client_denied';
   const accountId = live.accountId;
   const clientId = await auditClientId(code.clientId);
   const attributes = { clientId, deviceCodeId: code.id, sessionId: live.id };
@@ -365,33 +383,42 @@ export async function decideDeviceCode(
     }
   } else if (code.orgId !== null) {
     // A first-party code may name the organization its grant acts in (`org`). Approving it
-    // proves the live membership, the organization's required SSO and, for `kilo-cli`'s
-    // permission-policy grant, the same strict authority `/authorize` checks. The proof stays on
-    // the code so redemption and refresh re-check the same organization.
+    // proves the live membership, the member's role for the requested scopes, the organization's
+    // required SSO and, for `kilo-cli`'s permission-policy grant only, the same strict authority
+    // `/authorize` checks. A required SSO proof stays on the code so redemption and refresh
+    // re-check the same organization; an optional policy stores none, so a session signed in to
+    // another organization can never contaminate this grant.
+    const requirement = selectedOrgSsoRequirement(authority);
     const granted = await grantAuthority(tx, accountId, authority);
-    const cli = selectedCliOrgAuthority(authority);
+    const cli = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
+      ? selectedCliOrgAuthority(authority)
+      : null;
     if (
       !granted.active ||
       !browserSessionSatisfiesOrgSso(authority, live) ||
-      cli.kind === 'not_member' ||
-      cli.kind === 'invalid_sso'
+      orgScopeRefusal(code.scopes, code.orgId, granted.role, utsScopeEntry) !== null ||
+      cli?.kind === 'not_member' ||
+      cli?.kind === 'invalid_sso'
     ) {
       return 'org_denied';
     }
-    selectedSso = await selectedOrgSsoFromBrowser(
-      tx,
-      authority,
-      live.id,
-      accountId,
-      new Date(live.authTime).toISOString(),
-      code.orgId
-    );
-    if (
-      cli.kind === 'required' &&
-      (selectedSso?.connection !== cli.connection ||
-        selectedSso?.organization !== cli.organization)
-    ) {
-      return 'org_denied';
+    if (requirement === 'required') {
+      selectedSso = await selectedOrgSsoFromBrowser(
+        tx,
+        authority,
+        live.id,
+        accountId,
+        new Date(live.authTime).toISOString(),
+        code.orgId
+      );
+      if (selectedSso === null) return 'org_denied';
+      if (
+        cli?.kind === 'required' &&
+        (selectedSso.connection !== cli.connection ||
+          selectedSso.organization !== cli.organization)
+      ) {
+        return 'org_denied';
+      }
     }
   }
 
@@ -415,7 +442,9 @@ export async function decideDeviceCode(
       approvalSource: source,
       authTime: sql`greatest(${live.authTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
       amr: sql`array(select distinct method from unnest(${sql.param(amr)}::uts.auth_method[]) method order by method)`,
-      ...(input.thirdParty === undefined && selectedSso !== null
+      ...(input.thirdParty === undefined &&
+      selectedSso !== null &&
+      selectedOrgSsoRequirement(authority) === 'required'
         ? {
             selectedSsoConnection: selectedSso.connection,
             selectedSsoOrganization: selectedSso.organization,

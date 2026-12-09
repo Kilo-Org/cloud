@@ -1821,6 +1821,185 @@ describe('device grant with an organization', () => {
     );
     expect(minted.rows).toEqual([{ count: 0 }]);
   });
+
+  it('refuses an organization scope the member role does not admit', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'admin');
+    const session = await browserSession(accountId);
+    const scopes = ['ai-attribution:attributions.write'];
+    const decide = (code: { userCodeHash: Uint8Array; deviceCodeId: string }) =>
+      signIn.decideDeviceCode({
+        environment,
+        userCodeHash: code.userCodeHash,
+        deviceCodeId: code.deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      });
+    const first = await deviceCode(scopes, orgId);
+    expect(
+      await signIn.readDeviceCode({
+        userCodeHash: first.userCodeHash,
+        sessionTokenHash: session.hash,
+        clientIp: null,
+        rpId: RP_ID,
+      })
+    ).toMatchObject({
+      outcome: 'pending',
+      organization: { member: true, eligible: false },
+    });
+    expect(await decide(first)).toBe('org_denied');
+
+    // A member approves it, and the role drops before redemption: the exchange re-checks.
+    authorityFixture.member(accountId, orgId, 'member');
+    const second = await deviceCode(scopes, orgId);
+    expect(await decide(second)).toBe('approved');
+    authorityFixture.member(accountId, orgId, 'admin');
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(second.code, { proof: { jkt: randomBytes(32), jti: randomUUID() } })
+      )
+    ).toMatchObject({ outcome: 'invalid_grant' });
+    const minted = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(minted.rows).toEqual([{ count: 0 }]);
+  });
+
+  it('stores no SSO proof from another organization on an open organization', async () => {
+    const accountId = await insertAccount(owner);
+    const orgA = randomUUID();
+    const orgB = randomUUID();
+    authorityFixture.organization(orgA);
+    authorityFixture.member(accountId, orgA, 'member');
+    const connectionB = authorityFixture.connection(orgB, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    const session = await browserSession(accountId);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = $4
+       WHERE token_hash = $1`,
+      [
+        session.hash,
+        connectionB.workosConnectionId,
+        connectionB.workosOrganizationId,
+        connectionB.selectedSsoActivation,
+      ]
+    );
+    const { code, userCodeHash, deviceCodeId } = await deviceCode(
+      ['kilo-api:permission-policy.read'],
+      orgA
+    );
+    expect(
+      await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash: session.hash,
+        clientIp: null,
+        rpId: RP_ID,
+      })
+    ).toMatchObject({ outcome: 'pending', organization: { eligible: true } });
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const stored = await owner.query<{
+      selected_sso_connection: string | null;
+      selected_sso_organization: string | null;
+      selected_sso_activation: string | null;
+    }>(
+      `SELECT selected_sso_connection, selected_sso_organization, selected_sso_activation
+       FROM uts.device_codes WHERE device_code_hash = $1`,
+      [sha256(code)]
+    );
+    expect(stored.rows).toEqual([
+      {
+        selected_sso_connection: null,
+        selected_sso_organization: null,
+        selected_sso_activation: null,
+      },
+    ]);
+    const grantId = randomUUID();
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(code, { proof: { jkt: randomBytes(32), jti: randomUUID() }, grantId })
+      )
+    ).toMatchObject({ outcome: 'issued', orgId: orgA });
+    const grant = await owner.query<{ selected_sso_connection: string | null }>(
+      'SELECT selected_sso_connection FROM uts.refresh_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(grant.rows).toEqual([{ selected_sso_connection: null }]);
+  });
+
+  it('accepts any live connection for a non-CLI organization scope', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connection = authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    authorityFixture.member(accountId, orgId, 'member');
+    // A required policy with no verified domain: the CLI-only single-connection predicate would
+    // refuse this organization, and this scope is not the CLI permission policy.
+    authorityFixture.policy(orgId, 'required');
+    const session = await browserSession(accountId);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = $4
+       WHERE token_hash = $1`,
+      [
+        session.hash,
+        connection.workosConnectionId,
+        connection.workosOrganizationId,
+        connection.selectedSsoActivation,
+      ]
+    );
+    const { code, userCodeHash, deviceCodeId } = await deviceCode(
+      ['ai-attribution:attributions.write'],
+      orgId
+    );
+    expect(
+      await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash: session.hash,
+        clientIp: null,
+        rpId: RP_ID,
+      })
+    ).toMatchObject({
+      outcome: 'pending',
+      organization: { ssoRequired: true, eligible: true, canStartSso: false },
+    });
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(code, { proof: { jkt: randomBytes(32), jti: randomUUID() } })
+      )
+    ).toMatchObject({ outcome: 'issued', orgId, orgRole: 'member' });
+  });
 });
 
 /**

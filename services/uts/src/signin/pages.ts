@@ -967,10 +967,10 @@ export function deviceApprovalPage(
               : 'Your account cannot approve this device for this organization. Deny this request, or sign in with another account.'
         }</p>${
           organization.ssoAvailable
-            ? `<form method="post" action="${UTS_SSO_START_PATH}" id="device-organization-sso-form">
-<input type="hidden" name="email" value="${accountEmail}">
-<input type="hidden" name="return_to" value="${UTS_DEVICE_VERIFICATION_PATH}">
+            ? `<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}" id="device-organization-sso-form">
+<input type="hidden" name="user_code" value="${escapeHtml(userCode)}">
 <input type="hidden" name="approval_session" value="${escapedApprovalSession}">
+<input type="hidden" name="sso_org" value="1">
 <button type="submit" id="device-organization-sso">Continue with SSO</button>
 </form>`
             : ''

@@ -324,7 +324,7 @@ describe('device sign-in markup', () => {
       '<p class="notice notice-warning" id="device-no-first-party-organization">Approving this device asks for your organization&#39;s single sign-on. Continue with your organization, then type the code from your device.</p>'
     );
     expect(html).toContain(
-      `<form method="post" action="/signin/sso/start" id="device-organization-sso-form">\n<input type="hidden" name="email" value="user@example.test">\n<input type="hidden" name="return_to" value="/device">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<button type="submit" id="device-organization-sso">Continue with SSO</button>\n</form>`
+      `<form method="post" action="/device" id="device-organization-sso-form">\n<input type="hidden" name="user_code" value="ABCD-EFGH">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<input type="hidden" name="sso_org" value="1">\n<button type="submit" id="device-organization-sso">Continue with SSO</button>\n</form>`
     );
     expect(html).not.toContain('id="device-approve"');
     expect(html).not.toContain('id="device-no-passkey-notice"');

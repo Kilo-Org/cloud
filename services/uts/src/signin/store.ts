@@ -5,7 +5,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
 import {
-  deviceCodeOrganization,
+  deviceCodeAuthorityTarget,
   deviceFamilyBinding,
   sessionAccountIdByToken,
 } from '../sso-authority/prefetch';
@@ -515,25 +515,38 @@ export function identityStoreSignIn(
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
     readDeviceCode: async entry => {
-      // The organization the pending code names is fixed by its row. Resolving it before the
-      // statement keeps the approval page's authority read out of the transaction.
-      const orgId = await store.drizzle(db => deviceCodeOrganization(db, entry.userCodeHash));
-      const authority = await authorityOf(entry.sessionTokenHash, orgId);
-      return store.transaction(tx => readDeviceCode(tx, entry, authority));
+      // A live page needs the code's organization; a terminal lookup (no session, expired,
+      // unknown or attempt-limited) is decided by the statement without a Web authority read.
+      const target = await store.drizzle(db => deviceCodeAuthorityTarget(db, entry));
+      let authority =
+        target === null ? null : await authorityOf(entry.sessionTokenHash, target.orgId);
+      try {
+        return await store.transaction(tx => readDeviceCode(tx, entry, authority));
+      } catch (error) {
+        if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
+        authority = await authorityOf(entry.sessionTokenHash, error.orgId);
+        return store.transaction(tx => readDeviceCode(tx, entry, authority));
+      }
     },
     decideDeviceCode: async input => {
-      // A first-party code names its organization on its own row; a third-party code names the
-      // organization the page selected, which the consent decision checks.
+      // A first-party decision reads the organization off the code it may still act on; a
+      // third-party code names the organization the page selected, which the consent checks.
       const orgId =
         input.thirdParty !== undefined
           ? input.thirdParty.orgId
-          : await store.drizzle(db => deviceCodeOrganization(db, input.userCodeHash));
-      const authority = await authorityOf(
+          : ((await store.drizzle(db => deviceCodeAuthorityTarget(db, input)))?.orgId ?? null);
+      let authority = await authorityOf(
         input.sessionTokenHash,
         orgId,
         input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true
       );
-      return store.transaction(tx => decideDeviceCode(tx, input, authority));
+      try {
+        return await store.transaction(tx => decideDeviceCode(tx, input, authority));
+      } catch (error) {
+        if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
+        authority = await authorityOf(input.sessionTokenHash, error.orgId);
+        return store.transaction(tx => decideDeviceCode(tx, input, authority));
+      }
     },
     exchangeDeviceCode: async input => {
       // The pre-read names the family of an approval that already committed. An approval that
@@ -550,7 +563,9 @@ export function identityStoreSignIn(
           requireSsoAuthority,
         });
       };
-      const binding = await store.drizzle(db => deviceFamilyBinding(db, input.deviceCodeHash));
+      const binding = await store.drizzle(db =>
+        deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
+      );
       let authority =
         binding === null
           ? null

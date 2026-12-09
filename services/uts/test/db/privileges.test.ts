@@ -1558,6 +1558,7 @@ describe('functions', () => {
       'uts.guard_deleted_account_insert()',
       'uts.guard_device_approval_source()',
       'uts.guard_device_code_progress()',
+      'uts.guard_device_selected_sso()',
       'uts.guard_discord_stream_ticket_delete()',
       'uts.guard_discord_stream_ticket_transition()',
       'uts.guard_email_code_progress()',

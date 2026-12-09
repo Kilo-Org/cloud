@@ -546,9 +546,9 @@ const EXCEPTIONS = {
   },
   'services/sts/src/secret-crud/staff-token.ts': {
     reason:
-      'STS secret CRUD (Step 14): verifies the staff member UTS access token (audience sts, scope sts:secret-crud, kilo-web session) against the UTS key set so approvals rest on UTS, not on the web BFF; a third-party issuer check inside STS, not a phase 4 verifier',
-    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
-    pins: ["'@kilocode/verify'", 'https://uts.kiloapps.io', "client_id: z.literal('kilo-web')"],
+      'STS secret CRUD (Step 14): verifies the staff member UTS access token (audience sts, scope sts:secret-crud, kilo-web session) with @kilocode/verify against the UTS key set and the signed revocation feed, so approvals rest on UTS, not on the web BFF; a third-party issuer check inside STS, not a phase 4 verifier',
+    signals: { 'verify-library': 1 },
+    pins: ["feed: 'refresh'", "client_id: z.literal('kilo-web')"],
   },
   'services/uts/src/dev.ts': {
     reason: 'Local UTS entrypoint checks a fixture handoff against a synthetic account',

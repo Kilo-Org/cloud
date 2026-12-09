@@ -334,6 +334,18 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /**
+   * The allowlist this object itself enforces: in every CRUD-enabled deployment its own
+   * configured list is strictly authoritative, even when emptied for an emergency freeze, so
+   * an older HTTP isolate can never widen it by sending its own list. Only a deployment with
+   * no CRUD identity configured (unit tests) falls back to the caller's copy.
+   */
+  #superAdmins(params: { superAdmins?: readonly string[] }): readonly string[] {
+    return this.#config.crud !== null
+      ? this.#config.secretCrudSuperAdmins
+      : (params.superAdmins ?? []);
+  }
+
+  /**
    * Loads a row with lazy expiry applied, persisted, and audited, so no caller sees a
    * stale slot and no expiry or interrupted execution leaves the stream silently.
    */
@@ -630,12 +642,18 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
+    const superAdmins = this.#superAdmins(params);
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#checkChallenge({ ...params, decision: 'approve' });
     if (refusal !== null) return { ok: false, reason: refusal };
-    const result = applyApproval(row, params.approverSub, params.now);
+    const result = applyApproval(row, params.approverSub, params.now, superAdmins);
     if (!result.ok) {
       // A presented decision still burns its challenge and jti, as before.
       this.ctx.storage.transactionSync(() => this.#spendChallenge(params));
@@ -657,7 +675,16 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
+    // A removed super-admin cannot reject through a stale HTTP isolate's cached allowlist.
+    if (!this.#superAdmins(params).includes(params.approverSub)) {
+      return { ok: false, reason: 'not_super_admin' };
+    }
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#checkChallenge({ ...params, decision: 'reject' });
@@ -682,10 +709,19 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
-    const row = await this.#load(params.requestId, params.now);
+    // The later of the caller's clock and this object's own: a stale caller clock can never
+    // claim an expired slot, while a future test clock stays deterministic.
+    const now = Math.max(params.now, Date.now());
+    const superAdmins = this.#superAdmins(params);
+    const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyOpenSlot(row, params.requesterSub, params.slotTokenHash, params.now);
+    const result = applyOpenSlot(row, params.requesterSub, params.slotTokenHash, now, superAdmins);
     if (!result.ok) return result;
     // The slot token (and its hash) never enters the record: the opening alone is named.
     await this.#commitAudit(
@@ -700,10 +736,25 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
-    const row = await this.#load(params.requestId, params.now);
+    // Same authoritative clock as `openSlot`: the slot's expiry is judged on the later of
+    // the two clocks, never on a caller's stale one.
+    const now = Math.max(params.now, Date.now());
+    const superAdmins = this.#superAdmins(params);
+    const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyConsumeSlot(row, params.requesterSub, params.slotTokenHash, params.now);
+    const result = applyConsumeSlot(
+      row,
+      params.requesterSub,
+      params.slotTokenHash,
+      now,
+      superAdmins
+    );
     if (!result.ok) return result;
     // The claim and its audit row commit atomically BEFORE the Worker may call
     // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
@@ -721,6 +772,11 @@ export class SecretCrudDO extends DurableObject<Env> {
     attemptId: string;
     deadlineMs: number;
     now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
   }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
     // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
     // check and the transition: a stale caller-supplied `now` can never claim an
@@ -729,7 +785,13 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (now >= params.deadlineMs) return { ok: false, deadlineExceeded: true };
     const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyClaimDelete(row, params.requesterSub, now, params.attemptId);
+    const result = applyClaimDelete(
+      row,
+      params.requesterSub,
+      now,
+      params.attemptId,
+      this.#superAdmins(params)
+    );
     if (!result.ok) return result;
     await this.#commitAudit(
       [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
@@ -802,6 +864,11 @@ export class SecretCrudDO extends DurableObject<Env> {
   }): Promise<CrudDoResult> {
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    // A terminal row is never overwritten: a lost reply from a committed execution makes the
+    // caller retry settlement, and that retry must not turn `executed` back into `failed`.
+    if (row.status !== 'executing') {
+      return { ok: false, reason: 'request_not_awaiting_write' };
+    }
     const next = applyFailed(row, params.failureCode, params.now);
     await this.#commitAudit(
       [

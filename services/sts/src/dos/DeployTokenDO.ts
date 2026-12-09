@@ -65,7 +65,12 @@ import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
-import { CloudflareDeployGrantSchema, type CloudflareDeployGrant } from '../policy/schema';
+import { policyIndex } from '../policy';
+import {
+  CloudflareDeployGrantSchema,
+  cloudflareDeployGrant,
+  type CloudflareDeployGrant,
+} from '../policy/schema';
 import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -391,7 +396,20 @@ export class DeployTokenDO extends DurableObject<Env> {
       );
       return { status: 'refused', reason: 'not_configured' };
     }
-    const { caller, grant } = input;
+    const { caller } = input;
+    // This object's own compiled policy is authoritative for a workload it knows: a grant with
+    // script tags mints only for a named Worker, and a version-skewed HTTP isolate can never
+    // widen it with a stale permission set or a Worker since removed from `intendedScripts`.
+    // Synthetic test policies have no bundled entry, so they keep the request's own grant.
+    const bundledPolicy = policyIndex.get(input.environment, caller.workload);
+    const bundledGrant = bundledPolicy === null ? undefined : cloudflareDeployGrant(bundledPolicy);
+    const grant = bundledGrant ?? input.grant;
+    if (grant.scriptTags !== undefined && input.script === undefined) {
+      console.error('sts: deploy token refused: a scoped grant minted without a script', {
+        workload: caller.workload,
+      });
+      return { status: 'refused', reason: 'script_not_allowed' };
+    }
     // A request for one Worker's own scope fails closed: the grant must own that Worker's tag and
     // still declare the account-wide script group the mint replaces. Checked before the budget
     // and any Cloudflare hold, so a permanent refusal always answers 403 and logs.

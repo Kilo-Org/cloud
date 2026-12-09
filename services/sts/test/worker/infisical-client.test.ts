@@ -149,24 +149,59 @@ describe('InfisicalClient write outcomes and login deadlines', () => {
     // The shared login itself was never cancelled: the first caller still completes.
     await expect(first).resolves.toMatchObject({ status: 'fresh' });
   });
+
+  it('a Worker-scope client never shares another caller\u2019s pending login', async () => {
+    const held = Promise.withResolvers<Response>();
+    let logins = 0;
+    standInStep(
+      () => Response.json({ secrets: [] }),
+      () => {
+        logins += 1;
+        return (logins === 1
+          ? held.promise
+          : Response.json({ accessToken: ACCESS_TOKEN, expiresIn: 600 })) as unknown as Response;
+      }
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt', {
+      sharePendingLogin: false,
+    });
+    const first = client.readFolder('/workloads', null);
+    await vi.waitFor(() => expect(logins).toBe(1));
+    // The second caller runs its own login and completes while the first is held.
+    const second = client.readFolder('/workloads', null);
+    await expect(second).resolves.toMatchObject({ status: 'fresh' });
+    expect(logins).toBe(2);
+    // The first caller's own login fails; it neither joined nor stranded the second.
+    held.resolve(new Response(null, { status: 500 }));
+    await expect(first).resolves.toMatchObject({ status: 'unreachable' });
+  });
 });
 
 describe('InfisicalClient delete scan', () => {
   afterEach(stubOfflineNetwork);
+
+  type ScanTarget = {
+    targetEnvironmentSlug: string;
+    targetFolder: string;
+    targetKey: string;
+  };
+  const referenceTest =
+    (target: ScanTarget) =>
+    (environmentSlug: string, entry: CrudEntry): boolean =>
+      valueReferencesSecret({
+        entryEnvironmentSlug: environmentSlug,
+        entry,
+        targetEnvironmentSlug: target.targetEnvironmentSlug,
+        targetFolder: target.targetFolder,
+        targetKey: target.targetKey,
+      });
 
   const TARGET = {
     targetEnvironmentSlug: 'production',
     targetFolder: '/shared',
     targetKey: 'TARGET_KEY',
   } as const;
-  const isReference = (environmentSlug: string, entry: CrudEntry) =>
-    valueReferencesSecret({
-      entryEnvironmentSlug: environmentSlug,
-      entry,
-      targetEnvironmentSlug: TARGET.targetEnvironmentSlug,
-      targetFolder: TARGET.targetFolder,
-      targetKey: TARGET.targetKey,
-    });
+  const isReference = referenceTest(TARGET);
 
   type Row = { secretKey: string; secretValue: string; secretValueHidden?: boolean };
   type FakeImport = { importPath: string; slug: string; projectId: string };
@@ -187,7 +222,7 @@ describe('InfisicalClient delete scan', () => {
     },
   });
 
-  function scanWith(shape: Shape) {
+  function scanWith(shape: Shape, target: ScanTarget = TARGET) {
     const calls = standInStep(call => {
       const env = call.url.searchParams.get('environment') ?? '';
       const path =
@@ -233,7 +268,22 @@ describe('InfisicalClient delete scan', () => {
     const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
     return {
       calls,
-      scan: client.scanForDelete({ ...TARGET, isReference, deadlineMs: Date.now() + 25_000 }),
+      scan: client.scanForDelete({
+        ...target,
+        isReference: referenceTest(target),
+        // Mirrors serve.ts: a folder that imports the target resolves the bare grammar
+        // against the target's secrets in any environment.
+        isRelativeTargetReference: (environmentSlug, entry) =>
+          valueReferencesSecret({
+            entryEnvironmentSlug: environmentSlug,
+            entry,
+            targetEnvironmentSlug: target.targetEnvironmentSlug,
+            targetFolder: target.targetFolder,
+            targetKey: target.targetKey,
+            relativeToTargetFolder: true,
+          }),
+        deadlineMs: Date.now() + 25_000,
+      }),
     };
   }
 
@@ -273,6 +323,154 @@ describe('InfisicalClient delete scan', () => {
       referenced: false,
       imported: false,
       hidden: 0,
+    });
+  });
+
+  it('an uninspected import inside the delete closure fails the scan closed', async () => {
+    // The target folder imports a folder of another project: that template is never read,
+    // so the target's own `${KEY}` resolution cannot be judged from this scan.
+    const crossProject = baseShape();
+    crossProject.imports = {
+      production: {
+        '/shared': [{ importPath: '/shared', slug: 'production', projectId: 'other' }],
+      },
+    };
+    await expect(scanWith(crossProject).scan).resolves.toMatchObject({
+      status: 'fresh',
+      hidden: 1,
+    });
+
+    // `/ci/minting` is intentionally never read; a consumer importing it hides a template
+    // that could name the target.
+    const mintingTemplate = baseShape();
+    mintingTemplate.imports = {
+      production: {
+        '/shared': [{ importPath: '/ci/minting', slug: 'production', projectId: 'project-1' }],
+      },
+    };
+    const { calls, scan } = scanWith(mintingTemplate);
+    await expect(scan).resolves.toMatchObject({ status: 'fresh', hidden: 1 });
+    expect(calls.some(call => call.url.search.includes('minting'))).toBe(false);
+
+    // The same edge one hop further out still rides the closure: the consumer imports a
+    // template, and that template's `${KEY}` resolves against the consumer first.
+    const chained = baseShape();
+    chained.imports = {
+      dev: {
+        '/workloads/web': [
+          { importPath: '/shared', slug: 'production', projectId: 'project-1' },
+          { importPath: '/workloads', slug: 'dev', projectId: 'project-1' },
+        ],
+        '/workloads': [{ importPath: '/shared', slug: 'production', projectId: 'other' }],
+      },
+    };
+    chained.folders.dev['/'] = ['workloads'];
+    chained.folders.dev['/workloads'] = ['web'];
+    await expect(scanWith(chained).scan).resolves.toMatchObject({
+      status: 'fresh',
+      imported: true,
+      hidden: 1,
+    });
+
+    // Outside the closure the same two edges change nothing: an unrelated folder importing
+    // another project or `/ci/minting` never blocks a delete it cannot reach.
+    const unrelated = baseShape();
+    unrelated.imports = {
+      dev: {
+        '/workloads': [
+          { importPath: '/shared', slug: 'production', projectId: 'other' },
+          { importPath: '/ci/minting', slug: 'production', projectId: 'project-1' },
+        ],
+      },
+    };
+    unrelated.folders.dev['/workloads'] = ['web'];
+    await expect(scanWith(unrelated).scan).resolves.toEqual({
+      status: 'fresh',
+      referenced: false,
+      imported: false,
+      hidden: 0,
+    });
+  });
+
+  it('counts a bare template only where an import chain reaches the target folder', async () => {
+    const HOST = {
+      targetEnvironmentSlug: 'production',
+      targetFolder: '/shared',
+      targetKey: 'HOST',
+    } as const;
+    const shape = (imports?: Shape['imports']) => {
+      const next = baseShape();
+      next.imports = imports;
+      next.secrets = {
+        production: { '/shared': [{ secretKey: 'HOST', secretValue: 'v' }] },
+        // `${HOST}` names the entry's own folder unless that folder imports the target.
+        dev: { '/workloads/web': [{ secretKey: 'ALIAS', secretValue: '${HOST}' }] },
+      };
+      return next;
+    };
+    // No import reaches /shared: the dev template names nothing the delete would break.
+    await expect(scanWith(shape(), HOST).scan).resolves.toMatchObject({
+      status: 'fresh',
+      referenced: false,
+    });
+    // The dev folder imports production /shared: its `${HOST}` resolves to the delete target.
+    await expect(
+      scanWith(
+        shape({
+          dev: {
+            '/workloads/web': [
+              { importPath: '/shared/', slug: 'production', projectId: 'project-1' },
+            ],
+          },
+        }),
+        HOST
+      ).scan
+    ).resolves.toMatchObject({ status: 'fresh', referenced: true });
+    // A chain: dev web imports production /workloads, which imports production /shared.
+    const chained = shape({
+      dev: {
+        '/workloads/web': [
+          { importPath: '/workloads', slug: 'production', projectId: 'project-1' },
+        ],
+      },
+      production: {
+        '/workloads': [{ importPath: '/shared', slug: 'production', projectId: 'project-1' }],
+      },
+    });
+    chained.folders.production['/'] = [...(chained.folders.production['/'] ?? []), 'workloads'];
+    chained.folders.production['/workloads'] = [];
+    await expect(scanWith(chained, HOST).scan).resolves.toMatchObject({
+      status: 'fresh',
+      referenced: true,
+    });
+    // Production target folder imports the dev template folder: Infisical resolves the
+    // imported template's bare `${HOST}` against production `/shared` first (Astra F7).
+    const targetImportsDev = shape({
+      production: {
+        '/shared': [{ importPath: '/workloads/web', slug: 'dev', projectId: 'project-1' }],
+      },
+    });
+    await expect(scanWith(targetImportsDev, HOST).scan).resolves.toMatchObject({
+      status: 'fresh',
+      referenced: true,
+      imported: false,
+    });
+    // Negative: an unrelated production folder importing the dev template does NOT reach
+    // `/shared`, so the delete of `/shared/HOST` must stay unblocked.
+    const unrelatedImport = shape({
+      production: {
+        '/workloads': [{ importPath: '/workloads/web', slug: 'dev', projectId: 'project-1' }],
+      },
+    });
+    unrelatedImport.folders.production['/'] = [
+      ...(unrelatedImport.folders.production['/'] ?? []),
+      'workloads',
+    ];
+    unrelatedImport.folders.production['/workloads'] = [];
+    await expect(scanWith(unrelatedImport, HOST).scan).resolves.toMatchObject({
+      status: 'fresh',
+      referenced: false,
+      imported: false,
     });
   });
 

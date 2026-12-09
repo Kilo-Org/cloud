@@ -535,7 +535,22 @@ function ProdTab({
         setSlotRequestId(null);
         onChanged();
       },
-      onError: error => toast.error(errorMessage(error)),
+      onError: (error, variables) => {
+        const message = errorMessage(error);
+        // Every failure refreshes the request: only `reference_not_allowed` refuses before the
+        // claim, so every other error burned the slot and must drop its one-shot token.
+        onChanged();
+        if (message !== 'reference_not_allowed') {
+          setSlots(previous => {
+            const next = { ...previous };
+            delete next[variables.requestId];
+            return next;
+          });
+          // A late error from an older form must not close the form another request opened.
+          setSlotRequestId(current => (current === variables.requestId ? null : current));
+        }
+        toast.error(`${message} — request state refreshed; do not retry blindly`);
+      },
     })
   );
 
@@ -735,7 +750,11 @@ function ProdTab({
                   Continue blind write (slot open)
                 </Button>
               ) : (
-                <Button size="sm" onClick={() => openSlot.mutate({ requestId: request.id })}>
+                <Button
+                  size="sm"
+                  disabled={openSlot.isPending}
+                  onClick={() => openSlot.mutate({ requestId: request.id })}
+                >
                   Open 15-min blind-write slot
                 </Button>
               )

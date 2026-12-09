@@ -12,6 +12,10 @@
 # audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
+# STS_DEPLOY_SCRIPT names the one Worker this job deploys; the mint body then carries
+# `{"script":"<name>"}`, so STS mints a token scoped to that Worker (its policy maps the name to a
+# script tag) instead of the account-wide `Workers Scripts Write`. A policy that maps `scriptTags`
+# requires it: without it the mint answers `denied` `script_not_allowed` and makes no token.
 # By default mint is one attempt, except that a rate-limited refusal (the hourly run-attempt cap)
 # with a retry time of at most 300 s is waited out once and retried once. The runtime publisher
 # uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1 to wait for a confirmed active-slot refusal to
@@ -71,6 +75,17 @@ else
   readonly PROTOCOLS='=https'
 fi
 readonly STS_URL
+
+# The mint body: a scoped per-Worker mint when the job names one, otherwise the unscoped `{}`.
+readonly SCRIPT_PATTERN='^[a-z0-9][a-z0-9_-]{0,62}$'
+if [[ -n ${STS_DEPLOY_SCRIPT:-} ]]; then
+  [[ $STS_DEPLOY_SCRIPT =~ $SCRIPT_PATTERN ]] ||
+    fail "STS_DEPLOY_SCRIPT must be a Worker name matching $SCRIPT_PATTERN"
+  MINT_BODY=$(jq -cn --arg script "$STS_DEPLOY_SCRIPT" '{script: $script}')
+  readonly MINT_BODY
+else
+  readonly MINT_BODY='{}'
+fi
 
 # Prints stdin as one compact JSON value, or `null` unless it is exactly one JSON value. jq reads a
 # stream, so two concatenated objects would each pass every check and print two values.
@@ -159,12 +174,12 @@ time_left() {
 
 mint_with_active_slot_wait() {
   if [[ ${STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT:-} != 1 ]]; then
-    sts_post "$MINT_PATH" '{}'
+    sts_post "$MINT_PATH" "$MINT_BODY"
     return
   fi
   local deadline=$((SECONDS + ACTIVE_SLOT_WAIT_SECONDS))
   while (( deadline - SECONDS >= MINT_ATTEMPT_SECONDS )); do
-    sts_post "$MINT_PATH" '{}' "$deadline"
+    sts_post "$MINT_PATH" "$MINT_BODY" "$deadline"
     if [[ $HTTP_STATUS != 429 ]] || ! jq -e '
       type == "object" and .status == "limited" and .reason == "too_many_active"
       and .tokenId == null and .token == null

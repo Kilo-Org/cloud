@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isMintingFolder } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
 import type { ManagerConfig } from '../env';
 
@@ -283,17 +284,27 @@ async function managerFetch(
 export class InfisicalClient {
   private token: { value: string; expiresAt: number } | null = null;
   private pendingLogin: Promise<string> | null = null;
+  /**
+   * A Durable Object owns its client and may merge concurrent logins into one. A Worker-scope
+   * client (secret CRUD) serves unrelated requests, so one caller's login must never join or
+   * strand another's; it reuses only the cached token.
+   */
+  private readonly sharePendingLogin: boolean;
 
   constructor(
     private readonly config: ManagerConfig,
-    private readonly signLoginJwt: () => Promise<string>
-  ) {}
+    private readonly signLoginJwt: () => Promise<string>,
+    options: { sharePendingLogin?: boolean } = {}
+  ) {
+    this.sharePendingLogin = options.sharePendingLogin ?? true;
+  }
 
   private login(deadlineMs?: number): Promise<string> {
     const cached = this.token;
     if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
       return Promise.resolve(cached.value);
     }
+    if (!this.sharePendingLogin) return this.performLogin(deadlineMs);
     if (this.pendingLogin !== null) {
       // Joining another caller's login: it keeps running for them, but this caller only
       // waits out its own remaining budget.
@@ -430,12 +441,22 @@ export class InfisicalClient {
    * judged by `isReference` (and its imports against the target) and its plaintext dropped
    * before the next batch is fetched, so the values of at most one batch are ever held.
    * Any unreadable environment, folder or import list — including a folder that vanishes
-   * mid-scan — fails the whole scan closed. `/ci/minting` is never enumerated or read.
+   * mid-scan — fails the whole scan closed. `/ci/minting` is never enumerated or read, and an
+   * import edge this scan cannot inspect (another project's folder, or `/ci/minting`) inside
+   * the delete's own template closure adds to `hidden`, so the caller refuses the delete with
+   * incomplete visibility instead of judging a template it never read.
    */
   async scanForDelete(params: {
     targetEnvironmentSlug: string;
     targetFolder: string;
     isReference: (environmentSlug: string, entry: CrudEntry) => boolean;
+    /**
+     * Whether an entry's value names the target in the bare grammar that Infisical resolves
+     * against the entry's own folder. Only folders that import the target folder (directly or
+     * through a chain of imports) can resolve such a value to it, so the caller supplies this
+     * check and the scan decides whether the folder is in that closure.
+     */
+    isRelativeTargetReference?: (environmentSlug: string, entry: CrudEntry) => boolean;
     deadlineMs: number;
   }): Promise<CrudDeleteScanRead> {
     const environments = await this.listProjectEnvironmentsForCrud(params.deadlineMs);
@@ -446,6 +467,16 @@ export class InfisicalClient {
         detail: 'manager project does not list the target environment',
       };
     }
+    const folderKey = (environmentSlug: string, folder: string) =>
+      `${environmentSlug}\u0000${folder.replace(/(.)\/+$/, '$1')}`;
+    // Every (environment, folder) importing another folder of this project, and the folders
+    // whose own values name the target in the import-relative bare grammar.
+    const importEdges = new Map<string, string[]>();
+    const relativeSources = new Set<string>();
+    // Folders whose import list names a source this scan never reads: another project's folder,
+    // or `/ci/minting`, which the scan skips by design. A template behind such an edge could
+    // hold a value naming the target, so its presence in the delete closure fails the scan.
+    const uninspectedImporters = new Set<string>();
     let referenced = false;
     let imported = false;
     let hidden = 0;
@@ -456,6 +487,7 @@ export class InfisicalClient {
         const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
         const results = await Promise.all(
           batch.map(async folder => ({
+            folder,
             read: await this.performCrudRead({
               folder,
               recursive: false,
@@ -467,14 +499,39 @@ export class InfisicalClient {
             imports: await this.listImports(environmentSlug, folder, params.deadlineMs),
           }))
         );
-        for (const { read, imports } of results) {
+        for (const { folder, read, imports } of results) {
           if (read.status !== 'fresh') return read;
           if (imports === null) {
             return { status: 'unreachable', detail: 'manager secret-imports read failed' };
           }
           hidden += read.hidden;
+          const key = folderKey(environmentSlug, folder);
+          if (
+            imports.some(
+              entry =>
+                entry.importProjectId !== this.config.projectId ||
+                isMintingFolder(entry.importPath.replace(/(.)\/+$/, '$1'))
+            )
+          ) {
+            uninspectedImporters.add(key);
+          }
+          const projectImports = imports.filter(
+            entry => entry.importProjectId === this.config.projectId
+          );
+          if (projectImports.length > 0) {
+            importEdges.set(
+              key,
+              projectImports.map(entry => folderKey(entry.importEnvSlug, entry.importPath))
+            );
+          }
           for (const entry of read.entries) {
             if (params.isReference(environmentSlug, entry)) referenced = true;
+            if (
+              params.isRelativeTargetReference !== undefined &&
+              params.isRelativeTargetReference(environmentSlug, entry)
+            ) {
+              relativeSources.add(key);
+            }
           }
           for (const entry of imports) {
             if (
@@ -488,6 +545,50 @@ export class InfisicalClient {
         }
         // `results` (the only batch whose plaintext is in memory) goes out of scope here.
       }
+    }
+    // 1) Every folder that holds or transitively imports the target folder (`consumers`).
+    // 2) Every folder transitively imported BY any consumer (`templates`): Infisical v4 resolves
+    //    an imported template's relative `${KEY}` against the destination folder first, so a
+    //    bare `${KEY}` in either a consumer or any template imported into a consumer resolves to
+    //    the delete target.
+    const targetKey = folderKey(params.targetEnvironmentSlug, params.targetFolder);
+    const consumers = new Set([targetKey]);
+    const consumerQueue = [targetKey];
+    while (consumerQueue.length > 0) {
+      const current = consumerQueue.pop();
+      if (current === undefined) continue;
+      for (const [importer, importedSources] of importEdges) {
+        if (consumers.has(importer) || !importedSources.includes(current)) continue;
+        consumers.add(importer);
+        consumerQueue.push(importer);
+      }
+    }
+    const templates = new Set(consumers);
+    const templateQueue = [...consumers];
+    while (templateQueue.length > 0) {
+      const current = templateQueue.pop();
+      if (current === undefined) continue;
+      for (const source of importEdges.get(current) ?? []) {
+        if (templates.has(source)) continue;
+        templates.add(source);
+        templateQueue.push(source);
+      }
+    }
+    if (!referenced) {
+      for (const source of relativeSources) {
+        if (!templates.has(source)) continue;
+        referenced = true;
+        break;
+      }
+    }
+    // A template we never read can hold a value naming the target, so any uninspected import
+    // edge inside the closure makes the visibility incomplete: `serve.ts` fails the delete
+    // closed rather than admitting one this scan cannot judge. Edges outside the closure are
+    // irrelevant to this delete and never block it.
+    for (const template of templates) {
+      if (!uninspectedImporters.has(template)) continue;
+      hidden += 1;
+      break;
     }
     return { status: 'fresh', referenced, imported, hidden };
   }

@@ -9,6 +9,7 @@ import {
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
+import type { WaitUntil } from '../broker';
 import { getBundleStub, getRefresherStub, getSecretCrudStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
@@ -34,7 +35,10 @@ function clientFor(env: Env, config: StsConfig): InfisicalClient | null {
   if (crudClient === null || crudClient.identityId !== config.crud.identityId) {
     crudClient = {
       identityId: config.crud.identityId,
-      client: new InfisicalClient(config.crud, () => signManagerAssertion(env, config, 'crud')),
+      // A Worker-scope client serves unrelated requests: never share one caller's login.
+      client: new InfisicalClient(config.crud, () => signManagerAssertion(env, config, 'crud'), {
+        sharePendingLogin: false,
+      }),
     };
   }
   return crudClient.client;
@@ -96,6 +100,7 @@ export async function handleSecretCrudRequest(params: {
   policies: PolicyIndex;
   tokenJwks: readonly TokenJwk[] | null;
   bodyText: string | null;
+  waitUntil: WaitUntil;
 }): Promise<Response> {
   const { request, env, config } = params;
   const pathname = new URL(request.url).pathname as SecretCrudPath;
@@ -114,7 +119,10 @@ export async function handleSecretCrudRequest(params: {
   if (!(await verifyWorkloadToken(workloadToken, config, params.tokenJwks))) {
     return json({ status: 'identity_rejected' });
   }
-  const staffResult = await verifyUtsStaffToken(staffToken, config);
+  // `staff-token.ts` reads the presented scope without its signature only to pick the
+  // verifier route; the verifier re-checks it from the signed claims, and the route gate in
+  // `serve.ts` enforces the exact scope each path accepts.
+  const staffResult = await verifyUtsStaffToken(staffToken, env, config, params.waitUntil);
   if (!staffResult.ok) {
     return json(
       staffResult.kind === 'unavailable'
@@ -151,6 +159,7 @@ export async function handleSecretCrudRequest(params: {
     crud: config.crud,
     client: clientFor(env, config),
     ledger: getSecretCrudStub(env, config),
+    freshLedger: () => getSecretCrudStub(env, config),
     deliveryTail: async (workload, key, sinceMs) => {
       try {
         return await getBundleStub(env, config, workload).secretCrudDeliveryTail(key, sinceMs);

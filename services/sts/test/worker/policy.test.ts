@@ -592,6 +592,53 @@ ${lists}    maxActive: 2
     expect(await base.hash('production')).not.toBe(await routes.hash('production'));
   });
 
+  it('moves the policy hash when a migration lease statement timeout changes', async () => {
+    const lease = (timeouts: string) => `workload: ci-prod-operator-x
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: staging-operator-scripts-x
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/db-operator.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: app-readonly
+    ttlSeconds: 1800
+    maxPerRun: 2
+    maxPerHour: 30
+${timeouts}`;
+    const base = loadPolicies({
+      'ci-prod-operator-x.yaml': lease(
+        '    defaultStatementTimeoutMs: 120000\n    maxStatementTimeoutMs: 1800000\n'
+      ),
+    });
+    const defaultChanged = loadPolicies({
+      'ci-prod-operator-x.yaml': lease(
+        '    defaultStatementTimeoutMs: 60000\n    maxStatementTimeoutMs: 1800000\n'
+      ),
+    });
+    const maxChanged = loadPolicies({
+      'ci-prod-operator-x.yaml': lease(
+        '    defaultStatementTimeoutMs: 120000\n    maxStatementTimeoutMs: 900000\n'
+      ),
+    });
+    // The snapshot's dynamic key names both timeouts, so a change moves the hash even though
+    // the grant's bounds and target are unchanged.
+    expect(base.snapshot('staging')[0]?.dynamic).not.toEqual(
+      defaultChanged.snapshot('staging')[0]?.dynamic
+    );
+    expect(base.snapshot('staging')[0]?.dynamic).not.toEqual(
+      maxChanged.snapshot('staging')[0]?.dynamic
+    );
+    expect(await base.hash('staging')).not.toBe(await defaultChanged.hash('staging'));
+    expect(await base.hash('staging')).not.toBe(await maxChanged.hash('staging'));
+  });
+
   it('moves the policy hash when a permission group is renamed', async () => {
     const deploy = (groupName: string) => `workload: ci-deploy-x
 environments: [production]

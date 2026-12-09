@@ -1,4 +1,5 @@
 import {
+  STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE,
   STS_SECRET_CRUD_APPROVE_PATH,
@@ -31,6 +32,7 @@ import {
   SecretCrudSubmitRequestSchema,
   SecretCrudValidateCreateRequestSchema,
   isMintingFolder,
+  type SecretChangeRequestView,
   type SecretCrudPath,
   type SecretCrudRefusalReason,
   type SecretCrudResult,
@@ -51,6 +53,7 @@ import {
   valueReferencesSecret,
 } from './gates';
 import { approverRefusal, type StaffIdentity } from './staff-token';
+import { toView } from './state';
 import type { SecretCrudAuditRecord } from '../audit/events';
 
 /**
@@ -91,6 +94,12 @@ export type SecretCrudDeps = {
     | 'deleteSecretForCrud'
   > | null;
   ledger: SecretCrudLedger;
+  /**
+   * A newly created ledger stub for settlement retries after a transport failure: Cloudflare
+   * advises recreating a Durable Object stub once an RPC throws, because the cached stub may
+   * keep failing. Omitted: the original ledger is reused.
+   */
+  freshLedger?: () => SecretCrudDeps['ledger'];
   /**
    * The local STS delivery tail for one workload's BundleDO audit stream: deliveries
    * naming the key among rows Axiom may not hold yet. Null refuses the delete.
@@ -146,6 +155,49 @@ const DELETE_TAIL_CONCURRENCY = 8;
 const LOCAL_DELIVERY_TAIL_WINDOW_MS = 24 * 60 * 60 * 1000;
 const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds: 30 };
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
+
+/** Settlement attempts for the `executed` transition; only the ledger RPC is ever retried. */
+const SETTLE_ATTEMPTS = 3;
+
+/**
+ * Commits the `executed` transition of a claim the Worker already made. A lost reply is not a
+ * failure: the object may have committed `executed` before its reply was dropped, so the row
+ * is re-read and a terminal execution answers ok. A row still `executing` means the commit did
+ * not land, so the ledger RPC — never Infisical, whose write already happened — is attempted
+ * again, up to a bounded count. Never calls `markFailed`, which would overwrite the executed
+ * state — a row still not executed answers unavailable instead.
+ */
+async function settleExecuted(
+  deps: SecretCrudDeps,
+  params: { requestId: string; infisicalVersion: number | null; now: number }
+): Promise<
+  | { kind: 'executed'; request: SecretChangeRequestView }
+  | { kind: 'refused'; reason: SecretCrudRefusalReason }
+  | { kind: 'unavailable' }
+> {
+  const freshLedger = deps.freshLedger ?? (() => deps.ledger);
+  let ledger = deps.ledger;
+  for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+    try {
+      const done = await ledger.markExecuted(params);
+      return done.ok
+        ? { kind: 'executed', request: done.request }
+        : { kind: 'refused', reason: done.reason };
+    } catch {
+      // Recreate the stub after a transport exception: the cached one may keep failing.
+      ledger = freshLedger();
+      const row = await ledger
+        .target({ requestId: params.requestId, now: params.now })
+        .catch(() => null);
+      if (row === null) return { kind: 'unavailable' };
+      if (row.status === 'executed') return { kind: 'executed', request: toView(row) };
+      // Only `executing` is retryable: another status means this claim cannot be moved to
+      // `executed` by repeating the RPC.
+      if (row.status !== 'executing') return { kind: 'unavailable' };
+    }
+  }
+  return { kind: 'unavailable' };
+}
 
 /**
  * Races `promise` against the delete gate's shared deadline: an RPC that would outlast
@@ -396,6 +448,18 @@ async function serveSecretCrudRoutes(
   if (!deps.staff.includes(staff.sub) && !deps.superAdmins.includes(staff.sub)) {
     return refused('not_staff');
   }
+  // Exact scope per route, before anything reads the body or calls Infisical: only the
+  // decision routes accept the step-up approve scope, and it must carry its decision
+  // binding; every other route accepts the base staff scope without one. A spent or
+  // unspent approve token can never reach a plain CRUD route.
+  const deciding = path === STS_SECRET_CRUD_APPROVE_PATH || path === STS_SECRET_CRUD_REJECT_PATH;
+  if (
+    deciding
+      ? staff.scope !== STS_SECRET_CRUD_APPROVE.scope
+      : staff.scope !== STS_SECRET_CRUD.scope || staff.decisionBinding !== undefined
+  ) {
+    return refused('scope_mismatch');
+  }
   const now = deps.now ?? Date.now;
   const prodSlug = deps.crud.environmentSlug;
   const client = deps.client;
@@ -488,7 +552,6 @@ async function serveSecretCrudRoutes(
           : SecretCrudRejectRequestSchema;
       const parsed = schema.safeParse(body);
       if (!parsed.success) return INVALID;
-      if (staff.scope !== STS_SECRET_CRUD_APPROVE.scope) return refused('step_up_stale');
       const expectedAction =
         path === STS_SECRET_CRUD_APPROVE_PATH ? 'secret_crud_approve' : 'secret_crud_reject';
       if (
@@ -510,8 +573,8 @@ async function serveSecretCrudRoutes(
       };
       const result =
         path === STS_SECRET_CRUD_APPROVE_PATH
-          ? await deps.ledger.approve(decision)
-          : await deps.ledger.reject(decision);
+          ? await deps.ledger.approve({ ...decision, superAdmins: deps.superAdmins })
+          : await deps.ledger.reject({ ...decision, superAdmins: deps.superAdmins });
       if (!result.ok) return refused(result.reason);
       return {
         status: 'ok',
@@ -529,6 +592,7 @@ async function serveSecretCrudRoutes(
         requesterSub: staff.sub,
         slotTokenHash: await sha256Hex(slotToken),
         now: now(),
+        superAdmins: deps.superAdmins,
       });
       if (!result.ok) return refused(result.reason);
       // The plaintext leaves exactly once, to the verified requester over this response.
@@ -553,6 +617,7 @@ async function serveSecretCrudRoutes(
         requesterSub: staff.sub,
         slotTokenHash: await sha256Hex(parsed.data.slotToken),
         now: now(),
+        superAdmins: deps.superAdmins,
       });
       if (!consumed.ok) return refused(consumed.reason);
       // The slot is non-renewable: every post-claim refusal settles the request as failed,
@@ -609,15 +674,16 @@ async function serveSecretCrudRoutes(
           });
           return UNAVAILABLE;
         }
-        const done = await deps.ledger.markExecuted({
+        const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
           infisicalVersion: written.version,
           now: now(),
         });
-        if (!done.ok) return refused(done.reason);
+        if (settled.kind === 'refused') return refused(settled.reason);
+        if (settled.kind === 'unavailable') return UNAVAILABLE;
         return {
           status: 'ok',
-          request: done.request,
+          request: settled.request,
           version: written.version,
           duplicateOfShared: duplicate !== null,
         };
@@ -649,6 +715,7 @@ async function serveSecretCrudRoutes(
               attemptId,
               deadlineMs,
               now: now(),
+              superAdmins: deps.superAdmins,
             })
           ),
           deadlineMs,
@@ -704,6 +771,17 @@ async function serveSecretCrudRoutes(
               targetEnvironmentSlug: prodSlug,
               targetFolder: target.folder,
               targetKey: target.key,
+            }),
+          // A folder that imports the target folder resolves the bare grammar against its
+          // secrets, so the same reference in any environment counts for such a folder.
+          isRelativeTargetReference: (environmentSlug, entry) =>
+            valueReferencesSecret({
+              entryEnvironmentSlug: environmentSlug,
+              entry,
+              targetEnvironmentSlug: prodSlug,
+              targetFolder: target.folder,
+              targetKey: target.key,
+              relativeToTargetFolder: true,
             }),
         });
         if (scan.status !== 'fresh') {
@@ -814,13 +892,14 @@ async function serveSecretCrudRoutes(
           });
           return UNAVAILABLE;
         }
-        const done = await deps.ledger.markExecuted({
+        const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
           infisicalVersion: null,
           now: now(),
         });
-        if (!done.ok) return refused(done.reason);
-        return { status: 'ok', request: done.request };
+        if (settled.kind === 'refused') return refused(settled.reason);
+        if (settled.kind === 'unavailable') return UNAVAILABLE;
+        return { status: 'ok', request: settled.request };
       } catch {
         await deps.ledger.markFailed({
           requestId: parsed.data.requestId,

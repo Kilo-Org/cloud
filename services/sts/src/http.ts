@@ -900,6 +900,7 @@ export async function handleRequest(
       policies: authority.policies,
       tokenJwks: await tokenKeySetKeys(env, config),
       bodyText: read.status === 'ok' ? read.text : null,
+      waitUntil: promise => ctx.waitUntil(promise),
     });
   }
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {

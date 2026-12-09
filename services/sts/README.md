@@ -2345,10 +2345,12 @@ Scripts Write` group with `Individual Workers Editor`
 keeps every other declared group. Cloudflare's returned policies must carry exactly that nested
 resource and that group's name, or STS deletes the token (`grant_mismatch`). A request that names a
 Worker its grant does not map, or a grant that no longer declares the account-wide group, answers
-`denied` `script_not_allowed` (403, not retryable) and calls nothing. A request without `script`
-mints the declared account-wide set exactly as before, so STS and the workflow can roll out in
-either order. If Cloudflare refuses a scoped create with 403, the mint answers `unavailable`; the
-minting token then needs a group that covers the per-Worker scope.
+`denied` `script_not_allowed` (403, not retryable) and calls nothing. A grant that maps `scriptTags`
+requires the body's `script`: a mint without one answers `script_not_allowed`, and the object checks
+its own policy bundle as well as the grant it was handed, so an HTTP isolate still serving the
+previous bundle cannot mint the account-wide set for a mapped Worker. A grant that maps no tags
+mints the declared account-wide set. If Cloudflare refuses a scoped create with 403, the mint
+answers `unavailable`; the minting token then needs a group that covers the per-Worker scope.
 
 **Per-run limits (`maxPerRun`).** A grant that sets `maxPerRun` counts `maxActive` and
 `maxPerHour` in GitHub run attempts (run id and attempt) instead of tokens, and allows each run
@@ -2449,13 +2451,15 @@ migrations.
 **Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 30 seconds for
 Cloudflare to verify the new account token as active before exposing it to deploy steps.
 Verification never retries minting. If it times out, the token ID remains available to the revoke
-step. The job asks with no body and revokes in an `always()` step:
+step. The job sends `{"script":"<worker>"}` with the Worker its `wrangler.jsonc` names (mapped
+grants require it), and revokes in an `always()` step:
 
 ```sh
 oidc() { curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
   "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://sts.kiloapps.io" | jq -r .value; }
 answer=$(curl -sS --fail-with-body -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token \
-  -H "Authorization: Bearer $(oidc)")
+  -H "Authorization: Bearer $(oidc)" -H 'content-type: application/json' \
+  -d '{"script":"<worker>"}')
 echo "::add-mask::$(jq -r .token <<<"$answer")"
 # CLOUDFLARE_API_TOKEN=<.token> pnpm run deploy && pnpm run watch:deploy
 # then, in an always() step, with a fresh OIDC token:
@@ -2467,7 +2471,7 @@ curl -sS -X POST https://sts.kiloapps.io/v1/ci/cloudflare-deploy-token/revoke \
 | Answer | HTTP | Meaning |
 |---|---|---|
 | `ok` | 200 | `token` (`cfat_...`), `tokenId`, `expiresAt`, `ttlSeconds`, `permissionSet` |
-| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the body names a Worker the grant's `scriptTags` does not map, or the grant no longer declares the account-wide script group) |
+| `denied` | 401 or 403 | `identity_rejected` (401: another workflow, event, ref or GitHub environment, a fork's event, or a token without a run id), `unknown_workload`, `environment_mismatch`, `grant_not_allowed`, `not_configured` (STS's setup step 3 has not pinned the forbidden and allowed groups; no retry helps), `script_not_allowed` (the grant maps `scriptTags` and the body names no Worker or one they do not map, or the grant no longer declares the account-wide script group) |
 | `limited` | 429, `Retry-After` | `too_many_active` (the policy's `maxActive` unexpired tokens, one being made or one whose deletion failed included; run attempts holding one under `maxPerRun`), `rate_limited` (`maxPerHour` mint requests in the last hour; run attempts under `maxPerRun`), `run_limit` (this run attempt made `maxPerRun` mint requests in the last hour) or `account_limit` (this environment holds 100 tokens that may exist at Cloudflare: being made, unexpired, owed a deletion, possibly left by a creation whose outcome is unknown (not one Cloudflare refused or that was never sent), or found by the sweep and not yet deleted; two environments then hold at most 200 of the account's 500, 5 minutes) |
 | `invalid_request` | 400 (413 above 1 KB) | A body other than empty, `{}`, or `{"script":"<worker>"}` |
 | `unavailable` | 503, `Retry-After` | No minting credential, Cloudflare refused or failed (a 429's `Retry-After` is passed on), the object did not answer in 35 seconds, or the environment has no `CF_DEPLOY_ACCOUNT_ID` |

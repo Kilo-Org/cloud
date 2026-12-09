@@ -65,7 +65,7 @@ export type KeySetRead =
       body: string;
       ageMs: number;
       oldestAgeMs: number;
-      incompleteSigners: readonly number[];
+      incompleteSigners: number[];
     }
   | KeySetFailure;
 
@@ -76,7 +76,7 @@ type ServedSet = {
   body: string;
   oldestReadAt: number;
   newestReadAt: number;
-  incompleteSigners: readonly number[];
+  incompleteSigners: number[];
 };
 
 type ReadState =

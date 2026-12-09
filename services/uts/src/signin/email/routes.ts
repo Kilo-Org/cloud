@@ -537,7 +537,8 @@ async function completeRedeemedEmail(
           proof.returnTo,
           proof.email,
           false,
-          'signup_unavailable'
+          'signup_unavailable',
+          methods.settings.sso.status === 'on'
         );
       }
       expectedAccount = resolved.accountId;

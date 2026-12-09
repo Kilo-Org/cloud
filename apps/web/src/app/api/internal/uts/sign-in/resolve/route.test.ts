@@ -101,10 +101,16 @@ const organizationIds: string[] = [];
 const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.resolve' };
-const call = (body: object) =>
+/** What a current Worker sends: the answers it understands and the client it authenticated with. */
+const workerHeaders = {
+  'x-uts-resolve-capabilities': 'mailbox_unverified',
+  'x-uts-provider-client': 'fixture-uts-client',
+};
+const call = (body: object, headers: Record<string, string> = workerHeaders) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/sign-in/resolve', {
       method: 'POST',
+      headers,
       body: JSON.stringify(body),
     })
   );
@@ -174,6 +180,14 @@ async function seed(provider: 'google' | 'linkedin' | 'github') {
     .values({ provider, provider_account_id: subject, kilo_user_id: id, email, avatar_url: '' });
   return { id, email, subject };
 }
+
+const proofOf = async (id: string) =>
+  (
+    await db.query.user_auth_provider.findFirst({
+      where: eq(user_auth_provider.kilo_user_id, id),
+      columns: { uts_import_proof: true },
+    })
+  )?.uts_import_proof ?? null;
 
 it('separates the collision prompt from exact provider ownership, even when email is identical', async () => {
   const fixture = await seed('google');
@@ -1102,7 +1116,23 @@ it('moves a proven GitHub sign-in onto its own unproved method as the primary ma
       ],
     })
   );
-  // The live proof is the read's evidence: no method is added or replaced.
+  // The proof is written, not inferred: the drain and this resolve read one row under one version.
+  expect(await proofOf(fixture.id)).toMatchObject({
+    provider: 'github',
+    providerAccountId: fixture.subject,
+    subject: fixture.subject,
+    clientId: 'fixture-uts-client',
+    verifiedEmail: fixture.email,
+  });
+  const delivered = mockSend.mock.calls[0][0];
+  const actual = jest.requireActual<typeof AccountSnapshotModule>(
+    '@kilocode/web-shared/lib/uts-bff/account-snapshot'
+  );
+  expect(await actual.loadWebAccountMirror(fixture.id)).toEqual({
+    outcome: 'snapshot',
+    snapshot: delivered,
+  });
+  // No method is added or replaced.
   expect(
     await db
       .select({ provider: user_auth_provider.provider })
@@ -1111,25 +1141,77 @@ it('moves a proven GitHub sign-in onto its own unproved method as the primary ma
   ).toEqual([{ provider: 'github' }]);
 });
 
-it('asks for one email confirmation when the proven address is not the account primary', async () => {
+it("refreshes another environment's positive proof with this deployment's observation", async () => {
   const fixture = await seed('github');
-  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-  try {
-    expect(
-      await (
-        await call({
-          provider: 'github',
-          subject: fixture.subject,
-          emailHint: 'a-different-address@example.test',
-        })
-      ).json()
-    ).toEqual({ outcome: 'mailbox_unverified' });
-    expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('"event":"uts.sign_in_resolve.mailbox_unverified"')
-    );
-  } finally {
-    warn.mockRestore();
-  }
+  await db
+    .update(user_auth_provider)
+    .set({
+      uts_import_proof: {
+        provider: 'github',
+        providerAccountId: fixture.subject,
+        subject: fixture.subject,
+        issuer: 'https://github.com/login/oauth',
+        clientId: 'fixture-app',
+        verifiedEmail: fixture.email,
+        observedAt: new Date(Date.now() - 60_000).toISOString(),
+        sourceEnvironment: 'staging',
+      },
+    })
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(await proofOf(fixture.id)).toMatchObject({
+    verifiedEmail: fixture.email,
+    clientId: 'fixture-uts-client',
+    sourceEnvironment: 'development',
+  });
+});
+
+it('keeps a production observation that refused this method, and asks for the mailbox step', async () => {
+  const fixture = await seed('github');
+  const observed = {
+    provider: 'github',
+    providerAccountId: fixture.subject,
+    subject: fixture.subject,
+    issuer: 'https://github.com/login/oauth',
+    clientId: 'fixture-app',
+    verifiedEmail: null,
+    observedAt: new Date().toISOString(),
+    sourceEnvironment: 'production',
+  };
+  await db
+    .update(user_auth_provider)
+    .set({ uts_import_proof: observed })
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome: 'mailbox_unverified' });
+  expect(await proofOf(fixture.id)).toEqual(observed);
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('does not trust a Google address Google is not authoritative for', async () => {
+  const id = randomUUID();
+  const subject = randomUUID();
+  const email = `member-${id}@corp.example`;
+  users.push(id);
+  await db.insert(kilocode_users).values(defineTestUserInsert({ id, google_user_email: email }));
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: subject,
+    kilo_user_id: id,
+    email,
+    avatar_url: '',
+  });
+  expect(await (await call({ provider: 'google', subject, emailHint: email })).json()).toEqual({
+    outcome: 'mailbox_unverified',
+  });
+  expect(await proofOf(id)).toBeNull();
   expect(mockSend).not.toHaveBeenCalled();
 });
 
@@ -1141,7 +1223,20 @@ it('asks for one email confirmation when the sign-in proves no address at all', 
   expect(mockSend).not.toHaveBeenCalled();
 });
 
-it('asks for one email confirmation when a production copy must refresh a foreign proof', async () => {
+it('keeps the refusal for a Worker that does not name the mailbox step', async () => {
+  const fixture = await seed('github');
+  expect(
+    await (
+      await call(
+        { provider: 'github', subject: fixture.subject },
+        { 'x-uts-provider-client': 'fixture-uts-client' }
+      )
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('keeps a continuity proof-refresh refusal out of the email-confirmation step', async () => {
   const fixture = await seed('github');
   mockMirror.mockResolvedValueOnce({
     outcome: 'unsupported_snapshot',
@@ -1151,6 +1246,6 @@ it('asks for one email confirmation when a production copy must refresh a foreig
     await (
       await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
     ).json()
-  ).toEqual({ outcome: 'mailbox_unverified' });
+  ).toEqual({ outcome: 'refused' });
   expect(mockSend).not.toHaveBeenCalled();
 });

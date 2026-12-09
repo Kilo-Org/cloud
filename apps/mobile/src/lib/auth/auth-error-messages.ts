@@ -94,6 +94,9 @@ const NATIVE_REFUSAL_KEYS = {
   code_locked: 'authErrors.tooManyAttempts',
   rate_limited: 'authErrors.tooManySignInAttempts',
   account_blocked: 'authErrors.blocked',
+  // The account exists, but this method does not prove its address: the email sign-in (under the
+  // more-sign-in-options control) confirms it once and finishes the move.
+  email_unverified: 'authErrors.differentOauth',
 } satisfies Record<string, AuthErrorMessageKey>;
 
 /** The catalog key for a native sign-in refusal code, or undefined when no copy names it. */

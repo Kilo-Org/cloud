@@ -57,10 +57,7 @@ import {
   WORKOS_PROOF_ISSUER,
   type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
-import {
-  loadWebAccountMirror,
-  type LiveMailbox,
-} from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   advanceUserAuthorityVersion,
   readUserAuthorityVersion,
@@ -76,6 +73,16 @@ const retry = { outcome: 'retry' } as const;
 const emailInUse = { outcome: 'email_in_use' } as const;
 const ssoRequired = { outcome: 'sso_required' } as const;
 const mailboxUnverified = { outcome: 'mailbox_unverified' } as const;
+
+/**
+ * The answer carries `mailbox_unverified` only to a caller that names it. A Worker deployed before
+ * the answer existed would parse it as invalid and answer a retry, so an older caller keeps the
+ * refusal it knows.
+ */
+const RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
+const MAILBOX_UNVERIFIED_CAPABILITY = 'mailbox_unverified';
+/** The OAuth client UTS authenticated the provider sign-in with, for the proof it may record. */
+const PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
 
 function primaryMailboxIndex(email: string) {
   return or(
@@ -495,34 +502,96 @@ async function reconcileWorkosSignIn(
 }
 
 /**
- * The mailbox this OAuth sign-in just proved, for the exact method the user signed in with, when
- * that method is the one the account's primary address was linked with. UTS passes an `emailHint`
- * only for a provider-verified address, so the row carries the primary for this read the way a
- * stored proof's row does.
+ * The providers whose legacy rows never prove the mailbox they were linked with. A live sign-in
+ * can: UTS names the provider-verified address in `emailHint`. Google is not one of them: a Google
+ * row proves its own address through Web's `googleEmailIsAuthoritative` rule, and an address Google
+ * is not authoritative for is never a proof here either.
  */
-async function liveMailboxForSignIn(
+const LIVE_PROOF_ISSUERS: Partial<Record<UtsOAuthProvider, string>> = {
+  github: 'https://github.com/login/oauth',
+  discord: 'https://discord.com/oauth2',
+};
+
+/**
+ * Records the proof this OAuth sign-in just gave for its own legacy method, so the mirror reads
+ * the row as proving the account's primary address. The write keeps one source version for the
+ * snapshot: this resolve and the background drain read the same row and publish the same mirror.
+ *
+ * Only a row with no proof, or one from another environment, is written. A production observation
+ * stays authoritative whatever it says, including a negative one.
+ */
+async function persistLiveMailboxProof(
   accountId: string,
   provider: UtsOAuthProvider,
   subject: string,
-  emailHint: string
-): Promise<LiveMailbox | undefined> {
+  emailHint: string,
+  providerClientId: string | undefined,
+  environment: WebStsDeployment['environment']
+): Promise<void> {
+  const issuer = LIVE_PROOF_ISSUERS[provider];
+  if (issuer === undefined || providerClientId === undefined) return;
   const mailbox = getDeliveredEmailAddress(emailHint);
-  const account = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, accountId),
-    columns: { google_user_email: true },
+  await withWebAuthorityWriter(async tx => {
+    const [account] = await tx
+      .select({
+        email: users.google_user_email,
+        blocked_at: users.blocked_at,
+        blocked_reason: users.blocked_reason,
+        account_deletion_requested_at: users.account_deletion_requested_at,
+      })
+      .from(users)
+      .where(eq(users.id, accountId))
+      .for('update');
+    if (!account) return;
+    if (isBlockedAccount(account) || hasPendingDeletionRequest(account)) return;
+    if (getDeliveredEmailAddress(account.email) !== mailbox) return;
+    const version = await readUserAuthorityVersion(tx, accountId);
+    if (version?.deleted || version?.mailboxUnconfirmed) return;
+    if (await pendingAuthority(tx, accountId)) return;
+    const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
+      where: eq(uts_mailbox_proof_corrections.user_id, accountId),
+      columns: { id: true },
+    });
+    if (correction) return;
+    const [method] = await tx
+      .select({
+        providerAccountId: methods.provider_account_id,
+        email: methods.email,
+        proof: methods.uts_import_proof,
+      })
+      .from(methods)
+      .where(and(eq(methods.kilo_user_id, accountId), exactProviderKey(provider, subject)))
+      .limit(1)
+      .for('update');
+    if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return;
+    // A production record of this method is authoritative: refreshing it would rewrite what
+    // production observed, and a negative one must keep refusing the copy.
+    if (utsAuthMethodProofSchema.safeParse(method.proof).data?.sourceEnvironment === 'production')
+      return;
+    await persistUtsSignInProof(
+      tx,
+      accountId,
+      { provider, provider_account_id: method.providerAccountId },
+      utsAuthMethodProofSchema.parse({
+        provider,
+        providerAccountId: method.providerAccountId,
+        subject: method.providerAccountId,
+        issuer,
+        clientId: providerClientId,
+        verifiedEmail: mailbox,
+        observedAt: new Date().toISOString(),
+        sourceEnvironment: environment,
+      })
+    );
+    await advanceUserAuthorityVersion(tx, accountId);
   });
-  if (!account || getDeliveredEmailAddress(account.google_user_email) !== mailbox) return undefined;
-  const method = await db.query.user_auth_provider.findFirst({
-    where: and(exactProviderKey(provider, subject), eq(methods.kilo_user_id, accountId)),
-    columns: { provider_account_id: true, email: true },
-  });
-  if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return undefined;
-  return { provider, providerAccountId: method.provider_account_id, verifiedEmail: mailbox };
 }
 
 async function resolve(
   input: UtsSignInResolveRequest,
-  environment: WebStsDeployment['environment']
+  environment: WebStsDeployment['environment'],
+  capabilities: ReadonlySet<string>,
+  providerClientId: string | undefined
 ): Promise<UtsSignInResolveResponse> {
   // The reason names no account or credential, only which check refused the copy.
   const refuse = (
@@ -595,30 +664,37 @@ async function resolve(
     (await ssoRequiredFor(subject))
   )
     return refuse('sso_required', ssoRequired);
-  const liveMailbox =
+  if (
     input.provider !== 'email' &&
     input.provider !== 'passkey' &&
     input.provider !== 'workos' &&
     input.emailHint !== undefined
-      ? await liveMailboxForSignIn(subject, input.provider, input.subject, input.emailHint)
-      : undefined;
-  const source = await loadWebAccountMirror(subject, undefined, liveMailbox);
+  )
+    await persistLiveMailboxProof(
+      subject,
+      input.provider,
+      input.subject,
+      input.emailHint,
+      providerClientId,
+      environment
+    );
+  const source = await loadWebAccountMirror(subject);
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome === 'budget_exhausted') return retry;
   // An undelivered session end defers the copy; the drain publishes once that effect settles.
   if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
     return retry;
   if (source.outcome !== 'snapshot') {
-    // This sign-in proves the identity but not the account's primary mailbox (the provider's
-    // address is private or differs from it): one email confirmation finishes the move, so it is
-    // a step, not a refusal.
+    // This sign-in proves the identity but not the account's primary mailbox: one email
+    // confirmation finishes the move, so it is a step, not a refusal. Only a caller that names
+    // the answer gets it, and only the primary-mailbox reason is worth confirming: a proof the
+    // continuity rules want refreshed cannot be finished by an email sign-in.
     if (
+      source.outcome === 'unverified_primary_email' &&
+      capabilities.has(MAILBOX_UNVERIFIED_CAPABILITY) &&
       input.provider !== 'email' &&
       input.provider !== 'passkey' &&
-      input.provider !== 'workos' &&
-      (source.outcome === 'unverified_primary_email' ||
-        (source.outcome === 'unsupported_snapshot' &&
-          source.reason === 'mailbox_proof_refresh_required'))
+      input.provider !== 'workos'
     )
       return refuse(source.reason, mailboxUnverified);
     return refuse(source.reason);
@@ -676,8 +752,18 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = UtsSignInResolveRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
+  const capabilities = new Set(
+    (request.headers.get(RESOLVE_CAPABILITIES_HEADER) ?? '')
+      .split(',')
+      .map(entry => entry.trim())
+      .filter(entry => entry !== '')
+  );
+  const providerClientId = request.headers.get(PROVIDER_CLIENT_HEADER) ?? undefined;
   try {
-    return Response.json(await resolve(parsed.data, deployment.environment), { headers });
+    return Response.json(
+      await resolve(parsed.data, deployment.environment, capabilities, providerClientId),
+      { headers }
+    );
   } catch {
     return Response.json(retry, { status: 503, headers });
   }

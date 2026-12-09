@@ -41,7 +41,12 @@ const issued = (token: string, expiresAt: number): MintResult => ({
 
 const input = { provider: 'google' as const, subject: 'provider-subject-1' };
 
-type Recorded = { url: string; authorization: string | null };
+type Recorded = {
+  url: string;
+  authorization: string | null;
+  capabilities: string | null;
+  client: string | null;
+};
 
 /** Answers `fetch` with `answer` and records the one request. */
 function standIn(answer: () => Promise<Response> | Response): Recorded[] {
@@ -51,6 +56,8 @@ function standIn(answer: () => Promise<Response> | Response): Recorded[] {
     calls.push({
       url: url instanceof Request ? url.url : String(url),
       authorization: headers.get('authorization'),
+      capabilities: headers.get('x-uts-resolve-capabilities'),
+      client: headers.get('x-uts-provider-client'),
     });
     return await answer();
   });
@@ -114,6 +121,8 @@ describe('lazy import failures', () => {
       {
         url: 'http://localhost:3000/api/internal/uts/sign-in/resolve',
         authorization: 'Bearer sts-token-value',
+        capabilities: 'mailbox_unverified',
+        client: null,
       },
     ]);
     const [line] = logged(errors);
@@ -276,6 +285,24 @@ describe('lazy import failures', () => {
     );
     expect(await resolve(input)).toEqual({ outcome: 'missing' });
     expect(errors.mock.calls).toEqual([]);
+  });
+
+  it('names the answers it understands and the client it authenticated with', async () => {
+    const fetches = standIn(() => Response.json({ outcome: 'missing' }));
+    const resolve = signInResolver(
+      sts(issued('sts-token-value', futureSeconds())),
+      config,
+      createExecutionContext()
+    );
+    expect(await resolve(input, { providerClientId: 'client-fixture' })).toEqual({
+      outcome: 'missing',
+    });
+    expect(fetches).toEqual([
+      expect.objectContaining({
+        capabilities: 'mailbox_unverified',
+        client: 'client-fixture',
+      }),
+    ]);
   });
 
   it('answers the mailbox step a Web deploy can add, and every older outcome, as they are', async () => {

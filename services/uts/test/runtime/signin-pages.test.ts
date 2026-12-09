@@ -1009,7 +1009,14 @@ describe('lazy import refusal', () => {
   });
 
   it('opens the organization SSO page prefilled with the address the sign-in proved', async () => {
-    const response = lazyImportRefusal('sso_required', returnTo, 'person@example.test', true);
+    const response = lazyImportRefusal(
+      'sso_required',
+      returnTo,
+      'person@example.test',
+      true,
+      'signup_unavailable',
+      true
+    );
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain('action="/signin/sso/start"');
@@ -1019,8 +1026,38 @@ describe('lazy import refusal', () => {
     expect(html).not.toContain('/signin/email/start');
   });
 
+  it('keeps the SSO refusal when this server runs no SSO start', async () => {
+    const response = lazyImportRefusal('sso_required', returnTo, 'person@example.test', true);
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain('requires single sign-on');
+    expect(html).not.toContain('sso-continuation-form');
+  });
+
+  it("keeps the device tab's flow on the SSO continuation, and no code with it", async () => {
+    const response = lazyImportRefusal(
+      'sso_required',
+      `/device?flow=${'F'.repeat(43)}&user_code=ABCD-EFGH`,
+      'person@example.test',
+      true,
+      'signup_unavailable',
+      true
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(
+      `name="return_to" value="/device?flow=${'F'.repeat(43)}"`
+    );
+  });
+
   it('keeps the SSO refusal when this sign-in proved no address', async () => {
-    const response = lazyImportRefusal('sso_required', returnTo, null, true);
+    const response = lazyImportRefusal(
+      'sso_required',
+      returnTo,
+      null,
+      true,
+      'signup_unavailable',
+      true
+    );
     expect(response.status).toBe(403);
     expect(await response.text()).toContain('requires single sign-on');
   });

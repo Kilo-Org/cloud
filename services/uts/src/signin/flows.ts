@@ -22,7 +22,12 @@ import type { EmailSignIn } from './email/delivery';
 import type { TurnstileCheck } from './email/turnstile';
 import { clientGeoContext, type ClientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { mailAddress, maskedAddress } from './email/address';
-import { continuedReturnPath, isDeviceFlow, plainReturnPath } from './device/continuation';
+import {
+  continuedReturnPath,
+  isDeviceFlow,
+  plainReturnPath,
+  ssoReturnPath,
+} from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter, type AnonymousWrite } from './limits';
 import { requestNetwork } from './network';
@@ -397,17 +402,20 @@ export function lazyImportRefusal(
   returnTo: string,
   email?: string | null,
   emailRecovery = false,
-  missingReason: LazyImportMissingReason = 'signup_unavailable'
+  missingReason: LazyImportMissingReason = 'signup_unavailable',
+  /** Whether this server runs the WorkOS SSO start the continuation page posts to. */
+  ssoEnabled = false
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
   if (outcome === 'retry') return unavailablePage(true, back);
   if (outcome === 'sso_required') {
     // UTS holds the address this sign-in proved, so the organization's page opens prefilled
-    // instead of sending the user back to type it again.
-    return address === null
+    // instead of sending the user back to type it again. Without SSO on this server there is no
+    // start to post to, so the refusal keeps its copy.
+    return address === null || !ssoEnabled
       ? refusalPage('sso_required', back)
-      : ssoContinuationPage({ email: address, returnTo: back });
+      : ssoContinuationPage({ email: address, returnTo: ssoReturnPath(returnTo) });
   }
   if (outcome === 'mailbox_unverified') {
     if (!emailRecovery)
@@ -976,7 +984,10 @@ export async function finishFlow(
             clientIp: requestNetwork(request).clientIp ?? undefined,
           });
         } else {
-          result = await resolve({ provider, subject: proved.subject, emailHint: email });
+          result = await resolve(
+            { provider, subject: proved.subject, emailHint: email },
+            { providerClientId: proved.profile?.clientId }
+          );
         }
         if (result.outcome !== 'ready') {
           const profile = proved.profile;
@@ -1017,7 +1028,8 @@ export async function finishFlow(
               flow.returnTo,
               email,
               methods.email.status === 'on',
-              !proved.emailProven || email === undefined ? 'unverified_email' : 'signup_unavailable'
+              !proved.emailProven || email === undefined ? 'unverified_email' : 'signup_unavailable',
+              methods.settings.sso.status === 'on'
             )
           );
         }

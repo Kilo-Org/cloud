@@ -263,7 +263,9 @@ async function resolvedAccount(
   store: ProviderSignInStore,
   provider: 'apple' | 'google' | 'email',
   subject: string,
-  email: string | null
+  email: string | null,
+  emailProven: boolean,
+  providerClientId: string | undefined
 ): Promise<string | undefined | Response> {
   const owner = await store.localSignInOwner(provider, subject);
   if (owner !== undefined) return owner;
@@ -275,8 +277,11 @@ async function resolvedAccount(
       : {
           provider,
           subject,
-          ...(email === null ? {} : { emailHint: email }),
-        }
+          // Only a provider-verified address is a hint, as in the browser callback: a claim the
+          // provider did not verify must never name the account's mailbox.
+          ...(emailProven && email !== null ? { emailHint: email } : {}),
+        },
+    { providerClientId }
   );
   switch (resolved.outcome) {
     case 'ready':
@@ -840,7 +845,9 @@ async function settleIdentity(
         store,
         method,
         identity.subject,
-        identity.email
+        identity.email,
+        identity.emailProven,
+        identity.profile?.clientId
       );
       if (expectedAccount instanceof Response) return expectedAccount;
       return await store.completeFlow({

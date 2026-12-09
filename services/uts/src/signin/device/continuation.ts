@@ -135,6 +135,17 @@ export function plainReturnPath(path: string): string {
 }
 
 /**
+ * The return path an SSO start keeps: the device page's tab-bound continuation, and nothing else
+ * from the query — no code and no sealed value travel with it — or the plain return path.
+ */
+export function ssoReturnPath(path: string): string {
+  const device = deviceReturnOf(path);
+  return device !== null && device.continuation !== null
+    ? `${UTS_DEVICE_VERIFICATION_PATH}?${FLOW_PARAM}=${device.continuation}`
+    : plainReturnPath(path);
+}
+
+/**
  * The return path an email sign-in stores for `returnTo`, a path `returnPathOf` accepted: the
  * device page's seals the tab's code (`posted`) when there is a well-formed one; any other is
  * stored as it is.

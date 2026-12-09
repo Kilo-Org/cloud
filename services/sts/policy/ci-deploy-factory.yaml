@@ -1,6 +1,5 @@
-# Before the first CI deploy, create both Workers with product-level Workers Admin.
-# The STS token can update existing Workers but cannot create them. Provision the
-# R2 buckets separately; deploying bindings to existing buckets needs no R2 grant.
+# The token's Workers Scripts Write permission is account-wide; intendedScripts is audit-only.
+# Provision the R2 buckets separately; deploying bindings to existing buckets needs no R2 grant.
 workload: ci-deploy-factory
 environments: [production]
 identity:

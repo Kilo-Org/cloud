@@ -111,9 +111,8 @@ beforeEach(() => {
   jest.resetAllMocks();
   delete process.env.UTS_FORGE_GRANT_AUTO_ENROLL;
   mockEnrollWorkspaceBind.mockImplementation(
-    jest.requireActual<WorkspaceCredentialsModule>(
-      './bitbucket/workspace-access-token-credentials'
-    ).enrollUnenrolledBitbucketWorkspaceAccessTokenGrant
+    jest.requireActual<WorkspaceCredentialsModule>('./bitbucket/workspace-access-token-credentials')
+      .enrollUnenrolledBitbucketWorkspaceAccessTokenGrant
   );
   mockGetRedis.mockResolvedValue(redisClient);
   mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });

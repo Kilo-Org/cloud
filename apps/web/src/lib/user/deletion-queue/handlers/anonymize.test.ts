@@ -31,7 +31,6 @@ import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { persistHandlerOutcome } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { runClaimedDeletionTask } from '@/lib/user/deletion-queue/deletion-task-runner';
 import { handleAnonymize } from '@/lib/user/deletion-queue/handlers/anonymize';
-import { WebhookEventObjectsDeleteError } from '@/lib/r2/webhook-events';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import * as ClaudeProfileDeletion from '@/lib/claude-billing/delete';
@@ -217,28 +216,6 @@ describe('handleAnonymize', () => {
       progress: { processed_count: OWNED_BY_USER_DELETE_PAGE_SIZE },
     });
     expect(await countOwnedWebhookEvents(user.id)).toBe(1);
-  });
-
-  it('retries with anonymize_object_delete_failed when R2 does not delete a page of objects', async () => {
-    const { request, step, claimToken } = await prepareRunningAnonymize(
-      `anon-r2-${crypto.randomUUID()}@example.com`
-    );
-    deleteOwnedByUserIdPageMock.mockRejectedValueOnce(
-      new WebhookEventObjectsDeleteError('Failed to delete webhook event objects')
-    );
-
-    const outcome = await handleAnonymize({
-      request,
-      step,
-      context: handlerContext(request.id, claimToken),
-    });
-
-    expect(outcome).toEqual({
-      kind: 'retry',
-      errorCode: 'anonymize_object_delete_failed',
-      httpStatusClass: 'error',
-      progress: {},
-    });
   });
 
   it('retries with anonymize_page_timeout when a page hits statement timeout', async () => {

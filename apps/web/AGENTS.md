@@ -10,6 +10,23 @@ For `apps/web`, that skill replaces the root `DESIGN.md`. Its `src/tokens.cloud.
 
 When a shared web environment variable needs to be added or rotated, add or rotate the secret in Infisical under the service's workload folder and grant the STS workload read. See [DEVELOPMENT.md](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret). Non-secret configuration may still be set on the Vercel project.
 
+## Webhook events bucket
+
+The webhook events R2 bucket (`R2_WEBHOOK_EVENTS_BUCKET_NAME`) holds the
+`{ payload, headers }` of GitHub and GitLab `webhook_events_v2` rows, keyed
+`YYYY/MM/DD/<id>.json` by the row's UTC `created_at`. It must have an R2 object
+lifecycle rule that deletes objects 60 days after upload. The rule is bucket
+configuration in Cloudflare, not repository code, so a deploy does not create
+or change it.
+
+- Code never deletes these objects: not on `releaseWebhookEvent`, not on user
+  deletion, and not in the `cleanup-webhook-events` cron, which only drops
+  partitions. The lifecycle rule is the only deletion, so a deleted user's
+  payloads stay in the bucket for up to 60 days after upload.
+- `WEBHOOK_EVENTS_RETENTION_DAYS` matches the rule; change both together.
+- Readers must handle a missing object (`NoSuchKey`): uploads are best effort
+  and objects expire.
+
 ## Client Server State
 
 For React client-side server state, use the existing tRPC and React Query stack rather than custom fetch or cache state.

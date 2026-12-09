@@ -24,7 +24,6 @@ import {
   type OwnedByUserDeleteTable,
 } from '@/lib/user/owned-by-user-batch-delete';
 import { ClaudeProfileDeletionError, deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
-import { WebhookEventObjectsDeleteError } from '@/lib/r2/webhook-events';
 
 type DrainResult =
   | { kind: 'drained'; progress: UserDeletionTaskProgress | undefined }
@@ -55,14 +54,6 @@ async function drainOwnedTable(params: {
         );
       });
     } catch (error) {
-      if (error instanceof WebhookEventObjectsDeleteError) {
-        return {
-          kind: 'retry',
-          errorCode: 'anonymize_object_delete_failed',
-          httpStatusClass: 'error',
-          progress,
-        };
-      }
       const code = getPostgresErrorCode(error);
       if (code === '57014') {
         return {

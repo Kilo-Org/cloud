@@ -1,10 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type {
-  deleteWebhookEventObjects as DeleteWebhookEventObjects,
   putWebhookEventObject as PutWebhookEventObject,
   webhookEventObjectKey as WebhookEventObjectKey,
   webhookEventsBucketName as WebhookEventsBucketName,
-  WebhookEventObjectsDeleteError,
 } from './webhook-events';
 
 type Credentials = { accessKeyId: string; secretAccessKey: string };
@@ -13,11 +11,10 @@ type CommandInput = {
   Key?: string;
   Body?: string;
   ContentType?: string;
-  Delete?: { Objects: { Key: string }[]; Quiet: boolean };
 };
 type Command = { input: CommandInput; name: string };
 
-const mockSend = jest.fn<(command: Command) => Promise<{ Errors?: { Code?: string }[] }>>();
+const mockSend = jest.fn<(command: Command) => Promise<object>>();
 const mockCreateR2ClientReader = jest.fn((_readCredentials: () => Promise<Credentials>) => {
   return async () => ({ send: mockSend });
 });
@@ -31,17 +28,12 @@ jest.mock('@aws-sdk/client-s3', () => ({
   PutObjectCommand: jest
     .fn()
     .mockImplementation((input: unknown) => ({ input, name: 'PutObjectCommand' })),
-  DeleteObjectsCommand: jest
-    .fn()
-    .mockImplementation((input: unknown) => ({ input, name: 'DeleteObjectsCommand' })),
 }));
 
-let deleteWebhookEventObjects: typeof DeleteWebhookEventObjects;
 let putWebhookEventObject: typeof PutWebhookEventObject;
 let webhookEventObjectKey: typeof WebhookEventObjectKey;
 let webhookEventsBucketName: typeof WebhookEventsBucketName;
 let readCredentials: () => Promise<Credentials>;
-let DeleteError: typeof WebhookEventObjectsDeleteError;
 
 const ENV_NAMES = [
   'R2_WEBHOOK_EVENTS_BUCKET_NAME',
@@ -57,11 +49,9 @@ function sentCommands(): Command[] {
 describe('webhook events R2 storage', () => {
   beforeAll(async () => {
     const webhookEvents = await import('./webhook-events');
-    deleteWebhookEventObjects = webhookEvents.deleteWebhookEventObjects;
     putWebhookEventObject = webhookEvents.putWebhookEventObject;
     webhookEventObjectKey = webhookEvents.webhookEventObjectKey;
     webhookEventsBucketName = webhookEvents.webhookEventsBucketName;
-    DeleteError = webhookEvents.WebhookEventObjectsDeleteError;
     const captured = mockCreateR2ClientReader.mock.calls[0]?.[0];
     if (!captured) throw new Error('createR2ClientReader was not called at module load');
     readCredentials = captured;
@@ -166,74 +156,6 @@ describe('webhook events R2 storage', () => {
         'R2_WEBHOOK_EVENTS_BUCKET_NAME'
       );
       expect(mockSend).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('deleteWebhookEventObjects', () => {
-    it('does nothing when the bucket is not configured', async () => {
-      delete process.env.R2_WEBHOOK_EVENTS_BUCKET_NAME;
-
-      await expect(deleteWebhookEventObjects(['2026/12/07/a.json'])).resolves.toBeUndefined();
-      expect(mockSend).not.toHaveBeenCalled();
-    });
-
-    it('does nothing for an empty key list', async () => {
-      await expect(deleteWebhookEventObjects([])).resolves.toBeUndefined();
-      expect(mockSend).not.toHaveBeenCalled();
-    });
-
-    it('sends a quiet DeleteObjectsCommand for the keys', async () => {
-      await deleteWebhookEventObjects(['2026/12/07/a.json', '2026/12/06/b.json']);
-
-      expect(sentCommands()).toEqual([
-        {
-          name: 'DeleteObjectsCommand',
-          input: {
-            Bucket: 'webhook-events-bucket',
-            Delete: {
-              Objects: [{ Key: '2026/12/07/a.json' }, { Key: '2026/12/06/b.json' }],
-              Quiet: true,
-            },
-          },
-        },
-      ]);
-    });
-
-    it('splits 2500 keys into requests of 1000, 1000 and 500', async () => {
-      const keys = Array.from({ length: 2500 }, (_, index) => `2026/12/07/${index}.json`);
-
-      await deleteWebhookEventObjects(keys);
-
-      const batches = sentCommands().map(command => command.input.Delete?.Objects ?? []);
-      expect(batches.map(batch => batch.length)).toEqual([1000, 1000, 500]);
-      expect(batches.flat().map(object => object.Key)).toEqual(keys);
-    });
-
-    it('rejects when the response lists failed keys', async () => {
-      mockSend.mockResolvedValue({ Errors: [{ Code: 'InternalError' }] });
-
-      const result = deleteWebhookEventObjects(['2026/12/07/a.json']);
-      await expect(result).rejects.toThrow(
-        'Failed to delete 1 webhook event object(s): InternalError'
-      );
-      await expect(result).rejects.toBeInstanceOf(DeleteError);
-    });
-
-    it('wraps a failed request so callers can tell an R2 failure apart', async () => {
-      const cause = new Error('socket hang up');
-      mockSend.mockRejectedValue(cause);
-
-      const result = deleteWebhookEventObjects(['2026/12/07/a.json']);
-      await expect(result).rejects.toBeInstanceOf(DeleteError);
-      await expect(result).rejects.toMatchObject({ cause });
-    });
-
-    it('stops after the first request that reports failures', async () => {
-      const keys = Array.from({ length: 1500 }, (_, index) => `2026/12/07/${index}.json`);
-      mockSend.mockResolvedValue({ Errors: [{}] });
-
-      await expect(deleteWebhookEventObjects(keys)).rejects.toThrow('unknown');
-      expect(mockSend).toHaveBeenCalledTimes(1);
     });
   });
 });

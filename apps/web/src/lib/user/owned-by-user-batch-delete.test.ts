@@ -1,12 +1,4 @@
-import type * as WebhookEventObjects from '@/lib/r2/webhook-events';
-
-const mockDeleteWebhookEventObjects = jest.fn(async (_keys: readonly string[]) => {});
-jest.mock('@/lib/r2/webhook-events', () => ({
-  ...jest.requireActual<typeof WebhookEventObjects>('@/lib/r2/webhook-events'),
-  deleteWebhookEventObjects: (keys: readonly string[]) => mockDeleteWebhookEventObjects(keys),
-}));
-
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { cloud_agent_code_reviews, webhook_events, webhook_events_v2 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -14,12 +6,10 @@ import {
   deleteOwnedByUserIdPage,
 } from '@/lib/user/owned-by-user-batch-delete';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { webhookEventObjectKey } from '@/lib/r2/webhook-events';
 
 describe('owned-by-user batch delete', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    mockDeleteWebhookEventObjects.mockReset().mockResolvedValue(undefined);
   });
 
   it('deletes at most one page of webhook events and leaves other users untouched', async () => {
@@ -57,84 +47,6 @@ describe('owned-by-user batch delete', () => {
     expect(await countOwnedPartitionedWebhookEvents(other.id)).toBe(1);
   });
 
-  it("deletes the R2 objects of each page's partitioned webhook events", async () => {
-    const user = await insertTestUser({
-      google_user_email: `batch-r2-owner-${crypto.randomUUID()}@example.com`,
-    });
-    const other = await insertTestUser({
-      google_user_email: `batch-r2-other-${crypto.randomUUID()}@example.com`,
-    });
-    const owned = await insertPartitionedWebhookEvents(user.id, 3);
-    const otherEvents = await insertPartitionedWebhookEvents(other.id, 1);
-
-    await db.transaction(tx => deleteAllOwnedByUserIdPages(tx, 'webhook_events_v2', user.id, 2));
-
-    const calls = mockDeleteWebhookEventObjects.mock.calls.map(([keys]) => keys);
-    expect(calls.map(keys => keys.length)).toEqual([2, 1, 0]);
-    expect(calls.flat().sort()).toEqual(owned.map(webhookEventObjectKey).sort());
-    for (const key of otherEvents.map(webhookEventObjectKey)) {
-      expect(calls.flat()).not.toContain(key);
-    }
-  });
-
-  it('derives the R2 key from the UTC date whatever the session time zone and date style', async () => {
-    const user = await insertTestUser({
-      google_user_email: `batch-r2-tz-${crypto.randomUUID()}@example.com`,
-    });
-    // Just after midnight UTC, which is still the previous day in the session time zone below.
-    const createdAt = new Date();
-    createdAt.setUTCHours(0, 0, 0, 1);
-    const [event] = await db
-      .insert(webhook_events_v2)
-      .values({
-        owned_by_user_id: user.id,
-        platform: 'github',
-        event_type: 'push',
-        event_signature: `sig-${crypto.randomUUID()}`,
-        created_at: createdAt.toISOString(),
-      })
-      .returning({ id: webhook_events_v2.id });
-    if (!event) throw new Error('expected a stored event');
-
-    await db.transaction(async tx => {
-      await tx.execute(sql`SET LOCAL TimeZone = 'Pacific/Pago_Pago'`);
-      await tx.execute(sql`SET LOCAL DateStyle = 'SQL, DMY'`);
-      await deleteOwnedByUserIdPage(tx, 'webhook_events_v2', user.id, 2);
-    });
-
-    expect(mockDeleteWebhookEventObjects).toHaveBeenCalledWith([
-      webhookEventObjectKey({ id: event.id, createdAt: createdAt.toISOString() }),
-    ]);
-    expect(webhookEventObjectKey({ id: event.id, createdAt: createdAt.toISOString() })).toBe(
-      `${createdAt.toISOString().slice(0, 10).replaceAll('-', '/')}/${event.id}.json`
-    );
-  });
-
-  it('keeps the page of partitioned webhook events when deleting their R2 objects fails', async () => {
-    const user = await insertTestUser({
-      google_user_email: `batch-r2-fail-${crypto.randomUUID()}@example.com`,
-    });
-    await insertPartitionedWebhookEvents(user.id, 2);
-    mockDeleteWebhookEventObjects.mockRejectedValueOnce(new Error('R2 unavailable'));
-
-    await expect(
-      db.transaction(tx => deleteOwnedByUserIdPage(tx, 'webhook_events_v2', user.id, 2))
-    ).rejects.toThrow('R2 unavailable');
-
-    expect(await countOwnedPartitionedWebhookEvents(user.id)).toBe(2);
-  });
-
-  it('does not touch R2 for the pre-partitioning table', async () => {
-    const user = await insertTestUser({
-      google_user_email: `batch-r2-legacy-${crypto.randomUUID()}@example.com`,
-    });
-    await insertWebhookEvents(user.id, 1);
-
-    await db.transaction(tx => deleteAllOwnedByUserIdPages(tx, 'webhook_events', user.id, 2));
-
-    expect(mockDeleteWebhookEventObjects).not.toHaveBeenCalled();
-  });
-
   it('drains every page of code reviews for the target user', async () => {
     const user = await insertTestUser({
       google_user_email: `batch-reviews-${crypto.randomUUID()}@example.com`,
@@ -163,19 +75,18 @@ async function insertWebhookEvents(userId: string, count: number): Promise<void>
   );
 }
 
-async function insertPartitionedWebhookEvents(userId: string, count: number) {
-  return db
-    .insert(webhook_events_v2)
-    .values(
-      Array.from({ length: count }, (_, index) => ({
-        owned_by_user_id: userId,
-        platform: 'github',
-        event_type: 'push',
-        event_action: 'created',
-        event_signature: `sig-${userId}-${index}-${crypto.randomUUID()}`,
-      }))
-    )
-    .returning({ id: webhook_events_v2.id, createdAt: webhook_events_v2.created_at });
+async function insertPartitionedWebhookEvents(userId: string, count: number): Promise<void> {
+  await db.insert(webhook_events_v2).values(
+    Array.from({ length: count }, (_, index) => ({
+      owned_by_user_id: userId,
+      platform: 'github',
+      event_type: 'push',
+      event_action: 'created',
+      payload: { index },
+      headers: {},
+      event_signature: `sig-${userId}-${index}-${crypto.randomUUID()}`,
+    }))
+  );
 }
 
 async function countOwnedPartitionedWebhookEvents(userId: string): Promise<number> {

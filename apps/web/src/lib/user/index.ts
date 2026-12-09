@@ -1509,6 +1509,9 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - organization_mcp_connect_events (retained; user ID reference only, no PII, deleted after 90 days)
  * - kiloclaw_admin_audit_logs (actor PII nulled, target_user_id anonymized)
  * - admin_action_audit_logs (actor PII nulled, user target_id anonymized)
+ * - GitHub and GitLab webhook payloads and headers in the R2 webhook events
+ *   bucket (retained until the bucket's 60-day lifecycle rule deletes them;
+ *   their webhook_events_v2 rows are deleted below)
  * - auth_audit_logs (retained until pruned; user_id anonymized and the
  *   subject email hash nulled on the user's rows, and on rows owned by no
  *   account that hash the user's email or a linked provider's email)
@@ -1531,8 +1534,8 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   intentionally retained, since they belong to the organization, not the user)
  * - Various user-owned resources (platform_integrations, byok_api_keys,
  *   the person's own openai_chatgpt_connections rows, their Claude billing
- *   grants, agent_configs, webhook_events, webhook_events_v2 and the R2
- *   objects holding their payloads and headers, code_indexing_*, source_embeddings,
+ *   grants, agent_configs, webhook_events, webhook_events_v2,
+ *   code_indexing_*, source_embeddings,
  *   cloud_agent_webhook_triggers, agent_environment_profiles, cloud_agent_environments,
  *   cloud_agent_environment_setup_runs (user-owned runs are deleted; runs the
  *   deleted user created for an organization are retained with `requirements`

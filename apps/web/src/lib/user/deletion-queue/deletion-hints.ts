@@ -376,11 +376,6 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'Cloud user row cleanup failed',
     action: 'Retry. If the page keeps failing, investigate the database before retrying.',
   },
-  anonymize_object_delete_failed: {
-    title: 'Webhook event object cleanup in R2 failed',
-    action:
-      'Retry. The page was rolled back, so the next attempt deletes its rows and objects again.',
-  },
   usage_prefix_page_timeout: {
     title: 'Usage prompt cleanup timed out',
     action: 'Retry. The next attempt will resume from the last committed page.',

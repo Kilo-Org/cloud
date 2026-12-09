@@ -8,7 +8,6 @@ const mockAfter = jest.fn((callback: () => unknown) => {
 const mockCaptureException = jest.fn();
 const mockWebhookEventsBucketName = jest.fn((): string | undefined => undefined);
 const mockPutWebhookEventObject = jest.fn(async (_key: string, _body: string) => {});
-const mockDeleteWebhookEventObjects = jest.fn(async (_keys: readonly string[]) => {});
 
 jest.mock('next/server', () => ({
   after: (callback: () => unknown) => mockAfter(callback),
@@ -21,7 +20,6 @@ jest.mock('@/lib/r2/webhook-events', () => ({
   ...jest.requireActual<typeof WebhookEventObjects>('@/lib/r2/webhook-events'),
   webhookEventsBucketName: () => mockWebhookEventsBucketName(),
   putWebhookEventObject: (key: string, body: string) => mockPutWebhookEventObject(key, body),
-  deleteWebhookEventObjects: (keys: readonly string[]) => mockDeleteWebhookEventObjects(keys),
 }));
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -54,7 +52,6 @@ beforeEach(() => {
   mockCaptureException.mockClear();
   mockWebhookEventsBucketName.mockReset().mockReturnValue('webhook-events-test');
   mockPutWebhookEventObject.mockReset().mockResolvedValue(undefined);
-  mockDeleteWebhookEventObjects.mockReset().mockResolvedValue(undefined);
 });
 
 async function findEventBySignature(signature: string) {
@@ -117,7 +114,6 @@ describe('logWebhookEvent R2 storage', () => {
       `${result.event.createdAt.slice(0, 10).replaceAll('-', '/')}/${result.event.id}.json`
     );
     expect(JSON.parse(body ?? '')).toEqual({ payload, headers });
-    expect(mockDeleteWebhookEventObjects).not.toHaveBeenCalled();
   });
 
   test('uploads nothing for a duplicate delivery', async () => {
@@ -175,63 +171,19 @@ describe('logWebhookEvent R2 storage', () => {
     );
   });
 
-  test('deletes the object of a released event', async () => {
+  test('leaves the object of a released event to the lifecycle rule', async () => {
     const signature = `r2-${crypto.randomUUID()}`;
     const { event } = await logWebhookEvent(eventInput(user.id, signature));
     if (!event) throw new Error('expected a stored event');
-    await runAfterCallbacks();
 
     await releaseWebhookEvent(event, signature);
+
+    expect(mockAfter).toHaveBeenCalledTimes(1);
     await runAfterCallbacks();
-
-    expect(mockDeleteWebhookEventObjects).toHaveBeenCalledWith([webhookEventObjectKey(event)]);
-  });
-
-  test('deletes its own object when the event was released before the upload finished', async () => {
-    const signature = `r2-${crypto.randomUUID()}`;
-    const { event } = await logWebhookEvent(eventInput(user.id, signature));
-    if (!event) throw new Error('expected a stored event');
-    const [upload] = takeAfterCallbacks();
-    // The release's own delete ran before the object existed.
-    await releaseWebhookEvent(event, signature);
-    takeAfterCallbacks();
-
-    await upload?.();
-
-    expect(mockPutWebhookEventObject).toHaveBeenCalledTimes(1);
-    expect(mockDeleteWebhookEventObjects).toHaveBeenCalledWith([webhookEventObjectKey(event)]);
-  });
-
-  test('deletes the object when a PUT that failed may have stored it after a release', async () => {
-    mockPutWebhookEventObject.mockRejectedValueOnce(new Error('response lost'));
-    const signature = `r2-${crypto.randomUUID()}`;
-    const { event } = await logWebhookEvent(eventInput(user.id, signature));
-    if (!event) throw new Error('expected a stored event');
-    const [upload] = takeAfterCallbacks();
-    await releaseWebhookEvent(event, signature);
-    takeAfterCallbacks();
-
-    await upload?.();
-
-    expect(mockDeleteWebhookEventObjects).toHaveBeenCalledWith([webhookEventObjectKey(event)]);
-  });
-
-  test('reports a failed delete of a released event without failing the release', async () => {
-    mockDeleteWebhookEventObjects.mockRejectedValueOnce(new Error('R2 unavailable'));
-    const signature = `r2-${crypto.randomUUID()}`;
-    const { event } = await logWebhookEvent(eventInput(user.id, signature));
-    if (!event) throw new Error('expected a stored event');
-    await runAfterCallbacks();
-
-    await expect(releaseWebhookEvent(event, signature)).resolves.toBeUndefined();
-    await runAfterCallbacks();
-
-    expect(mockCaptureException).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({ tags: { source: 'webhook_event_object', stage: 'delete' } })
+    expect(mockPutWebhookEventObject).toHaveBeenCalledWith(
+      webhookEventObjectKey(event),
+      expect.any(String)
     );
-    const retried = await logWebhookEvent(eventInput(user.id, signature));
-    expect(retried.isDuplicate).toBe(false);
   });
 });
 

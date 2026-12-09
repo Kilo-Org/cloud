@@ -1,13 +1,12 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { webhook_event_signatures, webhook_events, webhook_events_v2 } from '@kilocode/db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { after } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { withWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
 import {
-  deleteWebhookEventObjects,
   putWebhookEventObject,
   webhookEventObjectKey,
   webhookEventsBucketName,
@@ -65,69 +64,36 @@ export function newWebhookEventRef(): WebhookEventRef {
   return { id: crypto.randomUUID(), createdAt: new Date().toISOString() };
 }
 
-function reportWebhookEventObjectFailure(
-  stage: 'schedule' | 'upload' | 'delete',
-  event: WebhookEventRef,
-  error: unknown
-) {
-  errorExceptInTest(`Failed to ${stage} webhook event object:`, event.id, error);
-  captureException(error, {
-    tags: { source: 'webhook_event_object', stage },
-    extra: { eventId: event.id, createdAt: event.createdAt },
-  });
-}
-
-async function webhookEventExists(event: WebhookEventRef): Promise<boolean> {
-  return db.transaction(async tx => {
-    // FOR SHARE waits for a release or user deletion that has deleted the row
-    // but not yet committed, and then skips the row. User deletion holds that
-    // lock across its R2 calls, so the wait is bounded; a timeout throws and
-    // leaves the object to the bucket's lifecycle rule.
-    await tx.execute(sql`SET LOCAL lock_timeout = '30s'`);
-    const [row] = await tx
-      .select({ id: webhook_events_v2.id })
-      .from(webhook_events_v2)
-      .where(
-        and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
-      )
-      .for('share');
-    return row !== undefined;
-  });
-}
-
 /**
  * Uploads the payload and headers to R2 after the response, so the upload
  * adds no latency or failure to the webhook. Failures are reported, never
- * thrown.
+ * thrown. Objects are never deleted here: the bucket's lifecycle rule expires
+ * them, including those of released events and deleted users.
  */
 function scheduleWebhookEventObjectUpload(
   event: WebhookEventRef,
   body: { payload: unknown; headers: unknown }
 ) {
   if (!webhookEventsBucketName()) return;
+  const report = (stage: 'schedule' | 'upload', error: unknown) => {
+    errorExceptInTest(`Failed to ${stage} webhook event object:`, event.id, error);
+    captureException(error, {
+      tags: { source: 'webhook_event_object', stage },
+      extra: { eventId: event.id, createdAt: event.createdAt },
+    });
+  };
   try {
     // Serialized now, so handlers that run before the upload cannot change it.
     const serialized = JSON.stringify(body);
     after(async () => {
-      const key = webhookEventObjectKey(event);
       try {
-        await putWebhookEventObject(key, serialized);
+        await putWebhookEventObject(webhookEventObjectKey(event), serialized);
       } catch (error) {
-        // A failed PUT may still have stored the object, so the check below runs anyway.
-        reportWebhookEventObjectFailure('upload', event, error);
-      }
-      try {
-        // A release or user deletion that removed the row before this upload
-        // finished could not delete the object, so it is deleted here.
-        if (!(await webhookEventExists(event))) {
-          await deleteWebhookEventObjects([key]);
-        }
-      } catch (error) {
-        reportWebhookEventObjectFailure('delete', event, error);
+        report('upload', error);
       }
     });
   } catch (error) {
-    reportWebhookEventObjectFailure('schedule', event, error);
+    report('schedule', error);
   }
 }
 
@@ -204,22 +170,6 @@ export async function releaseWebhookEvent(
         and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
       );
   });
-
-  // The upload deletes its object when it finds the row gone, which covers a
-  // release that commits before the upload checks. This covers one that
-  // commits after.
-  if (!webhookEventsBucketName()) return;
-  try {
-    after(async () => {
-      try {
-        await deleteWebhookEventObjects([webhookEventObjectKey(event)]);
-      } catch (error) {
-        reportWebhookEventObjectFailure('delete', event, error);
-      }
-    });
-  } catch (error) {
-    reportWebhookEventObjectFailure('schedule', event, error);
-  }
 }
 
 /**

@@ -40,42 +40,59 @@ export type GitLabCredentialActor = {
 };
 
 const selectionSchema = z.looseObject({
-  repository_selection_mode: z.literal('selected'),
-  selected_repository_ids: z.array(z.number().int().positive()),
-  manually_added_repositories: z
-    .array(z.looseObject({ id: z.number().int().positive() }))
-    .catch([]),
+  selected_repository_ids: z.array(z.unknown()).optional(),
+  manually_added_repositories: z.array(z.unknown()).optional(),
 });
 
 /**
- * The stored allowlist entries the numeric admission predicate cannot match: schema-types accepts
- * decimal strings too, so a string entry is compared per entry and never by dropping the list.
+ * The project id a stored selection entry names, under the one admission rule the runtime and the
+ * enrolment share: a positive safe integer, or its canonical decimal string. Any other value —
+ * an empty string, a negative number, a fraction, a non-decimal string, an object — names no
+ * project, and one invalid entry never drops its valid siblings.
  */
-const storedStringSelectionSchema = z.looseObject({
-  selected_repository_ids: z.array(z.union([z.number(), z.string()])).optional(),
-  manually_added_repositories: z
-    .array(z.looseObject({ id: z.union([z.number(), z.string()]) }))
-    .optional(),
-});
+export function parseLegacyGitLabProjectId(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^[1-9][0-9]*$/.test(value)
+        ? Number(value)
+        : Number.NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+/** The manually added repository entry's own `id`, or null when the entry names none. */
+function manualRepositoryId(entry: unknown): number | null {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+  return parseLegacyGitLabProjectId(Reflect.get(entry, 'id'));
+}
+
+/**
+ * Every project id the stored config's allowlist names, deduplicated. The union of selected and
+ * manually added repositories is the same set the GitLab webhook and the runtime admission use;
+ * the legacy `repository_selection_mode: 'all'` adds no wildcard, because there is no allowlist.
+ */
+export function configSelectedGitLabProjectIds(config: unknown): number[] {
+  const selection = selectionSchema.safeParse(config);
+  if (!selection.success) return [];
+  const ids = [
+    ...(selection.data.selected_repository_ids ?? []).map(parseLegacyGitLabProjectId),
+    ...(selection.data.manually_added_repositories ?? []).map(manualRepositoryId),
+  ].filter((projectId): projectId is number => projectId !== null);
+  return [...new Set(ids)];
+}
 
 /**
  * Whether the stored config lists `projectId`, with the same admission rule as the GitLab webhook
- * (`gitLabReviewProjectSelected`): the union of selected and manually added repositories. The
- * legacy `repository_selection_mode: 'all'` never authorizes a project; there is no allowlist to
- * fall back to.
+ * (`gitLabReviewProjectSelected`): the union of selected and manually added repositories. A
+ * project the caller already selected outside the allowlist is admitted. The legacy
+ * `repository_selection_mode: 'all'` never authorizes an unlisted project.
  */
 export function configAllowsGitLabProject(
   config: unknown,
   projectSelected: boolean,
   projectId: number
 ): boolean {
-  if (projectSelected) return true;
-  const selection = storedStringSelectionSchema.safeParse(config);
-  if (!selection.success) return false;
-  return [
-    ...(selection.data.selected_repository_ids ?? []),
-    ...(selection.data.manually_added_repositories ?? []).map(repository => repository.id),
-  ].some(id => typeof id === 'string' && /^[1-9][0-9]*$/.test(id) && Number(id) === projectId);
+  return projectSelected || configSelectedGitLabProjectIds(config).includes(projectId);
 }
 
 /**
@@ -316,18 +333,11 @@ export async function enrollGitLabForgeGrant(
       new Date(snapshot.configUpdatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime())
   )
     return 'connection_changed';
-  const selection = selectionSchema.safeParse(snapshot.config);
   // Runtime admission treats manually added repositories as selected, so enrolment binds the
-  // union of both lists — a manual-only project must release its credential too.
-  const selectedProjectIds = selection.success
-    ? [
-        ...new Set([
-          ...selection.data.selected_repository_ids,
-          ...selection.data.manually_added_repositories.map(repository => repository.id),
-        ]),
-      ]
-    : [];
-  if (!selection.success || selectedProjectIds.length === 0) return 'not_eligible';
+  // union of both lists — a manual-only project must release its credential too. Every entry is
+  // parsed on its own: one malformed or legacy string id never drops its valid siblings.
+  const selectedProjectIds = configSelectedGitLabProjectIds(snapshot.config);
+  if (selectedProjectIds.length === 0) return 'not_eligible';
 
   const request = {
     scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
@@ -420,127 +430,146 @@ export async function enrollGitLabForgeGrant(
     const expectedConnectionVersion = ownWrite?.version ?? snapshot.connectionVersion;
 
     let abortedInCommit = false;
-    const stored = await db.transaction(async tx => {
-      // Lock in the same order as the agent-config writers — advisory config lock before any
-      // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:gitlab:code_review`}, 0))`
-      );
-      const [live] = await tx
-        .select({
-          version: sql<string>`${platform_integrations}.xmin::text`,
-          metadata: platform_integrations.metadata,
-        })
-        .from(platform_integrations)
-        .where(
-          and(
-            eq(platform_integrations.id, snapshot.integration.id),
-            eq(platform_integrations.integration_status, 'active')
+    const stored = await db.transaction(
+      async (tx): Promise<'stored' | 'already_bound' | 'refused'> => {
+        // Lock in the same order as the agent-config writers — advisory config lock before any
+        // row lock — so a concurrent save and this enrolment serialize instead of deadlocking.
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:gitlab:code_review`}, 0))`
+        );
+        const [live] = await tx
+          .select({
+            version: sql<string>`${platform_integrations}.xmin::text`,
+            metadata: platform_integrations.metadata,
+          })
+          .from(platform_integrations)
+          .where(
+            and(
+              eq(platform_integrations.id, snapshot.integration.id),
+              eq(platform_integrations.integration_status, 'active')
+            )
           )
+          .for('update');
+        if (!live) return 'refused';
+        // An overlapping tick already bound this exact mint: the connection is enrolled, and the
+        // grant must never be abandoned or revoked. The check precedes the connection-version
+        // fence because the binding itself advanced the row's xmin.
+        if (readGitLabForgeGrantBinding(live.metadata)?.grant_id === grant.grantId)
+          return 'already_bound';
+        if (live.version !== expectedConnectionVersion) return 'refused';
+        // The preparation above made provider calls: a same-account reconnect that rotated this
+        // connection's primary credential meanwhile must keep the credential it now holds, never
+        // this older connector's grant. The locked row also re-proves the binding precondition.
+        if (expectedConnection) {
+          const refusal = await expectedConnectionRefusal(
+            tx,
+            snapshot.integration.id,
+            live.metadata,
+            expectedConnection
+          );
+          if (refusal !== null) return 'refused';
+        }
+        const [config] = await tx
+          .select({ id: agent_configs.id, updatedAt: agent_configs.updated_at })
+          .from(agent_configs)
+          .where(
+            and(
+              eq(agent_configs.id, snapshot.configId),
+              eq(agent_configs.config_revision, snapshot.configRevision),
+              eq(agent_configs.is_enabled, true)
+            )
+          );
+        if (!config) return 'refused';
+        // A concurrent non-selection save keeps the revision but bumps `updated_at`; never bind
+        // over it when the caller fenced enrolment on the exact row its own write produced.
+        if (
+          expectedConfig &&
+          new Date(config.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
         )
-        .for('update');
-      if (!live || live.version !== expectedConnectionVersion) return false;
-      // The preparation above made provider calls: a same-account reconnect that rotated this
-      // connection's primary credential meanwhile must keep the credential it now holds, never
-      // this older connector's grant. The locked row also re-proves the binding precondition.
-      if (expectedConnection) {
-        const refusal = await expectedConnectionRefusal(
-          tx,
-          snapshot.integration.id,
-          live.metadata,
-          expectedConnection
-        );
-        if (refusal !== null) return false;
-      }
-      const [config] = await tx
-        .select({ id: agent_configs.id, updatedAt: agent_configs.updated_at })
-        .from(agent_configs)
-        .where(
-          and(
-            eq(agent_configs.id, snapshot.configId),
-            eq(agent_configs.config_revision, snapshot.configRevision),
-            eq(agent_configs.is_enabled, true)
+          return 'refused';
+        const rows = await tx
+          .select({
+            id: platform_access_token_credentials.id,
+            version: platform_access_token_credentials.credential_version,
+            project: platform_access_token_credentials.provider_resource_id,
+          })
+          .from(platform_access_token_credentials)
+          .where(
+            and(
+              eq(
+                platform_access_token_credentials.platform_integration_id,
+                snapshot.integration.id
+              ),
+              eq(
+                platform_access_token_credentials.provider_credential_type,
+                'project_access_token'
+              ),
+              inArray(platform_access_token_credentials.provider_resource_id, projectIds)
+            )
+          );
+        const projects: GitLabForgeGrantBinding['projects'] = {};
+        for (const row of rows) {
+          if (row.project === null) return 'refused';
+          const entry = prepared.get(row.project);
+          if (entry === undefined) return 'refused';
+          // The digest belongs to the exact credential the preparation wrote: pairing an old
+          // digest with a newer stored identity or version would bind a credential the caller
+          // never prepared.
+          if (entry.credentialId !== row.id || entry.credentialVersion !== row.version)
+            return 'refused';
+          projects[row.project] = {
+            credential_id: row.id,
+            credential_version: row.version,
+            token_digest: entry.digest,
+          };
+        }
+        if (rows.length !== projectIds.length) return 'refused';
+        if (onCommitInTx && !(await onCommitInTx(tx))) return 'refused';
+        // The deadline may have ended during the provider work above: bind nothing and let the
+        // caller retire the minted grant instead of committing a write the run no longer owns.
+        if (options?.signal?.aborted) {
+          abortedInCommit = true;
+          return 'refused';
+        }
+        // The binding write is the fence: a concurrent save that bound this connection after the
+        // snapshot must win, so a repair never overwrites it. A `null` tombstone is a retirement,
+        // not a binding, so a reconnect's repair may replace it, while the backfill may not.
+        const [bound] = await tx
+          .update(platform_integrations)
+          .set({
+            metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify(
+              {
+                [GITLAB_FORGE_GRANT_METADATA_KEY]: {
+                  grant_id: grant.grantId,
+                  subject_user_id: userId,
+                  organization_id: organizationId,
+                  provider_account_id: snapshot.integration.platform_account_id,
+                  config_id: snapshot.configId,
+                  config_revision: snapshot.configRevision,
+                  projects,
+                },
+              }
+            )}::jsonb`,
+          })
+          .where(
+            and(
+              eq(platform_integrations.id, snapshot.integration.id),
+              expectedConnection === undefined
+                ? undefined
+                : expectedConnection.allowTombstone
+                  ? sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY} AND COALESCE(${platform_integrations.metadata}, '{}'::jsonb) -> ${GITLAB_FORGE_GRANT_METADATA_KEY} <> 'null'::jsonb)`
+                  : sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`
+            )
           )
-        );
-      if (!config) return false;
-      // A concurrent non-selection save keeps the revision but bumps `updated_at`; never bind
-      // over it when the caller fenced enrolment on the exact row its own write produced.
-      if (
-        expectedConfig &&
-        new Date(config.updatedAt).getTime() !== new Date(expectedConfig.updatedAt).getTime()
-      )
-        return false;
-      const rows = await tx
-        .select({
-          id: platform_access_token_credentials.id,
-          version: platform_access_token_credentials.credential_version,
-          project: platform_access_token_credentials.provider_resource_id,
-        })
-        .from(platform_access_token_credentials)
-        .where(
-          and(
-            eq(platform_access_token_credentials.platform_integration_id, snapshot.integration.id),
-            eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
-            inArray(platform_access_token_credentials.provider_resource_id, projectIds)
-          )
-        );
-      const projects: GitLabForgeGrantBinding['projects'] = {};
-      for (const row of rows) {
-        if (row.project === null) return false;
-        const entry = prepared.get(row.project);
-        if (entry === undefined) return false;
-        // The digest belongs to the exact credential the preparation wrote: pairing an old
-        // digest with a newer stored identity or version would bind a credential the caller never
-        // prepared.
-        if (entry.credentialId !== row.id || entry.credentialVersion !== row.version) return false;
-        projects[row.project] = {
-          credential_id: row.id,
-          credential_version: row.version,
-          token_digest: entry.digest,
-        };
+          .returning({ id: platform_integrations.id });
+        return bound !== undefined ? 'stored' : 'refused';
       }
-      if (rows.length !== projectIds.length) return false;
-      if (onCommitInTx && !(await onCommitInTx(tx))) return false;
-      // The deadline may have ended during the provider work above: bind nothing and let the
-      // caller retire the minted grant instead of committing a write the run no longer owns.
-      if (options?.signal?.aborted) {
-        abortedInCommit = true;
-        return false;
-      }
-      // The binding write is the fence: a concurrent save that bound this connection after the
-      // snapshot must win, so a repair never overwrites it. A `null` tombstone is a retirement,
-      // not a binding, so a reconnect's repair may replace it, while the backfill may not.
-      const [bound] = await tx
-        .update(platform_integrations)
-        .set({
-          metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify(
-            {
-              [GITLAB_FORGE_GRANT_METADATA_KEY]: {
-                grant_id: grant.grantId,
-                subject_user_id: userId,
-                organization_id: organizationId,
-                provider_account_id: snapshot.integration.platform_account_id,
-                config_id: snapshot.configId,
-                config_revision: snapshot.configRevision,
-                projects,
-              },
-            }
-          )}::jsonb`,
-        })
-        .where(
-          and(
-            eq(platform_integrations.id, snapshot.integration.id),
-            expectedConnection === undefined
-              ? undefined
-              : expectedConnection.allowTombstone
-                ? sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY} AND COALESCE(${platform_integrations.metadata}, '{}'::jsonb) -> ${GITLAB_FORGE_GRANT_METADATA_KEY} <> 'null'::jsonb)`
-                : sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${GITLAB_FORGE_GRANT_METADATA_KEY})`
-          )
-        )
-        .returning({ id: platform_integrations.id });
-      return bound !== undefined;
-    });
-    if (!stored) {
+    );
+    if (stored === 'already_bound') {
+      mintedGrantId = null;
+      return 'enrolled';
+    }
+    if (stored === 'refused') {
       await abandonMintedGrant();
       return abortedInCommit ? 'aborted' : 'connection_changed';
     }

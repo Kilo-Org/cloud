@@ -288,19 +288,23 @@ function requireAvailableGitLabCredential(
 
 export async function getValidGitLabToken(
   integration: Pick<PlatformIntegration, 'id' | 'metadata'>,
-  actor: GitLabCredentialActor
+  actor: GitLabCredentialActor,
+  signal?: AbortSignal
 ): Promise<string> {
+  // A run whose budget already ended starts no broker round trip.
+  signal?.throwIfAborted();
   const metadata = requireMetadataRecord(integration.metadata);
   const expectedInstanceUrl = normalizeInstanceUrl(
     readOptionalMetadataString(metadata, 'gitlab_instance_url')
   );
-  return requireAvailableGitLabCredential(
-    await fetchGitLabCredential(actor, {
-      credential: 'integration',
-      integrationId: integration.id,
-    }),
-    expectedInstanceUrl
-  );
+  const selector = { credential: 'integration', integrationId: integration.id } as const;
+  // A call without a deadline keeps the exact argument list the existing callers and tests see.
+  const result =
+    signal === undefined
+      ? await fetchGitLabCredential(actor, selector)
+      : await fetchGitLabCredential(actor, selector, 'runtime', signal);
+  if (signal !== undefined) signal.throwIfAborted();
+  return requireAvailableGitLabCredential(result, expectedInstanceUrl);
 }
 
 export async function getValidGitLabProjectAccessToken(
@@ -546,14 +550,21 @@ async function resolveSettlementCredential(
 async function settleReplacedProjectCredential(
   integration: Pick<PlatformIntegration, 'id' | 'metadata'>,
   projectId: string,
-  options: { userToken: string; expectedCredential: StoredProjectCredential }
+  options: {
+    userToken: string;
+    expectedCredential: StoredProjectCredential;
+    signal?: AbortSignal;
+  }
 ): Promise<StoredProjectTokenRemoval> {
   let removal = await removeStoredProjectAccessToken(integration, projectId, {
     userToken: options.userToken,
     expectedCredential: options.expectedCredential,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   for (let attempt = 1; attempt < PROJECT_TOKEN_SETTLEMENT_ATTEMPTS; attempt++) {
     if (removal.outcome !== 'retained' || !removal.retryable) return removal;
+    // A settlement the run's deadline ended must not keep a provider request open.
+    options.signal?.throwIfAborted();
     logExceptInTest('[settleReplacedProjectCredential] Retrying an unconfirmed revocation', {
       projectId,
     });
@@ -561,6 +572,7 @@ async function settleReplacedProjectCredential(
     removal = await removeStoredProjectAccessToken(integration, projectId, {
       userToken: options.userToken,
       expectedCredential: options.expectedCredential,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
   }
   return removal;
@@ -1020,6 +1032,8 @@ async function validateStoredProjectAccessToken(
   signal?: AbortSignal
 ): Promise<GitLabProjectAccessTokenValidation> {
   const first = await validateProjectAccessToken(token, instanceUrl, signal);
+  // A probe the run's deadline ended is not a provider verdict: never retry or classify it.
+  signal?.throwIfAborted();
   if (first.status !== 'unverified') {
     return first;
   }
@@ -1034,7 +1048,9 @@ async function validateStoredProjectAccessToken(
     reason: first.reason,
     status: first.httpStatus,
   });
-  return validateProjectAccessToken(token, instanceUrl, signal);
+  const retried = await validateProjectAccessToken(token, instanceUrl, signal);
+  signal?.throwIfAborted();
+  return retried;
 }
 
 /**
@@ -1260,7 +1276,8 @@ async function provisionGitLabProjectAccessToken(
     });
     storedCredential = null;
   } else if (storedCredential && storedCredential.authorizedAccountId !== integratingAccountId) {
-    const userToken = await getValidGitLabToken(integration, actor);
+    signal?.throwIfAborted();
+    const userToken = await getValidGitLabToken(integration, actor, signal);
     const retirement = await retireStoredProjectCredential({
       integrationId: integration.id,
       projectId: projectIdStr,
@@ -1291,6 +1308,7 @@ async function provisionGitLabProjectAccessToken(
       );
       const projectToken = released.token;
       const validation = await validateStoredProjectAccessToken(projectToken, instanceUrl, signal);
+      signal?.throwIfAborted();
 
       if (validation.status === 'unverified') {
         logExceptInTest('[getOrCreateProjectAccessToken] Token health is unconfirmed', {
@@ -1366,11 +1384,14 @@ async function provisionGitLabProjectAccessToken(
         expiresAt: storedCredential.expiresAt,
       });
       assertLeaseOwned?.();
-      const userToken = await getValidGitLabToken(integration, actor);
+      signal?.throwIfAborted();
+      const userToken = await getValidGitLabToken(integration, actor, signal);
       const removal = await settleReplacedProjectCredential(integration, projectIdStr, {
         userToken,
         expectedCredential: storedCredential,
+        signal,
       });
+      signal?.throwIfAborted();
       if (removal.outcome === 'retained') {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
@@ -1390,7 +1411,8 @@ async function provisionGitLabProjectAccessToken(
       let replacedTokenUnsettled: StoredProjectCredential | null = null;
       let rotatedToken: GitLabProjectAccessToken | null = null;
       assertLeaseOwned?.();
-      const userToken = await getValidGitLabToken(integration, actor);
+      signal?.throwIfAborted();
+      const userToken = await getValidGitLabToken(integration, actor, signal);
       try {
         const newExpiresAt = calculateProjectAccessTokenExpiry(365);
 
@@ -1415,6 +1437,8 @@ async function provisionGitLabProjectAccessToken(
         // Losing the recovery claim is terminal: it must never be mistaken for a provider failure
         // that falls back to creating and settling a replacement token.
         if (error instanceof Error && error.name === 'GitLabRecoveryBusyError') throw error;
+        // The run's deadline is not a provider refusal: start no replacement or settlement.
+        if (signal?.aborted) throw error;
         if (error instanceof GitLabAuthenticationError) {
           throw new TRPCError({
             code: 'UNAUTHORIZED',
@@ -1465,7 +1489,9 @@ async function provisionGitLabProjectAccessToken(
         const removal = await settleReplacedProjectCredential(integration, projectIdStr, {
           userToken,
           expectedCredential: replacedTokenUnsettled,
+          signal,
         });
+        signal?.throwIfAborted();
         if (removal.outcome === 'retained') {
           logExceptInTest(
             '[getOrCreateProjectAccessToken] Replaced credential not settled; refusing replacement',
@@ -1492,7 +1518,8 @@ async function provisionGitLabProjectAccessToken(
   });
 
   assertLeaseOwned?.();
-  const userToken = await getValidGitLabToken(integration, actor);
+  signal?.throwIfAborted();
+  const userToken = await getValidGitLabToken(integration, actor, signal);
   // Minting needs the connection's own credential to hold Maintainer on the project, so a caller
   // can never widen the connection to a project it does not administer.
   const accessLevel = await fetchGitLabProjectAccessLevel(
@@ -1501,6 +1528,7 @@ async function provisionGitLabProjectAccessToken(
     instanceUrl,
     signal
   );
+  signal?.throwIfAborted();
   if (accessLevel === null || accessLevel < GITLAB_ACCESS_LEVELS.MAINTAINER) {
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -1511,6 +1539,7 @@ async function provisionGitLabProjectAccessToken(
 
   try {
     assertLeaseOwned?.();
+    signal?.throwIfAborted();
     const newToken = await createProjectAccessToken(
       userToken,
       projectId,
@@ -1547,7 +1576,7 @@ async function provisionGitLabProjectAccessToken(
       // refused the overwrite. Revoke the orphan so no live, unstored token is left behind;
       // a failed revocation is logged and never masks the storing failure.
       try {
-        await revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl);
+        await revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl, signal);
       } catch (revokeError) {
         logExceptInTest(
           '[getOrCreateProjectAccessToken] Failed to revoke orphaned project access token',
@@ -1587,6 +1616,8 @@ async function provisionGitLabProjectAccessToken(
 
     return { token: newToken.token, ...createdVersion };
   } catch (error) {
+    // The run's deadline is not a provider refusal: never classify or settle around it.
+    if (signal?.aborted) throw error;
     if (error instanceof GitLabAuthenticationError) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',

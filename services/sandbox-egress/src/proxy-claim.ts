@@ -54,7 +54,6 @@ export interface ProxyClaimDeps {
   restartProxy: () => Promise<void>;
   /** Whether kilo-proxy.service is running, so a failed boot claim can be recovered. */
   proxyRunning: () => Promise<boolean>;
-  runPreflightUpdate?: () => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   assignTimeoutMs?: number;
@@ -147,7 +146,7 @@ async function rollbackAfterClaimFailure(
 
 /**
  * Option B boot sequence (runs before dnsmasq and stack-proxy.mjs):
- * 1. Preflight while on ephemeral IP (old proxy untouched): verify EIP, SSM access, optional update.
+ * 1. Preflight while on ephemeral IP (old proxy untouched): verify EIP and SSM proxy CA access.
  * 2. Claim 10.84.0.10 + associate EIP onto primary private IP.
  * 3. Add local 10.84.0.10/32 noprefixroute and wait for IMDS confirmation of both .10 and EIP.
  * Any failure signals CloudFormation FAILURE promptly without stranding .10.
@@ -170,7 +169,6 @@ export async function proxyClaimBoot(deps: ProxyClaimDeps): Promise<{
     const expectedEgressIp = address.publicIp;
     // Verify SSM access to the proxy CA path (ParameterNotFound is valid on first-ever stack boot).
     await deps.aws.readParameter(`/kilo/${deps.config.installationId}/proxy-ca`);
-    if (deps.runPreflightUpdate) await deps.runPreflightUpdate();
 
     // Stage 2: Claim .10 and reassociate the Elastic IP onto this ENI's primary private IP.
     const state = await deps.networkState();
@@ -398,7 +396,6 @@ const envSchema = z.object({
   KILO_EXPECTED_EGRESS_IP_FILE: z.string().min(1).optional(),
   KILO_READY_FILE: z.string().min(1).optional(),
   KILO_SIGNAL_MARKER_FILE: z.string().min(1).optional(),
-  KILO_PROXY_RELEASE_PARAM: z.string().min(1).optional(),
 });
 
 async function runCli(mode: string | undefined) {
@@ -461,11 +458,6 @@ async function runCli(mode: string | undefined) {
         return false;
       }
     },
-    runPreflightUpdate: env.KILO_PROXY_RELEASE_PARAM
-      ? async () => {
-          await execFileAsync('/usr/local/bin/node', ['/opt/kilo/proxy/proxy-updater.mjs', 'boot']);
-        }
-      : undefined,
   };
   if (mode === 'boot') {
     const result = await proxyClaimBoot(deps);

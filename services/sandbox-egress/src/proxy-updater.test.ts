@@ -62,7 +62,7 @@ describe('Ed25519-signed SSM proxy updater', () => {
     expect(verifyProxyReleaseSignature(manifest, {})).toBe(false);
   });
 
-  it('stages a signed release in boot mode and updates live with atomic symlink swap', async () => {
+  it('activates a signed release and updates live with atomic symlink swap', async () => {
     const root = await makeTempDir();
     const stateDir = join(root, 'state');
     const readyFile = join(root, 'ready');
@@ -72,29 +72,8 @@ describe('Ed25519-signed SSM proxy updater', () => {
       await writeFile(readyFile, '{"ok":true}');
     });
 
-    // Boot mode stages without touching current or restarting: readiness is unknown before the
-    // address claim, so the live timer must activate the release.
-    const staged = await runProxyUpdate({
-      mode: 'boot',
-      stateDir,
-      readyFile,
-      keys,
-      readReleaseParameter: async () => JSON.stringify(v1Manifest),
-      downloadBytes: async () => v1Bytes,
-      checkSyntax: async () => {},
-      restartProxy,
-    });
-    expect(staged).toEqual({
-      status: 'staged',
-      version: '2026.12.08-1',
-      sha256: v1Manifest.sha256,
-    });
-    expect(restartProxy).not.toHaveBeenCalled();
-    expect(existsSync(join(stateDir, 'current'))).toBe(false);
-
-    // The live timer activates the staged release after a readiness check.
+    // Live timer downloads, verifies, swaps current, restarts, and waits for readiness.
     const activated = await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -113,7 +92,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
 
     // Re-running with the same release is a no-op.
     const same = await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -130,11 +108,10 @@ describe('Ed25519-signed SSM proxy updater', () => {
       sha256: v1Manifest.sha256,
     });
 
-    // Updating to v2 in live mode swaps current -> v2, keeps previous -> v1, restarts once.
+    // Updating to v2 swaps current -> v2, keeps previous -> v1, restarts once.
     const v2Bytes = Buffer.from('console.log("v2");\n');
     const v2Manifest = makeSignedManifest(v2Bytes, { version: '2026.12.08-2' });
     const updated = await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -167,18 +144,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
       await writeFile(readyFile, '{"ok":true}');
     });
     await runProxyUpdate({
-      mode: 'boot',
-      stateDir,
-      readyFile,
-      keys,
-      readReleaseParameter: async () => JSON.stringify(v1Manifest),
-      downloadBytes: async () => v1Bytes,
-      checkSyntax: async () => {},
-      restartProxy: async () => {},
-    });
-    // Boot only stages; the live timer makes v1 current after a readiness check.
-    await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -196,7 +161,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
     let t = 0;
     const restartProxy = vi.fn(async () => {});
     const rolledBack = await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -220,7 +184,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
 
     // Next 60s poll skips the failed SHA-256 without downloading or restarting.
     const skipped = await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -244,17 +207,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
       await writeFile(readyFile, '{"ok":true}');
     });
     await runProxyUpdate({
-      mode: 'boot',
-      stateDir,
-      readyFile,
-      keys,
-      readReleaseParameter: async () => JSON.stringify(v1Manifest),
-      downloadBytes: async () => v1Bytes,
-      checkSyntax: async () => {},
-      restartProxy: async () => {},
-    });
-    await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -275,7 +227,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
       await writeFile(readyFile, '{"ok":true}');
     });
     const rolledBack = await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -303,22 +254,10 @@ describe('Ed25519-signed SSM proxy updater', () => {
     const readyFile = join(root, 'ready');
     const v1Bytes = Buffer.from('console.log("v1");\n');
     const v1Manifest = makeSignedManifest(v1Bytes);
-    await runProxyUpdate({
-      mode: 'boot',
-      stateDir,
-      readyFile,
-      keys,
-      readReleaseParameter: async () => JSON.stringify(v1Manifest),
-      downloadBytes: async () => v1Bytes,
-      checkSyntax: async () => {},
-      restartProxy: async () => {},
-    });
     const restartProxy = vi.fn(async () => {
       await writeFile(readyFile, '{"ok":true}');
     });
-    // Boot only stages; the live timer makes v1 current first.
     await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -329,7 +268,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
       sleep: async () => {},
     });
     const reverted = await runProxyUpdate({
-      mode: 'live',
       stateDir,
       readyFile,
       keys,
@@ -352,7 +290,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
     const badSig = makeSignedManifest(bytes, { signature: Buffer.from('bad').toString('base64') });
     await expect(
       runProxyUpdate({
-        mode: 'live',
         stateDir,
         readyFile,
         keys,
@@ -366,7 +303,6 @@ describe('Ed25519-signed SSM proxy updater', () => {
     const goodManifest = makeSignedManifest(bytes);
     await expect(
       runProxyUpdate({
-        mode: 'live',
         stateDir,
         readyFile,
         keys,

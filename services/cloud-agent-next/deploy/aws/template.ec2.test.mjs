@@ -108,7 +108,7 @@ test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B
     Description: 'Reserved private IPv4 address claimed by the active Kilo stack proxy.',
   });
   assert.equal(resources.EgressAddress.Condition, 'CreateEgressAddress');
-  assert.equal(resources.EgressAddress.DeletionPolicy, 'Retain');
+  assert.equal(resources.EgressAddress.DeletionPolicy, 'RetainExceptOnCreate');
   assert.equal(resources.EgressAddress.UpdateReplacePolicy, 'Retain');
   assert.equal(template.Parameters.EgressAllocationId.Default, '');
   assert.equal(template.Parameters.HostAmiId.Default, '');

@@ -84,12 +84,10 @@ export type ProxyUpdateResult =
   | { status: 'reverted_to_baked' }
   | { status: 'up_to_date'; version: string; sha256: string }
   | { status: 'skipped_failed'; sha256: string }
-  | { status: 'staged'; version: string; sha256: string }
   | { status: 'updated'; version: string; sha256: string }
   | { status: 'rolled_back'; version: string; sha256: string };
 
 export interface ProxyUpdaterDeps {
-  mode: 'boot' | 'live';
   stateDir: string;
   readyFile: string;
   keys: ReleaseKeySet;
@@ -158,7 +156,7 @@ async function pruneOldReleases(stateDir: string, keepTargets: Array<string | un
 
 /**
  * Evaluates the stack's SSM proxy-release parameter, verifies Ed25519 signature + SHA-256 +
- * syntax check, atomically swaps `/var/lib/kilo-proxy/current`, and in live mode restarts only
+ * syntax check, atomically swaps `/var/lib/kilo-proxy/current`, and restarts only
  * `kilo-proxy.service` with automatic rollback to previous/baked on readiness failure.
  */
 export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdateResult> {
@@ -178,17 +176,15 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     if (!existingTarget) return { status: 'baked' };
     await rm(currentLink, { force: true });
     await rm(failedFile, { force: true });
-    if (deps.mode === 'live') {
-      await rm(deps.readyFile, { force: true });
-      await deps.restartProxy();
-      await waitForReady({
-        readyFile: deps.readyFile,
-        hasReadyMarker: hasReady,
-        timeoutMs: deps.readyTimeoutMs ?? 30_000,
-        sleep,
-        now,
-      });
-    }
+    await rm(deps.readyFile, { force: true });
+    await deps.restartProxy();
+    await waitForReady({
+      readyFile: deps.readyFile,
+      hasReadyMarker: hasReady,
+      timeoutMs: deps.readyTimeoutMs ?? 30_000,
+      sleep,
+      now,
+    });
     return { status: 'reverted_to_baked' };
   }
 
@@ -245,13 +241,6 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   } catch (error) {
     await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     throw error;
-  }
-
-  if (deps.mode === 'boot') {
-    // A boot cannot prove readiness before the claim, so it only stages. The live timer activates
-    // the release with a readiness check and rolls back if the candidate fails.
-    await pruneOldReleases(deps.stateDir, [releaseRelative, currentTarget]);
-    return { status: 'staged', version: manifest.version, sha256: manifest.sha256 };
   }
 
   // Live update: swap current, restart only kilo-proxy.service and verify readiness.
@@ -333,8 +322,7 @@ const envSchema = z.object({
 });
 
 async function runCli(modeArg: string | undefined) {
-  const mode = modeArg === 'boot' ? 'boot' : modeArg === 'live' || !modeArg ? 'live' : undefined;
-  if (!mode) throw new Error('Usage: proxy-updater [boot|live]');
+  if (modeArg && modeArg !== 'live') throw new Error('Usage: proxy-updater [live]');
   const env = envSchema.parse(process.env);
   const keysPath = env.KILO_PROXY_KEYS_FILE ?? DEFAULT_KEYS_FILE;
   const keysStat = await lstat(keysPath);
@@ -344,7 +332,6 @@ async function runCli(modeArg: string | undefined) {
   const identity = await role.identity();
   const aws = createProxyControlAws({ role, identity });
   const result = await runProxyUpdate({
-    mode,
     stateDir: env.KILO_PROXY_STATE_DIR ?? DEFAULT_STATE_DIR,
     readyFile: env.KILO_READY_FILE ?? DEFAULT_READY_FILE,
     keys,

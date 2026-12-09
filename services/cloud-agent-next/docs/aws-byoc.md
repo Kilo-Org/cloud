@@ -86,11 +86,13 @@ published `HostAmiId` and `ProxyAmiId` before uploading the template, and add th
 `AWS_EC2_HOST_AMI_IDS`. The controller resolves live `HostAmiId` and numbered
 `LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
 
-The stack creates its Elastic IP with `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`.
-To keep an address that is already allowlisted, set the `EgressAllocationId` parameter on the
-CloudFormation review page to an existing `eipalloc-` ID. Apply `deploy/aws/stack-policy.ec2.json`
-to guard `EgressAddress`, VPC subnets, `ProxyAddressReservation`, `StackKey`, and `Artifacts` from
-accidental replacement or deletion during updates.
+The stack creates its Elastic IP with `DeletionPolicy: RetainExceptOnCreate` and
+`UpdateReplacePolicy: Retain`, so a newly allocated Elastic IP is deleted if initial stack creation
+rolls back while surviving normal stack deletion and update replacement. To keep an address that is
+already allowlisted, set the `EgressAllocationId` parameter on the CloudFormation review page to an
+existing `eipalloc-` ID. Apply `deploy/aws/stack-policy.ec2.json` to guard `EgressAddress`, VPC
+subnets, `ProxyAddressReservation`, `StackKey`, and `Artifacts` from accidental replacement or
+deletion during updates.
 
 ## Stack and proxy updates
 
@@ -139,10 +141,6 @@ accidental replacement or deletion during updates.
 
 - A Template v1 stack cannot be updated to Template v2 yet. The staged migration has not shipped,
   so live v1 stacks must stay unchanged.
-- A Template v2 stack keeps its Elastic IP when CloudFormation creates or replaces it
-  (`DeletionPolicy: Retain`). If initial stack creation rolls back, the stack is gone but the new
-  Elastic IP allocation stays in the account. Release that allocation in EC2 before starting setup
-  again; repeated failed setups otherwise accumulate billable addresses and can exhaust the quota.
 - The update panel detects a new template version, a changed host or proxy AMI, and a missing
   size-tier output. It cannot see a template change that keeps the same template version and AMIs,
   for example an IAM-only change: publish it in the CloudFormation console, or ship it as a new

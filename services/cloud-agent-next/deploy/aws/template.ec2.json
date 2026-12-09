@@ -372,7 +372,7 @@
     "EgressAddress": {
       "Type": "AWS::EC2::EIP",
       "Condition": "CreateEgressAddress",
-      "DeletionPolicy": "Retain",
+      "DeletionPolicy": "RetainExceptOnCreate",
       "UpdateReplacePolicy": "Retain",
       "DependsOn": "GatewayAttachment",
       "Properties": {

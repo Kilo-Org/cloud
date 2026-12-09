@@ -198,7 +198,6 @@ function GatewayPoliciesCard({
               Requests that use your organization&apos;s own API keys (BYOK), including OpenRouter
               and Vercel AI Gateway keys. Your provider contract applies to those.
             </li>
-            <li>Autocomplete requests go directly to their model providers.</li>
             <li>
               Which models members see. Model lists stay the same, so a model may appear in the list
               and still return an error under these policies.

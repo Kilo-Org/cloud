@@ -293,16 +293,16 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
 
   describe('provider keys', () => {
     it('route through Kilo’s Vercel AI Gateway with every provider key', async () => {
-      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
-      const decrypt = storeKeys(key('mistral'), key('codestral'), key('openrouter'));
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'deepseek']);
+      const decrypt = storeKeys(key('mistral'), key('deepseek'), key('openrouter'));
       vercelServes('embedding', vercelModelId);
 
       const route = await resolveEmbedding();
 
       expect(route.provider).toBe(VERCEL_AI_GATEWAY);
-      expect(route.userByok).toEqual([credential('mistral'), credential('codestral')]);
+      expect(route.userByok).toEqual([credential('mistral'), credential('deepseek')]);
       expect(decrypt.mock.calls.map(([providerId]) => providerId).toSorted()).toEqual([
-        'codestral',
+        'deepseek',
         'mistral',
       ]);
     });
@@ -320,8 +320,8 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
     });
 
     it('skip a key that does not decrypt while another still does', async () => {
-      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
-      const decrypt = storeKeys(key('mistral'), key('codestral'));
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'deepseek']);
+      const decrypt = storeKeys(key('mistral'), key('deepseek'));
       decrypt.mockImplementation(async providerId =>
         providerId === 'mistral'
           ? unreadable
@@ -332,12 +332,12 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
       const route = await resolveEmbedding();
 
       expect(route.provider).toBe(VERCEL_AI_GATEWAY);
-      expect(route.userByok).toEqual([credential('codestral')]);
+      expect(route.userByok).toEqual([credential('deepseek')]);
     });
 
     it('skip a key that fails unexpectedly while another still decrypts', async () => {
-      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
-      const decrypt = storeKeys(key('mistral'), key('codestral'));
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'deepseek']);
+      const decrypt = storeKeys(key('mistral'), key('deepseek'));
       decrypt.mockImplementation(async providerId => {
         if (providerId === 'mistral') throw new Error('BYOK key has no encryption envelope');
         return { kind: 'decrypted', credential: credential(providerId) };
@@ -346,7 +346,7 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
 
       const route = await resolveEmbedding();
 
-      expect(route.userByok).toEqual([credential('codestral')]);
+      expect(route.userByok).toEqual([credential('deepseek')]);
     });
 
     it('rethrow an unexpected failure when no key decrypts', async () => {
@@ -368,14 +368,14 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
     });
 
     it('are ignored when disabled', async () => {
-      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
-      storeKeys(key('mistral', { isEnabled: false }), key('codestral'));
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'deepseek']);
+      storeKeys(key('mistral', { isEnabled: false }), key('deepseek'));
       vercelServes('embedding', vercelModelId);
 
       const route = await resolveEmbedding();
 
       expect(route.provider).toBe(VERCEL_AI_GATEWAY);
-      expect(route.userByok).toEqual([credential('codestral')]);
+      expect(route.userByok).toEqual([credential('deepseek')]);
     });
 
     it('are skipped when Vercel does not list the mapped model with the endpoint type', async () => {
@@ -568,14 +568,14 @@ describe('resolveEmbeddingOrDecisionRoute and the Kilo-credits fallback setting'
     });
 
     it('serves with the remaining provider keys when one is disabled', async () => {
-      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
-      storeKeys(key('mistral', { isEnabled: false }), key('codestral'));
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'deepseek']);
+      storeKeys(key('mistral', { isEnabled: false }), key('deepseek'));
       vercelServes('embedding', vercelModelId);
 
       const route = await resolveEmbedding({ kiloCreditsFallback });
 
       expect(route.provider).toBe(VERCEL_AI_GATEWAY);
-      expect(route.userByok).toEqual([credential('codestral')]);
+      expect(route.userByok).toEqual([credential('deepseek')]);
     });
 
     it.each([
@@ -871,8 +871,8 @@ describe('resolveEmbeddingOrDecisionRoute and the Kilo-credits fallback setting'
     });
 
     it('rethrows the first provider-key error when no key serves and falling back is off', async () => {
-      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
-      storeKeys(key('mistral'), key('codestral')).mockRejectedValue(
+      mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'deepseek']);
+      storeKeys(key('mistral'), key('deepseek')).mockRejectedValue(
         new Error('BYOK key has no encryption envelope')
       );
       vercelServes('embedding', vercelModelId);
@@ -957,10 +957,10 @@ describe('resolveEmbeddingOrDecisionRoute and the Kilo-credits fallback setting'
       });
 
       it('serves on Kilo’s route when every provider key is disabled', async () => {
-        mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'codestral']);
+        mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral', 'deepseek']);
         const decrypt = storeKeys(
           key('mistral', { isEnabled: false }),
-          key('codestral', { isEnabled: false })
+          key('deepseek', { isEnabled: false })
         );
         vercelServes('embedding', vercelModelId);
 

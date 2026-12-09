@@ -433,7 +433,6 @@
       "testIncomplete": "Poskytovateľ ukončil test skôr, než sa dokončil. Skús to znova.",
       "testUnsupportedProvider": "Tento poskytovateľ už nie je podporovaný. Odstráň kľúč.",
       "testUnreadableKey": "Uložený kľúč sa nepodarilo prečítať. Skús to znova neskôr.",
-      "testDeprecatedProvider": "Tento poskytovateľ je zastaraný, preto jeho kľúč nemožno otestovať.",
       "keyManagedByCodingPlan": "Kľúč tohto poskytovateľa spravuje plán pre kódovanie a tento kľúč je iba na čítanie. Ak chceš pridať vlastný kľúč, zruš plán pre kódovanie.",
       "providerUnavailable": "Tento poskytovateľ zatiaľ nie je dostupný, takže preňho nemôžeš pridať kľúč.",
       "testFailed": "Test kľúča zlyhal. Skús to znova.",
@@ -450,7 +449,6 @@
       "privateKeyBlockRequired": "Vlož celý blok kľúča, od riadku BEGIN po riadok END.",
       "privateKeyEncrypted": "Tento blok kľúča je chránený prístupovou frázou. Vlož kľúč účtu služby, ktorý nemá prístupovú frázu.",
       "names": {
-        "codestral": "Iba staršie Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prihlásiť sa cez ChatGPT)",
         "xiaomi": "Xiaomi (platba podľa spotreby)",

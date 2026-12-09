@@ -432,7 +432,6 @@
       "testIncomplete": "Provajder je prekinuo test pre nego što se završio. Pokušaj ponovo.",
       "testUnsupportedProvider": "Ovaj provajder više nije podržan. Ukloni ključ.",
       "testUnreadableKey": "Sačuvani ključ nije mogao da se pročita. Pokušaj ponovo kasnije.",
-      "testDeprecatedProvider": "Ovaj provajder je zastareo, pa njegov ključ ne može da se testira.",
       "keyManagedByCodingPlan": "Plan za kodiranje upravlja ključem ovog provajdera, a ključ je samo za čitanje. Otkaži plan za kodiranje da bi dodao svoj ključ.",
       "providerUnavailable": "Ovaj provajder još uvek nije dostupan, pa ne možeš da mu dodaš ključ.",
       "testFailed": "Testiranje ključa nije uspelo. Pokušaj ponovo.",
@@ -449,7 +448,6 @@
       "privateKeyBlockRequired": "Nalepi ceo blok ključa, od linije BEGIN do linije END.",
       "privateKeyEncrypted": "Ovaj blok ključa zaštićen je pristupnom frazom. Nalepi privatni ključ servisnog naloga koji nema pristupnu frazu.",
       "names": {
-        "codestral": "Samo zastareli Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se putem ChatGPT naloga)",
         "xiaomi": "Xiaomi (plaćanje po potrošnji)",

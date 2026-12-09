@@ -431,7 +431,6 @@
       "testIncomplete": "Teenusepakkuja lõpetas testi enne, kui see valmis. Proovi uuesti.",
       "testUnsupportedProvider": "Seda teenusepakkujat ei toetata enam. Eemalda võti.",
       "testUnreadableKey": "Salvestatud võtit ei saanud lugeda. Proovi hiljem uuesti.",
-      "testDeprecatedProvider": "See teenusepakkuja on vananenud, seega ei saa selle võtit testida.",
       "keyManagedByCodingPlan": "Kodeerimispakett haldab selle teenusepakkuja võtit ja võti on ainult lugemiseks. Oma võtme lisamiseks tühista kodeerimispakett.",
       "providerUnavailable": "See teenusepakkuja pole veel saadaval, seega ei saa sellele võtit lisada.",
       "testFailed": "Võtme test ebaõnnestus. Proovi uuesti.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Kleebi terve võtmeplokk, alates BEGIN-reast kuni END-reani.",
       "privateKeyEncrypted": "See võtmeplokk on paroolifraasiga kaitstud. Kleebi teenusekonto võti, millel paroolifraas puudub.",
       "names": {
-        "codestral": "Ainult vana Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Logi sisse ChatGPT-ga)",
         "xiaomi": "Xiaomi (kasutuspõhine tasu)",

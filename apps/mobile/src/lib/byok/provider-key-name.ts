@@ -6,15 +6,14 @@ import { i18n } from '@/i18n';
  * Most BYOK provider names are product marks: "DeepSeek", "Cohere" and "Mistral
  * AI" read the same in every language, so they have no catalog entry and this
  * table does not name them. A name earns an entry when it appends prose to the
- * mark — a qualifier the reader has to understand — as "Legacy Codestral-only
- * key", "OpenAI API key" and "Xiaomi (pay as you go)" do.
+ * mark — a qualifier the reader has to understand — as "OpenAI API key" and
+ * "Xiaomi (pay as you go)" do.
  *
  * The server sends the same names in English, so this table is the app's only
  * translation layer for them: one key per descriptive name, and every surface
  * that shows a provider name reads it through `providerKeyName`.
  */
 const PROVIDER_KEY_NAME_KEYS = {
-  codestral: 'profile.providerKeys.names.codestral',
   openai: 'profile.providerKeys.names.openai',
   'openai-chatgpt': 'profile.providerKeys.names.openaiChatgpt',
   xiaomi: 'profile.providerKeys.names.xiaomi',
@@ -24,8 +23,7 @@ const PROVIDER_KEY_NAME_KEYS = {
 const PROVIDER_KEY_NAME_MAP = new Map<string, string>(Object.entries(PROVIDER_KEY_NAME_KEYS));
 
 /**
- * Two server names end in the credential noun ("OpenAI API key", "Legacy
- * Codestral-only key"). A title and the switch label around it already read
+ * A server name can end in the credential noun ("OpenAI API key"). A title and the switch label around it already read
  * "… the {{provider}} key", so the name loses that noun wherever it is shown
  * and the sentence keeps it once. Translated values are stored without it, and
  * this strip covers the English fallback of a name the table does not hold.

@@ -113,7 +113,7 @@ import {
   getGatewayUserFromAuth,
   resolveGatewayBearer,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
-import { POST as fim } from './fim/completions/route';
+import { POST as embeddings } from './embeddings/route';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
@@ -279,7 +279,7 @@ describe('gateway models audience authentication', () => {
     getAvailableModelsForOrganization.mockResolvedValue({ data: [{ id: 'organization/model' }] });
   });
 
-  test('FIM OAuth discovery challenges missing credentials without changing legacy and UTS responses', async () => {
+  test('embeddings OAuth discovery challenges missing credentials without changing legacy and UTS responses', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL: '1',
@@ -306,27 +306,28 @@ describe('gateway models audience authentication', () => {
         env: 'production',
       };
       const tokenCases = [
-        [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 400],
+        [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 404],
         [signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE), 401],
-        [await fixture.token(claims), 400],
+        [await fixture.token(claims), 404],
         [await fixture.foreignToken(claims), 401],
         ['anonymous', 401],
       ] as const;
       // Isolate the route so its cached verifier uses this test's issuer and feed.
       await jest.isolateModulesAsync(async () => {
-        const { POST } = await import('./fim/completions/route');
+        const { POST } = await import('./embeddings/route');
         const request = (token?: string, host = 'ai-gateway.kilo.ai') => {
           currentHeaders = new Headers({
             host,
             'x-forwarded-host': host,
+            'x-forwarded-for': '203.0.113.7',
             ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           });
           // The URL and both host signals name the canonical endpoint, as a request that arrived
           // on the deployed gateway does.
-          return new NextRequest('https://ai-gateway.kilo.ai/api/v1/fim/completions', {
+          return new NextRequest('https://ai-gateway.kilo.ai/api/v1/embeddings', {
             method: 'POST',
             headers: currentHeaders,
-            body: JSON.stringify({ model: 'unsupported', prompt: 'test' }),
+            body: JSON.stringify({ model: 'private-a1b2c3d4e5/test', input: 'test' }),
           });
         };
         const responses = async () => {
@@ -348,7 +349,7 @@ describe('gateway models audience authentication', () => {
         expect(legacyAnonymous.status).toBe(401);
         const challenge = legacyAnonymous.headers.get('www-authenticate');
         expect(challenge).toBe(
-          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/fim/completions"'
+          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/embeddings"'
         );
         const existingTokenResponses = await responses();
 
@@ -381,7 +382,7 @@ describe('gateway models audience authentication', () => {
           scopes_supported: ['kilo-gateway:inference'],
           bearer_methods_supported: ['header'],
         });
-        expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/fim/completions');
+        expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/embeddings');
       });
     } finally {
       env.restore();
@@ -755,13 +756,6 @@ describe('gateway models audience authentication', () => {
     // Load the route modules inside the isolate so they share a fresh Gateway verifier.
     await jest.isolateModulesAsync(async () => {
       const routes = [
-        [
-          'http://localhost/api/v1/fim/completions',
-          (await import('./fim/completions/route')).POST,
-          { model: 'not-a-fim-model', prompt: 'test' },
-          400,
-          { error: 'not-a-fim-model is not a supported FIM model' },
-        ],
         [
           'http://localhost/api/v1/embeddings',
           (await import('./embeddings/route')).POST,
@@ -1300,14 +1294,14 @@ describe('gateway models audience authentication', () => {
       });
     }
     expect((await modelsRequest(token)).status).toBe(403);
-    const completion = await fim(
-      new NextRequest('http://localhost/api/v1/fim/completions', {
+    const embedding = await embeddings(
+      new NextRequest('http://localhost/api/v1/embeddings', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ model: 'codestral-latest', prompt: 'hello' }),
+        headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': '203.0.113.7' },
+        body: JSON.stringify({ model: 'mistralai/codestral-embed-2505', input: 'hello' }),
       })
     );
-    expect(completion.status).toBe(403);
+    expect(embedding.status).toBe(403);
 
     headers.set('x-kilocode-organizationid', crypto.randomUUID());
     await expect(resolveGatewayBearer(headers, 'ci-chat')).resolves.toMatchObject({

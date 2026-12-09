@@ -19,7 +19,6 @@ import {
 import { apiKeyUpstream } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import syntheticDefinition from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/synthetic';
 import {
-  getByokCredentials,
   getModelGatewayUserByokProviders,
   getModelInferenceUserByokProviders,
   getStoredByokKeys,
@@ -68,7 +67,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => {
     ...actual,
     getModelInferenceUserByokProviders: jest.fn(),
     getModelGatewayUserByokProviders: jest.fn(),
-    getByokCredentials: jest.fn(actual.getByokCredentials),
     getStoredByokKeys: jest.fn(actual.getStoredByokKeys),
   };
 });
@@ -424,7 +422,6 @@ describe('previewByokRouting', () => {
           ]);
 
           jest.mocked(decryptApiKey).mockClear();
-          jest.mocked(getByokCredentials).mockClear();
           jest.mocked(getStoredByokKeys).mockClear();
           const preview = await previewByokRouting({
             kiloCreditsFallback: byokKiloCreditsFallback,
@@ -434,7 +431,6 @@ describe('previewByokRouting', () => {
             apiKind,
           });
           expect(decryptApiKey).not.toHaveBeenCalled();
-          expect(getByokCredentials).not.toHaveBeenCalled();
           expect(getStoredByokKeys).not.toHaveBeenCalled();
 
           if (preview.kind !== 'routes') throw new Error(`unexpected ${preview.kind} preview`);

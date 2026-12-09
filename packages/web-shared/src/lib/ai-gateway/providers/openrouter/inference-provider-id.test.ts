@@ -228,7 +228,6 @@ describe('isVercelUserByokProviderAllowed', () => {
     expect(isVercelUserByokProviderAllowed('bedrock', allowed)).toBe(true);
     expect(isVercelUserByokProviderAllowed('vertex', allowed)).toBe(true);
     expect(isVercelUserByokProviderAllowed('zai', allowed)).toBe(true);
-    expect(isVercelUserByokProviderAllowed('codestral', allowed)).toBe(true);
     expect(isVercelUserByokProviderAllowed('anthropic', allowed)).toBe(false);
     expect(isVercelUserByokProviderAllowed('moonshotai', new Set())).toBe(false);
   });

@@ -105,8 +105,6 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
  * Caps one account's inference request rate across every source address. Routes
  * call this before reading the account. The key comes from the signed legacy
  * token or the verified UTS subject, so a flooded request costs no database query.
- * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
- *
  * A bot grant or bot runtime lease counts against the source address here, not
  * the linked account: its live link is only rechecked during authorization, so
  * until that passes a revoked grant must not spend the account's allowance.

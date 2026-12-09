@@ -123,7 +123,6 @@ test('collapses versioned and unversioned gateway paths onto /api/v1', () => {
   assert.equal(rewritePath('/api/openrouter/v1/chat/completions'), '/api/v1/chat/completions');
   assert.equal(rewritePath('/api/openrouter/chat/completions'), '/api/v1/chat/completions');
   assert.equal(rewritePath('/api/gateway/typesafe/v1/systemone'), '/api/v1/systemone');
-  assert.equal(rewritePath('/api/fim/completions'), '/api/v1/fim/completions');
   assert.equal(
     rewritePath('/api/organizations/org-id/models/validate'),
     '/api/v1/organizations/org-id/models/validate'

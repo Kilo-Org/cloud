@@ -2695,10 +2695,12 @@ describe('round-3 review fixes', () => {
     await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
     try {
       await owner.query(
-        `UPDATE uts.revocations
-         SET revoked_at = now() - interval '2 hours',
-             feed_expires_at = now() - interval '1 minute'
-         WHERE kind = 'session' AND subject_id = $1`,
+        `DELETE FROM uts.revocations WHERE kind = 'session' AND subject_id = $1`,
+        [firstSession]
+      );
+      await owner.query(
+        `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+         VALUES ('session', $1, now() - interval '2 hours', now() - interval '1 minute')`,
         [firstSession]
       );
     } finally {

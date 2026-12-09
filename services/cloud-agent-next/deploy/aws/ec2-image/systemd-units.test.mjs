@@ -58,6 +58,13 @@ test('oneshot shell guards leave the variable default to the shell', () => {
   }
 });
 
+test('the proxy keeps its claim dependency so the address is owned before it starts', () => {
+  const service = read('kilo-proxy.service');
+  const words = key => values(section(service, 'Unit'), key).flatMap(value => value.split(/\s+/));
+  assert.ok(words('Requires').includes('kilo-proxy-claim.service'));
+  assert.ok(words('After').includes('kilo-proxy-claim.service'));
+});
+
 test('install adds every unit and enables the timers and services at boot', () => {
   const install = read('install');
   const enabled = install.slice(install.indexOf('systemctl enable'));

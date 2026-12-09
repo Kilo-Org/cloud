@@ -43,6 +43,7 @@ function createFixture(
   let signaled = false;
   let currentTime = 0;
   let running = true;
+  let claimConfirmed = false;
 
   const aws: ProxyControlAws = {
     describeAddress: vi.fn(async () => ({
@@ -75,6 +76,9 @@ function createFixture(
   const writeSignalMarker = vi.fn(async () => {
     signaled = true;
   });
+  const writeClaimConfirmed = vi.fn(async () => {
+    claimConfirmed = true;
+  });
 
   const deps: ProxyClaimDeps = {
     config,
@@ -91,6 +95,8 @@ function createFixture(
     removeReadyMarker,
     writeSignalMarker,
     hasSignalMarker: async () => signaled,
+    hasClaimConfirmed: async () => claimConfirmed,
+    writeClaimConfirmed,
     restartProxy,
     proxyRunning: async () => running,
     sleep: async ms => {
@@ -107,6 +113,7 @@ function createFixture(
     restartProxy,
     removeReadyMarker,
     writeSignalMarker,
+    writeClaimConfirmed,
     setState(next: InstanceNetworkState) {
       state = next;
     },
@@ -115,6 +122,9 @@ function createFixture(
     },
     setProxyRunning(value: boolean) {
       running = value;
+    },
+    setClaimConfirmed(value: boolean) {
+      claimConfirmed = value;
     },
     getExpectedIp: () => storedExpectedIp,
   };
@@ -330,7 +340,7 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     expect(f.restartProxy).not.toHaveBeenCalled();
   });
 
-  it('reconcile starts the proxy after a boot claim failed on a transient preflight', async () => {
+  it('reconcile starts the proxy after a boot claim failed and marks ownership so the retry cannot take over', async () => {
     const f = createFixture({
       initialState: {
         interfaceId: 'eni-0123456789abcdef0',
@@ -344,8 +354,22 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     // failed. Reconciliation must recover the proxy, not only the local address.
     f.setProxyRunning(false);
     expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'started' });
-    expect(f.restartProxy).toHaveBeenCalledTimes(1);
-    expect(f.configureLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+    expect(f.writeClaimConfirmed).toHaveBeenCalledTimes(1);
+    expect(f.writeClaimConfirmed.mock.invocationCallOrder[0]).toBeLessThan(
+      f.restartProxy.mock.invocationCallOrder[0]
+    );
+
+    // Starting the proxy pulls the failed claim unit in again. Its boot mode must do no AWS work,
+    // so it cannot reassign .10 with AllowReassignment=true and take it from a replacement.
+    vi.mocked(f.aws.describeAddress).mockClear();
+    vi.mocked(f.aws.readParameter).mockClear();
+    vi.mocked(f.aws.assignPrivateIpAddress).mockClear();
+    vi.mocked(f.aws.associateAddress).mockClear();
+    await expect(proxyClaimBoot(f.deps)).resolves.toEqual({ skipped: 'reconcile-confirmed' });
+    expect(f.aws.describeAddress).not.toHaveBeenCalled();
+    expect(f.aws.readParameter).not.toHaveBeenCalled();
+    expect(f.aws.assignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.aws.associateAddress).not.toHaveBeenCalled();
   });
 
   it('reconcile yields cleanly while another ENI owns .10 during a healthy update', async () => {
@@ -390,6 +414,10 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
       '10.84.0.20',
       true
     );
+    expect(f.writeClaimConfirmed).toHaveBeenCalledTimes(1);
+    expect(f.writeClaimConfirmed.mock.invocationCallOrder[0]).toBeLessThan(
+      f.restartProxy.mock.invocationCallOrder[0]
+    );
     expect(f.restartProxy).toHaveBeenCalledTimes(1);
   });
 
@@ -422,6 +450,7 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     vi.mocked(f.aws.readParameter).mockResolvedValue(undefined);
 
     const boot = await proxyClaimBoot(f.deps);
+    if ('skipped' in boot) throw new Error('expected a fresh boot claim');
     expect(boot.expectedEgressIp).toBe('203.0.113.7');
 
     // Simulated stack-proxy WebSocket handshake completing against a pre-configured DO.

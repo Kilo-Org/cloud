@@ -25,6 +25,12 @@ const execFileAsync = promisify(execFile);
 export const DEFAULT_EXPECTED_EGRESS_IP_FILE = '/run/kilo-proxy/expected-egress-ip';
 export const DEFAULT_READY_FILE = '/run/kilo-proxy/ready';
 export const DEFAULT_SIGNAL_MARKER_FILE = '/var/lib/kilo-proxy/signal-complete';
+/**
+ * Written by reconciliation after it confirms this ENI owns both addresses. The claim unit runs
+ * again only because the proxy start pulls in its failed unit; the marker makes that retry skip
+ * the takeover claim so it cannot take the address back from a replacement.
+ */
+export const DEFAULT_CLAIM_CONFIRMED_FILE = '/run/kilo-proxy/claim-confirmed';
 
 export interface ProxyClaimConfig {
   installationId: string;
@@ -36,6 +42,7 @@ export interface ProxyClaimConfig {
   expectedEgressIpFile?: string;
   readyFile?: string;
   signalMarkerFile?: string;
+  claimConfirmedFile?: string;
 }
 
 export interface ProxyClaimDeps {
@@ -51,6 +58,9 @@ export interface ProxyClaimDeps {
   removeReadyMarker: (path: string) => Promise<void>;
   writeSignalMarker: (path: string) => Promise<void>;
   hasSignalMarker: (path: string) => Promise<boolean>;
+  /** Whether a reconcile run already confirmed ownership in this boot. */
+  hasClaimConfirmed: (path: string) => Promise<boolean>;
+  writeClaimConfirmed: (path: string) => Promise<void>;
   restartProxy: () => Promise<void>;
   /** Whether kilo-proxy.service is running, so a failed boot claim can be recovered. */
   proxyRunning: () => Promise<boolean>;
@@ -144,21 +154,29 @@ async function rollbackAfterClaimFailure(
   }
 }
 
+export type ProxyClaimBootResult =
+  | { interfaceId: string; expectedEgressIp: string }
+  | { skipped: 'reconcile-confirmed' };
+
 /**
  * Option B boot sequence (runs before dnsmasq and stack-proxy.mjs):
  * 1. Preflight while on ephemeral IP (old proxy untouched): verify EIP and SSM proxy CA access.
  * 2. Claim 10.84.0.10 + associate EIP onto primary private IP.
  * 3. Add local 10.84.0.10/32 noprefixroute and wait for IMDS confirmation of both .10 and EIP.
  * Any failure signals CloudFormation FAILURE promptly without stranding .10.
+ *
+ * When reconciliation already confirmed both addresses in this boot, the unit is running again
+ * only because the proxy start pulled in the failed claim. It then does no AWS work: the takeover
+ * claim could take the address back from a replacement that claimed it meanwhile.
  */
-export async function proxyClaimBoot(deps: ProxyClaimDeps): Promise<{
-  interfaceId: string;
-  expectedEgressIp: string;
-}> {
+export async function proxyClaimBoot(deps: ProxyClaimDeps): Promise<ProxyClaimBootResult> {
   const sleep = deps.sleep ?? (ms => delay(ms));
   const now = deps.now ?? Date.now;
   const expectedFile = deps.config.expectedEgressIpFile ?? DEFAULT_EXPECTED_EGRESS_IP_FILE;
+  const confirmedFile = deps.config.claimConfirmedFile ?? DEFAULT_CLAIM_CONFIRMED_FILE;
   let claimedInterfaceId: string | undefined;
+
+  if (await deps.hasClaimConfirmed(confirmedFile)) return { skipped: 'reconcile-confirmed' };
 
   try {
     // Stage 1: Preflight while on ephemeral IP (old proxy remains untouched).
@@ -301,6 +319,7 @@ export async function proxyClaimReconcile(deps: ProxyClaimDeps): Promise<ProxyRe
   const now = deps.now ?? Date.now;
   const expectedFile = deps.config.expectedEgressIpFile ?? DEFAULT_EXPECTED_EGRESS_IP_FILE;
   const readyFile = deps.config.readyFile ?? DEFAULT_READY_FILE;
+  const confirmedFile = deps.config.claimConfirmedFile ?? DEFAULT_CLAIM_CONFIRMED_FILE;
 
   let expectedEgressIp = await deps.readExpectedEgressIp(expectedFile);
   if (!expectedEgressIp) {
@@ -316,8 +335,10 @@ export async function proxyClaimReconcile(deps: ProxyClaimDeps): Promise<ProxyRe
     await deps.configureLocalAddress(deps.config.proxyAddress);
     if (!(await deps.proxyRunning())) {
       // The boot claim can fail on a transient preflight while the ENI still owns both
-      // addresses, and systemd then never starts the dependent proxy. Start it here so a
-      // transient failure cannot leave egress down until the next reboot.
+      // addresses, and systemd then never starts the dependent proxy. Mark the confirmed
+      // ownership first: starting the proxy pulls in the failed claim unit, and its retry must
+      // not run the takeover claim. Then start the proxy.
+      await deps.writeClaimConfirmed(confirmedFile);
       await deps.restartProxy();
       return { action: 'started' };
     }
@@ -365,6 +386,9 @@ export async function proxyClaimReconcile(deps: ProxyClaimDeps): Promise<ProxyRe
     sleep,
     now,
   });
+  // Ownership is confirmed. Record it before the restart pulls in a failed claim unit, so its
+  // retry cannot reassign the address while this ENI owns it.
+  await deps.writeClaimConfirmed(confirmedFile);
   await deps.restartProxy();
   return { action: weHoldPrivateIp ? 'reassociated_eip' : 'reclaimed' };
 }
@@ -457,6 +481,11 @@ async function runCli(mode: string | undefined) {
       } catch {
         return false;
       }
+    },
+    hasClaimConfirmed: async path => existsSync(path),
+    writeClaimConfirmed: async path => {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await writeFile(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
     },
   };
   if (mode === 'boot') {

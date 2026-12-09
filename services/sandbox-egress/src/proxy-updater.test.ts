@@ -349,6 +349,49 @@ describe('Ed25519-signed SSM proxy updater', () => {
     expect(succeedRevertRestart).toHaveBeenCalledTimes(1);
   });
 
+  it('restores current symlink when the baked revert restart fails', async () => {
+    const root = await makeTempDir();
+    const stateDir = join(root, 'state');
+    const readyFile = join(root, 'ready');
+    const v1Bytes = Buffer.from('console.log("v1");\n');
+    const v1Manifest = makeSignedManifest(v1Bytes, { version: '2026.12.08-1' });
+    await runProxyUpdate({
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v1Manifest),
+      downloadBytes: async () => v1Bytes,
+      checkSyntax: async () => {},
+      restartProxy: async () => {
+        await writeFile(readyFile, '{"ok":true}');
+      },
+      sleep: async () => {},
+    });
+
+    let calls = 0;
+    const restartProxy = vi.fn(async () => {
+      calls += 1;
+      // The baked attempt restart fails; the restore restart succeeds.
+      if (calls === 1) throw new Error('systemctl restart failed');
+      await writeFile(readyFile, '{"ok":true}');
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir,
+        readyFile,
+        keys,
+        readReleaseParameter: async () => 'baked',
+        downloadBytes: async () => v1Bytes,
+        checkSyntax: async () => {},
+        restartProxy,
+        sleep: async () => {},
+      })
+    ).rejects.toThrow('Baked proxy did not become ready; restored previous release');
+
+    expect(restartProxy).toHaveBeenCalledTimes(2);
+    expect(await readlink(join(stateDir, 'current'))).toBe(`releases/${v1Manifest.sha256}`);
+  });
+
   it('rejects unsigned, HTTP, or SHA-256 mismatched releases before mutating current', async () => {
     const root = await makeTempDir();
     const stateDir = join(root, 'state');

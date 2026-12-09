@@ -567,15 +567,17 @@ ${form === null || !choices.sso ? '' : '<button type="button" id="passkey-sso-co
  * The answer to the SSO start form: a page that navigates on to the identity provider. A form
  * post that answered with a redirect would put the provider's own redirects (WorkOS to the org's
  * identity provider) under the sign-in page's `form-action`, which browsers enforce on every hop;
- * a navigation from this page is not a form submission, so no hop is blocked.
+ * a navigation from this page is not a form submission, so no hop is blocked. `clearDeviceCode`
+ * ends the tab's device code before the navigation, because the device page asks for it again
+ * once the sign-in ends and must not replay the one already submitted.
  */
-export function continuePage(message: string, url: string): Response {
+export function continuePage(message: string, url: string, clearDeviceCode = false): Response {
   const target = escapeHtml(url);
   return page(
     'Sign in to Kilo',
     'continue',
     `<meta http-equiv="refresh" content="0;url=${target}">
-<p>${escapeHtml(message)}</p>
+${clearDeviceCode ? '<div id="device-code-clear" hidden></div>\n' : ''}<p>${escapeHtml(message)}</p>
 <a class="button" href="${target}" id="continue">Continue</a>`
   );
 }

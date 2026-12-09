@@ -593,6 +593,67 @@ describe('WorkOS SSO', () => {
     ).toEqual({ outcome: 'sso_changed' });
   });
 
+  it('refuses a bound device renewal completed by another account, and signs the bound account in', async () => {
+    const boundId = await accountWithEmail(`bound-${randomUUID()}@${domain}`);
+    const otherId = await accountWithEmail(`other-${randomUUID()}@${domain}`);
+    const [boundSubject, otherSubject] = [randomUUID(), randomUUID()];
+    await seedMethod(boundId, 'workos', boundSubject, undefined, connection);
+    await seedMethod(otherId, 'workos', otherSubject, undefined, connection);
+    const initiating = await browserSession(boundId);
+    const identity = (subject: string) => ({
+      subject,
+      email: `verified-${randomUUID()}@${domain}`,
+      emailProven: false,
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+
+    // Another account of the same connection completes the renewal: the bound account refuses
+    // it, no session opens, and the initiating browser session is left as it was.
+    const otherFlow = await ssoFlow();
+    const otherSession = token();
+    expect(
+      await store.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(otherFlow.state),
+        binderHash: sha256(otherFlow.binder),
+        identity: identity(otherSubject),
+        expectedAccount: boundId,
+        sessionTokenHash: sha256(otherSession),
+        network,
+      })
+    ).toMatchObject({ outcome: 'link_required' });
+    expect(await sessionRow(otherSession)).toBeUndefined();
+    expect(
+      (await owner.query('SELECT status FROM uts.browser_sessions WHERE id = $1', [initiating.id]))
+        .rows
+    ).toEqual([{ status: 'active' }]);
+
+    // The bound account completes it: a new recent session opens for it.
+    const boundFlow = await ssoFlow();
+    const boundSession = token();
+    expect(
+      await store.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(boundFlow.state),
+        binderHash: sha256(boundFlow.binder),
+        identity: identity(boundSubject),
+        expectedAccount: boundId,
+        sessionTokenHash: sha256(boundSession),
+        network,
+      })
+    ).toMatchObject({ outcome: 'signed_in', signedIn: { accountId: boundId } });
+    const entry = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso, {
+      freshOrgs: authorityFixture.orgs,
+    });
+    expect(await entry.readDeviceEntrySession(sha256(boundSession), 'localhost')).toMatchObject({
+      accountId: boundId,
+      recent: true,
+    });
+  });
+
   it('answers a failed live authority read retryably and leaves the flow issued', async () => {
     const down = identityStoreProviderSignIn(new IdentityStore(app), unavailableSsoAuthority, {
       orgs: authorityFixture.orgs,

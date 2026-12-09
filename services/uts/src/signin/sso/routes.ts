@@ -33,7 +33,11 @@ export async function startSso(
   email: string,
   returnTo: string,
   /** The device approval's binding, when this start came from its always-offered SSO recovery. */
-  deviceRecoveryApprovalSession: string | null = null
+  deviceRecoveryApprovalSession: string | null = null,
+  /** The account an automatic device renewal is bound to; null for a form's own start. */
+  renewalAccount: string | null = null,
+  /** The page a failed start returns to when the stored path would keep no device continuation. */
+  failureReturnTo: string | null = null
 ): Promise<Response> {
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
   return await beginFlow(
@@ -47,6 +51,8 @@ export async function startSso(
       ssoDomain: email.split('@')[1],
       answer: 'page',
       deviceRecoveryApprovalSession,
+      renewalAccount,
+      failureReturnTo,
     },
     ({ state }, connection) =>
       connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)

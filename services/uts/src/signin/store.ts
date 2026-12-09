@@ -209,6 +209,8 @@ export type DeviceCodeCreated =
 export type PendingDevice = {
   /** The row this page names; its decision must match this id and the user code. */
   deviceCodeId: string;
+  /** The live session's account: an automatic SSO renewal is bound to it. */
+  accountId: string;
   accountEmail: string;
   clientId: string;
   scopes: string[];
@@ -231,11 +233,12 @@ export type PendingDevice = {
 
 export type DeviceCodeRead =
   | ({ outcome: 'pending' } & PendingDevice)
-  | ({ outcome: 'pending_third_party'; accountId: string } & PendingDevice)
+  | ({ outcome: 'pending_third_party' } & PendingDevice)
   | { outcome: 'no_session' | 'unknown_code' | 'too_many_attempts' };
 
 /** The live session of the device entry page, and the state a sign-in start from it reads. */
 export type DeviceEntrySession = {
+  accountId: string;
   accountEmail: string;
   /** Whether the session signed in within the last 10 minutes (a typed code passes on it). */
   recent: boolean;

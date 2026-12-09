@@ -829,6 +829,7 @@ describe('device verification page', () => {
   const pendingDevice = {
     outcome: 'pending',
     deviceCodeId: DEVICE_CODE_ID,
+    accountId: 'oauth/runtime-user',
     accountEmail: 'issuer-account@example.test',
     clientId: 'kilo-cli',
     scopes: ['gateway:models.read'],
@@ -868,6 +869,7 @@ describe('device verification page', () => {
   const staleSso = { ...pendingDevice, recent: false, sso: true, hasPasskey: false };
   /** The live session the entry page finds before a code is entered. */
   const entrySession = (overrides: Partial<DeviceEntrySession> = {}): DeviceEntrySession => ({
+    accountId: 'oauth/runtime-user',
     accountEmail: 'issuer-account@example.test',
     recent: true,
     sso: false,
@@ -944,6 +946,16 @@ describe('device verification page', () => {
     if (cookies !== '') headers.set('Cookie', cookies);
     return new Request(url, { headers });
   };
+  /** A top-level navigation as a browser sends it: every Fetch Metadata header is present. */
+  const pageNavigation = (url: string, site: string, cookies = '') =>
+    new Request(url, {
+      headers: {
+        'Sec-Fetch-Site': site,
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        ...(cookies === '' ? {} : { Cookie: cookies }),
+      },
+    });
   /** The continuation a query link's 303 starts: its page URL, cookie pair and id. */
   const followQueryLink = async (code: string) => {
     const redirect = await handleDevicePage(
@@ -1090,11 +1102,10 @@ describe('device verification page', () => {
     const asked: string[] = [];
     const starts: StartFlowInput[] = [];
     const store = fakeSignIn({
-      readDeviceEntrySession: async () =>
-        staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
     });
     const response = await handleDevicePage(
-      navigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`),
+      pageNavigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`),
       {
         ...deviceDeps(store.deps),
         methods: ssoStartMethods(
@@ -1117,24 +1128,89 @@ describe('device verification page', () => {
     expect(workos.searchParams.get('connection')).toBe('conn_1');
     expect(asked).toEqual(['example.test']);
     expect(starts[0]).toMatchObject({ provider: 'workos', returnTo: '/device' });
+    // The renewal is bound to the session's account, and the tab's code ends before WorkOS.
+    expect(response.headers.get('Set-Cookie')).toContain('__Host-uts_renew_');
+    expect(html).toContain('id="device-code-clear"');
     // One store read, before the page decided anything.
     expect(store.calls.map(call => call.method)).toEqual(['readDeviceEntrySession']);
+  });
+
+  it('does not start SSO without the Fetch Metadata of a top-level navigation', async () => {
+    const asked: string[] = [];
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+    });
+    for (const request of [
+      // A browser that omits Fetch Metadata still sends the Lax cookie cross-site: fail closed.
+      withCookies(pageUrl(), `__Host-uts_session=${COOKIE}`),
+      new Request(pageUrl(), {
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-Mode': 'navigate',
+        },
+      }),
+      new Request(pageUrl(), {
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-Dest': 'document',
+        },
+      }),
+    ]) {
+      const html = await (
+        await handleDevicePage(request, {
+          ...deviceDeps(store.deps),
+          methods: ssoStartMethods(async domain => {
+            asked.push(domain);
+            return true;
+          }),
+        })
+      ).text();
+      expect(html).toContain('data-page="device-entry"');
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('keeps the tab’s continuation when the SSO start fails', async () => {
+    const { location, pair, flow } = await followQueryLink('BCDF-GHJK');
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+    });
+    const methods = ssoStartMethods(
+      async () => true,
+      async () => {
+        throw storeFailure('retryable');
+      }
+    );
+    const response = await handleDevicePage(
+      pageNavigation(location, 'none', `__Host-uts_session=${COOKIE}; ${pair}`),
+      { ...deviceDeps(store.deps), methods }
+    );
+    expect(response.status).toBe(503);
+    // The continuation stays: its cookie and its `?flow=` back link survive the failure.
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    const html = await response.text();
+    expect(html).toContain(`href="${location}" class="back-link"`);
+    expect(html).not.toContain(ended(flow));
   });
 
   it('keeps the code field for a cross-site subresource request', async () => {
     const asked: string[] = [];
     const store = fakeSignIn({
-      readDeviceEntrySession: async () =>
-        staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
     });
     const html = await (
-      await handleDevicePage(navigation(pageUrl(), 'cross-site', `__Host-uts_session=${COOKIE}`), {
-        ...deviceDeps(store.deps),
-        methods: ssoStartMethods(async domain => {
-          asked.push(domain);
-          return true;
-        }),
-      })
+      await handleDevicePage(
+        pageNavigation(pageUrl(), 'cross-site', `__Host-uts_session=${COOKIE}`),
+        {
+          ...deviceDeps(store.deps),
+          methods: ssoStartMethods(async domain => {
+            asked.push(domain);
+            return true;
+          }),
+        }
+      )
     ).text();
     expect(html).toContain('data-page="device-entry"');
     expect(asked).toEqual([]);
@@ -1151,20 +1227,16 @@ describe('device verification page', () => {
       ['a passkey of its own', staleEntry({ hasPasskey: true, hasFreshStepUp: false }), true],
       ['a fresh step-up', staleEntry({ hasPasskey: false, hasFreshStepUp: true }), true],
       ['a non-SSO session', entrySession({ recent: false, sso: false }), true],
-      [
-        'an SSO-off deployment',
-        staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
-        false,
-      ],
+      ['an SSO-off deployment', staleEntry({ hasPasskey: false, hasFreshStepUp: false }), false],
     ];
     for (const [label, session, ssoConfigured] of cases) {
       const store = fakeSignIn({ readDeviceEntrySession: async () => session });
       const methods = ssoConfigured ? ssoStartMethods(available) : store.deps.methods;
       const html = await (
-        await handleDevicePage(
-          navigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`),
-          { ...deviceDeps(store.deps), methods }
-        )
+        await handleDevicePage(pageNavigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`), {
+          ...deviceDeps(store.deps),
+          methods,
+        })
       ).text();
       expect(html, label).toContain('data-page="device-entry"');
     }
@@ -1183,10 +1255,10 @@ describe('device verification page', () => {
           staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
       });
       const html = await (
-        await handleDevicePage(
-          navigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`),
-          { ...deviceDeps(store.deps), methods: ssoStartMethods(ssoStartAvailable) }
-        )
+        await handleDevicePage(pageNavigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`), {
+          ...deviceDeps(store.deps),
+          methods: ssoStartMethods(ssoStartAvailable),
+        })
       ).text();
       expect(html).toContain('data-page="device-entry"');
     }
@@ -1195,11 +1267,10 @@ describe('device verification page', () => {
   it('starts SSO from the entry page and ends the tab’s continuation', async () => {
     const { location, pair, flow } = await followQueryLink('BCDF-GHJK');
     const store = fakeSignIn({
-      readDeviceEntrySession: async () =>
-        staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
     });
     const response = await handleDevicePage(
-      withCookies(location, `__Host-uts_session=${COOKIE}; ${pair}`),
+      pageNavigation(location, 'none', `__Host-uts_session=${COOKIE}; ${pair}`),
       { ...deviceDeps(store.deps), methods: ssoStartMethods(async () => true) }
     );
     expect(await response.text()).toContain('data-page="continue"');
@@ -1282,6 +1353,7 @@ describe('device verification page', () => {
     // returns to the entry page the fresh session signs in on.
     expect(asked).toEqual(['example.test']);
     expect(html).toContain('data-page="continue"');
+    expect(html).toContain('id="device-code-clear"');
     const workosUrl = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1];
     const workos = new URL(workosUrl?.replaceAll('&amp;', '&') ?? 'about:blank');
     expect(workos.searchParams.get('connection')).toBe('conn_1');
@@ -1299,7 +1371,10 @@ describe('device verification page', () => {
   it('answers a refused SSO start with the session-bound sign-in, never another start', async () => {
     const html = await approvalHtml(
       staleSso,
-      ssoStartMethods(async () => true, async () => ({ outcome: 'sso_unavailable' }))
+      ssoStartMethods(
+        async () => true,
+        async () => ({ outcome: 'sso_unavailable' })
+      )
     );
     expect(html).toContain('id="device-sign-in-again-form"');
     expect(html).toContain('Sign-in is not available right now. Try again in a moment.');

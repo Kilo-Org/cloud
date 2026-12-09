@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, lt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
 import {
@@ -130,13 +130,24 @@ export async function readDeviceEntrySession(
   const live = await liveBrowserSession(tx, sessionTokenHash);
   if (!live) return null;
   if (live.email === null) throw new Error('live browser session has no account email');
+  // The entry page is activity: renew a session the issuer has not seen for 5 minutes, exactly as
+  // the sign-in hand-off does (src/bff/issuer-session.ts), so a device flow keeps it alive.
+  if (live.refresh) {
+    const b = browserSessions;
+    await tx
+      .update(b)
+      .set({
+        lastSeenAt: sql`now()`,
+        idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
+      })
+      .where(and(eq(b.id, live.id), lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)));
+  }
   // Only a stale SSO session can start SSO from the entry page, so only it reads the approval
   // state: an ordinary page costs the session read alone.
   const approval =
-    !live.recent && live.ssoConnectionId !== null
-      ? await approvalContext(tx, live, rpId)
-      : null;
+    !live.recent && live.ssoConnectionId !== null ? await approvalContext(tx, live, rpId) : null;
   return {
+    accountId: live.accountId,
     accountEmail: live.email,
     recent: live.recent,
     sso: live.ssoConnectionId !== null,
@@ -171,6 +182,7 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
   const view = {
     ...code,
     deviceCodeId,
+    accountId: live.accountId,
     accountEmail: code.accountEmail,
     createdAt: new Date(code.createdAt),
     expiresAt: new Date(code.expiresAt),
@@ -181,7 +193,7 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
     sessionId: live.id,
   };
   return identifyClient(code.clientId).kind === 'third_party'
-    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }
+    ? { ...view, outcome: 'pending_third_party' }
     : { ...view, outcome: 'pending' };
 }
 

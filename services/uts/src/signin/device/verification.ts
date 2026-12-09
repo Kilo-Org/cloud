@@ -179,17 +179,17 @@ function queryLinkRedirect(request: Request, fromUrl: string): Response {
 
 /**
  * Whether the request is a top-level navigation the user started outside a site (the address bar,
- * another app, a redirect) or on this origin. A cross-site subresource, a frame or a fetch never
- * starts the sign-in, so another site cannot make the browser leave for WorkOS.
+ * another app, a redirect) or on this origin. Every Fetch Metadata header must be present and
+ * name a navigation: a browser that omits them still sends the `SameSite=Lax` session cookie on a
+ * cross-site top-level GET, so a missing header fails closed. A cross-site subresource, a frame
+ * or a fetch never starts the sign-in, so another site cannot make the browser leave for WorkOS.
  */
 function isTopLevelNavigation(request: Request): boolean {
   const site = request.headers.get('Sec-Fetch-Site');
   const destination = request.headers.get('Sec-Fetch-Dest');
   const mode = request.headers.get('Sec-Fetch-Mode');
   return (
-    (site === null || site === 'none' || site === 'same-origin') &&
-    (destination === null || destination === 'document') &&
-    (mode === null || mode === 'navigate')
+    (site === 'none' || site === 'same-origin') && destination === 'document' && mode === 'navigate'
   );
 }
 
@@ -205,7 +205,9 @@ async function startStaleSso(
   deps: DeviceDeps,
   sso: Extract<SsoConfig, { status: 'on' }>,
   accountEmail: string,
-  cookie: string
+  accountId: string,
+  cookie: string,
+  failureReturnTo: string | null
 ): Promise<Response> {
   return await startSso(
     request,
@@ -214,7 +216,9 @@ async function startStaleSso(
     new URLSearchParams(),
     accountEmail,
     UTS_DEVICE_VERIFICATION_PATH,
-    await approvalSession(cookie)
+    await approvalSession(cookie),
+    accountId,
+    failureReturnTo
   );
 }
 
@@ -271,7 +275,18 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
         // A failed availability read falls through to the code entry page.
       }
       if (available) {
-        return ended(await startStaleSso(request, deps, sso, session.accountEmail, cookie));
+        const started = await startStaleSso(
+          request,
+          deps,
+          sso,
+          session.accountEmail,
+          session.accountId,
+          cookie,
+          continuation?.location ?? null
+        );
+        // Only the page that leaves for WorkOS ends the continuation: a refused or failed start
+        // keeps its cookie and its `?flow=` back link, so the retry still hands the code over.
+        return started.status === 200 ? ended(started) : started;
       }
     }
     return ended(deviceCodeEntryPage(null, handoff));
@@ -329,7 +344,15 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read.sso &&
           sso.status === 'on'
         ) {
-          return await startStaleSso(request, deps, sso, read.accountEmail, cookie);
+          return await startStaleSso(
+            request,
+            deps,
+            sso,
+            read.accountEmail,
+            read.accountId,
+            cookie,
+            null
+          );
         }
         return deviceApprovalPage(
           formatUserCode(normalized),
@@ -385,7 +408,15 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read.sso &&
           sso.status === 'on'
         ) {
-          return await startStaleSso(request, deps, sso, read.accountEmail, cookie);
+          return await startStaleSso(
+            request,
+            deps,
+            sso,
+            read.accountEmail,
+            read.accountId,
+            cookie,
+            null
+          );
         }
         // A choice proof authenticates the displayed set, so the browser only has to echo the
         // chosen proof, not every organization on the page.

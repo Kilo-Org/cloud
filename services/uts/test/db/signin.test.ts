@@ -1113,6 +1113,7 @@ describe('device grant', () => {
     expect(await signIn.readDeviceEntrySession(randomBytes(32), RP_ID)).toBeNull();
     // A recent session, and a non-SSO one, read no passkey and no step-up at all.
     expect(await signIn.readDeviceEntrySession(fresh.hash, RP_ID)).toEqual({
+      accountId,
       accountEmail: account.primary_email,
       recent: true,
       sso: false,
@@ -1123,8 +1124,10 @@ describe('device grant', () => {
       sso: false,
       approval: null,
     });
+    // The SSO shape requires the session's amr to name SSO with its connection.
     await owner.query(
-      `UPDATE uts.browser_sessions SET sso_connection_id = 'conn_1' WHERE id = $1`,
+      `UPDATE uts.browser_sessions
+       SET sso_connection_id = 'conn_1', amr = '{sso}'::uts.auth_method[] WHERE id = $1`,
       [stale.id]
     );
     // The passkey counts only for the relying party the entry page was rendered for.
@@ -1154,6 +1157,32 @@ describe('device grant', () => {
       [stale.id]
     );
     expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toBeNull();
+  });
+
+  it('renews the issuer session the entry page reads when it was unseen for 5 minutes', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId, 2);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET last_seen_at = now() - interval '10 minutes',
+         idle_expires_at = now() + interval '1 day' WHERE id = $1`,
+      [session.id]
+    );
+    expect(await signIn.readDeviceEntrySession(session.hash, RP_ID)).toMatchObject({
+      accountId,
+      recent: true,
+    });
+    const {
+      rows: [stored],
+    } = await owner.query<{ seen: number; idle: number }>(
+      `SELECT extract(epoch FROM now() - last_seen_at)::int AS seen,
+              extract(epoch FROM idle_expires_at - now())::int AS idle
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    // The hand-off's exact refresh: last seen now, and the idle deadline 14 days out.
+    expect(stored.seen).toBeLessThan(5);
+    expect(stored.idle).toBeGreaterThan(13 * 24 * 60 * 60);
   });
 
   it('allows a client network 30 wrong codes per hour over all its accounts', async () => {

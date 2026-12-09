@@ -276,6 +276,7 @@ function emailStartDeps(options: {
       options.startEmail ??
       (async () => ({
         outcome: 'stored',
+        id: '11111111-1111-4111-8111-111111111111',
         withCode: true,
         expiresAt: new Date(Date.now() + 600_000),
       })),
@@ -360,6 +361,7 @@ function settlingEmailDeps() {
     localSignInOwner: async () => 'account-1',
     verifyEmailCode: async () => ({
       outcome: 'redeemed_email',
+      turnstilePassed: false,
       email: EMAIL,
       returnTo: '/signin/done',
     }),
@@ -908,6 +910,7 @@ describe('native sign-in token', () => {
       localSignInOwner: async () => 'account-1',
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
+        turnstilePassed: false,
         email: EMAIL,
         returnTo: '/signin/done',
       }),
@@ -985,6 +988,7 @@ describe('native sign-in token', () => {
       localSignInOwner: async () => 'account-1',
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
+        turnstilePassed: false,
         email: EMAIL,
         returnTo: '/signin/done',
       }),
@@ -1085,6 +1089,7 @@ describe('native sign-in token', () => {
       localSignInOwner: async () => undefined,
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
+        turnstilePassed: false,
         email: EMAIL,
         returnTo: '/signin/done',
       }),

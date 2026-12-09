@@ -30,6 +30,7 @@ import {
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
+import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
@@ -412,7 +413,7 @@ export async function exchangeCode(
 
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
 
-  let deadline: string;
+  let deadline: string | null;
   /** The SSO organization the interactive sign-in proved; null for any other grant. */
   let ssoOrganizationId: string | null = null;
   if (!retry) {
@@ -455,7 +456,10 @@ export async function exchangeCode(
       // Withdrawal updates this row before enumerating families; hold the lock through the insert.
       const consent = alias(thirdPartyConsents, 'consent');
       const [activeConsent] = await tx
-        .select({ id: consent.id })
+        .select({
+          id: consent.id,
+          refreshToken: allowsRefreshGrant,
+        })
         .from(consent)
         .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, consent.clientId))
         .where(
@@ -486,7 +490,9 @@ export async function exchangeCode(
         selectedSsoConnection: codeOrgSso ? code.selectedSsoConnection : null,
         selectedSsoOrganization: codeOrgSso ? code.selectedSsoOrganization : null,
       });
-      deadline = await createThirdPartyRefresh(tx, grantId, refreshTokenHash);
+      deadline = activeConsent.refreshToken
+        ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)
+        : null;
     }
     await tx
       .update(authorizationCodes)
@@ -537,7 +543,7 @@ export async function exchangeCode(
   });
   return {
     outcome: 'issued',
-    refreshExpiresAt: new Date(deadline),
+    refreshExpiresAt: deadline === null ? null : new Date(deadline),
     subjectId: code.accountId,
     orgId: code.orgId,
     ssoOrganizationId,

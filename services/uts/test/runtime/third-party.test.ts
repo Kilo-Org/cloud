@@ -1648,11 +1648,13 @@ describe('the apps page', () => {
   const accountConsents = (
     consents = [listing],
     accountId = ACCOUNT_A,
-    primaryEmail = EMAIL_A
+    primaryEmail = EMAIL_A,
+    nextCursor: { grantedAt: string; consentId: string } | null = null
   ) => ({
     accountId,
     primaryEmail,
     consents,
+    nextCursor,
   });
   const withdrawPost = (
     consentId: string,
@@ -1740,6 +1742,7 @@ describe('the apps page', () => {
       listConsents: async () => accountConsents([listing], longSubject, EMAIL_A),
       withdrawConsent: async () => ({
         outcome: 'withdrawn',
+        remainingForClient: 0,
         endedFamilies: 1,
         feedEntries: [entry()],
       }),
@@ -1764,6 +1767,7 @@ describe('the apps page', () => {
     const store = fakeStore({
       withdrawConsent: async () => ({
         outcome: 'withdrawn',
+        remainingForClient: 0,
         endedFamilies: 2,
         feedEntries: entries,
       }),
@@ -1797,6 +1801,7 @@ describe('the apps page', () => {
     const store = fakeStore({
       withdrawConsent: async () => ({
         outcome: 'withdrawn',
+        remainingForClient: 0,
         endedFamilies: 1,
         feedEntries: [entry()],
       }),
@@ -1821,6 +1826,7 @@ describe('the apps page', () => {
     const store = fakeStore({
       withdrawConsent: async () => ({
         outcome: 'withdrawn',
+        remainingForClient: 0,
         endedFamilies: 1,
         feedEntries: [entry()],
       }),
@@ -1851,7 +1857,81 @@ describe('the apps page', () => {
       listConsents: async () => accountConsents([]),
     });
     const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
-    expect(await page.text()).toContain('no access left');
+    expect(await page.text()).toContain('That access was already withdrawn.');
     expect(publisher.batches).toEqual([]);
+  });
+
+  it('links to older apps by keyset cursor, passes the decoded cursor to the store, and refuses a malformed one', async () => {
+    const encode = (grantedAt: string, consentId: string) =>
+      btoa(`${grantedAt}|${consentId}`).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const boundary = { grantedAt: '2026-11-26 10:00:00.123456+00', consentId: CONSENT_ID };
+    const seen: unknown[] = [];
+    const store = fakeStore({
+      listConsents: async (_hash, cursor) => {
+        seen.push(cursor ?? null);
+        return accountConsents([listing], ACCOUNT_A, EMAIL_A, boundary);
+      },
+    });
+    const first = await handleAppsPage(getApps(APPS_URL), deps(store.access));
+    const html = await first.text();
+    expect(html).toContain('Older apps');
+    expect(html).toContain(`cursor=${encode(boundary.grantedAt, boundary.consentId)}`);
+    expect(html).toContain(`account=${ACCOUNT_A}`);
+    const second = await handleAppsPage(
+      getApps(
+        `${APPS_URL}?account=${ACCOUNT_A}&cursor=${encode(boundary.grantedAt, boundary.consentId)}`
+      ),
+      deps(store.access)
+    );
+    expect(second.status).toBe(200);
+    expect(seen).toEqual([null, boundary]);
+    const malformed = await handleAppsPage(
+      getApps(`${APPS_URL}?cursor=not-a-cursor`),
+      deps(fakeStore().access)
+    );
+    expect(malformed.status).toBe(400);
+  });
+
+  it('redirects an empty continuation page to the first page and refuses malformed cursor timestamps', async () => {
+    const encode = (grantedAt: string, consentId: string) =>
+      btoa(`${grantedAt}|${consentId}`).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const store = fakeStore({ listConsents: async () => accountConsents([]) });
+    const stale = encode('2020-01-01 00:00:00+00', CONSENT_ID);
+    const page = await handleAppsPage(
+      getApps(`${APPS_URL}?account=${ACCOUNT_A}&cursor=${stale}`),
+      deps(store.access)
+    );
+    expect(page.status).toBe(303);
+    expect(page.headers.get('Location')).toBe(`/signin/apps?account=${ACCOUNT_A}`);
+    for (const grantedAt of [
+      '1',
+      '2026-02-30 00:00:00+00',
+      '2026-02-28 12:00:00+99:00',
+      '2026-02-28 12:00:00+16:00',
+    ]) {
+      const malformed = await handleAppsPage(
+        getApps(`${APPS_URL}?cursor=${encode(grantedAt, CONSENT_ID)}`),
+        deps(fakeStore().access)
+      );
+      expect(malformed.status).toBe(400);
+    }
+  });
+
+  it('does not claim app-wide removal while another consent for the client remains', async () => {
+    const store = fakeStore({
+      withdrawConsent: async () => ({
+        outcome: 'withdrawn',
+        remainingForClient: 2,
+        endedFamilies: 1,
+        feedEntries: [entry()],
+      }),
+      listConsents: async () => accountConsents([listing]),
+    });
+    const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access));
+    const html = await page.text();
+    expect(html).toContain(
+      'That access was withdrawn. The app still has other access you allowed.'
+    );
+    expect(html).not.toContain('can no longer act for you');
   });
 });

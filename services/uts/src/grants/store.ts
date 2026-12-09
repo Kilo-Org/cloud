@@ -148,7 +148,7 @@ type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
  * the feed entries its statement wrote: a second use of a code revokes the grant the code created.
  */
 export type ExchangeResult =
-  | ({ outcome: 'issued'; refreshExpiresAt: Date } & Minted)
+  | ({ outcome: 'issued'; refreshExpiresAt: Date | null } & Minted)
   | {
       outcome: SelectionFailure | 'dpop_replay';
       feedEntries: FeedEntry[];

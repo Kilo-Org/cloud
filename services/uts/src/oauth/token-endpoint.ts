@@ -467,6 +467,16 @@ export async function completeMint(
   return response;
 }
 
+/**
+ * A third-party code or refresh token is spent by the statement before the signer runs, and
+ * replaying it is reuse: the family ends. A signer failure after that commit is terminal for
+ * this credential, so it answers `invalid_grant` and the client reauthorizes, exactly as the
+ * device grant does, instead of a retryable 503 that invites replay into revocation.
+ */
+function spentCredentialFailure(response: Response, description: string): Response {
+  return response.status >= 500 ? oauthError('invalid_grant', 400, description) : response;
+}
+
 async function exchangeCode(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
   const identity = requestClient(params);
   if (identity instanceof Response) return identity;
@@ -554,14 +564,22 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     const audited = result.deniedAudited === true;
     return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
   }
-  return await completeMint(
+  const minted = await completeMint(
     deps,
     client,
     grantId,
     result,
-    { token: refreshToken, expiresAt: result.refreshExpiresAt },
+    result.refreshExpiresAt === null
+      ? null
+      : { token: refreshToken, expiresAt: result.refreshExpiresAt },
     'authorization_code'
   );
+  return identity.kind === 'first_party'
+    ? minted
+    : spentCredentialFailure(
+        minted,
+        'the authorization code was spent but its tokens could not be issued; start the sign-in again'
+      );
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -613,13 +631,16 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
-  return await completeMint(
-    deps,
-    client,
-    result.familyId,
-    result,
-    { token: rotated, expiresAt: result.refreshExpiresAt },
-    'refresh_token'
+  return spentCredentialFailure(
+    await completeMint(
+      deps,
+      client,
+      result.familyId,
+      result,
+      { token: rotated, expiresAt: result.refreshExpiresAt },
+      'refresh_token'
+    ),
+    'the refresh token was rotated but its tokens could not be issued; sign in again'
   );
 }
 

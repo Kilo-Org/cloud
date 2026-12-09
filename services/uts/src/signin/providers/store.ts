@@ -7,6 +7,7 @@ import {
   completeEmailLink,
   finishEmailSignIn,
   readEmailLink,
+  settleEmailStart,
   startEmail,
   verifyEmailCode,
 } from '../email/store';
@@ -196,6 +197,8 @@ export type StartEmailInput = {
   returnTo: string;
   /** The connecting address; its network may start at most 30 emails an hour. */
   clientIp: string | null;
+  /** Whether this start itself passed Turnstile (browser starts), as opposed to device attestation. */
+  turnstilePassed: boolean;
 };
 
 /**
@@ -206,7 +209,7 @@ export type StartEmailInput = {
  * spent (migration 0020); nothing was stored, so nothing may be mailed.
  */
 export type StartEmailResult =
-  | { outcome: 'stored'; withCode: boolean; expiresAt: Date }
+  | { outcome: 'stored'; id: string; withCode: boolean; expiresAt: Date }
   | { outcome: 'rate_limited'; retryAfterSeconds: number }
   | { outcome: 'sso_required' | 'send_limited' };
 
@@ -214,6 +217,8 @@ export type RedeemedEmail = {
   outcome: 'redeemed_email';
   returnTo: string;
   email: string;
+  /** Whether the redeemed challenge's own start passed Turnstile. */
+  turnstilePassed: boolean;
 };
 
 export type ResolvedEmailSignIn = Pick<
@@ -333,9 +338,10 @@ export type CompleteSignUpResult =
  * What an address's domain says about SSO on the sign-in page's one address form: `none` has no
  * single active connection or no policy that starts SSO (the email sign-in runs), `optional` has
  * one whose org enforces SSO only optionally (the form offers the choice, src/signin/pages.ts),
- * and `sso` has one whose org requires SSO (the form starts SSO at once).
+ * `sso` has one whose org requires SSO (the form starts SSO at once), and `unavailable` means the
+ * live authority read failed, so the page retries instead of presenting an email sign-in.
  */
-export type SsoDispatch = 'none' | 'optional' | 'sso';
+export type SsoDispatch = 'none' | 'optional' | 'sso' | 'unavailable';
 
 export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
@@ -369,6 +375,16 @@ export type ProviderSignInStore = {
   ): Promise<{ sessionId: string; accountId: string } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
   localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
+  /**
+   * Settles one stored start once its mailer answered: a delivered start supersedes the
+   * address's earlier pending codes, an undelivered one exhausts only itself so the code
+   * already in the user's inbox stays valid. Optional for stores without the email side.
+   */
+  settleEmailStart?(input: {
+    emailHash: Uint8Array;
+    id: string;
+    delivered: boolean;
+  }): Promise<void>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
   verifyEmailCode(input: VerifyCodeInput): Promise<VerifyCodeResult>;
   completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
@@ -542,6 +558,7 @@ export function identityStoreProviderSignIn(
       if (await ssoRequiredForDomain(freshSso, input.email)) return { outcome: 'sso_required' };
       return await store.transaction(tx => startEmail(tx, input));
     },
+    settleEmailStart: input => store.transaction(tx => settleEmailStart(tx, input)),
     verifyEmailCode: async input => {
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'email_code', emailHash: input.emailHash })

@@ -415,14 +415,15 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       ) {
         return messagePage('Apps with access', 'Open this page again.', 400, returnPath);
       }
-      expectedAccount = expectedParam.value;
+      const expectedAccountId = expectedParam.value;
+      expectedAccount = expectedAccountId;
       const consentId = consentParam.value;
       const withdrawn = await deps.thirdParty(store =>
         store.withdrawConsent({
           environment: deps.config.environment,
           sessionTokenHash,
           consentId,
-          expectedAccountId: expectedAccount,
+          expectedAccountId,
         })
       );
       if (withdrawn.outcome === 'no_session') return signIn();

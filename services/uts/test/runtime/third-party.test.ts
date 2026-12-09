@@ -1558,12 +1558,20 @@ describe('the apps page', () => {
     orgId: null,
     grantedAt: new Date('2026-11-26T10:00:00Z'),
   };
-  const accountConsents = (consents = [listing], accountId = ACCOUNT_A, primaryEmail = EMAIL_A) => ({
+  const accountConsents = (
+    consents = [listing],
+    accountId = ACCOUNT_A,
+    primaryEmail = EMAIL_A
+  ) => ({
     accountId,
     primaryEmail,
     consents,
   });
-  const withdrawPost = (consentId: string, origin = ORIGIN, expectedAccount: string | null = ACCOUNT_A) =>
+  const withdrawPost = (
+    consentId: string,
+    origin = ORIGIN,
+    expectedAccount: string | null = ACCOUNT_A
+  ) =>
     new Request(APPS_URL, {
       method: 'POST',
       body: new URLSearchParams({

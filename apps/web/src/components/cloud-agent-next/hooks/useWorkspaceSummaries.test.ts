@@ -1,20 +1,18 @@
 import { act, createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { QueryClient, QueryClientProvider, skipToken } from '@tanstack/react-query';
+import { notifyManager, QueryClient, QueryClientProvider, skipToken } from '@tanstack/react-query';
+import { TRPCClientError } from '@trpc/client';
 import { parseHTML } from 'linkedom';
 import { useWorkspaceSummaryLookup, type WorkspaceSummary } from './useWorkspaceSummaries';
 import { useWorkspaceChats } from './useWorkspaceChats';
-import { workspaceSummaryFixture } from './workspace-summary-test-fixtures';
+import { workspaceChatFixture, workspaceSummaryFixture } from './workspace-summary-test-fixtures';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 
 const mockSummaries = jest.fn<Promise<{ workspaces: WorkspaceSummary[] }>, [unknown]>();
 const mockChats = jest.fn<
   Promise<{
-    chats: (WorkspaceSummary['openChats'][number] & {
-      closedPosition: number | null;
-      tabPosition: number | null;
-    })[];
-    nextCursor: { createdAt: string; sessionId: string } | null;
+    chats: (ReturnType<typeof workspaceChatFixture> & { tabClosed: boolean })[];
+    nextCursor: { createdAt: string; sessionId: string; tabOrderVersion?: string } | null;
   }>,
   [unknown]
 >();
@@ -73,6 +71,25 @@ async function mount(client: QueryClient, probe: () => null) {
     });
     Object.assign(globalThis, previous);
   };
+}
+async function settleQueries(client: QueryClient) {
+  for (let i = 0; i < 20; i++) {
+    const inflight = client
+      .getQueryCache()
+      .getAll()
+      .flatMap(query =>
+        query.state.fetchStatus === 'fetching' && query.promise ? [query.promise] : []
+      );
+    if (inflight.length === 0) break;
+    await act(async () => {
+      await Promise.allSettled(inflight);
+    });
+  }
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    notifyManager.schedule(resolve);
+    await promise;
+  });
 }
 
 beforeEach(() => {
@@ -184,9 +201,7 @@ it('keeps a fetched stack lookup active for reconnect invalidation', async () =>
     return null;
   });
   try {
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 0));
-    });
+    await settleQueries(client);
     expect(mockSummaries).toHaveBeenCalledTimes(1);
     const active = client
       .getQueryCache()
@@ -195,8 +210,8 @@ it('keeps a fetched stack lookup active for reconnect invalidation', async () =>
     mockSummaries.mockResolvedValue({ workspaces: [{ ...workspace, name: 'After reconnect' }] });
     await act(async () => {
       await client.invalidateQueries(mockTrpc.cliSessionsV2.workspaceSummaries.pathFilter());
-      await new Promise(resolve => setTimeout(resolve, 0));
     });
+    await settleQueries(client);
     expect(mockSummaries).toHaveBeenCalledTimes(2);
     expect(received.find(row => row.worktreeId === workspace.worktreeId)?.name).toBe(
       'After reconnect'
@@ -206,84 +221,187 @@ it('keeps a fetched stack lookup active for reconnect invalidation', async () =>
   }
 });
 
-it('uses the summary alone when it contains every tab', async () => {
+it('loads open tabs immediately and only requests 20 closed tabs at a time after opening history', async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity, retry: false } },
   });
   const summary = workspaceSummaryFixture();
+  const chat = workspaceChatFixture();
+  const cursor = { createdAt: chat.createdAt, sessionId: 'ses_page_end' };
+  mockChats.mockImplementation(async input => {
+    if (typeof input === 'object' && input && 'tabState' in input && input.tabState === 'closed')
+      return { chats: [], nextCursor: 'cursor' in input && input.cursor ? null : cursor };
+    return { chats: [{ ...chat, tabClosed: false }], nextCursor: null };
+  });
   let result: ReturnType<typeof useWorkspaceChats> | undefined;
   const cleanup = await mount(client, function Probe() {
     result = useWorkspaceChats({
       organizationId: null,
       worktreeId: cloudAgentWorktreeIdSchema.parse(summary.worktreeId),
       workspace: summary,
+      currentSessionId: chat.sessionId,
     });
     return null;
   });
   try {
-    expect(result?.workspaceWithTabs).toBe(summary);
-    expect(mockChats).not.toHaveBeenCalled();
+    expect(mockChats).toHaveBeenCalledTimes(1);
+    expect(mockChats).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabState: 'open', limit: 50 })
+    );
+    await act(async () => {
+      result?.requestClosedHistory();
+    });
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(result?.serverChats.map(chat => chat.sessionId)).toEqual(['ses_root']);
+    expect(mockChats).toHaveBeenCalledTimes(2);
+    await act(async () => result?.closedPages.loadMore());
+    expect(mockChats).toHaveBeenLastCalledWith({
+      organizationId: null,
+      worktreeId: summary.worktreeId,
+      tabState: 'closed',
+      limit: 20,
+      cursor,
+    });
   } finally {
     await cleanup();
   }
 });
 
-it('loads the selected workspace across pages and refreshes only when tab state or membership changes', async () => {
+it('refreshes a cached closed lookup when navigating to a reopened chat outside the loaded page', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const summary = workspaceSummaryFixture({ chatTabsTruncated: true, chatCount: 4 });
-  const root = { ...summary.openChats[0], closedPosition: null, tabPosition: null };
-  const cursor = { createdAt: root.createdAt, sessionId: root.sessionId };
-  const earlyClosed = { ...root, sessionId: 'early-closed', closedPosition: 2 };
-  const lateClosed = { ...root, sessionId: 'late-closed', closedPosition: 1 };
-  const moved = { ...root, sessionId: 'moved', tabPosition: 1 };
-  mockChats
-    .mockResolvedValueOnce({ chats: [root, earlyClosed], nextCursor: cursor })
-    .mockResolvedValueOnce({ chats: [moved, lateClosed], nextCursor: null })
-    .mockResolvedValueOnce({ chats: [root, earlyClosed], nextCursor: cursor })
-    .mockResolvedValueOnce({
-      chats: [{ ...moved, closedPosition: 3 }, lateClosed],
-      nextCursor: null,
-    });
-  let update: (next: WorkspaceSummary) => void = () => {};
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const first = { ...workspaceChatFixture(), tabClosed: false };
+  const target = { ...workspaceChatFixture({ sessionId: 'ses_overflow' }), tabClosed: true };
+  const scope = { organizationId: null, worktreeId };
+  const targetKey = key('workspaceChats', { ...scope, sessionId: target.sessionId, limit: 1 });
+  client.setQueryData(targetKey, {
+    pages: [{ chats: [target], nextCursor: null }],
+    pageParams: [undefined],
+  });
+  const resultAfterReopen = Promise.withResolvers<{ chats: (typeof target)[]; nextCursor: null }>();
+  mockChats.mockImplementation(input =>
+    typeof input === 'object' && input && 'sessionId' in input
+      ? resultAfterReopen.promise
+      : Promise.resolve({ chats: [first], nextCursor: null })
+  );
+  let navigate: (sessionId: string) => void = () => undefined;
   let result: ReturnType<typeof useWorkspaceChats> | undefined;
   const cleanup = await mount(client, function Probe() {
-    const [workspace, setWorkspace] = useState(summary);
-    update = setWorkspace;
+    const [currentSessionId, setCurrentSessionId] = useState(first.sessionId);
+    navigate = setCurrentSessionId;
+    result = useWorkspaceChats({ ...scope, workspace, currentSessionId });
+    return null;
+  });
+  try {
+    await settleQueries(client);
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: targetKey, refetchType: 'none' });
+      navigate(target.sessionId);
+    });
+    expect(result?.closedChats.map(chat => chat.sessionId)).toEqual([target.sessionId]);
+    expect(result?.isCurrentTabStateRefreshing).toBe(true);
+
+    await act(async () => {
+      resultAfterReopen.resolve({ chats: [{ ...target, tabClosed: false }], nextCursor: null });
+      await client.getQueryCache().find({ queryKey: targetKey })?.promise;
+    });
+    await settleQueries(client);
+    expect(result?.isCurrentTabStateRefreshing).toBe(false);
+    expect(result?.closedChats).toEqual([]);
+    expect(result?.openChats.map(chat => chat.sessionId)).toEqual([
+      first.sessionId,
+      target.sessionId,
+    ]);
+    expect(mockChats).not.toHaveBeenCalledWith(expect.objectContaining({ tabState: 'closed' }));
+  } finally {
+    await cleanup();
+  }
+});
+
+it('restarts closed tab paging without a cursor after CONFLICT and uses the fresh cursor', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const workspace = workspaceSummaryFixture();
+  const worktreeId = cloudAgentWorktreeIdSchema.parse(workspace.worktreeId);
+  const closedInput = { organizationId: null, worktreeId, tabState: 'closed', limit: 20 };
+  const oldChat = { ...workspaceChatFixture({ sessionId: 'ses_old' }), tabClosed: true };
+  const olderChat = { ...workspaceChatFixture({ sessionId: 'ses_older' }), tabClosed: true };
+  const newestChat = { ...workspaceChatFixture({ sessionId: 'ses_newest' }), tabClosed: true };
+  const staleCursor = {
+    createdAt: oldChat.createdAt,
+    sessionId: oldChat.sessionId,
+    tabOrderVersion: 'a'.repeat(32),
+  };
+  const freshCursor = {
+    createdAt: newestChat.createdAt,
+    sessionId: newestChat.sessionId,
+    tabOrderVersion: 'b'.repeat(32),
+  };
+  const staleThirdPageCursor = { ...staleCursor, sessionId: olderChat.sessionId };
+  const freshThirdPageCursor = { ...freshCursor, sessionId: oldChat.sessionId };
+  const conflict = TRPCClientError.from({
+    error: {
+      message: 'Workspace tabs changed',
+      code: -32009,
+      data: { code: 'CONFLICT', httpStatus: 409 },
+    },
+  });
+  mockChats
+    .mockResolvedValueOnce({ chats: [], nextCursor: null })
+    .mockResolvedValueOnce({ chats: [oldChat], nextCursor: staleCursor })
+    .mockResolvedValueOnce({ chats: [olderChat], nextCursor: staleThirdPageCursor })
+    .mockRejectedValueOnce(conflict)
+    .mockResolvedValueOnce({ chats: [newestChat], nextCursor: freshCursor })
+    .mockResolvedValueOnce({ chats: [oldChat], nextCursor: freshThirdPageCursor })
+    .mockResolvedValueOnce({ chats: [olderChat], nextCursor: null });
+
+  let result: ReturnType<typeof useWorkspaceChats> | undefined;
+  const cleanup = await mount(client, function Probe() {
     result = useWorkspaceChats({
       organizationId: null,
-      worktreeId: cloudAgentWorktreeIdSchema.parse(workspace.worktreeId),
+      worktreeId,
       workspace,
+      currentSessionId: null,
     });
     return null;
   });
-  const flush = () =>
-    act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 0));
-    });
+  const settle = () => settleQueries(client);
   try {
-    await flush();
-    await flush();
-    expect(mockChats).toHaveBeenNthCalledWith(2, {
-      organizationId: null,
-      worktreeId: summary.worktreeId,
-      limit: 200,
-      cursor,
-    });
-    expect(result?.workspaceWithTabs?.openChats.map(chat => chat.sessionId)).toEqual([
-      'moved',
-      'ses_root',
-    ]);
-    expect(result?.workspaceWithTabs?.closedChats.map(chat => chat.sessionId)).toEqual([
-      'late-closed',
-      'early-closed',
-    ]);
+    await act(async () => result?.requestClosedHistory());
+    await settle();
+    expect(result?.closedPages.hasMore).toBe(true);
 
-    await act(async () => update({ ...summary, sessionStatus: 'busy' }));
-    expect(mockChats).toHaveBeenCalledTimes(2);
-    await act(async () => update({ ...summary, chatTabsRevision: 'updated' }));
-    await flush();
-    expect(mockChats).toHaveBeenCalledTimes(4);
-    expect(result?.workspaceWithTabs?.openChats.map(chat => chat.sessionId)).toEqual(['ses_root']);
+    await act(async () => result?.closedPages.loadMore());
+    await settle();
+    expect(mockChats).toHaveBeenNthCalledWith(3, { ...closedInput, cursor: staleCursor });
+    expect(result?.closedChats.map(chat => chat.sessionId)).toEqual(['ses_old', 'ses_older']);
+
+    await act(async () => result?.closedPages.loadMore());
+    await settle();
+    expect(mockChats).toHaveBeenNthCalledWith(4, { ...closedInput, cursor: staleThirdPageCursor });
+    expect(result?.closedPages.error).toBe(true);
+
+    await act(async () => result?.closedPages.loadMore());
+    await settle();
+    expect(mockChats).toHaveBeenNthCalledWith(5, { ...closedInput, cursor: undefined });
+    expect(mockChats).toHaveBeenNthCalledWith(6, { ...closedInput, cursor: freshCursor });
+    expect(result?.closedPages.error).toBe(false);
+    expect(result?.closedChats.map(chat => chat.sessionId)).toEqual(['ses_newest', 'ses_old']);
+
+    await act(async () => result?.closedPages.loadMore());
+    await settle();
+    expect(mockChats).toHaveBeenNthCalledWith(7, { ...closedInput, cursor: freshThirdPageCursor });
+    expect(mockChats).toHaveBeenCalledTimes(7);
+    expect(result?.closedChats.map(chat => chat.sessionId)).toEqual([
+      'ses_newest',
+      'ses_old',
+      'ses_older',
+    ]);
+    expect(result?.closedPages.hasMore).toBe(false);
   } finally {
     await cleanup();
   }

@@ -7,5 +7,6 @@ export function sidebarQueryInput(queryKey: readonly unknown[]) {
     organizationId: 'organizationId' in input ? input.organizationId : undefined,
     worktreeIds: 'worktreeIds' in input ? input.worktreeIds : undefined,
     worktreeId: 'worktreeId' in input ? input.worktreeId : undefined,
+    tabState: 'tabState' in input ? input.tabState : undefined,
   };
 }

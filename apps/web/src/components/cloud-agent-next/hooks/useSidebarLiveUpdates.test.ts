@@ -26,6 +26,7 @@ const OLDER = '2026-11-16T12:00:01.000Z';
 type Options = Parameters<typeof useSidebarLiveUpdates>[0];
 type SessionRow = UserWebSessionEventData<'session.created'>['session'];
 const mockNetwork = {
+  get: jest.fn(),
   list: jest.fn(),
   search: jest.fn(),
   listWorkspaces: jest.fn(),
@@ -52,6 +53,7 @@ function mockProcedure(name: ProcedureName) {
 
 const mockTrpc = {
   cliSessionsV2: {
+    get: mockProcedure('get'),
     list: mockProcedure('list'),
     search: mockProcedure('search'),
     listWorkspaces: mockProcedure('listWorkspaces'),
@@ -116,8 +118,12 @@ function workspace(
   worktreeId = WORKTREE_A,
   overrides: Partial<WorkspaceSummary> = {}
 ): WorkspaceSummary {
-  const summary = workspaceSummaryFixture({ worktreeId, lastActivityAt: TIME, ...overrides });
-  return { ...summary, openChats: summary.openChats.map(chat => ({ ...chat, updatedAt: TIME })) };
+  return workspaceSummaryFixture({
+    worktreeId,
+    lastActivityAt: TIME,
+    status: { ...workspaceSummaryFixture().status, statusUpdatedAt: TIME },
+    ...overrides,
+  });
 }
 
 function session(overrides: Partial<SessionRow> = {}): SessionRow {
@@ -426,9 +432,18 @@ describe('useSidebarLiveUpdates', () => {
     };
     const lookupKey = mockTrpc.cliSessionsV2.workspaceSummaries.queryKey(lookupInput);
     queryClient.setQueryData(lookupKey, { workspaces: [first] });
+    const chatsInput = { organizationId: ORGANIZATION, worktreeId: WORKTREE_A };
+    observe('workspaceChats', chatsInput, chatPages(), true);
+    observe(
+      'workspaceChats',
+      { ...chatsInput, organizationId: OTHER_ORGANIZATION },
+      chatPages(),
+      true
+    );
+    mockNetwork.workspaceChats.mockResolvedValue(chatPages());
     mockNetwork.workspaceSummaries.mockResolvedValue({
       workspaces: [
-        { ...first, name: 'Updated first' },
+        { ...first, name: 'Updated first', chatTabsRevision: 'rev-updated' },
         { ...second, name: 'Updated second' },
       ],
     });
@@ -436,14 +451,20 @@ describe('useSidebarLiveUpdates', () => {
     await act(async () => {
       emitStatus('full', 'busy', NEWER);
       emit('workspace.updated', { worktreeId: WORKTREE_A });
+    });
+    await advance(50);
+    await act(async () => {
       emit('workspace.updated', { worktreeId: WORKTREE_A });
       emit('workspace.updated', { worktreeId: WORKTREE_B });
     });
     expect(queryClient.getQueryData(listKey)).toMatchObject({ cliSessions: [{ status: 'busy' }] });
-    await advance(299);
+    await advance(249);
     expect(mockNetwork.workspaceSummaries).not.toHaveBeenCalled();
+    expect(mockNetwork.workspaceChats).not.toHaveBeenCalled();
     await advance(1);
     expect(mockNetwork.workspaceSummaries).toHaveBeenCalledTimes(1);
+    expect(mockNetwork.workspaceChats).toHaveBeenCalledTimes(1);
+    expect(mockNetwork.workspaceChats).toHaveBeenCalledWith(chatsInput);
     expect(mockNetwork.workspaceSummaries).toHaveBeenCalledWith({
       organizationId: ORGANIZATION,
       worktreeIds: [WORKTREE_A, WORKTREE_B],
@@ -557,7 +578,7 @@ describe('useSidebarLiveUpdates', () => {
       { organizationId: ORGANIZATION, worktreeIds: [WORKTREE_A], includeAncestors: true },
       { workspaces: [first] }
     );
-    const refreshed = { ...first, openChats: [], closedChats: first.openChats };
+    const refreshed = { ...first, openChatCount: 0, closedChatCount: 1, latestOpenSessionId: null };
     mockNetwork.workspaceSummaries.mockImplementation(input =>
       Promise.resolve({ workspaces: input.search ? [] : [refreshed] })
     );
@@ -691,6 +712,42 @@ describe('useSidebarLiveUpdates', () => {
       expect(mockNetwork.listWorkspaces).not.toHaveBeenCalled();
     }
   );
+
+  it('looks up a short root status event outside the loaded navigation and tab IDs', async () => {
+    const options = scope();
+    const first = workspace();
+    options.workspaces = [first];
+    const key = observe(
+      'listWorkspaces',
+      options.workspaceListInput,
+      workspacePages([first]),
+      true
+    );
+    mockNetwork.get.mockResolvedValue({
+      organization_id: ORGANIZATION,
+      parent_session_id: null,
+      cloud_agent_worktree_id: WORKTREE_A,
+    });
+    mockNetwork.workspaceSummaries.mockResolvedValue({
+      workspaces: [{ ...first, name: 'Refreshed' }],
+    });
+    await render(options);
+    await act(async () => {
+      emit('session.status.updated', {
+        source: 'v2',
+        sessionId: 'ses_off_page',
+        previousStatus: 'idle',
+        status: 'busy',
+        statusUpdatedAt: NEWER,
+        changedAt: NEWER,
+      });
+    });
+    await advance(300);
+    expect(mockNetwork.get).toHaveBeenCalledWith({ session_id: 'ses_off_page' });
+    expect(queryClient.getQueryData(key)).toMatchObject({
+      pages: [{ workspaces: [{ name: 'Refreshed' }] }],
+    });
+  });
 
   it.each(['full', 'short'] as const)(
     'does not regress list, search, or chat caches when a newer %s status precedes older events',
@@ -910,6 +967,96 @@ describe('useSidebarLiveUpdates', () => {
     expect(queryClient.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
   });
 
+  it.each(['workspace update', 'reconnect'] as const)(
+    'reads fresh tabs after a deferred page during %s',
+    async trigger => {
+      const options = scope();
+      mockNetwork.workspaceSummaries.mockResolvedValue({
+        workspaces: [{ ...workspace(), chatTabsRevision: 'rev-updated' }],
+      });
+      const queryKey = mockTrpc.cliSessionsV2.workspaceChats.infiniteQueryKey({
+        organizationId: ORGANIZATION,
+        worktreeId: WORKTREE_A,
+        tabState: 'open',
+      });
+      const firstPage = chatPages('next').pages[0];
+      const nextPage = { ...chatPages().pages[0], marker: 'next-page' };
+      const next = Promise.withResolvers<typeof firstPage>();
+      const queryFn = jest
+        .fn()
+        .mockImplementationOnce(() => next.promise)
+        .mockResolvedValueOnce({ ...firstPage, chats: [] })
+        .mockResolvedValueOnce(nextPage);
+      const observer = new InfiniteQueryObserver(queryClient, {
+        queryKey,
+        queryFn,
+        initialData: { pages: [firstPage], pageParams: [null] },
+        initialPageParam: null as string | null,
+        getNextPageParam: (page: typeof firstPage) => page.nextCursor,
+        staleTime: Infinity,
+      });
+      stopObservers.push(observer.subscribe(() => undefined));
+      const pagination = observer.fetchNextPage();
+      await render(options);
+      await act(async () => {
+        if (trigger === 'workspace update') emit('workspace.updated', { worktreeId: WORKTREE_A });
+        else for (const listener of mockReconnectListeners) listener();
+      });
+      await advance(300);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(observer.getCurrentResult().isFetchingNextPage).toBe(true);
+      next.resolve(nextPage);
+      await pagination;
+      await advance(0);
+
+      expect(queryFn.mock.calls.map(([context]) => context.pageParam)).toEqual([
+        'next',
+        null,
+        'next',
+      ]);
+      expect(queryClient.getQueryData(queryKey)).toMatchObject({
+        pages: [{ chats: [] }, nextPage],
+      });
+    }
+  );
+
+  it('reports tab refresh and status lookup failures without error contents', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const options = { ...scope(), workspaces: [workspace()] };
+      observe(
+        'workspaceChats',
+        { organizationId: ORGANIZATION, worktreeId: WORKTREE_A },
+        chatPages(),
+        true
+      );
+      mockNetwork.workspaceChats.mockRejectedValue(new Error('synthetic tab error details'));
+      mockNetwork.workspaceSummaries.mockResolvedValue({
+        workspaces: [{ ...workspace(), chatTabsRevision: 'rev-updated' }],
+      });
+      mockNetwork.get.mockRejectedValue(new Error('synthetic lookup error details'));
+      await render(options);
+      await act(async () => {
+        emit('workspace.updated', { worktreeId: WORKTREE_A });
+        emit('session.status.updated', {
+          source: 'v2',
+          sessionId: 'ses_off_page',
+          previousStatus: 'idle',
+          status: 'busy',
+          statusUpdatedAt: NEWER,
+          changedAt: NEWER,
+        });
+      });
+      await advance(300);
+      expect(warn.mock.calls).toEqual([
+        [{ event: 'workspace_status_lookup_failed' }],
+        [{ event: 'workspace_tab_refresh_failed', trigger: 'live_update' }],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each(['background', 'offline'] as const)(
     'pauses polling while %s and resumes an overdue refresh when available',
     async pause => {
@@ -1013,7 +1160,7 @@ describe('useSidebarLiveUpdates', () => {
   it('runs one final refresh when a busy workspace crosses the stale polling cutoff', async () => {
     const options = scope();
     const nearCutoffAt = new Date(Date.now() - (3 * 60 * 60 * 1000 - 1_000)).toISOString();
-    const base = workspace(WORKTREE_A, {
+    const busyAtCutoff = workspace(WORKTREE_A, {
       sessionStatus: 'busy',
       lastActivityAt: nearCutoffAt,
       status: {
@@ -1025,10 +1172,6 @@ describe('useSidebarLiveUpdates', () => {
         latestRunTerminalAt: null,
       },
     });
-    const busyAtCutoff = {
-      ...base,
-      openChats: base.openChats.map(chat => ({ ...chat, updatedAt: nearCutoffAt })),
-    };
     options.workspaces = [busyAtCutoff];
     queryClient.setQueryData(
       mockTrpc.cliSessionsV2.listWorkspaces.infiniteQueryKey(options.workspaceListInput),
@@ -1044,5 +1187,49 @@ describe('useSidebarLiveUpdates', () => {
     await advance(120_000);
     await advance(300);
     expect(mockNetwork.workspaceSummaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refetch loaded tab pages when workspace.updated leaves tab revision and counts unchanged', async () => {
+    const options = scope();
+    const first = workspace(WORKTREE_A);
+    options.workspaces = [first];
+    observe('listWorkspaces', options.workspaceListInput, workspacePages([first]), true);
+    observe(
+      'workspaceChats',
+      { organizationId: ORGANIZATION, worktreeId: WORKTREE_A, tabState: 'closed' },
+      chatPages(),
+      true
+    );
+    mockNetwork.workspaceSummaries.mockResolvedValue({
+      workspaces: [{ ...first, sessionStatus: 'busy' }],
+    });
+    await render(options);
+    await act(async () => emit('workspace.updated', { worktreeId: WORKTREE_A }));
+    await advance(300);
+    expect(mockNetwork.workspaceSummaries).toHaveBeenCalledTimes(1);
+    expect(mockNetwork.workspaceChats).not.toHaveBeenCalled();
+  });
+
+  it('skips cliSessionsV2.get lookup on short status updates for cached standalone sessions', async () => {
+    const options = scope();
+    options.workspaces = [workspace(WORKTREE_A)];
+    observe('list', options.listInput, {
+      cliSessions: [
+        { ...loadedSession(), session_id: 'ses_standalone', cloud_agent_worktree_id: null },
+      ],
+    });
+    await render(options);
+    await act(async () =>
+      emit('session.status.updated', {
+        source: 'v2',
+        sessionId: 'ses_standalone',
+        previousStatus: 'idle',
+        status: 'busy',
+        statusUpdatedAt: NEWER,
+        changedAt: NEWER,
+      })
+    );
+    await advance(0);
+    expect(mockNetwork.get).not.toHaveBeenCalled();
   });
 });

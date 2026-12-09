@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from './types';
 
+export const OPEN_CHAT_TAB_PAGE_SIZE = 50;
+
 export function getWorkspaceControlSession(
   worktreeId: string | null,
   chats: readonly StoredSession[],
@@ -366,41 +368,6 @@ export function workspaceChatTabsState(
   };
 }
 
-export function patchWorkspaceChatTabs<Workspace extends WorkspaceChatTabSummary>(
-  workspace: Workspace,
-  action: WorktreeChatTabsAction
-): Workspace {
-  const before = workspaceChatTabsState([workspace]);
-  const tabs = reduceWorktreeChatTabs(before, action);
-  if (tabs === before) return workspace;
-  const chats = [...(workspace.openChats ?? []), ...(workspace.closedChats ?? [])];
-  const byId = new Map(chats.map(chat => [chat.sessionId, chat]));
-  const orderedIds = getOpenWorktreeChatSessionIds(
-    chats.map(chat => chat.sessionId),
-    tabs.closedSessionIds,
-    tabs.sessionOrderByWorktree[workspace.worktreeId]
-  );
-  const openChats = orderedIds.flatMap(id => {
-    const chat = byId.get(id);
-    return chat ? [chat] : [];
-  });
-  const closedChats = tabs.closedSessionIds.toReversed().flatMap(id => {
-    const chat = byId.get(id);
-    return chat ? [chat] : [];
-  });
-  const latestOpen = [...openChats].sort(
-    (a, b) =>
-      Date.parse(b.lastActivityAt ?? b.createdAt) - Date.parse(a.lastActivityAt ?? a.createdAt) ||
-      b.sessionId.localeCompare(a.sessionId)
-  )[0];
-  return {
-    ...workspace,
-    openChats,
-    closedChats,
-    latestOpenSessionId: latestOpen?.sessionId ?? null,
-  };
-}
-
 export function getOpenWorktreeChatSessionIds(
   sessionIds: readonly string[],
   closedSessionIds: readonly string[],
@@ -482,6 +449,18 @@ export function getActiveChatSessionId(
   currentSessionId: string | null
 ): string | null {
   return pending ? pending.target : currentSessionId;
+}
+
+export function visibleChatTabIds(
+  openIds: readonly string[],
+  activeId: string | null,
+  limit = OPEN_CHAT_TAB_PAGE_SIZE
+): string[] {
+  const visible = openIds.slice(0, limit);
+  if (visible.length > 0 && activeId && !visible.includes(activeId) && openIds.includes(activeId)) {
+    visible[visible.length - 1] = activeId;
+  }
+  return visible;
 }
 
 export function getNextOpenChatSessionId(

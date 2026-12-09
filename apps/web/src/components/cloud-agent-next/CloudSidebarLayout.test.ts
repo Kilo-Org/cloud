@@ -6,8 +6,22 @@ import { skipToken } from '@tanstack/react-query';
 import type * as ReactQuery from '@tanstack/react-query';
 import type * as Jotai from 'jotai';
 import { BrowserSessionModeContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';
-import { CloudSidebarLayout, useWorktreeChatTabs } from './CloudSidebarLayout';
+import { Tabs } from '@/components/ui/tabs';
+import {
+  CloudSidebarLayout,
+  useWorktreeChatCreation,
+  useWorktreeChatTabs,
+} from './CloudSidebarLayout';
+import { CloudAgentWorkspaceTabs } from './CloudAgentWorkspaceTabs';
+import { CHAT_TAB_ID } from './workspace-tabs';
+import { getWorkspaceControlSession } from './worktree-chat-tabs';
+import { workspaceChatToStoredSession } from './hooks/sidebar-workspace-model';
+import {
+  workspaceChatFixture,
+  workspaceSummaryFixture,
+} from './hooks/workspace-summary-test-fixtures';
 import type * as WorkspaceChats from './hooks/useWorkspaceChats';
+import type { WorkspaceSummary } from './hooks/useWorkspaceSummaries';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -28,6 +42,11 @@ const mockOnSystemEvent = jest.fn(
 const mockRelay = { onSystemEvent: mockOnSystemEvent };
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
+let mockWorkspace: WorkspaceSummary | undefined;
+let mockOpenChats: ReturnType<typeof workspaceChatFixture>[];
+let mockCurrentTabStateRefreshing: boolean;
+const mockRequestClosedHistory = jest.fn();
+const mockCreateLocalSession = jest.fn(() => 'local-session-1');
 const mockSetPlatformFilter = jest.fn();
 const mockSetProjectFilter = jest.fn();
 const mockRefreshWorkspaceFolders = jest.fn(async () => {});
@@ -201,7 +220,7 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => {
       react.createElement(react.Fragment, null, children),
     useLocalSessions: () => ({
       localSessions: [],
-      createLocalSession: jest.fn(() => 'local-session-1'),
+      createLocalSession: mockCreateLocalSession,
       retryLocalSession: jest.fn(() => undefined),
       discardLocalSession: jest.fn(),
       settleLocalSessions: mockSettleLocalSessions,
@@ -215,7 +234,7 @@ jest.mock('./hooks/useSidebarSessions', () => ({
     cachedSessions: mockWorkspaceChats,
     worktreeDetails: {},
     loadingWorktreeIds: [],
-    workspaceRows: [],
+    workspaceRows: mockWorkspace ? [mockWorkspace] : [],
     workspaceOrder: [],
     isLoading: false,
     refetchSessions: jest.fn(),
@@ -228,12 +247,29 @@ jest.mock('./hooks/useSidebarSessions', () => ({
 }));
 
 jest.mock('./hooks/useWorkspaceSummaries', () => ({
-  useWorkspaceSummaryLookup: () => ({ workspaces: [] }),
+  useWorkspaceSummaryLookup: () => ({ workspaces: mockWorkspace ? [mockWorkspace] : [] }),
 }));
 
 jest.mock('./hooks/useWorkspaceChats', () => ({
   ...jest.requireActual<typeof WorkspaceChats>('./hooks/useWorkspaceChats'),
-  mergeWorkspaceChats: () => mockWorkspaceChats,
+  mergeWorkspaceChats: (...args: Parameters<typeof WorkspaceChats.mergeWorkspaceChats>) =>
+    mockWorkspace
+      ? jest
+          .requireActual<typeof WorkspaceChats>('./hooks/useWorkspaceChats')
+          .mergeWorkspaceChats(...args)
+      : mockWorkspaceChats,
+  useWorkspaceChats: () => {
+    const workspace = mockWorkspace;
+    return {
+      serverChats: workspace
+        ? mockOpenChats.map(chat => workspaceChatToStoredSession(workspace, chat))
+        : [],
+      openChats: mockOpenChats,
+      closedChats: [],
+      isCurrentTabStateRefreshing: mockCurrentTabStateRefreshing,
+      requestClosedHistory: mockRequestClosedHistory,
+    };
+  },
 }));
 
 jest.mock('./hooks/useSidebarPreferences', () => ({
@@ -352,6 +388,7 @@ async function mountLayout(
     currentUserId: string;
     organizationId?: string;
     tenantRosterEnabled?: boolean;
+    children?: ReactNode;
   },
   browserMode: BrowserSessionMode = 'nextauth'
 ): Promise<MountedLayout> {
@@ -359,10 +396,26 @@ async function mountLayout(
   const previous = {
     window: globalThis.window,
     document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Node: globalThis.Node,
+    ResizeObserver: globalThis.ResizeObserver,
     IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
       .IS_REACT_ACT_ENVIRONMENT,
   };
-  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(window.HTMLElement.prototype, { scrollIntoView: () => undefined });
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
   Object.defineProperty(window, 'location', {
     configurable: true,
     value: new URL('http://localhost/cloud'),
@@ -370,20 +423,19 @@ async function mountLayout(
   const container = window.document.getElementById('root');
   if (!container) throw new Error('Missing test root');
   const root = createRoot(container);
-  const render = async () => {
-    await act(async () =>
+  const render = () =>
+    act(async () => {
       root.render(
         createElement(
           BrowserSessionModeContext.Provider,
           { value: browserMode },
           createElement(CloudSidebarLayout, {
             ...props,
-            children: createElement(ChatTabsProbe),
+            children: props.children ?? createElement(ChatTabsProbe),
           })
         )
-      )
-    );
-  };
+      );
+    });
   await render();
   return {
     root,
@@ -405,6 +457,9 @@ beforeEach(() => {
   mockSearchParams = new URLSearchParams();
   mockClosedSessionIds = [];
   mockWorkspaceChats = [];
+  mockWorkspace = undefined;
+  mockOpenChats = [];
+  mockCurrentTabStateRefreshing = false;
   jest.clearAllMocks();
 });
 
@@ -426,6 +481,11 @@ it('navigates to a stale open fallback without reopening it when both remote clo
   try {
     mockOpenChatTab.mockClear();
     mockClosedSessionIds = [active];
+    mockCurrentTabStateRefreshing = true;
+    await mounted.render();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+
+    mockCurrentTabStateRefreshing = false;
     await mounted.render();
 
     expect(mockRouterReplace).toHaveBeenCalledWith(`/cloud/chat?sessionId=${stale}`);
@@ -458,6 +518,39 @@ it('reopens a closed chat only when the explicit reopen action is used', async (
   }
 });
 
+it('keeps the explicitly reopened address while its previously closed tab state refreshes', async () => {
+  const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc';
+  const reopened = 'ses_overflow';
+  const fallback = 'ses_first';
+  mockWorkspaceChats = [
+    { sessionId: fallback, worktreeId },
+    { sessionId: reopened, worktreeId },
+  ];
+  mockClosedSessionIds = [reopened];
+  mockSearchParams.set('sessionId', fallback);
+  const mounted = await mountLayout({ currentUserId });
+  try {
+    const tabs = mockReadChatTabs.mock.lastCall?.[0];
+    if (!tabs) throw new Error('Missing chat tab actions');
+    await act(async () => tabs.reopenSession(reopened));
+    expect(mockRouterPush).toHaveBeenCalledWith(`/cloud/chat?sessionId=${reopened}`);
+    mockSearchParams.set('sessionId', reopened);
+    mockCurrentTabStateRefreshing = true;
+    await mounted.render();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+
+    mockCurrentTabStateRefreshing = false;
+    mockClosedSessionIds = [];
+    await mounted.render();
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(mockReadChatTabs.mock.lastCall?.[0].openWorktreeChats).toContainEqual(
+      expect.objectContaining({ sessionId: reopened })
+    );
+  } finally {
+    mounted.cleanup();
+  }
+});
+
 it.each([false, true])('reopens a closed search result in a sheet: %s', async isInSheet => {
   const closed = 'ses_closed';
   mockClosedSessionIds = [closed];
@@ -478,6 +571,120 @@ it.each([false, true])('reopens a closed search result in a sheet: %s', async is
 
     expect(mockOpenChatTab.mock.calls).toEqual([[closed]]);
     expect(mockRouterPush).toHaveBeenCalledWith(`/cloud/chat?sessionId=${closed}`);
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+function WorkspaceHeaderProbe() {
+  const tabs = useWorktreeChatTabs();
+  const { createWorktreeChat } = useWorktreeChatCreation();
+  const controlSession = getWorkspaceControlSession(
+    tabs.selectedWorktreeId,
+    tabs.workspaceControlChats,
+    tabs.deletingSessionIds
+  );
+  const source = tabs.workspaceControlChats.find(chat => !chat.localSync);
+  return createElement(
+    Tabs,
+    { value: tabs.currentSessionId ? `chat:${tabs.currentSessionId}` : CHAT_TAB_ID },
+    createElement(CloudAgentWorkspaceTabs, {
+      activeTabId: CHAT_TAB_ID,
+      chatSessions: tabs.worktreeChats,
+      currentSessionId: tabs.currentSessionId,
+      worktreeId: tabs.selectedWorktreeId,
+      openChatSessionIds: tabs.openWorktreeChats.map(chat => chat.sessionId),
+      closedChatSessionIds: tabs.closedWorktreeChats.map(chat => chat.sessionId),
+      requestClosedHistory: tabs.requestClosedHistory,
+      onSelectChat: tabs.reopenSession,
+      onCloseChat: tabs.closeSession,
+      onCreateChat: () => source && createWorktreeChat(source.sessionId),
+      canCreateChat: Boolean(source),
+      terminals: [{ id: 'pty', title: 'Terminal 1', cloudAgentSessionId: 'agent_test' }],
+      files: [],
+      onCloseFile: () => undefined,
+      terminalStatuses: {},
+      canCreateTerminal: controlSession !== null,
+      onSelectTab: () => undefined,
+      onCreateTerminal: () => undefined,
+      onCloseTerminal: () => undefined,
+    }),
+    createElement(
+      'output',
+      { 'data-testid': 'preview-source' },
+      controlSession?.cloudAgentSessionId
+    )
+  );
+}
+
+function workspaceButton(label: string) {
+  const button = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  if (!button) throw new Error(`Workspace button missing: ${label}`);
+  return button;
+}
+
+it.each([false, true])(
+  'closes a directly linked overflow tab with all pages loaded: %s',
+  async allPages => {
+    const chats = Array.from({ length: 76 }, (_, index) =>
+      workspaceChatFixture({ sessionId: `ses_chat_${index + 1}`, title: `Chat ${index + 1}` })
+    );
+    const active = chats[75];
+    mockWorkspace = workspaceSummaryFixture({ latestSessionId: active.sessionId });
+    mockSearchParams = new URLSearchParams({ sessionId: active.sessionId });
+    mockOpenChats = allPages ? chats : [...chats.slice(0, 50), active];
+    const mounted = await mountLayout({
+      currentUserId,
+      children: createElement(WorkspaceHeaderProbe),
+    });
+    try {
+      expect(document.querySelector('button[aria-label="Close Chat 50"]')).toBeNull();
+      await act(async () => workspaceButton('Close Chat 76').click());
+      expect(mockCloseChatTab).toHaveBeenCalledWith(active.sessionId);
+      expect(mockRouterReplace).toHaveBeenCalledWith('/cloud/chat?sessionId=ses_chat_49');
+      expect(mockRouterPush).not.toHaveBeenCalled();
+    } finally {
+      mounted.cleanup();
+    }
+  }
+);
+
+it('keeps the existing terminal, preview source and new chat after closing the last tab without history', async () => {
+  mockWorkspace = workspaceSummaryFixture({ cloudAgentSessionId: 'agent_test' });
+  mockOpenChats = [workspaceChatFixture({ cloudAgentSessionId: 'agent_test' })];
+  mockSearchParams = new URLSearchParams({ sessionId: 'ses_root' });
+  const mounted = await mountLayout({
+    currentUserId,
+    children: createElement(WorkspaceHeaderProbe),
+  });
+  try {
+    await act(async () => workspaceButton('Close Chat').click());
+    const worktreeRoute = `/cloud/chat?worktreeId=${mockWorkspace.worktreeId}`;
+    expect(mockRouterReplace).toHaveBeenCalledWith(worktreeRoute);
+    mockSearchParams = new URL(worktreeRoute, 'http://localhost').searchParams;
+    mockWorkspace = {
+      ...mockWorkspace,
+      latestOpenSessionId: null,
+      openChatCount: 0,
+      closedChatCount: 1,
+    };
+    mockOpenChats = [];
+    await mounted.render();
+
+    expect(document.querySelector('button[aria-label="Close Chat"]')).toBeNull();
+    expect(workspaceButton('Close Terminal 1')).toBeTruthy();
+    expect(document.querySelector('[data-testid="preview-source"]')?.textContent).toBe(
+      'agent_test'
+    );
+    expect(workspaceButton('New chat').hasAttribute('disabled')).toBe(false);
+    await act(async () => workspaceButton('New chat').click());
+    expect(mockCreateLocalSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktreeId: mockWorkspace.worktreeId,
+        request: { kind: 'worktree-chat', sourceKiloSessionId: 'ses_root' },
+      })
+    );
+    expect(mockRequestClosedHistory).not.toHaveBeenCalled();
   } finally {
     mounted.cleanup();
   }

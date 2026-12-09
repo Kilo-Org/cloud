@@ -23,9 +23,11 @@ import {
 } from './useWorkspaceSummaries';
 import {
   createWorkspaceRefreshCoordinator,
+  refreshWorkspaceTabQueries,
   WORKSPACE_REFRESH_TIMEOUT_MS,
 } from './workspace-refresh';
 import { sidebarQueryInput } from './sidebar-query-scope';
+import { workspaceHasNavigationSession } from './sidebar-workspace-model';
 import {
   acceptsSidebarStatusUpdate,
   workspaceRefreshChangesMembership,
@@ -117,9 +119,8 @@ export function useSidebarLiveUpdates(options: Options): void {
   );
   const current = useRef(options);
   current.current = options;
-
   const createRefresh = useMemo(
-    () => () =>
+    () => (isActive: () => boolean) =>
       createWorkspaceRefreshCoordinator(
         async ids => {
           const scope = current.current;
@@ -151,6 +152,21 @@ export function useSidebarLiveUpdates(options: Options): void {
             return parsed.success ? [parsed.data] : [];
           });
           if (worktreeIds.length === 0) return;
+          const listKey = trpc.cliSessionsV2.listWorkspaces.infiniteQueryKey(
+            scope.workspaceListInput
+          );
+          const previousById = new Map<string, WorkspaceSummary>();
+          for (const row of scope.workspaces) previousById.set(row.worktreeId, row);
+          for (const row of queryClient
+            .getQueryData<InfiniteData<WorkspaceListData>>(listKey)
+            ?.pages.flatMap(page => page.workspaces) ?? [])
+            previousById.set(row.worktreeId, row);
+          for (const [key, data] of queryClient.getQueriesData<Outputs['workspaceSummaries']>(
+            trpc.cliSessionsV2.workspaceSummaries.pathFilter()
+          )) {
+            if (sidebarQueryInput(key)?.organizationId !== scope.organizationId) continue;
+            for (const row of data?.workspaces ?? []) previousById.set(row.worktreeId, row);
+          }
           const result = await fetchSummaries({
             organizationId: scope.organizationId,
             worktreeIds,
@@ -159,8 +175,8 @@ export function useSidebarLiveUpdates(options: Options): void {
             search: scope.workspaceListInput.search,
           });
           const replacements = new Map(result.workspaces.map(row => [row.worktreeId, row]));
-          const lookupIds = new Set(
-            queryClient
+          const lookupIds = new Set([
+            ...queryClient
               .getQueriesData<Outputs['workspaceSummaries']>(
                 trpc.cliSessionsV2.workspaceSummaries.pathFilter()
               )
@@ -168,8 +184,20 @@ export function useSidebarLiveUpdates(options: Options): void {
                 sidebarQueryInput(key)?.organizationId === scope.organizationId
                   ? (data?.workspaces.map(row => row.worktreeId) ?? [])
                   : []
-              )
-          );
+              ),
+            ...queryClient
+              .getQueryCache()
+              .findAll({
+                ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
+                type: 'active',
+                predicate: query =>
+                  sidebarQueryInput(query.queryKey)?.organizationId === scope.organizationId,
+              })
+              .flatMap(query => {
+                const id = sidebarQueryInput(query.queryKey)?.worktreeId;
+                return typeof id === 'string' ? [id] : [];
+              }),
+          ]);
           const missingLookupIds = worktreeIds.filter(
             id => !replacements.has(id) && lookupIds.has(id)
           );
@@ -189,12 +217,19 @@ export function useSidebarLiveUpdates(options: Options): void {
               return;
           }
           const requested = new Set<string>(worktreeIds);
-          const listKey = trpc.cliSessionsV2.listWorkspaces.infiniteQueryKey(
-            scope.workspaceListInput
-          );
           const cachedRows = queryClient
             .getQueryData<InfiniteData<WorkspaceListData>>(listKey)
             ?.pages.flatMap(page => page.workspaces);
+          const tabRefreshIds = worktreeIds.filter(id => {
+            const previous = previousById.get(id);
+            const next = lookupReplacements.get(id);
+            if (!previous || !next) return true;
+            return (
+              previous.chatTabsRevision !== next.chatTabsRevision ||
+              previous.chatCount !== next.chatCount ||
+              previous.closedChatCount !== next.closedChatCount
+            );
+          });
           const membershipChanged =
             cachedRows &&
             workspaceRefreshChangesMembership(cachedRows, result.workspaces, worktreeIds);
@@ -227,6 +262,27 @@ export function useSidebarLiveUpdates(options: Options): void {
               ...data,
               workspaces: replaceRows(data.workspaces, lookupReplacements),
             }));
+          }
+          if (tabRefreshIds.length > 0) {
+            const refreshIds = new Set<string>(tabRefreshIds);
+            void refreshWorkspaceTabQueries(
+              queryClient,
+              {
+                ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
+                predicate: query => {
+                  const input = sidebarQueryInput(query.queryKey);
+                  return (
+                    input?.organizationId === scope.organizationId &&
+                    typeof input.worktreeId === 'string' &&
+                    refreshIds.has(input.worktreeId)
+                  );
+                },
+              },
+              isActive
+            ).catch(() => {
+              if (isActive())
+                console.warn({ event: 'workspace_tab_refresh_failed', trigger: 'live_update' });
+            });
           }
           if (membershipChanged)
             void queryClient.invalidateQueries(
@@ -264,9 +320,11 @@ export function useSidebarLiveUpdates(options: Options): void {
 
   const refresh = useRef<ReturnType<typeof createWorkspaceRefreshCoordinator> | null>(null);
   useEffect(() => {
-    const coordinator = createRefresh();
+    let active = true;
+    const coordinator = createRefresh(() => active);
     refresh.current = coordinator;
     return () => {
+      active = false;
       coordinator.dispose();
       if (refresh.current === coordinator) refresh.current = null;
     };
@@ -312,12 +370,35 @@ export function useSidebarLiveUpdates(options: Options): void {
           pages: data.pages.map(page => ({ ...page, chats: patchRows(page.chats, patchChat) })),
         }));
     };
+
+    let disposed = false;
+    const reportTabRefreshFailure = (trigger: 'live_update' | 'reconnect') => {
+      if (!disposed) console.warn({ event: 'workspace_tab_refresh_failed', trigger });
+    };
+    const refreshTabQueries = (worktreeIds?: ReadonlySet<string>) =>
+      refreshWorkspaceTabQueries(
+        queryClient,
+        {
+          ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
+          predicate: query => {
+            const input = sidebarQueryInput(query.queryKey);
+            return (
+              input?.organizationId === options.organizationId &&
+              typeof input?.worktreeId === 'string' &&
+              (!worktreeIds || worktreeIds.has(input.worktreeId))
+            );
+          },
+        },
+        () => !disposed
+      );
+    const tabRefresh = createWorkspaceRefreshCoordinator(
+      ids => refreshTabQueries(new Set(ids)),
+      () => reportTabRefreshFailure('live_update')
+    );
     const refreshSessionWorkspace = (sessionId: string, worktreeId?: string | null) => {
       const scope = current.current;
       const hasSession = (workspace: WorkspaceSummary) =>
-        [...(workspace.openChats ?? []), ...(workspace.closedChats ?? [])].some(
-          chat => chat.sessionId === sessionId
-        );
+        workspaceHasNavigationSession(workspace, sessionId);
       const workspaceId =
         worktreeId ??
         scope.workspaces.find(hasSession)?.worktreeId ??
@@ -330,8 +411,21 @@ export function useSidebarLiveUpdates(options: Options): void {
               ? (data?.workspaces ?? [])
               : []
           )
-          .find(hasSession)?.worktreeId;
+          .find(hasSession)?.worktreeId ??
+        queryClient
+          .getQueriesData<InfiniteData<Outputs['workspaceChats']>>(
+            trpc.cliSessionsV2.workspaceChats.pathFilter()
+          )
+          .flatMap(([key, data]) => {
+            const input = sidebarQueryInput(key);
+            return input?.organizationId === scope.organizationId &&
+              typeof input.worktreeId === 'string' &&
+              data?.pages.some(page => page.chats.some(chat => chat.sessionId === sessionId))
+              ? [input.worktreeId]
+              : [];
+          })[0];
       if (workspaceId) refresh.current?.schedule(workspaceId);
+      return workspaceId;
     };
     const patchRow = (row: SessionRow, metadataChanged: boolean) => {
       const scope = current.current;
@@ -397,12 +491,19 @@ export function useSidebarLiveUpdates(options: Options): void {
       );
     };
     const unsubscribe = [
-      connection.onSessionEvent('workspace.updated', event =>
-        refresh.current?.schedule(event.worktreeId)
-      ),
+      connection.onSessionEvent('workspace.updated', event => {
+        refresh.current?.schedule(event.worktreeId);
+      }),
       connection.onSessionEvent('session.created', event => {
         patchRow(event.session, true);
-        if (matchesRow(event.session, current.current)) refreshRepositories();
+        if (
+          event.session.organizationId === current.current.organizationId &&
+          event.session.worktreeId &&
+          !event.session.parentSessionId
+        )
+          tabRefresh.schedule(event.session.worktreeId);
+        if (event.session.gitUrl && matchesRow(event.session, current.current))
+          refreshRepositories();
       }),
       connection.onSessionEvent('session.updated', event => {
         const scope = current.current;
@@ -410,10 +511,10 @@ export function useSidebarLiveUpdates(options: Options): void {
           .getQueryData<Outputs['list']>(trpc.cliSessionsV2.list.queryKey(scope.listInput))
           ?.cliSessions.find(row => row.session_id === event.session.sessionId);
         patchRow(event.session, true);
-        const previousWorkspace = scope.workspaces.find(workspace =>
-          [...(workspace.openChats ?? []), ...(workspace.closedChats ?? [])].some(
-            chat => chat.sessionId === event.session.sessionId
-          )
+        const previousWorkspace = scope.workspaces.find(
+          workspace =>
+            workspace.worktreeId === event.session.worktreeId ||
+            workspaceHasNavigationSession(workspace, event.session.sessionId)
         );
         if (
           matchesRow(event.session, scope) &&
@@ -427,7 +528,33 @@ export function useSidebarLiveUpdates(options: Options): void {
           return;
         }
         const scope = current.current;
-        refreshSessionWorkspace(event.sessionId);
+        const knownStandalone = queryClient
+          .getQueryData<Outputs['list']>(trpc.cliSessionsV2.list.queryKey(scope.listInput))
+          ?.cliSessions.some(
+            row => row.session_id === event.sessionId && !row.cloud_agent_worktree_id
+          );
+        if (
+          !knownStandalone &&
+          !refreshSessionWorkspace(event.sessionId) &&
+          scope.workspaces.length > 0
+        ) {
+          void queryClient
+            .fetchQuery({
+              ...trpc.cliSessionsV2.get.queryOptions({ session_id: event.sessionId }),
+              staleTime: 5_000,
+              retry: false,
+            })
+            .then(session => {
+              if (
+                current.current.organizationId === scope.organizationId &&
+                session.organization_id === scope.organizationId &&
+                !session.parent_session_id &&
+                session.cloud_agent_worktree_id
+              )
+                refresh.current?.schedule(session.cloud_agent_worktree_id);
+            })
+            .catch(() => console.warn({ event: 'workspace_status_lookup_failed' }));
+        }
         const incoming = {
           statusUpdatedAt: event.statusUpdatedAt,
           updatedAt: event.updatedAt ?? event.changedAt,
@@ -465,7 +592,10 @@ export function useSidebarLiveUpdates(options: Options): void {
       connection.onSessionEvent('session.deleted', event => {
         const scope = current.current;
         if (event.organizationId !== scope.organizationId) return;
-        if (!event.parentSessionId) refreshSessionWorkspace(event.sessionId, event.worktreeId);
+        if (!event.parentSessionId) {
+          const worktreeId = refreshSessionWorkspace(event.sessionId, event.worktreeId);
+          if (worktreeId) tabRefresh.schedule(worktreeId);
+        }
         patchSessionCaches(
           scope,
           row => (row.session_id === event.sessionId ? null : row),
@@ -481,18 +611,15 @@ export function useSidebarLiveUpdates(options: Options): void {
         void queryClient.invalidateQueries(trpc.cliSessionsV2.list.queryFilter(scope.listInput), {
           cancelRefetch: false,
         });
-        for (const filter of [
-          trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
-          trpc.cliSessionsV2.workspaceChats.pathFilter(),
-        ])
-          void queryClient.invalidateQueries(
-            {
-              ...filter,
-              predicate: query =>
-                sidebarQueryInput(query.queryKey)?.organizationId === scope.organizationId,
-            },
-            { cancelRefetch: false }
-          );
+        void queryClient.invalidateQueries(
+          {
+            ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+            predicate: query =>
+              sidebarQueryInput(query.queryKey)?.organizationId === scope.organizationId,
+          },
+          { cancelRefetch: false }
+        );
+        void refreshTabQueries().catch(() => reportTabRefreshFailure('reconnect'));
         if (scope.isSearchActive)
           void queryClient.invalidateQueries(
             trpc.cliSessionsV2.search.queryFilter(scope.searchInput),
@@ -500,8 +627,12 @@ export function useSidebarLiveUpdates(options: Options): void {
           );
       }),
     ];
-    return () => unsubscribe.forEach(dispose => dispose());
-  }, [connection, queryClient, refresh, trpc]);
+    return () => {
+      disposed = true;
+      tabRefresh.dispose();
+      unsubscribe.forEach(dispose => dispose());
+    };
+  }, [connection, options.organizationId, queryClient, refresh, trpc]);
 
   const pollAt = useRef(new Map<string, number>());
   useEffect(() => {

@@ -2733,20 +2733,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     verified: { allocationID: string; wrapperInstanceID: string };
     scopeView: ScopeGrantView | undefined;
     userId: string;
-    sandboxId: string | null;
+    peer: ControlPlaneSandboxPeer | null;
   }): Promise<HostedProducer | 'deny' | undefined> {
     const identity = this.hostedSessionIdentity();
-    if (identity === null) return undefined;
+    // A wiped handle owner has no identity of its own, but a surviving sibling chat can still be
+    // resolved from the scope view. Without an explicit uploaded session there is nothing to map.
+    if (identity === null && input.uploadSessionID === undefined) return undefined;
     const owner = uploadLeaseOwner({
       kiloSessionId: input.uploadSessionID,
-      selfKiloSessionId: identity.kiloSessionId,
-      selfCloudAgentSessionId: identity.cloudAgentSessionId,
+      selfKiloSessionId: identity?.kiloSessionId ?? '',
+      selfCloudAgentSessionId: identity?.cloudAgentSessionId ?? '',
       memberRoots: input.scopeView?.memberRoots ?? [],
     });
     // A subagent child is a native `idle_90d` session, never a precreated hosted session.
     if (owner.kind === 'descendant') return undefined;
+    if (owner.kind === 'self' && identity === null) return undefined;
     const ownerCloudAgentSessionId =
-      owner.kind === 'self' ? identity.cloudAgentSessionId : owner.cloudAgentSessionId;
+      owner.kind === 'self' ? (identity?.cloudAgentSessionId ?? '') : owner.cloudAgentSessionId;
     const read = async (): Promise<HostedLeaseRead> =>
       owner.kind === 'self'
         ? this.hostedLease.readVerified(input.verified)
@@ -2757,7 +2760,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           );
     let lease = await read();
     if (uploadLeaseAction(lease).kind === 'ensure') {
-      await this.ensureHostedLeaseFromSandbox(input.sandboxId, ownerCloudAgentSessionId);
+      await this.ensureHostedLeaseFromSandbox(input.peer, ownerCloudAgentSessionId);
       lease = await read();
     }
     const action = uploadLeaseAction(lease);
@@ -2788,8 +2791,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   ): Promise<RuntimeProxyCredential | 'deny'> {
     if (!input.ingestDestination) return credential;
-    const identity = this.hostedSessionIdentity();
-    if (identity === null) return credential;
     if (input.verified === undefined) {
       // A served grant always carries its verified fence. Without one the caller cannot be
       // matched to a lease; a session that has a committed lease must retry with a fresh handle.
@@ -2798,12 +2799,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
       return credential;
     }
+    // A wiped handle owner has no metadata, but its scope locator still reaches the sandbox peer,
+    // so a surviving sibling's lease can be read and bound through the same fallback.
+    const sandboxId = this.metadata?.workspace?.sandboxId ?? null;
+    const peer = sandboxId === null ? this.scopeResolutionPeer() : this.sandboxPeerFor(sandboxId);
     const producer = await this.hostedProducerForUpload({
       uploadSessionID: input.uploadSessionID,
       verified: input.verified,
       scopeView: input.scopeView,
-      userId: identity.userId,
-      sandboxId: this.metadata?.workspace?.sandboxId ?? null,
+      userId: credential.runtimeAuthorization.userId,
+      peer,
     });
     if (producer === 'deny') return 'deny';
     return producer === undefined ? credential : { ...credential, hostedProducer: producer };
@@ -2823,10 +2828,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async ensureHostedLeaseFromSandbox(
-    sandboxId: string | null,
+    peer: ControlPlaneSandboxPeer | null,
     cloudAgentSessionId: string
   ): Promise<void> {
-    const peer = sandboxId === null ? null : this.sandboxPeerFor(sandboxId);
     if (peer === null) throw new HostedLeaseUnavailableError('lease_peer_unavailable');
     try {
       await withTimeout(

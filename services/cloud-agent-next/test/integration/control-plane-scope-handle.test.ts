@@ -3,7 +3,7 @@ import {
   RUNTIME_CONTRACT_KEY,
   readRuntimeContract,
 } from '../../src/control-plane/sandbox/runtime-contract.js';
-import { runInDurableObject, env, reset } from 'cloudflare:test';
+import { createExecutionContext, runInDurableObject, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -39,6 +39,8 @@ import {
 import { readScopeGrant, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
+import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
+import { SESSION_SYNC_LEASE_KEY } from '../../src/session-sync-hosted-lease.js';
 import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
 import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
@@ -1297,5 +1299,64 @@ describe('adopted-handle claim and accepted-set consistency', () => {
         ?.handle;
     });
     expect(stored).toBe(opaque);
+  });
+});
+
+describe('wiped handle owner scope fallback', () => {
+  it('still binds a surviving sibling to its own verified producer lease', async () => {
+    const scope = await createSharedScope(2);
+    const [creator, sibling] = scope.members;
+    if (!creator || !sibling) throw new Error('Expected two scope members');
+    const fence = await currentFence(scope.sandbox);
+    await runInDurableObject(sibling.stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+        allocationID: fence.allocationId,
+        wrapperInstanceID: fence.wrapperInstanceId,
+        producerEpoch: 4,
+        incarnationSeq: 3,
+      });
+    });
+
+    // The handle owner chat is deleted and wiped: no metadata, only its scope locator and the
+    // accepted handle remain.
+    await expect(creator.stub.deleteSession()).resolves.toBe('deleted');
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: sibling.kiloId,
+      })
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      allocationID: fence.allocationId,
+      producerEpoch: 4,
+    });
+  });
+
+  it('denies a surviving sibling whose own lease is from another incarnation', async () => {
+    const scope = await createSharedScope(2);
+    const [creator, sibling] = scope.members;
+    if (!creator || !sibling) throw new Error('Expected two scope members');
+    const fence = await currentFence(scope.sandbox);
+    await runInDurableObject(sibling.stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+        allocationID: fence.allocationId,
+        wrapperInstanceID: 'wrapper_from_another_incarnation',
+        producerEpoch: 4,
+        incarnationSeq: 3,
+      });
+    });
+    await expect(creator.stub.deleteSession()).resolves.toBe('deleted');
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: sibling.kiloId,
+      })
+    ).resolves.toBeNull();
   });
 });

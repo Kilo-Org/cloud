@@ -32,6 +32,7 @@ import {
 import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { readHostedShareTranscript } from './services/hosted-share';
 import { tenantRosterApi } from './routes/tenant-roster';
 import { tenantInterruptApi } from './routes/tenant-interrupt';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
@@ -251,6 +252,39 @@ app.get('/session/:shareToken', async c => {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',
     });
+  }
+
+  // A hosted session's transcript lives in Session Sync. A session created before the cutover
+  // still keeps its content in the ingest object, so an unavailable sync read falls back to it;
+  // a missing revision or binding fails closed instead.
+  if (sharedSession.hosted) {
+    const transcript = await readHostedShareTranscript(
+      c.env,
+      {
+        sessionId: sharedSession.sessionId,
+        userId: sharedSession.kiloUserId,
+        organizationId: sharedSession.organizationId,
+        includeNewMessages: sharedSession.includeNewMessages,
+        syncRevision: sharedSession.syncRevision,
+        title: sharedSession.title,
+        createdAt: sharedSession.createdAt,
+        sharedAtMs: sharedSession.sharedAtMs,
+      },
+      requestContext(c)
+    );
+    if (transcript.kind === 'snapshot') {
+      return c.body(transcript.body, 200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+    }
+    if (transcript.reason !== 'read_failed') {
+      return c.json(
+        { success: false, error: 'transcript_unavailable', reason: transcript.reason },
+        503,
+        { 'cache-control': 'no-store' }
+      );
+    }
   }
 
   const session = getSessionIngestDO(c.env, {

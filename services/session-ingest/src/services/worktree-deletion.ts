@@ -422,7 +422,31 @@ async function discoverMembers(db: WorktreeDb, params: CloudAgentWorktreeDeletio
     WHERE kilo_user_id = ${params.kiloUserId} AND cloud_agent_worktree_id = ${params.worktreeId}
     ORDER BY session_id
   `);
-  const rows = z.array(memberSchema).parse(result.rows);
+  const legacyRows = z.array(memberSchema).parse(result.rows);
+
+  // A chat can exist only in the workspace manifest and Session Sync. The manifest is the
+  // membership authority, so every member it names joins the deletion journal even without a
+  // legacy row; the worktree row's owner and tenant were already authorized for this deletion.
+  const [worktree] = await db
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId))
+    .limit(1);
+  const members = new Map(legacyRows.map(row => [row.sessionId, row] as const));
+  for (const entry of readWorktreeSessionManifest(worktree?.sessionManifest).entries) {
+    if (members.has(entry.sessionId)) continue;
+    members.set(entry.sessionId, {
+      sessionId: entry.sessionId,
+      cloudAgentSessionId: entry.cloudAgentSessionId,
+      userId: params.kiloUserId,
+      organizationId: params.organizationId ?? null,
+      worktreeId: params.worktreeId,
+      cloudAgentSessionScopeId: entry.cloudAgentSessionId,
+    });
+  }
+  const rows = [...members.values()].sort((left, right) =>
+    left.sessionId.localeCompare(right.sessionId)
+  );
   const rootScopes = new Set<string>(
     rows.flatMap(row =>
       row.worktreeId === params.worktreeId && row.cloudAgentSessionId

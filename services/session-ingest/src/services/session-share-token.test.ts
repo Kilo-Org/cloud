@@ -344,12 +344,18 @@ describe('session share tokens', () => {
       sessionId: SESSION_ID,
       publicId: PUBLIC_ID,
       kiloUserId: 'usr_123',
+      organizationId: null,
       title: 'Shared title',
       ownerName: 'Shared owner',
       gitUrl: 'https://github.com/owner/repo',
       gitBranch: 'main',
       createdAt: '2026-08-19T10:00:00.000Z',
+      sharedAtMs: NOW_MS,
       contentCutoffMs: NOW_MS,
+      hosted: false,
+      cloudAgentSessionId: null,
+      includeNewMessages: false,
+      syncRevision: null,
     });
     expect(selectResult).toHaveBeenCalledTimes(1);
   });
@@ -424,10 +430,14 @@ describe('session share tokens', () => {
         {
           sessionId: SESSION_ID,
           kiloUserId: 'usr_123',
+          organizationId: null,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
           ownerName: 'Shared owner',
           createdAt: '2026-08-19T10:00:00.000Z',
         },
-      ]);
+      ])
+      // The hosted repository enrichment reads the workspace manifest.
+      .mockResolvedValue([]);
     const select = {
       from: vi.fn(() => select),
       leftJoin: vi.fn(() => select),
@@ -447,12 +457,104 @@ describe('session share tokens', () => {
       sessionId: SESSION_ID,
       publicId: PUBLIC_ID,
       kiloUserId: 'usr_123',
+      organizationId: null,
       title: null,
       ownerName: 'Shared owner',
       gitUrl: null,
       gitBranch: null,
       createdAt: '2026-08-19T10:00:00.000Z',
+      sharedAtMs: NOW_MS,
       contentCutoffMs: NOW_MS,
+      hosted: true,
+      cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      includeNewMessages: false,
+      syncRevision: null,
+    });
+  });
+
+  it('shows a frozen hosted share the title signed into it, not a later rename', async () => {
+    const selectResult = vi
+      .fn<() => Promise<unknown[]>>()
+      .mockResolvedValueOnce([
+        {
+          sessionId: SESSION_ID,
+          kiloUserId: 'usr_123',
+          organizationId: null,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          // The legacy copy is stale: the live hosted title is read only for a live share.
+          title: 'Legacy alpha title',
+          ownerName: 'Shared owner',
+          gitUrl: null,
+          gitBranch: null,
+          createdAt: '2026-08-19T10:00:00.000Z',
+        },
+      ])
+      .mockResolvedValue([]);
+    const select = {
+      from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
+      where: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => select) } as never);
+
+    const token = await signSessionShareToken(
+      makeEnv(),
+      {
+        sessionId: SESSION_ID,
+        publicId: PUBLIC_ID,
+        include_new_messages: false,
+        syncRevision: 4,
+        frozenTitle: 'Published title',
+      },
+      FIXED_CLOCK
+    );
+
+    await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).resolves.toMatchObject({
+      hosted: true,
+      title: 'Published title',
+      includeNewMessages: false,
+      syncRevision: 4,
+    });
+  });
+
+  it('keeps a version-1 hosted link a live share', async () => {
+    const selectResult = vi.fn(async () => [
+      {
+        sessionId: SESSION_ID,
+        kiloUserId: 'usr_123',
+        organizationId: null,
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        title: 'Legacy title',
+        ownerName: 'Shared owner',
+        gitUrl: null,
+        gitBranch: null,
+        createdAt: '2026-08-19T10:00:00.000Z',
+      },
+    ]);
+    const select = {
+      from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
+      where: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => select) } as never);
+    const token = await signPayload({
+      iss: SESSION_SHARE_TOKEN_ISSUER,
+      aud: SESSION_SHARE_TOKEN_AUDIENCE,
+      version: 1,
+      sub: SESSION_ID,
+      jti: PUBLIC_ID,
+      iat: NOW_SECONDS,
+    });
+
+    await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).resolves.toMatchObject({
+      hosted: true,
+      includeNewMessages: true,
+      syncRevision: null,
+      title: 'Legacy title',
     });
   });
 

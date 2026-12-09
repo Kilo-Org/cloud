@@ -75,6 +75,7 @@ import {
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
 import { findHostedSessionBinding } from '../services/worktree-session-manifest';
+import { readHostedSessionRevision, readHostedShareTitle } from '../services/hosted-share';
 import {
   applyReportedSessionTitle,
   reportSessionTitleSchema,
@@ -1849,6 +1850,29 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
     }
   };
 
+  // A frozen hosted share publishes a Session Sync revision and the title it showed, so content
+  // and metadata committed after publication stay private without a second copy of either.
+  let syncRevision: number | undefined;
+  let frozenTitle: string | undefined;
+  if (hosted && !shareOptions.data.include_new_messages) {
+    const identity = {
+      sessionId: parsed.data,
+      userId: kiloUserId,
+      organizationId: accessibleSession.organizationId ?? null,
+    };
+    const [revision, title] = await Promise.all([
+      readHostedSessionRevision(c.env, identity, requestContext(c)),
+      readHostedShareTitle(c.env, identity, requestContext(c)),
+    ]);
+    if (revision === null) {
+      return c.json({ success: false, error: 'share_revision_unavailable' }, 503, {
+        'cache-control': 'no-store',
+      });
+    }
+    syncRevision = revision;
+    frozenTitle = title ?? undefined;
+  }
+
   // Freeze the public info and mint the capability before mutating the row so
   // a snapshot or signing failure leaves the previous generation untouched.
   let sharedAt = Date.now();
@@ -1877,6 +1901,8 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
       {
         sessionId: parsed.data,
         publicId,
+        ...(syncRevision === undefined ? {} : { syncRevision }),
+        ...(frozenTitle === undefined ? {} : { frozenTitle }),
         ...shareOptions.data,
         ...(personalOnly && { personalOnly }),
       },

@@ -13,9 +13,11 @@ import {
   sessionIdSchema,
   sessionShareDurationSchema,
   sessionShareOptionsSchema,
+  sessionTitleSchema,
   type SessionShareOptions,
 } from '@kilocode/session-ingest-contracts';
 import {
+  activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
   organizationMembershipJoinCondition,
   parentOrganizationJoinCondition,
@@ -29,6 +31,8 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
+import { findHostedSessionRepository } from './worktree-session-manifest';
+import { readHostedShareTitle } from './hosted-share';
 
 export const SESSION_SHARE_TOKEN_ISSUER = 'kilo-session-ingest';
 export const SESSION_SHARE_TOKEN_AUDIENCE = 'kilo-session-share';
@@ -59,6 +63,10 @@ const currentSessionShareTokenPayloadSchema = z
     exp: integerSecondsSchema.optional(),
     shared_at: integerMillisecondsSchema,
     personal_only: z.literal(true).optional(),
+    /** The Session Sync entity revision a frozen hosted share publishes up to. */
+    sync_revision: z.number().int().nonnegative().optional(),
+    /** The title the share showed when it was frozen; a later rename never reaches it. */
+    frozen_title: sessionTitleSchema.optional(),
   })
   .strict()
   .refine(
@@ -90,18 +98,30 @@ export type ResolvedSessionShare = {
   sessionId: string;
   publicId: string;
   kiloUserId: string;
+  organizationId: string | null;
   title: string | null;
   ownerName: string | null;
   gitUrl: string | null;
   gitBranch: string | null;
   createdAt: string;
+  /** When the signed generation was published; null for a permanent version-1 link. */
+  sharedAtMs: number | null;
   /** Null exposes current content; otherwise only earlier ingest items are public. */
   contentCutoffMs: number | null;
+  /** A Cloud Agent session reads its transcript from Session Sync, not the ingest object. */
+  hosted: boolean;
+  cloudAgentSessionId: string | null;
+  /** A version-1 link is a permanent live share; only version 2 can freeze a publication. */
+  includeNewMessages: boolean;
+  /** The frozen publication revision; required to read a frozen hosted transcript. */
+  syncRevision: number | null;
 };
 
 export type SessionShareTokenEnv = SessionIngestSecretsEnv & {
   SESSION_SHARE_TOKEN_MIN_IAT: string | undefined;
   HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
+  SESSION_SYNC?: Fetcher;
+  WORKER_ENV?: string;
 };
 
 function getNowMs(options: SessionShareTokenOptions | undefined): number {
@@ -139,6 +159,10 @@ export async function signSessionShareToken(
     sessionId: string;
     publicId: string;
     personalOnly?: true;
+    /** The publication revision of a frozen hosted share. */
+    syncRevision?: number;
+    /** The effective title when a frozen hosted share is published. */
+    frozenTitle?: string;
   } & Partial<SessionShareOptions>,
   options: SessionShareTokenOptions = {},
   ctx?: SecretsExecutionContext
@@ -151,6 +175,9 @@ export async function signSessionShareToken(
     include_new_messages: params.include_new_messages,
   });
   const expiresAt = getSessionShareExpiresAt(shareOptions.duration, issuedAt);
+  // The frozen title is display metadata: bound and trim it so it can never bloat the token.
+  const frozenTitle =
+    params.frozenTitle === undefined ? undefined : params.frozenTitle.trim().slice(0, 200).trim();
   const payload = currentSessionShareTokenPayloadSchema.parse({
     iss: SESSION_SHARE_TOKEN_ISSUER,
     aud: SESSION_SHARE_TOKEN_AUDIENCE,
@@ -161,6 +188,8 @@ export async function signSessionShareToken(
     shared_at: nowMs,
     ...shareOptions,
     ...(params.personalOnly && { personal_only: true }),
+    ...(params.syncRevision === undefined ? {} : { sync_revision: params.syncRevision }),
+    ...(frozenTitle ? { frozen_title: frozenTitle } : {}),
     ...(expiresAt === null ? {} : { exp: expiresAt }),
   });
 
@@ -219,6 +248,8 @@ export async function resolveSessionShareToken(
     .select({
       sessionId: cli_sessions_v2.session_id,
       kiloUserId: cli_sessions_v2.kilo_user_id,
+      organizationId: cli_sessions_v2.organization_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
       title: cli_sessions_v2.title,
       ownerName: kilocode_users.google_user_name,
       gitUrl: cli_sessions_v2.git_url,
@@ -254,39 +285,92 @@ export async function resolveSessionShareToken(
 
   const contentCutoffMs =
     payload.version === 1 || payload.include_new_messages ? null : payload.shared_at;
-  const row = rows[0];
-  if (row) return { ...row, publicId: payload.jti, contentCutoffMs };
 
   // A hosted session shared without a legacy row resolves through the share table. The row is the
   // generation authority: a rotated predecessor is revoked and a revoked link has no live row.
-  const [shared] = await db
-    .select({
-      sessionId: shared_cloud_agent_sessions.session_id,
-      kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
-      ownerName: kilocode_users.google_user_name,
-      createdAt: shared_cloud_agent_sessions.created_at,
-    })
-    .from(shared_cloud_agent_sessions)
-    .leftJoin(kilocode_users, eq(shared_cloud_agent_sessions.kilo_user_id, kilocode_users.id))
-    .where(
-      and(
-        eq(shared_cloud_agent_sessions.public_id, payload.jti),
-        eq(shared_cloud_agent_sessions.session_id, payload.sub),
-        isNull(shared_cloud_agent_sessions.revoked_at),
-        payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
-          ? isNull(shared_cloud_agent_sessions.organization_id)
-          : personalOrInheritedOrganizationCondition(shared_cloud_agent_sessions.organization_id)
-      )
-    )
-    .limit(1);
-  return shared
-    ? {
-        ...shared,
-        title: null,
-        gitUrl: null,
-        gitBranch: null,
-        publicId: payload.jti,
-        contentCutoffMs,
-      }
-    : null;
+  // Membership is the one live-organization check every org-scoped share applies.
+  const row =
+    rows[0] ??
+    (
+      await db
+        .select({
+          sessionId: shared_cloud_agent_sessions.session_id,
+          kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
+          organizationId: shared_cloud_agent_sessions.organization_id,
+          cloudAgentSessionId: shared_cloud_agent_sessions.cloud_agent_session_id,
+          ownerName: kilocode_users.google_user_name,
+          createdAt: shared_cloud_agent_sessions.created_at,
+        })
+        .from(shared_cloud_agent_sessions)
+        .leftJoin(kilocode_users, eq(shared_cloud_agent_sessions.kilo_user_id, kilocode_users.id))
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.public_id, payload.jti),
+            eq(shared_cloud_agent_sessions.session_id, payload.sub),
+            isNull(shared_cloud_agent_sessions.revoked_at),
+            payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
+              ? isNull(shared_cloud_agent_sessions.organization_id)
+              : activeOrganizationAccessSql(
+                  shared_cloud_agent_sessions.organization_id,
+                  shared_cloud_agent_sessions.kilo_user_id
+                )
+          )
+        )
+        .limit(1)
+    )[0] ??
+    null;
+  if (row === null) return null;
+
+  const cloudAgentSessionId = row.cloudAgentSessionId ?? null;
+  // A version-1 link is a permanent live share. Only version 2 can freeze a publication.
+  const includeNewMessages = payload.version === 1 ? true : payload.include_new_messages;
+  const resolved: ResolvedSessionShare = {
+    sessionId: row.sessionId,
+    publicId: payload.jti,
+    kiloUserId: row.kiloUserId,
+    organizationId: row.organizationId ?? null,
+    title: 'title' in row ? row.title : null,
+    ownerName: row.ownerName,
+    gitUrl: 'gitUrl' in row ? row.gitUrl : null,
+    gitBranch: 'gitBranch' in row ? row.gitBranch : null,
+    createdAt: row.createdAt,
+    sharedAtMs: payload.version === SESSION_SHARE_TOKEN_VERSION ? payload.shared_at : null,
+    contentCutoffMs,
+    hosted: cloudAgentSessionId !== null,
+    cloudAgentSessionId,
+    includeNewMessages,
+    syncRevision:
+      payload.version === SESSION_SHARE_TOKEN_VERSION ? (payload.sync_revision ?? null) : null,
+  };
+
+  if (cloudAgentSessionId === null) return resolved;
+
+  // A hosted share shows the effective hosted title and repository, never the stale legacy copy.
+  // A frozen share prefers the title signed when it was published, so a later rename cannot reach
+  // it; an older frozen token without one falls back to the current summary title.
+  const frozenTitle =
+    payload.version === SESSION_SHARE_TOKEN_VERSION ? (payload.frozen_title ?? null) : null;
+  const [title, repository] = await Promise.all([
+    frozenTitle !== null
+      ? Promise.resolve(frozenTitle)
+      : readHostedShareTitle(
+          env,
+          {
+            sessionId: resolved.sessionId,
+            userId: resolved.kiloUserId,
+            organizationId: row.organizationId ?? null,
+          },
+          ctx
+        ),
+    findHostedSessionRepository(db, {
+      kiloUserId: resolved.kiloUserId,
+      cloudAgentSessionId,
+    }),
+  ]);
+  return {
+    ...resolved,
+    title: title ?? resolved.title,
+    gitUrl: repository?.gitUrl ?? resolved.gitUrl,
+    gitBranch: repository?.gitBranch ?? resolved.gitBranch,
+  };
 }

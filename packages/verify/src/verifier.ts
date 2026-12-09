@@ -85,7 +85,7 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
    * `UTS_EMIT_SSO_ORG_CLAIM` switch is on. Consumers pass it as `ssoOrganizationId` to the
    * interactive-organization admission checks.
    */
-  sso_org: z.string().min(1).max(128).optional(),
+  sso_org: z.string().min(1).max(255).optional(),
   workflow_grant: z.literal(true).optional(),
   workflow_root: z.uuid().optional(),
   automation_runtime: z.literal(true).optional(),

@@ -100,7 +100,7 @@ export const UtsAccessTokenClaimsSchema = z
      * `UTS_EMIT_SSO_ORG_CLAIM` switch). A verifier passes it to the interactive-organization
      * admission checks, which match it against the credential's `org` authority.
      */
-    sso_org: z.string().min(1).max(128).optional(),
+    sso_org: z.string().min(1).max(255).optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.uuid().optional(),

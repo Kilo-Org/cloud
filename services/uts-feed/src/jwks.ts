@@ -97,8 +97,10 @@ type FeedIsolate = {
   environment: UtsEnvironment;
   signers: ReadonlyArray<HeldSigner | null>;
   feeds: ReadonlyArray<HeldSigner | null>;
-  /** The signers the last answer carried no fresh keys for, plus those whose hold has ended. */
+  /** The signers the latest read carried no fresh keys for, plus those whose hold has ended. */
   incomplete: ReadonlySet<number>;
+  /** `startedAt` of the newest read that wrote `incomplete`, so a late older read never clobbers it. */
+  incompleteStartedAt: number;
   served: ServedSet | null;
   read: ReadState;
 };
@@ -260,17 +262,25 @@ async function runRead(
     // `incompleteSigners`, the signers whose keys it held from an earlier read, and every signer
     // that answered no keys. A mint Worker of an earlier release may name only the held ones, or
     // no failure at all, and a verifier must then answer 503 rather than unknown 401.
-    state.incomplete = new Set([
-      ...(result.answer.incompleteSigners ?? []),
-      ...(result.answer.heldSigners ?? []),
-      ...result.answer.signers.flatMap(entry => (entry.status === 'ok' ? [] : [entry.signer])),
-    ]);
+    // Versioned by `startedAt` so an older overlapping read finishing late never overwrites a
+    // newer read's completeness markers.
+    if (startedAt >= state.incompleteStartedAt) {
+      state.incomplete = new Set([
+        ...(result.answer.incompleteSigners ?? []),
+        ...(result.answer.heldSigners ?? []),
+        ...result.answer.signers.flatMap(entry => (entry.status === 'ok' ? [] : [entry.signer])),
+      ]);
+      state.incompleteStartedAt = startedAt;
+    }
     state.served = servedSet(state, Date.now(), state.incomplete);
     if (state.served !== null) {
       outcome = { status: 'succeeded', startedAt };
     } else {
-      // No signer has keys: a refused signer object is a deploy error, anything else transient.
-      const refused = result.answer.signers.some(entry => entry.status === 'misconfigured');
+      // No signer or feed has keys: a refused signer or feed object is a deploy error, anything
+      // else transient.
+      const refused =
+        result.answer.signers.some(entry => entry.status === 'misconfigured') ||
+        (result.answer.feeds?.some(entry => entry.status === 'misconfigured') ?? false);
       const failure: KeySetFailure = refused
         ? { status: 'misconfigured', reason: 'signer_refused' }
         : { status: 'unavailable' };
@@ -279,9 +289,15 @@ async function runRead(
   } else {
     // A failed whole-keyset read proves nothing fresh about any signer: held keys keep serving,
     // but every signer is incomplete until a later successful read replaces this set, so an
-    // unknown kid answers retryable 503 rather than a destructive 401.
-    state.incomplete = new Set(Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer));
-    state.served = servedSet(state, Date.now(), state.incomplete);
+    // unknown kid answers retryable 503 rather than a destructive 401. Skip when an older read
+    // finishes after a newer one or when no held set exists (avoids false `signers_missing` logs).
+    if (startedAt >= state.incompleteStartedAt) {
+      state.incomplete = new Set(Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer));
+      state.incompleteStartedAt = startedAt;
+      if (state.served !== null) {
+        state.served = servedSet(state, Date.now(), state.incomplete);
+      }
+    }
     outcome = { status: 'failed', startedAt, failure: result };
   }
   if (state.read.status === 'reading' && state.read.startedAt === startedAt) state.read = outcome;
@@ -319,6 +335,7 @@ function isolateFor(environment: UtsEnvironment): FeedIsolate {
       signers: Array.from({ length: UTS_SIGNER_COUNT }, () => null),
       feeds: Array.from({ length: UTS_FEED_COUNT }, () => null),
       incomplete: new Set(),
+      incompleteStartedAt: -1,
       served: null,
       read: { status: 'idle' },
     };

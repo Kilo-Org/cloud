@@ -48,7 +48,7 @@ import {
   putCachedClassification,
   putStickyDecision,
 } from './decision-cache';
-import type { DecisionScope, StickyDecision } from './decision-cache';
+import type { ConversationState, DecisionScope, StickyDecision } from './decision-cache';
 import {
   computeDecision,
   computeShadowDecision,
@@ -508,6 +508,7 @@ export async function runDecision(
     ctx: DecisionContext;
     sticky: StickyDecision | null;
     speculative: ClassificationRun | null;
+    pendingCacheRead: Promise<ConversationState | undefined> | null;
     outcome:
       | DecisionOutcome
       | {
@@ -574,12 +575,20 @@ export async function runDecision(
       },
       () => undefined
     );
-    if (speculative && payload.input.apiKind !== 'responses') {
+    const canRaceColdCacheRead =
+      payload.input.apiKind !== 'responses' &&
+      payload.input.latestUserPromptPrefix === null &&
+      (payload.input.messageCount === 1 ||
+        (payload.input.messageCount === 2 &&
+          payload.input.apiKind === 'chat_completions' &&
+          payload.input.systemPromptPrefix !== null));
+    if (speculative && canRaceColdCacheRead) {
       // A cold DO read costs more than the classifier on new sessions and
-      // almost always returns nothing. Racing against both the classifier and
-      // routing prerequisites keeps cache_hit / sticky_immediate whenever the
-      // DO settles before routing is ready. A speculative error still waits
-      // below, so a warm cached classification or sticky incumbent can rescue it.
+      // almost always returns nothing. Restricting the shortcut to single-turn
+      // requests and racing against both the classifier and routing
+      // prerequisites keeps cache_hit / sticky_immediate whenever the DO
+      // settles before routing is ready. A speculative error still waits below,
+      // so a warm cached classification or sticky incumbent can rescue it.
       const readyToDecide = Promise.all([speculative.promise, routingPrerequisites]).then(
         ([outcome]) => ({ kind: 'speculative' as const, outcome })
       );
@@ -589,7 +598,13 @@ export async function runDecision(
       ]);
       if (first.kind === 'speculative' && first.outcome.kind === 'model') {
         c.executionCtx.waitUntil(cacheReadSettled);
-        return { ctx, sticky: null, speculative, outcome: first.outcome };
+        return {
+          ctx,
+          sticky: null,
+          speculative,
+          pendingCacheRead: cacheReadSettled,
+          outcome: first.outcome,
+        };
       }
     }
     const { classification: cached, sticky } = await cacheReadPromise;
@@ -599,6 +614,7 @@ export async function runDecision(
         ctx,
         sticky,
         speculative,
+        pendingCacheRead: null,
         outcome: { kind: 'cache_hit', classifierModel, classification: cached },
       };
     }
@@ -632,6 +648,7 @@ export async function runDecision(
             ctx,
             sticky,
             speculative,
+            pendingCacheRead: null,
             outcome: { kind: 'sticky_immediate', classifierModel, decision, selection },
           };
         }
@@ -639,7 +656,7 @@ export async function runDecision(
     }
 
     const outcome = await (speculative?.promise ?? runClassifier('sync'));
-    return { ctx, sticky, speculative, outcome };
+    return { ctx, sticky, speculative, pendingCacheRead: null, outcome };
   })();
   // Keep an in-flight paid call alive if the caller disconnects before its response.
   c.executionCtx.waitUntil(
@@ -658,7 +675,7 @@ export async function runDecision(
     shadowRoutingTable,
     customTable,
   } = routing;
-  const { ctx, sticky, speculative, outcome } = prepared;
+  const { ctx, sticky, speculative, pendingCacheRead, outcome } = prepared;
   const incumbent = stickyToIncumbent(sticky);
   // Only Auto Efficient and Frontier decisions carry the routing record.
   const reported = (
@@ -888,7 +905,7 @@ export async function runDecision(
       }
     );
     if (decision) {
-      c.executionCtx.waitUntil(
+      const writeSticky = () =>
         putStickyDecision(
           c.env,
           ctx.conversationKey,
@@ -897,7 +914,14 @@ export async function runDecision(
           taxonomyRouteKey(classifier.classification),
           generation,
           scope
-        )
+        );
+      c.executionCtx.waitUntil(
+        pendingCacheRead !== null
+          ? pendingCacheRead.then(lateState => {
+              if (lateState?.sticky != null) return;
+              return writeSticky();
+            })
+          : writeSticky()
       );
     }
     recordDecision(

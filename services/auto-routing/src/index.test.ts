@@ -1641,7 +1641,7 @@ describe('auto routing worker', () => {
       expect(JSON.parse(body as string)).toEqual(toUsageRecordWireBody(expected));
     }
 
-    describe.each([1, 2, null])('messageCount=%s', messageCount => {
+    describe.each([1, 2])('messageCount=%s', messageCount => {
       it.each(['classifier', 'cache'] as const)(
         'races the DO read against the classifier when %s settles first',
         async first => {
@@ -1699,7 +1699,7 @@ describe('auto routing worker', () => {
               expect.stringMatching(/^efficient:typesafe\/jev-1\.13:/),
               mockClassification
             );
-            expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
+            expect(cachePutStickyDecision).toHaveBeenCalledTimes(first === 'classifier' ? 0 : 1);
           } finally {
             cache.resolve(conversationState());
             classifier.resolve(classifierResult);
@@ -1710,6 +1710,7 @@ describe('auto routing worker', () => {
             'speculative',
             classifierResult.cost ?? 0
           );
+          expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
         }
       );
     });
@@ -1846,13 +1847,63 @@ describe('auto routing worker', () => {
       );
     });
 
-    it('waits for the DO read on the responses API despite messageCount 1', async () => {
+    it.each([
+      {
+        label: 'does not overwrite an existing sticky from a late DO read',
+        lateState: conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        }),
+        expectedWrites: 0,
+      },
+      {
+        label: 'writes sticky after a late DO read confirms a cold miss',
+        lateState: conversationState(),
+        expectedWrites: 1,
+      },
+    ])('$label', async ({ lateState, expectedWrites }) => {
+      const race = await startSpeculativeRace();
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash-lite' },
+        classifierResult: { classification: mockClassification },
+      });
+      expect(cachePutStickyDecision).not.toHaveBeenCalled();
+      race.cache.resolve(lateState);
+      await drainBackgroundTasks();
+      expect(cachePutStickyDecision).toHaveBeenCalledTimes(expectedWrites);
+    });
+
+    it.each<{ label: string; overrides: Partial<NormalizedClassifierInput> }>([
+      {
+        label: 'responses API despite messageCount 1',
+        overrides: { apiKind: 'responses', messageCount: 1 },
+      },
+      {
+        label: 'unknown messageCount (null)',
+        overrides: { messageCount: null },
+      },
+      {
+        label: 'messages API with messageCount 2',
+        overrides: { apiKind: 'messages', messageCount: 2 },
+      },
+      {
+        label: 'chat_completions with messageCount 2 and no system prompt',
+        overrides: { messageCount: 2, systemPromptPrefix: null },
+      },
+      {
+        label: 'request with latestUserPromptPrefix set',
+        overrides: { messageCount: 1, latestUserPromptPrefix: 'Follow-up turn.' },
+      },
+    ])('waits for the DO read on $label', async ({ overrides }) => {
       mockStoredConversation();
       const cache = Promise.withResolvers<TestConversationState>();
       const classifier = Promise.withResolvers<ClassifierRunResult>();
       cacheReadConversationState.mockReturnValueOnce(cache.promise);
       classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
-      const input = { ...normalizedInput, apiKind: 'responses', messageCount: 1 };
+      const input: NormalizedClassifierInput = { ...normalizedInput, ...overrides };
       const stickyState = conversationState(null, {
         model: 'google/gemini-2.5-flash-lite',
         variant: null,
@@ -1887,11 +1938,7 @@ describe('auto routing worker', () => {
         classifierResult: null,
       });
       await drainBackgroundTasks();
-      await expectClassifierUsage(
-        input as NormalizedClassifierInput,
-        'speculative',
-        classifierResult.cost ?? 0
-      );
+      await expectClassifierUsage(input, 'speculative', classifierResult.cost ?? 0);
     });
 
     describe.each(['success', 'billed failure'] as const)('cache hit with %s', result => {

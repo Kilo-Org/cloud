@@ -2391,6 +2391,7 @@ describe('round-3 review fixes', () => {
 
   it('ends sessions for a user and a staff sign out after an authority hold committed', async () => {
     const accountId = await insertAccount(owner);
+    await insertBrowserSession(owner, accountId);
     const effectId = randomUUID();
     const prepared = await subjects.authorityHold({
       environment,
@@ -2494,6 +2495,21 @@ describe('round-3 review fixes', () => {
       [staff[0]]: 'revoked',
       [staff[1]]: 'revoked',
     });
+    // A versioned, unplanned staff sign out stays on the planned-effect path and remains fenced.
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: randomUUID(),
+          subject: accountId,
+          reason: 'staff_signout',
+          actor: 'admin:staff-1',
+          source_version: 2,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS });
   });
 
   it('reads the credential-recovery flag from the locked account row', async () => {
@@ -2563,5 +2579,65 @@ describe('round-3 review fixes', () => {
     } finally {
       await blocker.end();
     }
+  });
+
+  it('preserves blocked_account when replaying an account_deleted revocation', async () => {
+    const accountId = await insertAccount(owner);
+    const opId = randomUUID();
+    const first = await operation('revoke', accountId, 'account_deleted', 1, opId);
+    if (first.outcome !== 'applied') throw new Error(`expected applied, got ${first.outcome}`);
+    expect(first.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+    const replay = await operation('revoke', accountId, 'account_deleted', 1, opId);
+    if (replay.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${replay.outcome}`);
+    }
+    expect(replay.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+  });
+
+  it('strips stale blocked_account when replaying a credential removal after staff clear', async () => {
+    const subject = randomUUID();
+    const email = `${subject}@example.test`;
+    const googleSubject = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.accounts (id, primary_email, status, status_version, imported_at, credential_import_version)
+       VALUES ($1, $2, 'active', 1, now(), 1)`,
+      [subject, email]
+    );
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email, legacy_credential_ref)
+       VALUES ($1, 'google', $2, $3, $4)`,
+      [subject, googleSubject, email, randomBytes(32)]
+    );
+    const opId = randomUUID();
+    const removalRequest = {
+      operation_id: opId,
+      subject,
+      actor,
+      source_version: 2,
+      credential: {
+        kind: 'identity' as const,
+        provider: 'google' as const,
+        provider_subject: googleSubject,
+      },
+      assurance: { kind: 'not_attested' as const },
+    };
+    const first = await subjects.syncCredentialRemoval({
+      environment,
+      workload,
+      request: removalRequest,
+    });
+    if (first.outcome !== 'refused') throw new Error(`expected refused, got ${first.outcome}`);
+    expect(first.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'active', credential_recovery_required = false WHERE id = $1`,
+      [subject]
+    );
+    const replay = await subjects.syncCredentialRemoval({
+      environment,
+      workload,
+      request: removalRequest,
+    });
+    if (replay.outcome !== 'refused') throw new Error(`expected refused, got ${replay.outcome}`);
+    expect(replay.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(false);
   });
 });

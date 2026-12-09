@@ -269,7 +269,7 @@ async function applyUnheld(
       // feed's shorter unblock marker expires, replaying the old block would re-block an active
       // account.
       const [current] = await tx.select({ status: a.status }).from(a).where(target);
-      if (current?.status !== 'blocked') {
+      if (current?.status === 'active') {
         feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
       }
     }

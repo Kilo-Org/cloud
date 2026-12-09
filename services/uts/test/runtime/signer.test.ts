@@ -505,7 +505,9 @@ describe('emergency removal', () => {
         expect(signed).toMatchObject({ status: 'signed', kid: start.next.kid });
         expect(published.keys.map(key => key.kid)).not.toContain(start.current.kid);
         expect(repeated).toEqual(removed);
-        expect(await object.storage.getAlarm()).toBe(removed.removal.retainUntil);
+        expect(await object.storage.getAlarm()).toBe(
+          removed.removal.removedAt + KID_REMOVAL_RECEIPT_MS
+        );
       } finally {
         resume.resolve();
         pause.mockRestore();
@@ -520,10 +522,13 @@ describe('emergency removal', () => {
     expect(result.removal.kid).toBe(start.current.kid);
     expect(result.removal.signer).toBe(SIGNER);
     expect(result.removal.revokeUntil - result.removal.removedAt).toBe(RETIRED_WINDOW);
-    // The receipt outlives the feed entry by the key-set hold, so a late retry still answers.
-    expect((result.removal.retainUntil ?? 0) - result.removal.removedAt).toBe(
-      KID_REMOVAL_RECEIPT_MS
-    );
+    // The receipt matches the pre-PR 4-field schema while its alarm outlives the feed entry.
+    expect(Object.keys(result.removal).sort()).toEqual([
+      'kid',
+      'removedAt',
+      'revokeUntil',
+      'signer',
+    ]);
 
     const after = await storedState();
     expect(after.current.kid).toBe(start.next.kid);
@@ -600,19 +605,18 @@ describe('emergency removal', () => {
     const after = await storedState();
     expect(after.current.kid).toBe(start.next.kid);
     expect(after.removed).toEqual([retry.removal]);
-    expect(await storedAlarm()).toBe(retry.removal.retainUntil);
+    expect(await storedAlarm()).toBe(retry.removal.removedAt + KID_REMOVAL_RECEIPT_MS);
     expect(await signer().removeKid(start.current.kid)).toEqual(retry);
   });
 
-  it('drops the stored entry by alarm at its retainUntil, long after its revokeUntil', async () => {
+  it('drops the stored entry by alarm after the key-set hold, long after its revokeUntil', async () => {
     const start = await storedState();
     const first = await signer().removeKid(start.current.kid);
     if (first.status !== 'removed') throw new Error(`answered ${first.status}`);
-    expect(await storedAlarm()).toBe(first.removal.retainUntil);
-    expect((first.removal.retainUntil ?? 0) - first.removal.revokeUntil).toBe(
-      KID_REMOVAL_RECEIPT_MS - RETIRED_WINDOW
-    );
-    const following = await alarmAt(first.removal.retainUntil ?? 0);
+    const retainedUntil = first.removal.removedAt + KID_REMOVAL_RECEIPT_MS;
+    expect(await storedAlarm()).toBe(retainedUntil);
+    expect(retainedUntil - first.removal.revokeUntil).toBe(KID_REMOVAL_RECEIPT_MS - RETIRED_WINDOW);
+    const following = await alarmAt(retainedUntil);
     expect((await storedState()).removed).toEqual([]);
     expect(following).toBe((await storedState()).next.activatesAt);
     expect(await signer().removeKid(start.current.kid)).toEqual({ status: 'unknown_kid' });

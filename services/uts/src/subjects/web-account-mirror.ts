@@ -331,17 +331,28 @@ export async function reconcileWebAccount(
       fences.some(fence => fence.legacyClass === 'sso') &&
       (passkeys.length === 0 || ssoRequired)
     ) {
+      let sawRetry = false;
       const qualified = identities.filter(identity => {
-        const answer =
-          identity.workos_connection_id === null
-            ? undefined
-            : authority.unmirrored.get(identity.workos_connection_id);
-        return (
-          answer?.kind === 'ok' &&
-          answer.verifiedDomains.has(mailboxDomain(identity.verified_email ?? email))
-        );
+        if (identity.provider !== 'workos' || identity.workos_connection_id === null) return false;
+        const mailbox = mailboxDomain(identity.verified_email ?? email);
+        if (
+          sso !== null &&
+          identity.workos_connection_id === sso.workos_connection_id &&
+          authority.connection?.kind === 'ok'
+        ) {
+          return authority.connection.verifiedDomains.includes(mailbox);
+        }
+        const answer = authority.unmirrored.get(identity.workos_connection_id);
+        if (answer === undefined || answer.kind === 'retry') {
+          sawRetry = true;
+          return false;
+        }
+        return answer.kind === 'ok' && answer.verifiedDomains.has(mailbox);
       });
-      if (qualified.length === 0) return refuse('credential_recovery_required');
+      if (qualified.length === 0) {
+        if (sawRetry) return { outcome: 'retry_later', error: 'sso_connection_unknown' };
+        return refuse('credential_recovery_required');
+      }
     }
   }
 

@@ -145,8 +145,12 @@ export function shardAccessTokenKeys(
       return { status: 'unavailable' };
     }
     if (result.status !== 'answered') return { status: 'unavailable' };
+    const latestReadAt = Math.max(
+      0,
+      ...result.answer.signers.flatMap(entry => (entry.status === 'ok' ? [entry.readAt] : []))
+    );
     const unavailableSigners = result.answer.signers.flatMap(entry =>
-      entry.status === 'ok' ? [] : [entry.signer]
+      entry.status !== 'ok' || entry.readAt < latestReadAt ? [entry.signer] : []
     );
     const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
     if (held.copy === null || held.copy.readAt <= startedAt) {

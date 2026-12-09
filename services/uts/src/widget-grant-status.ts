@@ -30,9 +30,15 @@ export async function revokedWidgetGrants(
                  AND g.status = 'active'
                  AND g.expires_at > now()
                  AND g.idle_expires_at > now()
-                 AND d.status = 'active'
-                 AND a.status = 'active'
-             )`,
+                AND d.status = 'active'
+                AND (
+                  a.status = 'active'
+                  OR EXISTS (
+                    SELECT 1 FROM uts.authority_holds AS h
+                    WHERE h.subject = a.id AND h.state = 'prepared'
+                  )
+                )
+            )`,
       values: [sids],
     },
     RowSchema

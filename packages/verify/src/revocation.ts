@@ -225,15 +225,18 @@ export function createRevocationFeed(
     attempt = started;
     startOwned(scope, started, FEED_FETCH_TIMEOUT_MS, async answered => {
       try {
-        const signal = AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS);
-        const head = await verifyFeedHead(await source.head(signal), kid =>
-          feedKey(kid, Date.now())
+        const head = await verifyFeedHead(
+          await source.head(AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS)),
+          kid => feedKey(kid, Date.now())
         );
         const held = copy;
         const list =
           held !== null && held.head.listHash === head.listHash
             ? held.list
-            : await parseRevocationList(head.listHash, await source.list(head.listHash, signal));
+            : await parseRevocationList(
+                head.listHash,
+                await source.list(head.listHash, AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS))
+              );
         // A valid answer counts even after its call timed out; it then clears only older failures.
         if (!adopt({ head, list }, Date.now())) {
           fail(started, Date.now());

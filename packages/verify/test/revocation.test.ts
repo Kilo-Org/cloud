@@ -235,17 +235,54 @@ describe('heads and lists that do not count', () => {
     // The feed Worker reads its second object when the first misses 1 s; a 1 s verifier budget
     // would turn that normal fail-over into 503. Advance the fake clock past 1 s before resolving
     // the stubbed head fetch to prove the 2.5 s fetch deadline stays open.
+    const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const head = h.feed.source.head.bind(h.feed.source);
     vi.spyOn(h.feed.source, 'head').mockImplementation(async signal => {
+      entered.resolve();
       await gate.promise;
       return await head(signal);
     });
     const pending = verify();
-    await vi.waitFor(() => expect(h.feed.calls).toBe(0));
+    await entered.promise;
     advance(1_100);
     gate.resolve();
     expect(await pending).toMatchObject({ ok: true });
+  });
+
+  it('gives a changed-list fetch its own timeout budget after a slow head fail-over', async () => {
+    // Seed a warm feed first, then publish a changed list whose head and list fetches each take
+    // 1.3 s (2.6 s combined > one 2.5 s signal). Each step gets its own AbortSignal, so the
+    // background refresh completes and adopts the new revocation instead of aborting the list.
+    expect(await verify()).toMatchObject({ ok: true });
+    h.feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    const headEntered = Promise.withResolvers<void>();
+    const headGate = Promise.withResolvers<void>();
+    const listEntered = Promise.withResolvers<void>();
+    const listGate = Promise.withResolvers<void>();
+    const head = h.feed.source.head.bind(h.feed.source);
+    const list = h.feed.source.list.bind(h.feed.source);
+    vi.spyOn(h.feed.source, 'head').mockImplementation(async signal => {
+      headEntered.resolve();
+      await headGate.promise;
+      return await head(signal);
+    });
+    vi.spyOn(h.feed.source, 'list').mockImplementation(async (hash, signal) => {
+      listEntered.resolve();
+      await listGate.promise;
+      return await list(hash, signal);
+    });
+    advance(61_000);
+    const pending = verify();
+    await headEntered.promise;
+    advance(1_300);
+    headGate.resolve();
+    await listEntered.promise;
+    advance(1_300);
+    listGate.resolve();
+    await pending;
+    await drain(h.background);
+    expect(await verify()).toMatchObject({ ok: false, reason: 'revoked_session' });
   });
 
   it.each<[string, (h: Harness) => Promise<void> | void]>([

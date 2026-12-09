@@ -1159,7 +1159,7 @@ it('republishes the same recovery feed when its first publication fails', async 
 it('refuses a first enrollment that drops the passkey a removal fence recorded', async () => {
   const subject = randomUUID();
   expect(
-    await app.syncCredentialRemoval({
+    await authority.syncCredentialRemoval({
       workload: 'web',
       environment: 'development',
       request: {
@@ -1209,7 +1209,7 @@ it('refuses a first enrollment that drops the passkey a removal fence recorded',
 it('refuses a first enrollment that drops the SSO strength a removal fence recorded', async () => {
   const subject = randomUUID();
   expect(
-    await app.syncCredentialRemoval({
+    await authority.syncCredentialRemoval({
       workload: 'web',
       environment: 'development',
       request: {
@@ -1247,4 +1247,73 @@ it('refuses a first enrollment that drops the SSO strength a removal fence recor
       ],
     })
   ).toMatchObject({ outcome: 'imported' });
+});
+
+it('succeeds via validated authority.connection when the second unmirrored SSO lookup returns retry', async () => {
+  const subject = randomUUID();
+  expect(
+    await authority.syncCredentialRemoval({
+      workload: 'web',
+      environment: 'development',
+      request: {
+        operation_id: randomUUID(),
+        subject,
+        actor: 'system:web',
+        source_version: 90,
+        credential: { kind: 'identity', provider: 'workos', provider_subject: randomUUID() },
+        assurance: { kind: 'not_attested' },
+      },
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const domain = `${subject.slice(0, 8)}.example.test`;
+  const email = `user@${domain}`;
+  const orgId = randomUUID();
+  const workosOrgId = `org_${subject.slice(0, 8)}`;
+  const connId = `conn_${subject.slice(0, 8)}`;
+  authorityFixture
+    .organization(orgId)
+    .policy(orgId, 'optional')
+    .domain(orgId, domain, 'verified')
+    .connection(orgId, { workosConnectionId: connId, workosOrganizationId: workosOrgId });
+  let connectionCalls = 0;
+  const flakyStore = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: async input => {
+        if (input.kind === 'connection') {
+          connectionCalls += 1;
+          if (connectionCalls > 1) return { outcome: 'retry' };
+        }
+        return await authorityFixture.sso(input);
+      },
+    }
+  );
+  const snapshot: Snapshot = {
+    ...account(),
+    app_user_id: subject,
+    primary_email: email,
+    source_version: 100,
+    sso_authority: {
+      app_organization_id: orgId,
+      workos_organization_id: workosOrgId,
+      workos_connection_id: connId,
+      role: 'member',
+    },
+    verified_identities: [
+      {
+        provider: 'workos',
+        provider_subject: `workos_${subject}`,
+        linked_at: linkedAt,
+        verified_email: email,
+        workos_connection_id: connId,
+      },
+    ],
+  };
+  expect(await flakyStore.reconcileWebAccount(snapshot, 'development', rpId)).toMatchObject({
+    outcome: 'imported',
+  });
+  expect(connectionCalls).toBe(2);
 });

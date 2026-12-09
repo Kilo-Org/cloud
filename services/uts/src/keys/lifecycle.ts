@@ -53,18 +53,12 @@ const KidRemovalSchema = z.strictObject({
   signer: UtsSignerIndexSchema,
   removedAt: TimestampSchema,
   revokeUntil: TimestampSchema,
-  /**
-   * When the receipt leaves the signer object. It is longer than `revokeUntil`, because a caller
-   * that retries a removal long after the feed entry's own window must still get the same receipt.
-   * A receipt stored before this field existed falls back to `removedAt` plus its length.
-   */
-  retainUntil: TimestampSchema.optional(),
 });
 export type KidRemoval = z.infer<typeof KidRemovalSchema>;
 
 /** When the receipt of `removal` may leave the signer object. */
 export function removalReceiptUntil(removal: KidRemoval): number {
-  return removal.retainUntil ?? removal.removedAt + KID_REMOVAL_RECEIPT_MS;
+  return removal.removedAt + KID_REMOVAL_RECEIPT_MS;
 }
 
 /** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
@@ -88,10 +82,10 @@ export const SignerStateSchema = z.strictObject({
     })
   ),
   /**
-   * The receipt of each emergency removal, stored with the key change it made and kept until its
-   * `retainUntil` (24 hours and 5 seconds after the removal), so a repeated removal of that `kid`
-   * answers the same entry long after the feed entry's own `revokeUntil`. A state without a
-   * removal may leave the list out.
+   * The receipt of each emergency removal, stored with the key change it made and kept for
+   * `KID_REMOVAL_RECEIPT_MS` (24 hours and 5 seconds after `removedAt`), so a repeated removal of
+   * that `kid` answers the same entry long after the feed entry's own `revokeUntil`. A state
+   * without a removal may leave the list out.
    */
   removed: z.array(KidRemovalSchema).default([]),
 });
@@ -271,7 +265,6 @@ export async function removeKey(
     signer: state.signer,
     removedAt: now,
     revokeUntil: now + RETIRED_KEY_PUBLISHED_MS,
-    retainUntil: now + KID_REMOVAL_RECEIPT_MS,
   };
   return {
     status: 'removed',

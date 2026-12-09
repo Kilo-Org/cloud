@@ -64,6 +64,7 @@ export async function beginAuthorityEffect(
     const reason = typeof input.body.reason === 'string' ? input.body.reason : '';
     const standaloneSignOut =
       input.kind === 'end-browser-sessions' &&
+      input.body.source_version === 0 &&
       (reason === 'sign_out' || reason === 'staff_signout');
     const fencedStates: ('prepared' | 'committed')[] =
       input.workload === 'web' && !standaloneSignOut ? ['prepared', 'committed'] : ['prepared'];

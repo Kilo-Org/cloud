@@ -314,8 +314,21 @@ END
 $$;
 --> statement-breakpoint
 
--- Reject non-finite or unrepresentable revocation timestamps at the database boundary so a
--- single malformed expiry cannot fail feed backfill parsing across both feed objects.
+-- Repair any pre-existing out-of-range revocation timestamps before tightening the guard so
+-- backfill wire parsing (`PositiveInt` epoch seconds) never fails on historical rows.
+UPDATE uts.revocations
+   SET revoked_before = '1970-01-01T00:00:01Z'::timestamptz
+ WHERE revoked_before IS NOT NULL
+   AND (NOT isfinite(revoked_before) OR revoked_before <= '1970-01-01T00:00:00Z'::timestamptz);
+--> statement-breakpoint
+UPDATE uts.revocations
+   SET feed_expires_at = greatest(revoked_at + interval '10 minutes', now() + interval '10 minutes')
+ WHERE NOT isfinite(feed_expires_at)
+    OR feed_expires_at <= '1970-01-01T00:00:00Z'::timestamptz
+    OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz;
+--> statement-breakpoint
+-- Reject non-finite, pre-epoch, or unrepresentable revocation timestamps at the database boundary
+-- so a single malformed timestamp cannot fail feed backfill parsing across both feed objects.
 CREATE OR REPLACE FUNCTION uts.guard_revocation_progress() RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -323,10 +336,17 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
   IF NOT isfinite(NEW.feed_expires_at)
+    OR NEW.feed_expires_at <= '1970-01-01T00:00:00Z'::timestamptz
     OR NEW.feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
-    OR (NEW.revoked_before IS NOT NULL AND NOT isfinite(NEW.revoked_before))
+    OR (
+      NEW.revoked_before IS NOT NULL
+      AND (
+        NOT isfinite(NEW.revoked_before)
+        OR NEW.revoked_before <= '1970-01-01T00:00:00Z'::timestamptz
+      )
+    )
   THEN
-    RAISE EXCEPTION 'revocation timestamps must be finite and representable' USING ERRCODE = '23514';
+    RAISE EXCEPTION 'revocation timestamps must be finite positive timestamps' USING ERRCODE = '23514';
   END IF;
   IF NEW.kind = 'unblocked_account' AND NOT EXISTS (
     SELECT 1 FROM uts.accounts
@@ -351,5 +371,88 @@ BEGIN
     RAISE EXCEPTION 'revocation cutoff and expiry must not regress' USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
+END
+$$;
+--> statement-breakpoint
+-- Enforce the same finite positive expiry bound inside `uts.revoke_signing_key`, which runs as
+-- `uts_owner` (SECURITY DEFINER) and therefore bypasses the non-owner trigger.
+CREATE OR REPLACE FUNCTION uts.revoke_signing_key(
+  p_environment text,
+  p_kid text,
+  p_feed_expires_at timestamptz,
+  p_actor_account_id text,
+  p_signer integer,
+  p_revoke_until double precision,
+  p_staff_session_id text
+) RETURNS TABLE (
+  kind text,
+  id text,
+  revoked_before timestamptz,
+  revoked_at double precision,
+  expires_at double precision
+)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  event_id uuid := gen_random_uuid();
+BEGIN
+  IF p_environment NOT IN ('development', 'staging', 'production') THEN
+    RAISE EXCEPTION 'unknown environment' USING ERRCODE = '22023';
+  END IF;
+  IF p_actor_account_id IS NULL OR length(p_actor_account_id) NOT BETWEEN 1 AND 255 THEN
+    RAISE EXCEPTION 'an operator account is required' USING ERRCODE = '22023';
+  END IF;
+  IF p_feed_expires_at IS NULL
+    OR NOT isfinite(p_feed_expires_at)
+    OR p_feed_expires_at <= '1970-01-01T00:00:00Z'::timestamptz
+    OR p_feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
+  THEN
+    RAISE EXCEPTION 'revocation expiry must be a finite positive timestamp' USING ERRCODE = '22023';
+  END IF;
+
+  -- A repeat inside the window changes nothing; the select below still returns the live row.
+  INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+  VALUES ('kid', p_kid, p_feed_expires_at)
+  ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO UPDATE
+    SET feed_expires_at = excluded.feed_expires_at
+    WHERE uts.revocations.feed_expires_at < excluded.feed_expires_at;
+
+  INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+  VALUES (
+    event_id,
+    'ai.kilo.uts.kid.revoked',
+    p_actor_account_id,
+    jsonb_build_object(
+      'specversion', '1.0',
+      'id', event_id::text,
+      'source', 'kilo:uts:' || p_environment,
+      'type', 'ai.kilo.uts.kid.revoked',
+      'datacontenttype', 'application/json',
+      'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'data', jsonb_build_object(
+        'classUid', 6003,
+        'activityId', 4,
+        'outcome', 'success',
+        'actor', jsonb_build_object('kind', 'user', 'id', p_actor_account_id),
+        'attributes', jsonb_strip_nulls(jsonb_build_object(
+          'kid', p_kid,
+          'signer', p_signer,
+          'revokeUntil', p_revoke_until,
+          'requestingWorkload', 'web',
+          'staffSessionId', p_staff_session_id
+        ))
+      )
+    )
+  );
+
+  RETURN QUERY
+    SELECT 'kid'::text,
+           r.subject_id,
+           r.revoked_before,
+           floor(extract(epoch FROM r.revoked_at) * 1000)::double precision,
+           floor(extract(epoch FROM r.feed_expires_at) * 1000)::double precision
+      FROM uts.revocations AS r
+     WHERE r.kind = 'kid' AND r.subject_id = p_kid;
 END
 $$;

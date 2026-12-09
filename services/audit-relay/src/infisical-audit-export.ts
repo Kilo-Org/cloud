@@ -731,6 +731,16 @@ export async function runInfisicalAuditExport(
         } catch (error) {
           if (!isPermanentWindowFailure(error)) throw error;
           activeProgress.gaps = addGap(activeProgress.gaps, hour.toISOString());
+          if (cursor.dailyThrough !== null && cursor.dailyThrough >= dayIso) {
+            const gapDays = [...cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`), dayIso];
+            cursor.dailyThrough = coalesceThrough(
+              cursor.dailyAnchor,
+              null,
+              cursor.dailyScannedThrough,
+              gapDays,
+              stepDay
+            );
+          }
           logGap('daily', hour, error);
           await registry.writeInfisicalAuditCursor(cursor);
         }
@@ -752,7 +762,12 @@ export async function runInfisicalAuditExport(
   }
 
   if (failure !== null) return { status: 'failed', detail: failure };
-  if (incomplete || cursor.hourlyGaps.length > 0 || cursor.dailyGaps.length > 0) {
+  if (
+    incomplete ||
+    cursor.hourlyGaps.length > 0 ||
+    cursor.dailyGaps.length > 0 ||
+    (cursor.dailyProgress?.gaps.length ?? 0) > 0
+  ) {
     return {
       status: 'incomplete',
       hours,

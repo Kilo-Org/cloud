@@ -6,7 +6,7 @@ import { buildBitbucketOrganizationCredentialLockKey } from '@kilocode/worker-ut
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
+import { tryLockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 
 export type BitbucketWorkspaceAccessTokenAuthorizedActor = {
   id: string;
@@ -24,14 +24,17 @@ export type BitbucketOrganizationManagerAuthority = 'member' | 'staff';
 
 export type BitbucketWorkspaceAccessTokenAuthorizationErrorCode =
   | 'unauthorized'
-  | 'organization_not_found';
+  | 'organization_not_found'
+  | 'credential_conflict';
 
 export class BitbucketWorkspaceAccessTokenOrganizationAuthorizationError extends Error {
   constructor(readonly code: BitbucketWorkspaceAccessTokenAuthorizationErrorCode) {
     super(
       code === 'organization_not_found'
         ? 'The organization was not found'
-        : 'The current user cannot manage this organization integration'
+        : code === 'credential_conflict'
+          ? 'The organization membership is changing. Try again.'
+          : 'The current user cannot manage this organization integration'
     );
     this.name = 'BitbucketWorkspaceAccessTokenOrganizationAuthorizationError';
   }
@@ -111,7 +114,9 @@ export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
       throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('unauthorized');
     }
   } else {
-    await lockOrganizationMembershipMutation(tx, organizationId, actorUserId);
+    if (!(await tryLockOrganizationMembershipMutation(tx, organizationId, actorUserId))) {
+      throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('credential_conflict');
+    }
     const [membership] = await tx
       .select({ id: organization_memberships.id })
       .from(organization_memberships)
@@ -143,8 +148,7 @@ export async function hasDirectOrganizationManagerRole(
 ): Promise<boolean> {
   if (!(await lockBitbucketEnrollmentUser(tx, userId))) return false;
   if (!(await lockBitbucketOrganizationRow(tx, organizationId))) return false;
-  // The canonical membership-mutation lock: a concurrent demotion serializes with this read.
-  await lockOrganizationMembershipMutation(tx, organizationId, userId);
+  if (!(await tryLockOrganizationMembershipMutation(tx, organizationId, userId))) return false;
   const [row] = await tx
     .select({ role: organization_memberships.role })
     .from(organization_memberships)
@@ -162,8 +166,8 @@ export async function hasEffectiveBitbucketCodeReviewManagerRole(
   tx: DrizzleTransaction,
   organizationId: string,
   userId: string
-): Promise<boolean> {
-  if (!(await lockBitbucketEnrollmentUser(tx, userId))) return false;
+): Promise<'authorized' | 'denied' | 'contended'> {
+  if (!(await lockBitbucketEnrollmentUser(tx, userId))) return 'denied';
   const id = organizationId.toLowerCase();
   const fields = {
     id: organizations.id,
@@ -171,7 +175,7 @@ export async function hasEffectiveBitbucketCodeReviewManagerRole(
     deletedAt: organizations.deleted_at,
   };
   const [before] = await tx.select(fields).from(organizations).where(eq(organizations.id, id));
-  if (!before || before.deletedAt !== null) return false;
+  if (!before || before.deletedAt !== null) return 'denied';
 
   // Role changes and SCIM lock the same organization rows and membership keys in ID order.
   const ids = before.parent === null ? [id] : [id, before.parent].sort();
@@ -182,9 +186,13 @@ export async function hasEffectiveBitbucketCodeReviewManagerRole(
     .orderBy(organizations.id)
     .for('update');
   const child = locked.find(row => row.id === id);
-  if (!child || child.deletedAt !== null || child.parent !== before.parent) return false;
-  for (const memberOrg of ids) await lockOrganizationMembershipMutation(tx, memberOrg, userId);
+  if (!child || child.deletedAt !== null || child.parent !== before.parent) return 'denied';
+  for (const memberOrg of ids) {
+    if (!(await tryLockOrganizationMembershipMutation(tx, memberOrg, userId))) return 'contended';
+  }
   // The shared membership query excludes deleted parents and applies the route's inheritance rules.
   const rows = await loadEffectiveMembershipRows(userId, id, tx);
-  return rows.some(row => ORGANIZATION_BILLING_ROLES.some(role => role === row.role));
+  return rows.some(row => ORGANIZATION_BILLING_ROLES.some(role => role === row.role))
+    ? 'authorized'
+    : 'denied';
 }

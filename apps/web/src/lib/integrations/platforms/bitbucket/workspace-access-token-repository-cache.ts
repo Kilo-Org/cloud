@@ -659,6 +659,7 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
     });
   } catch (error) {
     if (error instanceof BitbucketWorkspaceAccessTokenOrganizationAuthorizationError) {
+      if (error.code === 'credential_conflict') return { status: 'temporarily_unavailable' };
       throw new BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError();
     }
     throw error;

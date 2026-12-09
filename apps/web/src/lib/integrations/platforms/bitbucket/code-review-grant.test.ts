@@ -31,6 +31,10 @@ import {
   revokeBitbucketCodeReviewGrants,
 } from './code-review-grant';
 import { deleteBitbucketWorkspaceWebhooksFromTokenService } from './token-service-client';
+import {
+  disconnectBitbucketWorkspaceAccessToken,
+  enrollUnenrolledBitbucketWorkspaceAccessTokenGrant,
+} from './workspace-access-token-credentials';
 
 const mockCreateGrant = jest.fn();
 const mockEndGrant = jest.fn();
@@ -345,6 +349,152 @@ it('waits on the user before organization locks in both binds during SCIM-style 
     await scim;
   }
 });
+
+it('releases the user row instead of waiting behind WorkOS membership contention', async () => {
+  const { manager, organization, workspace } = await setup();
+  const [config] = await db
+    .insert(agent_configs)
+    .values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      created_by: manager.id,
+      is_enabled: true,
+    })
+    .returning({ id: agent_configs.id });
+  const minted = crypto.randomUUID();
+  mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId: minted });
+  const membershipLocked = Promise.withResolvers<void>();
+  const proceedToUser = Promise.withResolvers<void>();
+  const signIn = db.transaction(async tx => {
+    await lockOrganizationMembershipMutation(tx, organization.id, manager.id);
+    membershipLocked.resolve();
+    await proceedToUser.promise;
+    const [user] = await tx
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, manager.id))
+      .for('update');
+    return user?.id;
+  });
+  await Promise.race([
+    membershipLocked.promise,
+    signIn.then(() => {
+      throw new Error('Membership lock not held');
+    }),
+  ]);
+  const operations = Promise.allSettled([
+    enrollBitbucketCodeReviewGrant({
+      headers,
+      userId: manager.id,
+      organizationId: organization.id,
+      workspace,
+      keepLive: false,
+    }),
+    enrollUnenrolledBitbucketCodeReviewGrant({
+      organizationId: organization.id,
+      configId: config.id,
+      integrationId: workspace.integrationId,
+      workspaceUuid,
+      userId: manager.id,
+      grantId: crypto.randomUUID(),
+    }),
+    enrollUnenrolledBitbucketWorkspaceAccessTokenGrant({
+      organizationId: organization.id,
+      integrationId: workspace.integrationId,
+      userId: manager.id,
+      grantId: crypto.randomUUID(),
+    }),
+    disconnectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      integrationId: workspace.integrationId,
+      actorUserId: manager.id,
+      authority: 'member',
+    }),
+  ]);
+  let complete = false;
+  void operations.then(() => {
+    complete = true;
+  });
+  try {
+    // A waiter would still hold the user row sign-in needs. Observe Postgres' lock state
+    // before giving the sign-in its next step.
+    for (let probe = 0; probe < 200 && !complete; probe += 1) {
+      const waiting = await db.execute<{ waiting: boolean }>(sql`
+        WITH key AS (SELECT hashtextextended(${organization.id} || ':' || ${manager.id}, 0) AS value)
+        SELECT EXISTS(SELECT 1 FROM pg_locks, key WHERE locktype = 'advisory' AND NOT granted
+          AND classid::bigint = ((key.value >> 32) & 4294967295)
+          AND objid::bigint = (key.value & 4294967295)) AS waiting`);
+      expect(waiting.rows[0]?.waiting).toBe(false);
+    }
+    expect(complete).toBe(true);
+    proceedToUser.resolve();
+    await expect(signIn).resolves.toBe(manager.id);
+    await expect(operations).resolves.toEqual([
+      { status: 'fulfilled', value: { kind: 'unavailable' } },
+      { status: 'fulfilled', value: 'skipped' },
+      { status: 'fulfilled', value: 'skipped' },
+      { status: 'rejected', reason: expect.objectContaining({ code: 'credential_conflict' }) },
+    ]);
+    expect(mockEndGrant).toHaveBeenCalledWith(minted, organization.id);
+    await expect(
+      liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toBeNull();
+  } finally {
+    proceedToUser.resolve();
+    await Promise.allSettled([operations, signIn]);
+  }
+});
+
+it.each([
+  { actor: { is_admin: true }, keepLive: true, live: true, expected: 'enrolled' },
+  { actor: { is_admin: false }, keepLive: true, live: true, expected: 'denied' },
+  {
+    actor: { is_admin: true, blocked_at: new Date().toISOString() },
+    keepLive: true,
+    live: true,
+    expected: 'denied',
+  },
+  {
+    actor: { is_admin: true, blocked_reason: 'blocked' },
+    keepLive: true,
+    live: true,
+    expected: 'denied',
+  },
+  { actor: { is_admin: true }, keepLive: false, live: true, expected: 'denied' },
+  { actor: { is_admin: true }, keepLive: true, live: false, expected: 'denied' },
+] as const)(
+  'staff reuse returns $expected for actor=$actor, keepLive=$keepLive, live=$live',
+  async ({ actor, keepLive, live: bound, expected }) => {
+    const { manager, organization, workspace } = await setup();
+    const staff = await insertTestUser(actor);
+    const grantId = crypto.randomUUID();
+    if (bound) {
+      await db.insert(bitbucket_code_review_grants).values({
+        grant_id: grantId,
+        organization_id: organization.id,
+        platform_integration_id: workspace.integrationId,
+        workspace_uuid: workspaceUuid,
+        kilo_user_id: manager.id,
+      });
+    }
+    await expect(
+      enrollBitbucketCodeReviewGrant({
+        headers,
+        userId: staff.id,
+        organizationId: organization.id,
+        workspace,
+        keepLive,
+        authority: 'staff',
+      })
+    ).resolves.toEqual({ kind: expected });
+    expect(mockCreateGrant).not.toHaveBeenCalled();
+    expect(mockEndGrant).not.toHaveBeenCalled();
+    await expect(
+      liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual(bound ? { grantId } : null);
+  }
+);
 
 it('refuses both bind paths after a concurrent role demotion commits', async () => {
   const { manager, other, organization, workspace } = await setup();

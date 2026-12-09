@@ -6,14 +6,21 @@ import {
   bitbucket_code_review_grants,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
 import {
+  BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
+  type BitbucketOrganizationManagerAuthority,
   hasDirectOrganizationManagerRole,
   hasEffectiveBitbucketCodeReviewManagerRole,
   lockBitbucketWorkspaceAccessTokenOrganization,
+  requireBitbucketWorkspaceAccessTokenOrganizationManager,
   setBitbucketEnrollmentTimeouts,
 } from './workspace-access-token-organization-authorization';
 import {
@@ -44,11 +51,11 @@ export type BitbucketCodeReviewWorkspaceIdentity = {
 };
 
 /** The live grant stored for exactly this organization, integration and workspace, or null. */
-export async function liveBitbucketCodeReviewGrant(input: {
-  organizationId: string;
-  workspace: BitbucketCodeReviewWorkspaceIdentity;
-}): Promise<{ grantId: string } | null> {
-  const [row] = await db
+export async function liveBitbucketCodeReviewGrant(
+  input: { organizationId: string; workspace: BitbucketCodeReviewWorkspaceIdentity },
+  connection: DrizzleConnection = db
+): Promise<{ grantId: string } | null> {
+  const [row] = await connection
     .select({ grantId: bitbucket_code_review_grants.grant_id })
     .from(bitbucket_code_review_grants)
     .where(
@@ -161,12 +168,38 @@ export async function enrollBitbucketCodeReviewGrant(input: {
   organizationId: string;
   workspace: BitbucketCodeReviewWorkspaceIdentity;
   keepLive: boolean;
+  authority?: BitbucketOrganizationManagerAuthority;
 }): Promise<BitbucketCodeReviewEnrollment> {
+  if (input.authority === 'staff') {
+    if (!input.keepLive) return { kind: 'denied' };
+    try {
+      return await db.transaction(async tx => {
+        await requireBitbucketWorkspaceAccessTokenOrganizationManager(
+          tx,
+          input.organizationId,
+          input.userId,
+          'staff'
+        );
+        return { kind: (await liveBitbucketCodeReviewGrant(input, tx)) ? 'enrolled' : 'denied' };
+      });
+    } catch (error) {
+      if (error instanceof BitbucketWorkspaceAccessTokenOrganizationAuthorizationError)
+        return { kind: 'denied' };
+      throw error;
+    }
+  }
   if (input.keepLive && (await liveBitbucketCodeReviewGrant(input))) {
     const authorized = await db.transaction(tx =>
       hasEffectiveBitbucketCodeReviewManagerRole(tx, input.organizationId, input.userId)
     );
-    return { kind: authorized ? 'enrolled' : 'denied' };
+    return {
+      kind:
+        authorized === 'authorized'
+          ? 'enrolled'
+          : authorized === 'contended'
+            ? 'unavailable'
+            : 'denied',
+    };
   }
   const created = await createGitForgeGrant(input.headers, input.userId, {
     scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
@@ -186,11 +219,12 @@ export async function enrollBitbucketCodeReviewGrant(input: {
   let result;
   try {
     result = await db.transaction(async tx => {
-      if (
-        !(await hasEffectiveBitbucketCodeReviewManagerRole(tx, input.organizationId, input.userId))
-      ) {
-        return { kind: 'refused' as const };
-      }
+      const access = await hasEffectiveBitbucketCodeReviewManagerRole(
+        tx,
+        input.organizationId,
+        input.userId
+      );
+      if (access !== 'authorized') return { kind: access };
       await lockCodeReviewEnrollment(tx, input.organizationId, input.workspace.integrationId);
       const [integration] = await tx
         .select({ id: platform_integrations.id })
@@ -258,7 +292,14 @@ export async function enrollBitbucketCodeReviewGrant(input: {
   }
   if (result.kind !== 'replaced') {
     await settleBitbucketAutoEnrollMint(orphan(created.grantId));
-    return { kind: result.kind === 'kept_live' ? 'enrolled' : 'denied' };
+    return {
+      kind:
+        result.kind === 'kept_live'
+          ? 'enrolled'
+          : result.kind === 'contended'
+            ? 'unavailable'
+            : 'denied',
+    };
   }
   await Promise.all(result.replaced.map(retireRecordedBitbucketAutoEnrollOrphan));
   return { kind: 'enrolled' };

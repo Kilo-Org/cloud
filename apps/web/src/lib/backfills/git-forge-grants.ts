@@ -38,7 +38,7 @@ import {
 import { z } from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
+import { tryLockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
@@ -1647,7 +1647,8 @@ async function runBitbucketWorkspaceBackfill(input: {
           !(await lockBitbucketOrganizationRow(tx, organizationId))
         )
           return 'retire';
-        await lockOrganizationMembershipMutation(tx, organizationId, prepared.userId);
+        if (!(await tryLockOrganizationMembershipMutation(tx, organizationId, prepared.userId)))
+          return 'retire';
         await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
         // Serializes this bind against the same grant's retirement, and the durable `retire`
         // state written before any revocation decides which of the two wins.
@@ -1884,7 +1885,8 @@ async function runBitbucketCodeReviewBackfill(input: {
           !(await lockBitbucketOrganizationRow(tx, organizationId))
         )
           return 'retire';
-        await lockOrganizationMembershipMutation(tx, organizationId, prepared.userId);
+        if (!(await tryLockOrganizationMembershipMutation(tx, organizationId, prepared.userId)))
+          return 'retire';
         await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(row.integrationId)}, 0))`

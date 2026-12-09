@@ -2,6 +2,7 @@ import {
   THIRD_PARTY_CLIENTS,
   type UtsOrgRole,
   type UtsScopeEntry,
+  isPersonalRuntimeControlScope,
   utsScopeEntry,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
@@ -47,14 +48,19 @@ export function clientScopeRefusal(
 
 /**
  * Whether any of `scopes` is minted only from a live browser session (design 5.3): a scope behind
- * a passkey step-up, or a staff-only scope such as the credential-recovery clear. A web BFF
- * session mints such a scope only through `POST /account/browser-sessions/token`; `/authorize`,
- * the `kilo-web` code exchange and the legacy bridge refuse it.
+ * a passkey step-up, a staff-only scope such as the credential-recovery clear, or a personal
+ * runtime control. A web BFF session mints such a scope only through
+ * `POST /account/browser-sessions/token`; `/authorize`, the `kilo-web` code exchange and the
+ * legacy bridge refuse it before any code is stored, consumed or a handle rotated.
  */
 export function needsPerSessionMint(scopes: readonly string[], registry: ScopeRegistry): boolean {
   return scopes.some(scope => {
     const entry = registry(scope);
-    return entry?.stepUp === true || entry?.subjects.kind === 'staff';
+    return (
+      isPersonalRuntimeControlScope(scope) ||
+      entry?.stepUp === true ||
+      entry?.subjects.kind === 'staff'
+    );
   });
 }
 

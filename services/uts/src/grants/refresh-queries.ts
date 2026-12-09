@@ -148,6 +148,8 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       authTime: thirdPartyGrantFamilies.authTime,
       amr: thirdPartyGrantFamilies.amr,
       browserSessionId: thirdPartyGrantFamilies.selectedSsoBrowserSessionId,
+      connection: thirdPartyGrantFamilies.selectedSsoConnection,
+      organization: thirdPartyGrantFamilies.selectedSsoOrganization,
       issuedAt: thirdPartyRefreshTokens.issuedAt,
       expiresAt: thirdPartyGrantFamilies.expiresAt,
       deadline: sql<string>`least(${thirdPartyGrantFamilies.expiresAt}, ${thirdPartyRefreshTokens.idleExpiresAt})::text`,

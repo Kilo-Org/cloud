@@ -42,18 +42,25 @@ export async function createDeviceCode(
   input: DeviceCodeInput
 ): Promise<DeviceCodeCreated> {
   const { userAgent, clientIp, asn, country, city } = input.network;
-  if (
-    clientIp !== null &&
-    (await tx.$count(
-      c,
-      and(
-        eq(c.anonymousWriter, clientNetwork(clientIp, 32)),
-        eq(c.status, 'pending'),
-        gt(c.expiresAt, now)
-      )
-    )) >= 5
-  )
-    return { outcome: 'too_many_pending' };
+  if (clientIp !== null) {
+    // One writer network's pending-code cap is one decision. The transaction-scoped advisory lock
+    // is keyed by that network, so concurrent starts from it count and insert one at a time
+    // instead of each passing the cap before the other inserted.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${clientNetwork(clientIp, 32)}::text, 0))`
+    );
+    if (
+      (await tx.$count(
+        c,
+        and(
+          eq(c.anonymousWriter, clientNetwork(clientIp, 32)),
+          eq(c.status, 'pending'),
+          gt(c.expiresAt, now)
+        )
+      )) >= 5
+    )
+      return { outcome: 'too_many_pending' };
+  }
   const {
     rows: [created],
   } = await tx.execute<{ expires_at: string; poll_interval_seconds: number }>(sql`
@@ -101,12 +108,13 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
   const view = {
     ...code,
+    deviceCodeId,
     accountEmail: code.accountEmail,
     createdAt: new Date(code.createdAt),
     expiresAt: new Date(code.expiresAt),
   };
   return identifyClient(code.clientId).kind === 'third_party'
-    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId, deviceCodeId }
+    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }
     : { ...view, outcome: 'pending' };
 }
 
@@ -117,11 +125,9 @@ export async function decideDeviceCode(
 ): Promise<DeviceDecision> {
   const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
   requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
-  const pending = pendingUserCode(userCodeHash);
-  const expected =
-    input.thirdParty === undefined
-      ? pending
-      : and(pending, eq(c.id, input.thirdParty.deviceCodeId));
+  // The page names the row it rendered: the hash alone would decide a newer row that reused the
+  // same short code after this one expired or was cleaned up.
+  const expected = and(pendingUserCode(userCodeHash), eq(c.id, input.deviceCodeId));
   const initial = await liveBrowserSession(tx, sessionTokenHash);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);
@@ -157,7 +163,7 @@ export async function decideDeviceCode(
   const [code] = await tx
     .select({ id: c.id, clientId: c.clientId, scopes: c.scopes, country: c.country, city: c.city })
     .from(c)
-    .where(and(pending, eq(c.id, checked.row.id)))
+    .where(and(pendingUserCode(userCodeHash), eq(c.id, checked.row.id)))
     .for('update');
   if (!code) return 'unknown_code';
   const thirdParty = identifyClient(code.clientId).kind === 'third_party';

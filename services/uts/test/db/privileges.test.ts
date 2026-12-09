@@ -51,6 +51,7 @@ const APP_SELECT_TABLES = [
   'tickets',
   'webauthn_challenges',
   'workflow_grants',
+  'retired_workflow_migrations',
   'session_ingest_runtime_parents',
   'work_sources',
   'sign_in_methods',
@@ -251,6 +252,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   web_authority_readiness: 'fresh_until',
   session_ingest_runtime_parents: 'expires_at',
   retired_sandbox_sessions: 'retired_at',
+  retired_workflow_migrations: 'retired_at',
   work_sources: 'target',
   workflow_grants: 'purpose',
 };
@@ -1277,7 +1279,10 @@ describe('relation privileges', () => {
         'allowed_scopes',
         'org_id',
         'source_bound',
+        'server_migration',
       ].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
+      app('uts.retired_workflow_migrations(grant_id)', 'INSERT'),
+      app('uts.retired_workflow_migrations(account_id)', 'INSERT'),
       ...[
         'grant_id',
         'environment',

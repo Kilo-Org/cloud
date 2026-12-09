@@ -20,6 +20,7 @@ import {
   auditEvents,
   browserSessions,
   dpopProofs,
+  retiredWorkflowMigrations,
   revocations,
   workflowGrants,
   workSources,
@@ -341,7 +342,22 @@ export async function migrateGitForgeGrant(
   }
   if (!allowsScopes(scopes, role)) return { outcome: 'org_denied' };
   // A retirement that ran while no grant row existed left this cancellation tombstone: a delayed
-  // or replayed mint must never create the grant the backfill already abandoned.
+  // or replayed mint must never create the grant the backfill already abandoned. The tombstone
+  // names the abandoning account as well as the grant, so a cancellation recorded against another
+  // account never blocks the grant's real owner. The feed entry expires with its 20-minute window,
+  // so the durable table is the answer that outlives it; the feed row still covers a cancellation
+  // an older Worker recorded before the table existed.
+  const [retired] = await tx
+    .select({ grantId: retiredWorkflowMigrations.grantId })
+    .from(retiredWorkflowMigrations)
+    .where(
+      and(
+        eq(retiredWorkflowMigrations.grantId, grantId),
+        eq(retiredWorkflowMigrations.accountId, input.accountId)
+      )
+    )
+    .limit(1);
+  if (retired !== undefined) return { outcome: 'subject_revoked' };
   const [tombstone] = await tx
     .select({ id: revocations.id })
     .from(revocations)
@@ -357,6 +373,7 @@ export async function migrateGitForgeGrant(
       allowedScopes: workflowGrants.allowedScopes,
       status: workflowGrants.status,
       createdAt: workflowGrants.createdAt,
+      serverMigration: workflowGrants.serverMigration,
     })
     .from(workflowGrants)
     .where(eq(workflowGrants.id, grantId))
@@ -375,7 +392,8 @@ export async function migrateGitForgeGrant(
     if (
       existing.status === 'active' &&
       matches &&
-      (await isServerMigrationGrant(tx, grantId, input.accountId, existing.createdAt))
+      (existing.serverMigration ||
+        (await isServerMigrationGrant(tx, grantId, input.accountId, existing.createdAt)))
     ) {
       return { outcome: 'created', grantId };
     }
@@ -383,9 +401,10 @@ export async function migrateGitForgeGrant(
   }
   await tx.execute(sql`
     insert into ${workflowGrants}
-      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound)
+      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound,
+        server_migration)
     values (${grantId}, ${input.accountId}, 'git-forge', 'web',
-      'kilo-web', ${sql.param(scopes)}, ${input.org}, false)
+      'kilo-web', ${sql.param(scopes)}, ${input.org}, false, true)
   `);
   await writeAuditEvent(tx, {
     environment: input.environment,
@@ -512,11 +531,14 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
 
 /**
  * Ends one migration grant for the caller that abandoned its backfill. The grant must be the
- * `git-forge` grant of the named account, and its transaction must hold the creation audit event
- * the migration wrote: a grant a browser consented to has a session instead and is never ended
- * here. A second call answers the live feed entry of the already ended grant. A retirement that
- * finds no row leaves a cancellation tombstone, so a delayed mint can never create that grant
- * afterwards. The subject lock serializes the retirement against the mint it may cancel.
+ * `git-forge` grant of the named account, and it must be a server migration: the grant's own
+ * `server_migration` flag proves it for every row minted since the flag existed, and the creation
+ * audit event the migration wrote proves it for an older row while its audit partition is kept. A
+ * grant a browser consented to is never ended here. A second call answers the live feed entry of
+ * the already ended grant. A retirement that finds no row leaves a durable cancellation tombstone
+ * bound to the abandoning account, so a delayed mint of that account can never create that grant
+ * afterwards; another account's cancellation of the same id never blocks the real owner. The
+ * subject lock serializes the retirement against the mint it may cancel.
  */
 async function revokeMigratedGitForgeGrant(tx: UtsDb, input: MigratedGitForgeGrantRevocation) {
   let grantId: string;
@@ -544,17 +566,22 @@ async function revokeMigratedGitForgeGrant(tx: UtsDb, input: MigratedGitForgeGra
       requestingWorkload: g.requestingWorkload,
       status: g.status,
       createdAt: g.createdAt,
+      serverMigration: g.serverMigration,
     })
     .from(g)
     .where(eq(g.id, grantId))
     .for('update');
   if (grant === undefined) {
     // No row yet: a delayed or crashed mint may still create this exact grant, so the
-    // abandonment is recorded as a cancellation tombstone the mint refuses to cross.
+    // abandonment is recorded as a cancellation tombstone the mint refuses to cross. The durable
+    // row outlives the 20-minute feed entry that tells live consumers about the cancellation, and
+    // it names the abandoning account, so no feed row is published: no consumer holds a token for
+    // a grant that never existed, and an ownerless feed row would let a retirement naming another
+    // account block the grant's real owner for its whole window.
     await tx.execute(sql`
-      insert into ${revocations} (kind, subject_id, feed_expires_at)
-      values ('workflow_grant', ${grantId}, now() + interval '20 minutes')
-      on conflict (kind, subject_id) do nothing
+      insert into ${retiredWorkflowMigrations} (grant_id, account_id)
+      values (${grantId}, ${input.accountId})
+      on conflict (grant_id, account_id) do nothing
     `);
     return [];
   }
@@ -564,7 +591,11 @@ async function revokeMigratedGitForgeGrant(tx: UtsDb, input: MigratedGitForgeGra
     grant.requestingWorkload !== 'web'
   )
     return [];
-  if (!(await isServerMigrationGrant(tx, grantId, grant.accountId, grant.createdAt))) return [];
+  if (
+    !grant.serverMigration &&
+    !(await isServerMigrationGrant(tx, grantId, grant.accountId, grant.createdAt))
+  )
+    return [];
   if (grant.status === 'active') {
     await revokeWorkflowGrant(tx, grantId, grant.accountId);
     await writeAuditEvent(tx, {

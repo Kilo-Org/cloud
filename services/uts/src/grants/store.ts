@@ -114,8 +114,9 @@ export type Minted = {
   subjectId: string;
   orgId: string | null;
   /**
-   * The subject's membership role in `orgId`, read by the mint statement (migration 0005); null
-   * without an organization and for a third-party refresh, which reads no role.
+   * The subject's membership role in `orgId`, read by the mint statement (migration 0005) or, for
+   * a third-party refresh, from the live authority the refresh re-checks; null without an
+   * organization.
    */
   orgRole: UtsOrgRole | null;
   authTime: Date;

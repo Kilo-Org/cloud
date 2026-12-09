@@ -1670,6 +1670,41 @@ describe('introspection', () => {
     await expect(introspect()).resolves.toMatchObject({ outcome: 'active', grantId });
   });
 
+  it('answers inactive during a prepared credential-removal hold, like refresh', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    const introspect = () =>
+      grants.introspect({
+        tokenHash: sha256(grant.refreshToken),
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+      });
+    await expect(introspect()).resolves.toMatchObject({ outcome: 'active' });
+    await owner.query(
+      `INSERT INTO uts.authority_holds
+       (intent_id, subject, predecessor_version, last_version, batch_digest, state)
+       VALUES ($1, $2, 1, 2, $3, 'prepared')`,
+      [randomUUID(), accountId, randomBytes(32)]
+    );
+    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
+    await expect(
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        clientId: 'kilo-cli',
+        grantId: grant.grantId,
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
+    await owner.query(
+      "UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE subject = $1",
+      [accountId]
+    );
+    await expect(introspect()).resolves.toMatchObject({ outcome: 'active' });
+  });
+
   it('answers for the active third-party token, not for a rotated one', async () => {
     const accountId = await insertAccount(owner);
     const family = await thirdPartyFamily(accountId);

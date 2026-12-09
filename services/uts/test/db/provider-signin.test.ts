@@ -21,8 +21,14 @@ import { identityStoreSignIn, type NetworkContext } from '../../src/signin/store
 import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
 import { localSsoActivation } from '../../src/subjects/selected-sso';
 import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
-import { AuthorityFixture } from './sso-stub';
+import {
+  TestDatabase,
+  insertAccount,
+  insertGatePass,
+  sqlStateOf,
+  waitForLockWaiters,
+} from './harness';
+import { AuthorityFixture, unavailableSsoAuthority } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
 const authorityFixture = new AuthorityFixture();
@@ -584,6 +590,52 @@ describe('WorkOS SSO', () => {
         })
       ).result
     ).toEqual({ outcome: 'sso_changed' });
+  });
+
+  it('answers a failed live authority read retryably and leaves the flow issued', async () => {
+    const down = identityStoreProviderSignIn(new IdentityStore(app), unavailableSsoAuthority, {
+      orgs: authorityFixture.orgs,
+    });
+    expect(
+      await down.startFlow({
+        environment,
+        stateHash: sha256(token()),
+        binderHash: sha256(token()),
+        provider: 'workos',
+        intent: { kind: 'sign_in' },
+        ssoDomain: domain,
+        ssoConnectionId: null,
+        ssoConfirmed: null,
+        returnTo: '/authorize?client_id=kilo-cli',
+      })
+    ).toEqual({ outcome: 'sso_unavailable' });
+
+    const flow = await ssoFlow();
+    expect(
+      await down.completeFlow({
+        environment,
+        stateHash: sha256(flow.state),
+        binderHash: sha256(flow.binder),
+        provider: 'workos',
+        identity: {
+          subject: randomUUID(),
+          email: `member@${domain}`,
+          emailProven: false,
+          workosConnectionId: connection,
+          workosOrganizationId: workosOrg,
+        },
+        sessionTokenHash: sha256(token()),
+        network,
+      })
+    ).toEqual({ outcome: 'authority_unavailable' });
+    // A transient read failure must not consume the flow: a retry can complete it.
+    const stored = await owner.query('SELECT status FROM uts.sign_in_flows WHERE state_hash = $1', [
+      sha256(flow.state),
+    ]);
+    expect(stored.rows).toEqual([{ status: 'issued' }]);
+    // The callback's pre-exchange check reads that same live authority first.
+    expect(await down.ssoAuthorityOf?.(connection)).toEqual({ kind: 'unavailable' });
+    expect(await store.ssoAuthorityOf?.(connection)).toMatchObject({ kind: 'ok' });
   });
 
   it('starts only for a verified domain with one active connection', async () => {
@@ -1539,6 +1591,44 @@ describe('email sign-in', () => {
       network,
     });
   }
+
+  it('locks the mailbox limit row before the code, so a wrong entry cannot deadlock a concurrent start', async () => {
+    const email = address();
+    const isolated = { ...network, clientIp: '198.51.100.60' };
+    await sendEmailFrom(isolated.clientIp, email);
+    const emailHash = keyed('kilo-uts-email', email);
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT 1 FROM uts.email_code_limits WHERE email_hash = $1 FOR UPDATE', [
+      emailHash,
+    ]);
+    const pending = store.verifyEmailCode({
+      environment,
+      emailHash,
+      codeHash: keyed('kilo-uts-email-code', `${email}:654321`),
+      sessionTokenHash: sha256(token()),
+      network: isolated,
+    });
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+      // The entry waits on the mailbox limit, the row a start holds first. The code row it will
+      // judge is still free, so a start holding the limit can reach and update the codes.
+      const aside = await db.connectAsOwner();
+      await expect(
+        aside.query('SELECT 1 FROM uts.email_codes WHERE email_hash = $1 FOR UPDATE NOWAIT', [
+          emailHash,
+        ])
+      ).resolves.toBeDefined();
+      await aside.end();
+    } finally {
+      await blocker.query('ROLLBACK');
+      await blocker.end();
+    }
+    expect((await pending).outcome).toBe('invalid_code');
+  });
 
   it('preserves active email failure windows and mailbox stops until expiry', async () => {
     const email = address();

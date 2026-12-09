@@ -15,6 +15,8 @@ import type { FeedEntry } from '../../src/revocation/entries';
 import { handleDeviceAuthorization } from '../../src/signin/device/authorization';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
+import { PERSONAL_ORG_VALUE } from '../../src/signin/pages';
+import { authorizationFormBinding } from '../../src/signin/requests';
 import type { BrowserSession } from '../../src/signin/store';
 import {
   type ClientResolution,
@@ -96,6 +98,7 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
     deviceGrant: false,
   },
   etag: '"v1"',
+  fetchedAt: '2026-01-01 00:00:00+00',
   fresh,
 });
 
@@ -180,14 +183,20 @@ describe('the third-party client resolver', () => {
     )(CLIENT_ID, ADDRESS);
     expect(fetched.kind).toBe('client');
     expect(saved).toEqual([
-      expect.objectContaining({ clientId: CLIENT_ID, cacheSeconds: 600, etag: null }),
+      expect.objectContaining({
+        clientId: CLIENT_ID,
+        cacheSeconds: 600,
+        etag: null,
+        expectedFetchedAt: null,
+      }),
     ]);
 
-    const revalidated: string[] = [];
+    const revalidated: unknown[] = [];
     const stale = fakeStore({
       readClient: async () => activeClient(false),
-      extendClient: async (_clientId, seconds) => {
-        revalidated.push(String(seconds));
+      extendClient: async (...input) => {
+        revalidated.push(input);
+        return activeClient(true);
       },
     });
     const fetcher: MetadataFetcher = async (_url, init) => {
@@ -197,7 +206,24 @@ describe('the third-party client resolver', () => {
     expect(
       (await thirdPartyClients(resolverDeps(stale.access, fetcher))(CLIENT_ID, ADDRESS)).kind
     ).toBe('client');
-    expect(revalidated).toEqual(['"v1"', '3600']);
+    expect(revalidated).toEqual(['"v1"', [CLIENT_ID, 3600, '"v1"']]);
+  });
+
+  it('serves the row a 304 extension answered, never the stale reading', async () => {
+    const extended: unknown[] = [];
+    const stale = fakeStore({
+      readClient: async () => activeClient(false),
+      extendClient: async (...input) => {
+        extended.push(input);
+        // The client was blocked while the revalidation was in flight.
+        return { status: 'blocked' };
+      },
+    });
+    const resolve = thirdPartyClients(
+      resolverDeps(stale.access, async () => new Response(null, { status: 304 }))
+    );
+    expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({ kind: 'refused', reason: 'blocked' });
+    expect(extended).toEqual([[CLIENT_ID, 3600, '"v1"']]);
   });
 
   it('keeps a blocked client blocked when a refetch finds its row blocked', async () => {
@@ -399,9 +425,9 @@ it('allows device authorization only for declared clients when enabled and discl
       country: null,
       city: null,
     }),
-    decideDeviceCode: async ({ thirdParty }) =>
-      thirdParty?.deviceCodeId === deviceCodeId &&
-      (thirdParty.orgId === null || organizations.some(org => org.id === thirdParty.orgId))
+    decideDeviceCode: async ({ deviceCodeId: submittedDeviceCodeId, thirdParty }) =>
+      submittedDeviceCodeId === deviceCodeId &&
+      (thirdParty?.orgId === null || organizations.some(org => org.id === thirdParty?.orgId))
         ? 'approved'
         : 'org_denied',
     exchangeDeviceCode: async () => ({
@@ -586,6 +612,18 @@ function consentPost(fields: Record<string, string | string[]>, origin = ORIGIN)
   });
 }
 
+/** The binding a page rendered for `browser` carries back on its POST. */
+function confirmationFor(browser: BrowserSession, url = authorizeUrl): Promise<string> {
+  return authorizationFormBinding(browser.sessionId, new Request(url));
+}
+
+/** The hidden confirmation field a rendered consent or confirm page carries. */
+function confirmationOf(html: string): string {
+  const value = /name="confirmation" value="([^"]+)"/.exec(html)?.[1];
+  if (value === undefined) throw new Error('the page carries no confirmation field');
+  return value;
+}
+
 describe('the consent screen', () => {
   const step = (store: ThirdPartyAccess) =>
     consentStep({ config, thirdParty: store, scopes: testScopes }, noSignInMethods);
@@ -611,10 +649,16 @@ describe('the consent screen', () => {
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' cursor:;"
     );
+    const confirmation = confirmationOf(shownHtml);
     expect(
       (await step(store.access)(consentPost({}, 'https://evil.example'), nativeApp, session)).status
     ).toBe('interaction');
-    expect(await step(store.access)(consentPost({}), nativeApp, session)).toMatchObject({
+    expect(
+      (await step(store.access)(consentPost({ confirmation: 'wrong' }), nativeApp, session)).status
+    ).toBe('interaction');
+    expect(
+      await step(store.access)(consentPost({ confirmation }), nativeApp, session)
+    ).toMatchObject({
       status: 'approved',
       approval: { consentId: CONSENT_ID },
     });
@@ -634,14 +678,18 @@ describe('the consent screen', () => {
     };
     const shown = await step(store.access)(new Request(authorizeUrl), loopback, session);
     if (shown.status !== 'interaction') throw new Error('expected the confirm page, not a code');
-    expect(await shown.response.text()).toContain('id="confirm-app"');
+    const shownHtml = await shown.response.text();
+    expect(shownHtml).toContain('id="confirm-app"');
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' http://127.0.0.1:33418;"
     );
+    const confirmation = confirmationOf(shownHtml);
     expect(
       (await step(store.access)(consentPost({}, 'https://evil.example'), loopback, session)).status
     ).toBe('interaction');
-    expect(await step(store.access)(consentPost({}), loopback, session)).toMatchObject({
+    expect(
+      await step(store.access)(consentPost({ confirmation }), loopback, session)
+    ).toMatchObject({
       status: 'approved',
       approval: { consentId: CONSENT_ID },
     });
@@ -729,11 +777,102 @@ describe('the consent screen', () => {
           decision: 'allow',
           consent: KILO_MCP_CATALOG_READ_SCOPE,
           organization: alternate,
+          confirmation: confirmationOf(html),
         }),
         pending,
         session
       )
     ).toMatchObject({ status: 'approved', approval: { orgId: alternate } });
+  });
+
+  it('keeps an explicit personal choice personal under the request organization hint', async () => {
+    const hinted = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const store = fakeStore({
+      findConsent: async () => null,
+      consentOrganizations: async () => [{ id: hinted, name: 'Hinted Org', lastConsented: true }],
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const handoff = consentStep(
+      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      noSignInMethods
+    );
+    const request: PendingAuthorization = { ...pending, orgHint: hinted };
+    const shown = await handoff(new Request(authorizeUrl), request, session);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await shown.response.text();
+    // A personal choice is a non-empty value: an empty one reads as absent and falls back to the
+    // request's organization hint, which would grant that organization instead.
+    expect(html).toContain(`<option value="${PERSONAL_ORG_VALUE}">Personal account</option>`);
+    expect(html).not.toContain('<option value="">Personal account</option>');
+    const unticked = await handoff(
+      consentPost({
+        decision: 'allow',
+        organization: PERSONAL_ORG_VALUE,
+        confirmation: confirmationOf(html),
+      }),
+      request,
+      session
+    );
+    if (unticked.status !== 'interaction') throw new Error('expected the consent page again');
+    // The re-rendered page keeps the personal choice selected.
+    expect(await unticked.response.text()).toContain(
+      `<option value="${PERSONAL_ORG_VALUE}" selected>Personal account</option>`
+    );
+    const approved = await handoff(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: PERSONAL_ORG_VALUE,
+        confirmation: await confirmationFor(session),
+      }),
+      request,
+      session
+    );
+    expect(approved).toMatchObject({ status: 'approved', approval: { orgId: null } });
+    expect(store.calls.at(-1)).toMatchObject({
+      method: 'grantConsent',
+      input: { orgId: null },
+    });
+  });
+
+  it('names the personal choice explicitly when the account has no organizations', async () => {
+    const staleHint = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const store = fakeStore({
+      findConsent: async () => null,
+      consentOrganizations: async () => [],
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const handoff = consentStep(
+      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      noSignInMethods
+    );
+    const request: PendingAuthorization = { ...pending, orgHint: staleHint };
+    const shown = await handoff(new Request(authorizeUrl), request, session);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await shown.response.text();
+    // Without a picker the form would post no `organization` at all, and the request's stale hint
+    // would decide the grant. A personal-capable page names the choice it showed instead.
+    expect(html).not.toContain('id="consent-organization"');
+    expect(html).toContain(
+      `<input type="hidden" name="organization" value="${PERSONAL_ORG_VALUE}">`
+    );
+    const submitted = /<input type="hidden" name="organization" value="([^"]+)">/.exec(html)?.[1];
+    if (submitted === undefined) throw new Error('expected the personal organization field');
+    const approved = await handoff(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: submitted,
+        confirmation: await confirmationFor(session),
+      }),
+      request,
+      session
+    );
+    expect(approved).toMatchObject({ status: 'approved', approval: { orgId: null } });
+    expect(store.calls.at(-1)).toMatchObject({
+      method: 'grantConsent',
+      input: { orgId: null },
+    });
   });
 
   it('discloses provider key use and charges and requires explicit inference consent', async () => {
@@ -753,12 +892,21 @@ describe('the consent screen', () => {
     expect(html).toContain('provider keys available to you or your organization');
     expect(html).toContain('may spend Kilo credits or incur provider charges');
     expect(html).toContain(`name="consent" value="${KILO_GATEWAY_INFERENCE_SCOPE}" required`);
-    const unticked = await handoff(consentPost({ decision: 'allow' }), inference, session);
+    const confirmation = confirmationOf(html);
+    const unticked = await handoff(
+      consentPost({ decision: 'allow', confirmation }),
+      inference,
+      session
+    );
     expect(unticked.status).toBe('interaction');
     expect(store.calls.map(call => call.method)).not.toContain('grantConsent');
     expect(
       await handoff(
-        consentPost({ decision: 'allow', consent: KILO_GATEWAY_INFERENCE_SCOPE }),
+        consentPost({
+          decision: 'allow',
+          consent: KILO_GATEWAY_INFERENCE_SCOPE,
+          confirmation,
+        }),
         inference,
         session
       )
@@ -777,15 +925,16 @@ describe('the consent screen', () => {
     const html = await page.response.text();
     expect(html).toContain('change your profile, agent profiles, and model preferences');
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" required`);
+    const confirmation = confirmationOf(html);
     const readOnly = await handoff(
-      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE }),
+      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE, confirmation }),
       invoke,
       session
     );
     expect(readOnly.status).toBe('interaction');
     expect(store.calls.map(call => call.method)).toEqual(['findConsent']);
     const approved = await handoff(
-      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_INVOKE_SCOPE }),
+      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_INVOKE_SCOPE, confirmation }),
       invoke,
       session
     );
@@ -801,7 +950,11 @@ describe('the consent screen', () => {
       grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
     });
     const result = await step(store.access)(
-      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE }),
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        confirmation: await confirmationFor(session),
+      }),
       pending,
       session
     );
@@ -819,16 +972,73 @@ describe('the consent screen', () => {
     ]);
   });
 
+  it('binds every consent page to the session that rendered it', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const handoff = step(store.access);
+    const shown = await handoff(new Request(authorizeUrl), pending, session);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await shown.response.text();
+    const staleConfirmation = confirmationOf(html);
+    // A form posted without the page's binding approves nothing.
+    const unbound = await handoff(
+      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE }),
+      pending,
+      session
+    );
+    expect(unbound.status).toBe('interaction');
+    expect(store.calls.map(call => call.method)).not.toContain('grantConsent');
+    // Another account signed in in the other tab: its POST carries the first tab's binding, so
+    // the request renders again under the account signed in now instead of approving for it.
+    const other: BrowserSession = {
+      ...session,
+      sessionId: '2c9f7a1b-4d6e-4f80-9b2c-3d4e5f607182',
+      accountId: 'third-party/runtime-other-user',
+    };
+    const stale = await handoff(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        confirmation: staleConfirmation,
+      }),
+      pending,
+      other
+    );
+    if (stale.status !== 'interaction') throw new Error('expected a fresh consent page');
+    expect(store.calls.map(call => call.method)).not.toContain('grantConsent');
+    const freshHtml = await stale.response.text();
+    expect(
+      await handoff(
+        consentPost({
+          decision: 'allow',
+          consent: KILO_MCP_CATALOG_READ_SCOPE,
+          confirmation: confirmationOf(freshHtml),
+        }),
+        pending,
+        other
+      )
+    ).toMatchObject({ status: 'approved', approval: { consentId: CONSENT_ID } });
+  });
+
   it('denies on Deny, and shows the page again without a statement when a box is not ticked', async () => {
     const store = fakeStore();
-    expect(await step(store.access)(consentPost({ decision: 'deny' }), pending, session)).toEqual({
+    const confirmation = await confirmationFor(session);
+    expect(
+      await step(store.access)(consentPost({ decision: 'deny', confirmation }), pending, session)
+    ).toEqual({
       status: 'denied',
     });
-    const unticked = await step(store.access)(consentPost({ decision: 'allow' }), pending, session);
+    const unticked = await step(store.access)(
+      consentPost({ decision: 'allow', confirmation }),
+      pending,
+      session
+    );
     if (unticked.status !== 'interaction') throw new Error('expected the consent page');
     expect(unticked.response.status).toBe(400);
     const otherScope = await step(store.access)(
-      consentPost({ decision: 'allow', consent: 'kilo-api:mcp.read' }),
+      consentPost({ decision: 'allow', consent: 'kilo-api:mcp.read', confirmation }),
       pending,
       session
     );
@@ -854,7 +1064,11 @@ describe('the consent screen', () => {
   it('asks for the passkey check when the sign-in is older than 10 minutes', async () => {
     const store = fakeStore({ grantConsent: async () => ({ outcome: 'gate_required' }) });
     const result = await step(store.access)(
-      consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE }),
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        confirmation: await confirmationFor(session),
+      }),
       pending,
       session
     );
@@ -867,7 +1081,11 @@ describe('the consent screen', () => {
     const store = fakeStore({ grantConsent: async () => ({ outcome }) });
     expect(
       await step(store.access)(
-        consentPost({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE }),
+        consentPost({
+          decision: 'allow',
+          consent: KILO_MCP_CATALOG_READ_SCOPE,
+          confirmation: await confirmationFor(session),
+        }),
         pending,
         session
       )

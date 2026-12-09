@@ -160,6 +160,18 @@ export async function exchangeWebCode(
     )
     .for('update');
   if (!session) return { outcome: 'invalid_grant' };
+  // A step-up that completed after this code was issued already moved the session's proof
+  // forward. Exchanging the older code would mint a token from the stale proof, so the code is
+  // refused before it is consumed or the stepped-up handle is rotated; its timestamp and its
+  // methods stay one pair. Postgres compares both sides, so neither loses its microseconds to a
+  // JavaScript `Date`.
+  const [proof] = await tx
+    .select({
+      handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
+    })
+    .from(browserSessions)
+    .where(eq(browserSessions.id, session.id));
+  if (proof?.handleNewerThanCode === true) return { outcome: 'invalid_grant' };
   if (
     !(await subjectIsActive(tx, code.accountId)) ||
     !browserSessionSatisfiesOrgSso(authority, session)
@@ -171,10 +183,6 @@ export async function exchangeWebCode(
   if (input.inspect) return { outcome: 'inspected', subject: session.accountId };
   let live = session;
   if (!retry) {
-    await tx
-      .update(authorizationCodes)
-      .set({ status: 'consumed', consumedAt: sql`now()`, grantId: session.id })
-      .where(match);
     const [step] = await tx
       .select({ at: sql<string | null>`max(${stepUps.completedAt})::text` })
       .from(stepUps)
@@ -186,14 +194,25 @@ export async function exchangeWebCode(
           lte(stepUps.completedAt, code.createdAt)
         )
       );
+    const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`;
+    // The confirmation that completed the step-up writes the session's proof in another
+    // transaction, which can land after the step-up's own `completed_at`. A proof newer than the
+    // folded step-up stays as the one pair: replacing its timestamp with the older candidate
+    // would drop the passkey it proved.
+    const keepHandleProof = sql`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${candidateAuthTime}`;
+    await tx
+      .update(authorizationCodes)
+      .set({ status: 'consumed', consumedAt: sql`now()`, grantId: session.id })
+      .where(match);
+    const candidateAmr =
+      step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
     const [updated] = await tx
       .update(browserSessions)
       .set({
         handleHash,
         handleIssuedAt: sql`now()`,
-        handleAuthTime: sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`,
-        handleAmr:
-          step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr,
+        handleAuthTime: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAuthTime} ELSE ${candidateAuthTime} END`,
+        handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${sql.param(candidateAmr)}::uts.auth_method[] END`,
         lastSeenAt: sql`now()`,
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })

@@ -810,7 +810,9 @@ export function deviceApprovalPage(
     organizations: ReadonlyMap<string, string>;
     lines: ConsentView['lines'];
     picker: OrganizationPicker;
-  }
+  },
+  /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
+  approvalBinding?: string
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
   // An organization-only request with no eligible membership cannot be approved: render the
@@ -850,7 +852,9 @@ export function deviceApprovalPage(
 </form>
 </div>
 <dl class="details">
-<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}">${escapeHtml(userCode)}</dd>
+<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}"${
+      approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
+    }>${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
 ${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(device.clientId)}</code></dd>`}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
@@ -913,7 +917,8 @@ export function confirmAppPage(
   appName: string,
   redirectUri: string,
   scopes: readonly string[] = [],
-  selected?: { organizationId: string; binding: string; allowDenial?: boolean }
+  selected?: { organizationId: string; binding: string; allowDenial?: boolean },
+  confirmation?: string
 ): Response {
   const access =
     scopes.length === 0
@@ -931,7 +936,7 @@ export function confirmAppPage(
     `<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
 <p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
 ${organization}${access}<form method="post" id="confirm-app-form">
-${confirmationField(selected?.binding)}
+${confirmationField(selected?.binding ?? confirmation)}
 <button type="submit" id="confirm-app">Continue</button>
 ${selected?.allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
 </form>`
@@ -1027,20 +1032,35 @@ export type OrganizationPicker = {
   allowPersonal: boolean;
 };
 
+/**
+ * The picker's non-empty value for the account itself. An empty value counts as absent in a form
+ * read (RFC 6749 section 3.1), which would fall back to the request's organization hint; a form
+ * submission therefore names the personal choice explicitly.
+ */
+export const PERSONAL_ORG_VALUE = 'personal';
+
 function organizationPicker(
   picker: OrganizationPicker,
-  bindings?: ReadonlyMap<string, string>
+  bindings?: ReadonlyMap<string, string>,
+  personalValue = ''
 ): string {
-  if (picker.organizations.length === 0) return '';
+  if (picker.organizations.length === 0) {
+    // A form with no picker would post no `organization`, and the hand-off would fall back to the
+    // request's organization hint. A personal-capable request names its choice explicitly instead.
+    return picker.allowPersonal && personalValue !== ''
+      ? `<input type="hidden" name="organization" value="${escapeHtml(personalValue)}">`
+      : '';
+  }
   const options = picker.organizations
     .map(({ id, name }) => {
       const binding = bindings?.get(id);
       return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
     })
     .join('');
+  const personalSelected = picker.selected === null ? ' selected' : '';
   const empty = picker.allowPersonal
-    ? '<option value="">Personal account</option>'
-    : `<option value="" disabled${picker.selected === null ? ' selected' : ''}>Select an organization</option>`;
+    ? `<option value="${escapeHtml(personalValue)}"${personalSelected}>Personal account</option>`
+    : `<option value="" disabled${personalSelected}>Select an organization</option>`;
   return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization"${picker.allowPersonal ? '' : ' required'}>${empty}${options}</select>`;
 }
 
@@ -1100,7 +1120,7 @@ export function consentPage(view: ConsentView): Response {
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
 <form method="post" id="consent-form">
-${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker)}${consentBoxes(view.lines)}
+${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE)}${consentBoxes(view.lines)}
 <div class="actions">
 <button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>Allow</button>
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

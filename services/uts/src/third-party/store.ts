@@ -3,7 +3,7 @@ import {
   type UtsEnvironment,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -39,6 +39,8 @@ export type CachedClient =
       status: 'active';
       record: ThirdPartyClientRecord;
       etag: string | null;
+      /** When the stored document was fetched; a save names it to replace only this version. */
+      fetchedAt: string;
       /** Whether the copy is inside its cache time; a stale copy is revalidated first. */
       fresh: boolean;
     };
@@ -48,6 +50,12 @@ export type SaveClientInput = {
   metadata: ClientMetadata;
   etag: string | null;
   cacheSeconds: number;
+  /**
+   * The `fetchedAt` of the row the fetch started from, or null when there was no row. The save
+   * replaces only that version, so two fetches committed in reverse order never overwrite the
+   * newer document with the older answer.
+   */
+  expectedFetchedAt: string | null;
 };
 
 export type GrantConsentInput = {
@@ -100,12 +108,22 @@ export type ThirdPartyStore = {
   /** The cached client, or null when UTS has never stored one under this id. */
   readClient(clientId: string): Promise<CachedClient | null>;
   /**
-   * Stores a fetched document. A blocked client keeps its status and its old document, and
-   * answers `blocked`.
+   * Stores a fetched document, replacing only the version named by `expectedFetchedAt` (or
+   * creating the row when null). A blocked client keeps its status and its old document; a row
+   * another fetch committed first is the newer document and the save answers it unchanged.
    */
   saveClient(input: SaveClientInput): Promise<CachedClient>;
-  /** Moves the cache time of a document its host revalidated with `304`. */
-  extendClient(clientId: string, cacheSeconds: number): Promise<void>;
+  /**
+   * Moves the cache time of a document its host revalidated with `304`, but only while the row is
+   * still active and still carries the ETag that was revalidated. Answers the authoritative row:
+   * a client blocked (or a document replaced) while the revalidation was in flight keeps its
+   * current status and redirect URIs. Null when the row no longer exists.
+   */
+  extendClient(
+    clientId: string,
+    cacheSeconds: number,
+    expectedEtag: string | null
+  ): Promise<CachedClient | null>;
   /**
    * The account's organizations, each with its name, and the most recent active organization
    * consent for this client. The list is the live Web answer; `retry` throws a retryable store
@@ -134,6 +152,7 @@ const clientFields = {
   name: thirdPartyClients.clientName,
   redirectUris: thirdPartyClients.redirectUris,
   etag: thirdPartyClients.etag,
+  fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
   deviceGrant: declaresDeviceGrant,
 };
@@ -174,7 +193,10 @@ function cacheWindow(cacheSeconds: number) {
 
 function cachedClient(
   clientId: string,
-  row: Pick<typeof thirdPartyClients.$inferSelect, 'status' | 'redirectUris' | 'etag'> & {
+  row: Pick<
+    typeof thirdPartyClients.$inferSelect,
+    'status' | 'redirectUris' | 'etag' | 'fetchedAt'
+  > & {
     name: string;
     fresh: boolean;
     authorizationCode: boolean;
@@ -192,6 +214,7 @@ function cachedClient(
       deviceGrant: row.deviceGrant,
     },
     etag: row.etag,
+    fetchedAt: row.fetchedAt,
     fresh: row.fresh,
   };
 }
@@ -229,27 +252,37 @@ export function identityStoreThirdParty(
     },
 
     async saveClient(input) {
-      const { clientId, metadata, etag, cacheSeconds } = input;
+      const { clientId, metadata, etag, cacheSeconds, expectedFetchedAt } = input;
       const { fetchedAt, cacheExpiresAt } = cacheWindow(cacheSeconds);
       return store.transaction(async tx => {
-        const saved = await tx.execute(sql`
-          INSERT INTO ${thirdPartyClients} (
-            client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
-          ) VALUES (
-            ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
-            ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
-          )
-          ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO UPDATE SET
-            client_name = excluded.client_name,
-            redirect_uris = excluded.redirect_uris,
-            document = excluded.document,
-            etag = excluded.etag,
-            fetched_at = excluded.fetched_at,
-            cache_expires_at = excluded.cache_expires_at
-          WHERE ${thirdPartyClients.status} = 'active'
-          RETURNING 1
-        `);
-        if (saved.rows.length > 0) {
+        // The write replaces only the version the fetch started from: a row that another fetch
+        // committed first is the newer document, and the older answer leaves it alone.
+        const written =
+          expectedFetchedAt === null
+            ? await tx.execute<{ fetched_at: string }>(sql`
+                INSERT INTO ${thirdPartyClients} (
+                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
+                ) VALUES (
+                  ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
+                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
+                )
+                ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO NOTHING
+                RETURNING fetched_at::text AS fetched_at
+              `)
+            : await tx.execute<{ fetched_at: string }>(sql`
+                UPDATE ${thirdPartyClients} SET
+                  client_name = ${metadata.client_name},
+                  redirect_uris = ${sql.param(metadata.redirect_uris)}::text[],
+                  document = ${JSON.stringify(metadata)}::jsonb,
+                  etag = ${etag},
+                  fetched_at = ${fetchedAt},
+                  cache_expires_at = ${cacheExpiresAt}
+                WHERE client_id = ${clientId}
+                  AND status = 'active'
+                  AND fetched_at = ${expectedFetchedAt}::timestamptz
+                RETURNING fetched_at::text AS fetched_at
+              `);
+        if (written.rows.length > 0) {
           return cachedClient(clientId, {
             status: 'active',
             name: metadata.client_name,
@@ -258,28 +291,50 @@ export function identityStoreThirdParty(
               metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
+            fetchedAt: written.rows[0].fetched_at,
             fresh: true,
           });
         }
 
-        const [blocked] = await tx
-          .select({ status: thirdPartyClients.status })
+        // The row another writer committed decides: a blocked client is refused, and a document
+        // that replaced the one the fetch started from answers its own current redirect URIs.
+        const [current] = await tx
+          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
           .from(thirdPartyClients)
           .where(eq(thirdPartyClients.clientId, clientId));
-        if (blocked?.status !== 'blocked') throw new Error('client upsert returned no row');
-        return { status: 'blocked' };
+        if (!current) throw new Error('client upsert returned no row');
+        return cachedClient(clientId, current);
       });
     },
 
-    async extendClient(clientId, cacheSeconds) {
-      const window = cacheWindow(cacheSeconds);
-      await store.transaction(async tx => {
-        await tx
+    async extendClient(clientId, cacheSeconds, expectedEtag) {
+      const { cacheExpiresAt } = cacheWindow(cacheSeconds);
+      return store.transaction(async tx => {
+        const [extended] = await tx
           .update(thirdPartyClients)
-          .set(window)
+          // A 304 says the document is the one the row already holds: the cache window moves, and
+          // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
+          // that started from it still replaces this row.
+          .set({ cacheExpiresAt })
           .where(
-            and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active'))
-          );
+            and(
+              eq(thirdPartyClients.clientId, clientId),
+              eq(thirdPartyClients.status, 'active'),
+              expectedEtag === null
+                ? isNull(thirdPartyClients.etag)
+                : eq(thirdPartyClients.etag, expectedEtag)
+            )
+          )
+          .returning({ ...clientFields, fresh: sql<boolean>`true` });
+        if (extended) return cachedClient(clientId, extended);
+        // Another isolate blocked the client or replaced its document while the 304 was in
+        // flight. The row it wrote decides: a blocked client is refused, and a replaced document
+        // answers its current redirect URIs.
+        const [current] = await tx
+          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
+          .from(thirdPartyClients)
+          .where(eq(thirdPartyClients.clientId, clientId));
+        return current ? cachedClient(clientId, current) : null;
       });
     },
 

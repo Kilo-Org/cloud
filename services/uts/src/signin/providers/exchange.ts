@@ -373,16 +373,16 @@ export async function verifyIdToken(
   audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
+  let payload: JWTPayload;
   try {
-    const { payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
+    ({ payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
       issuer: [...spec.endpoints.issuers],
       audience: typeof audience === 'string' ? audience : [...audience],
       algorithms: [...spec.idTokenAlgorithms],
       requiredClaims:
         spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
       clockTolerance: 60,
-    });
-    return payload;
+    }));
   } catch (error) {
     if (error instanceof errors.JWKSTimeout) throw new ProviderError('retryable', 'jwks_timeout');
     if (error instanceof errors.JOSEError)
@@ -390,6 +390,16 @@ export async function verifyIdToken(
     // createRemoteJWKSet rethrows a failed key-set fetch as it came.
     throw new ProviderError('retryable', 'jwks_unreachable');
   }
+  // OIDC Core section 3.1.3.7: an ID token may name several audiences, and the client must be one
+  // of them. `jwtVerify` refuses a token that names none of the trusted audiences; this closes the
+  // other side, so a token carrying a trusted audience plus an extra one is refused too.
+  const allowed = new Set(typeof audience === 'string' ? [audience] : audience);
+  const named = payload.aud;
+  const audiences = typeof named === 'string' ? [named] : Array.isArray(named) ? named : [];
+  if (audiences.length === 0 || audiences.some(value => !allowed.has(value))) {
+    throw new ProviderError('refused', 'id_token_audience');
+  }
+  return payload;
 }
 
 /** Whether the ID token proves control of `email` (src/signin/providers/specs.ts). */

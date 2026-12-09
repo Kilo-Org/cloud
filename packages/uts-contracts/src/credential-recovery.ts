@@ -51,8 +51,11 @@ export type ClearCredentialRecoveryRequest = z.infer<typeof ClearCredentialRecov
 /**
  * The refusals the route answers with 409, by name: an account that needs no clear, one the store
  * does not hold, one with a prepared authority hold, an unresolved mailbox move, or an authority
- * version that moved past the caller's (`stale_version`). The block's 60-second floor is a
- * separate answer (`block_too_recent`) so an outage or a failed feed publish is never a wait.
+ * version that moved past the caller's (`stale_version`). `operation_conflict` is the receipt key
+ * the caller already used to clear: a newer quarantine holds the account again, so the old
+ * operation is terminal and the caller must start a new one rather than replay it. The block's
+ * 60-second floor is a separate answer (`block_too_recent`) so an outage or a failed feed publish
+ * is never a wait.
  */
 export const UTS_RECOVERY_CLEAR_REFUSAL_ERRORS = [
   'unknown_subject',
@@ -60,6 +63,7 @@ export const UTS_RECOVERY_CLEAR_REFUSAL_ERRORS = [
   'hold_active',
   'mailbox_pending',
   'stale_version',
+  'operation_conflict',
 ] as const;
 export type UtsRecoveryClearRefusal = (typeof UTS_RECOVERY_CLEAR_REFUSAL_ERRORS)[number];
 

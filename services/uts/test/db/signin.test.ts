@@ -244,8 +244,8 @@ describe('browser sessions', () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
     const other = await browserSession(accountId);
-    const { userCodeHash } = await deviceCode();
-    const entry = { userCodeHash, sessionTokenHash: session.hash, clientIp: null };
+    const { userCodeHash, deviceCodeId } = await deviceCode();
+    const entry = { userCodeHash, deviceCodeId, sessionTokenHash: session.hash, clientIp: null };
     expect(await signIn.readDeviceCode(entry)).toMatchObject({ outcome: 'pending' });
 
     const feed = await signIn.endSession(environment, session.hash);
@@ -890,7 +890,13 @@ async function deviceCode(scopes = ['gateway:models.read', 'kilo-chat:messages.r
     network: { ...network, clientIp: `10.${randomBytes(3).join('.')}` },
   });
   expect(created).toMatchObject({ outcome: 'created', interval: 5 });
-  return { code, userCodeHash };
+  const {
+    rows: [{ id: deviceCodeId }],
+  } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+    [sha256(code)]
+  );
+  return { code, userCodeHash, deviceCodeId };
 }
 
 /** An address on a client network of its own, an IPv4 /24 no other test uses. */
@@ -1002,7 +1008,7 @@ describe('device grant', () => {
     );
     const first = await browserSession(accountId);
     const second = await browserSession(accountId);
-    const { userCodeHash } = await deviceCode();
+    const { userCodeHash, deviceCodeId } = await deviceCode();
     const read = (sessionHash: Buffer, clientIp: string | null = ownNetwork()(1)) =>
       signIn.readDeviceCode({ userCodeHash, sessionTokenHash: sessionHash, clientIp });
     expect(await read(randomBytes(32))).toEqual({ outcome: 'no_session' });
@@ -1030,6 +1036,7 @@ describe('device grant', () => {
       await signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: third.hash,
         clientIp: ownNetwork()(1),
         source: 'typed',
@@ -1158,14 +1165,122 @@ describe('device grant', () => {
     expect(stored.rows[0].poll_interval_seconds).toBe(10);
   });
 
+  it('consumes the DPoP proof of a live pending poll, and spends none on an unknown code', async () => {
+    const { code } = await deviceCode();
+    const jkt = randomBytes(32);
+    const jti = randomUUID();
+    const poll = exchangeInput(code, { proof: { jkt, jti } });
+    expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('authorization_pending');
+    const before = await owner.query(
+      'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+      [sha256(code)]
+    );
+    expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('dpop_replay');
+    const after = await owner.query(
+      'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+      [sha256(code)]
+    );
+    expect(after.rows).toEqual(before.rows);
+
+    // An unknown code allocates no replay row, so the same proof still serves a real poll.
+    const proof = { jkt, jti: randomUUID() };
+    expect((await signIn.exchangeDeviceCode(exchangeInput(token(), { proof }))).outcome).toBe(
+      'invalid_grant'
+    );
+    const live = await deviceCode();
+    expect((await signIn.exchangeDeviceCode(exchangeInput(live.code, { proof }))).outcome).toBe(
+      'authorization_pending'
+    );
+  });
+
+  it('takes the shared subject lock before the code row, so a reset wins without a deadlock', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const stale = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash: stale.userCodeHash,
+        deviceCodeId: stale.deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const jkt = randomBytes(32);
+    const grantId = randomUUID();
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+      [accountId]
+    );
+    const redemption = (async () => {
+      const connection = await db.connect('uts_app_a');
+      try {
+        return await identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso, {
+          freshOrgs: authorityFixture.orgs,
+        }).exchangeDeviceCode(exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId }));
+      } finally {
+        await connection.end();
+      }
+    })();
+    try {
+      // The exchange waits on the subject lock, never on the code row the reset will walk.
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query('UPDATE uts.accounts SET revoked_before = now() WHERE id = $1', [
+        accountId,
+      ]);
+      await blocker.query(
+        `UPDATE uts.device_codes SET status = 'denied', denied_at = now(), approved_at = NULL,
+           gate_pass_id = NULL, auth_time = NULL, amr = NULL WHERE device_code_hash = $1`,
+        [sha256(code)]
+      );
+    } finally {
+      await blocker.query('COMMIT');
+      await blocker.end();
+    }
+    expect(await redemption).toMatchObject({ outcome: 'access_denied' });
+    const minted = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(minted.rows).toEqual([{ count: 0 }]);
+
+    // A second approved row whose auth_time predates the reset never mints, even if it was not
+    // yet swept to denied (exercises the subjectIsUnrevoked fence directly).
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(stale.code, { proof: { jkt, jti: randomUUID() }, grantId: randomUUID() })
+      )
+    ).toMatchObject({ outcome: 'invalid_grant' });
+  });
+
   it('approves only with a recent sign-in or a passkey step-up of the session (tier B)', async () => {
     const accountId = await insertAccount(owner);
     const stale = await browserSession(accountId, 20);
-    const { code, userCodeHash } = await deviceCode();
-    const decide = (sessionHash: Buffer, hash = userCodeHash) =>
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    const decide = (sessionHash: Buffer, hash = userCodeHash, id = deviceCodeId) =>
       signIn.decideDeviceCode({
         environment,
         userCodeHash: hash,
+        deviceCodeId: id,
         sessionTokenHash: sessionHash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1217,7 +1332,7 @@ describe('device grant', () => {
 
     const fresh = await browserSession(accountId);
     const second = await deviceCode();
-    expect(await decide(fresh.hash, second.userCodeHash)).toBe('approved');
+    expect(await decide(fresh.hash, second.userCodeHash, second.deviceCodeId)).toBe('approved');
     const pass = await owner.query<{ satisfied_by: string }>(
       `SELECT pass.satisfied_by::text FROM uts.device_codes AS code
        JOIN uts.gate_passes AS pass ON pass.id = code.gate_pass_id WHERE code.device_code_hash = $1`,
@@ -1229,11 +1344,12 @@ describe('device grant', () => {
   it('needs a passkey step-up for a code that came in a link, whatever the sign-in age', async () => {
     const accountId = await insertAccount(owner);
     const fresh = await browserSession(accountId);
-    const { code, userCodeHash } = await deviceCode();
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
     const decideLinked = () =>
       signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: fresh.hash,
         clientIp: network.clientIp,
         source: 'link',
@@ -1266,14 +1382,61 @@ describe('device grant', () => {
     expect(pass.rows[0].satisfied_by).toBe('{passkey}');
   });
 
+  it('decides only the pending row the approval page named when a short code is reused', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const userCodeHash = randomBytes(32);
+    const create = async (code: string) => {
+      expect(
+        await signIn.createDeviceCode({
+          deviceCodeHash: sha256(code),
+          userCodeHash,
+          clientId: 'kilo-cli',
+          scopes: ['gateway:models.read'],
+          network: { ...network, clientIp: `10.${randomBytes(3).join('.')}` },
+        })
+      ).toMatchObject({ outcome: 'created' });
+      const {
+        rows: [{ id }],
+      } = await owner.query<{ id: string }>(
+        'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+        [sha256(code)]
+      );
+      return id;
+    };
+    const decide = (deviceCodeId: string, approve: boolean) =>
+      signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve,
+      });
+    const oldCode = await create(token());
+    // The maintenance sweep drops the expired row; a later request reuses the short code.
+    await owner.query('DELETE FROM uts.device_codes WHERE id = $1', [oldCode]);
+    const currentCode = await create(token());
+    expect(await decide(oldCode, true)).toBe('unknown_code');
+    expect(await decide(oldCode, false)).toBe('unknown_code');
+    const pending = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.device_codes WHERE id = $1',
+      [currentCode]
+    );
+    expect(pending.rows).toEqual([{ status: 'pending' }]);
+    expect(await decide(currentCode, true)).toBe('approved');
+  });
+
   it('issues a DPoP-bound desktop grant once, lets the same poll retry, and revokes on any other reuse', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
-    const { code, userCodeHash } = await deviceCode();
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
     expect(
       await signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: session.hash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1358,6 +1521,7 @@ describe('device grant', () => {
       await signIn.decideDeviceCode({
         environment,
         userCodeHash: denied.userCodeHash,
+        deviceCodeId: denied.deviceCodeId,
         sessionTokenHash: session.hash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1987,6 +2151,44 @@ describe('anonymous write limits', () => {
               uts.anonymous_writer(NULL)::text AS none`
     );
     expect(writers.rows).toEqual([{ v4: '192.0.2.77/32', v6: '2001:db8:1::/48', none: null }]);
+  });
+
+  it('admits exactly the fifth pending code under concurrent starts from one address', async () => {
+    const [first, second] = randomBytes(2);
+    const clientIp = `172.${16 + (first % 16)}.${second}.9`;
+    for (let code = 0; code < 4; code++) {
+      expect((await create(clientIp)).outcome).toBe('created');
+    }
+    // Each concurrent start gets its own app connection, or the single client would serialize them.
+    const connections: pg.Client[] = [];
+    const starts = await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        const connection = await db.connect('uts_app_a');
+        connections.push(connection);
+        const store = identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso, {
+          freshOrgs: authorityFixture.orgs,
+        });
+        return await store.createDeviceCode({
+          deviceCodeHash: sha256(token()),
+          userCodeHash: randomBytes(32),
+          clientId: 'kilo-cli',
+          scopes: ['gateway:models.read'],
+          network: { ...network, clientIp },
+        });
+      })
+    );
+    expect(starts.map(start => start.outcome).sort()).toEqual([
+      'created',
+      'too_many_pending',
+      'too_many_pending',
+    ]);
+    const stored = await owner.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM uts.device_codes
+       WHERE anonymous_writer = uts.anonymous_writer($1::inet) AND status = 'pending'`,
+      [clientIp]
+    );
+    expect(stored.rows).toEqual([{ count: 5 }]);
+    await Promise.all(connections.map(connection => connection.end()));
   });
 
   it('holds at most 5 pending device codes per IPv6 /48, whatever /64 each came from', async () => {

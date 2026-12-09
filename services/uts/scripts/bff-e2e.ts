@@ -312,8 +312,12 @@ async function deviceGrant(clientId: 'kilo-cli' | 'kilo-mobile'): Promise<Device
     url.searchParams.set(name, value);
   }
   // A native redirect (loopback or private-use) needs the confirm page's same-origin POST
-  // (RFC 8252 section 8.6).
-  const response = await browse(url.toString(), { method: 'POST', headers: { Origin: base } });
+  // (RFC 8252 section 8.6). The page carries the binding of this request and session.
+  const page = await browse(url.toString());
+  const html = await page.text();
+  check(page.status === 200, `${clientId} confirm page ${page.status}`);
+  const confirmation = z.string().parse(/name="confirmation" value="([^"]+)"/.exec(html)?.[1]);
+  const response = await browse(url.toString(), formPost({ confirmation }));
   const location = new URL(response.headers.get('Location') ?? 'invalid:');
   check(response.status === 302, `${clientId} code redirect ${response.status}`);
   const code = keep(location.searchParams.get('code') ?? '');

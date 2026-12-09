@@ -97,11 +97,17 @@ type WebCode = { code: string; verifier: string; challenge: string };
 async function issueWebCode(
   accountId: string,
   browserSessionId: string,
-  options: { authTime?: Date; codeChallenge?: string; orgId?: string } = {}
+  options: {
+    authTime?: Date;
+    codeChallenge?: string;
+    orgId?: string;
+    scopes?: string[];
+  } = {}
 ): Promise<WebCode> {
   const code = token();
   const verifier = token();
   const challenge = options.codeChallenge ?? sha256(verifier).toString('base64url');
+  const scopes = options.scopes ?? [SCOPE];
   const outcome = await grants.issueCode({
     environment,
     codeHash: sha256(code),
@@ -109,8 +115,8 @@ async function issueWebCode(
     accountId,
     browserSessionId,
     redirectUri: REDIRECT,
-    audiences: ['uts'],
-    scopes: [SCOPE],
+    audiences: [...new Set(scopes.map(scope => scope.split(':', 1)[0]))],
+    scopes,
     orgId: options.orgId ?? null,
     codeChallenge: challenge,
     authTime: options.authTime ?? new Date(Date.now() - 120_000),
@@ -155,6 +161,20 @@ async function webSession() {
   const issued = await exchange(code, handle);
   expect(issued.outcome).toBe('issued');
   return { accountId, sessionId, handle, code };
+}
+
+/** A stored passkey under a gate pass of `sessionId`, for a step-up of that session. */
+async function insertStepUpPasskey(accountId: string, sessionId: string): Promise<string> {
+  const passId = await insertGatePass(owner, accountId, 'passkey_add', sessionId);
+  const {
+    rows: [{ id }],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+       backed_up, rp_id, name, user_handle, gate_pass_id)
+     VALUES ($1, $2, $3, false, false, 'localhost', 'key', $4, $5) RETURNING id`,
+    [accountId, randomBytes(32), randomBytes(32), randomBytes(32), passId]
+  );
+  return id;
 }
 
 const handleInput = (handle: string) => ({
@@ -490,6 +510,226 @@ describe('kilo-web code exchange', () => {
     expect(
       (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome
     ).toBe('active');
+  });
+
+  it('refuses a code issued before a passkey step-up, and keeps the stepped-up handle', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    // The code is issued first; the session then completes a passkey step-up, which moves its
+    // handle proof forward without touching the code. Exchanging the older code must be refused
+    // before it consumes itself or rotates the handle the step-up just strengthened.
+    const stale = await issueWebCode(accountId, sessionId);
+    const passId = await insertGatePass(owner, accountId, 'passkey_add', sessionId);
+    const passkey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+         backed_up, rp_id, name, user_handle, gate_pass_id)
+       VALUES ($1, $2, $3, false, false, 'localhost', 'key', $4, $5) RETURNING id`,
+      [accountId, randomBytes(32), randomBytes(32), randomBytes(32), passId]
+    );
+    const {
+      rows: [stepUpRow],
+    } = await owner.query<{ completed_at: Date }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes') RETURNING completed_at`,
+      [accountId, sessionId, passkey.rows[0].id]
+    );
+    const {
+      rows: [stepUp],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions
+       SET handle_auth_time = $2,
+           handle_amr = array(
+             SELECT DISTINCT method FROM unnest(handle_amr || '{passkey}'::uts.auth_method[]) method
+           )
+       WHERE id = $1 RETURNING handle_auth_time AS auth_time`,
+      [sessionId, stepUpRow.completed_at]
+    );
+    expect(await exchange(stale, token())).toEqual({ outcome: 'invalid_grant' });
+    // Neither the code nor the stepped-up handle was touched.
+    const codes = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+      [sha256(stale.code)]
+    );
+    expect(codes.rows).toEqual([{ status: 'issued' }]);
+    const stored = await sessionRow(sessionId);
+    expect(stored.handle_hash).toEqual(sha256(handle));
+    expect(stored.handle_auth_time).toEqual(stepUp.auth_time);
+    expect(stored.handle_amr).toContain('passkey');
+    const read = await sessions.read({ handleHash: sha256(handle), assertion: assertion() });
+    expect(read).toMatchObject({ outcome: 'active' });
+    if (read.outcome !== 'active') return;
+    expect(read.session.authTime).toEqual(stepUp.auth_time);
+    expect(read.session.amr).toContain('passkey');
+
+    // A code issued after the passkey step-up folds the step-up and exchanges cleanly.
+    const next = token();
+    const issued = await exchange(await issueWebCode(accountId, sessionId), next);
+    expect(issued.outcome).toBe('issued');
+    if (issued.outcome !== 'issued') return;
+    expect(issued.session.authTime).toEqual(stepUp.auth_time);
+    expect(issued.session.amr).toContain('passkey');
+  });
+
+  it('refuses a code issued 100 microseconds before a step-up, and keeps both untouched', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const stale = await issueWebCode(accountId, sessionId);
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    // The step-up completes 100 microseconds after the code was issued: inside one millisecond,
+    // so either side rounded to a JavaScript `Date` would hide the newer proof.
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       SELECT $1, $2, 'gate', $3, code.created_at + interval '100 microseconds',
+         code.created_at + interval '10 minutes'
+       FROM uts.authorization_codes AS code WHERE code.code_hash = $4
+       RETURNING id`,
+      [accountId, sessionId, passkeyId, sha256(stale.code)]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions AS session SET
+         handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
+         handle_amr = array(
+           SELECT DISTINCT method
+           FROM unnest(session.handle_amr || '{passkey}'::uts.auth_method[]) method
+         )
+       WHERE session.id = $1`,
+      [sessionId, stepUpId]
+    );
+    const before = await owner.query<{ auth_time: string; amr: string }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    // Postgres sees the 100 microseconds: the code predates the handle proof.
+    const newer = await owner.query<{ newer: boolean }>(
+      `SELECT handle_auth_time > (
+         SELECT created_at FROM uts.authorization_codes WHERE code_hash = $2
+       ) AS newer FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId, sha256(stale.code)]
+    );
+    expect(newer.rows).toEqual([{ newer: true }]);
+    expect(await exchange(stale, token())).toEqual({ outcome: 'invalid_grant' });
+    const after = await owner.query<{ auth_time: string; amr: string }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(after.rows).toEqual(before.rows);
+    const codes = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+      [sha256(stale.code)]
+    );
+    expect(codes.rows).toEqual([{ status: 'issued' }]);
+    expect(
+      (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
+    ).toBe('active');
+  });
+
+  it('keeps a handle proof newer than the folded step-up when a later code exchanges', async () => {
+    const { accountId, sessionId } = await webSession();
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    // The secret-CRUD confirmation wrote the step-up in one statement and the session's handle
+    // proof in another, 50 ms later. A code issued after both folds the older step-up.
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() - interval '1 minute', now() + interval '8 minutes')
+       RETURNING id`,
+      [accountId, sessionId, passkeyId]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions AS session SET
+         handle_auth_time = (
+           SELECT completed_at + interval '50 milliseconds' FROM uts.step_ups WHERE id = $2
+         ),
+         handle_amr = array(
+           SELECT DISTINCT method
+           FROM unnest(session.handle_amr || '{passkey}'::uts.auth_method[]) method
+         )
+       WHERE session.id = $1`,
+      [sessionId, stepUpId]
+    );
+    const issued = await exchange(await issueWebCode(accountId, sessionId), token());
+    expect(issued.outcome).toBe('issued');
+    if (issued.outcome !== 'issued') return;
+    expect(issued.session).toMatchObject({ sessionId, amr: expect.arrayContaining(['passkey']) });
+    const kept = await owner.query<{ kept: boolean; amr: string }>(
+      `SELECT handle_auth_time = (
+         SELECT completed_at + interval '50 milliseconds' FROM uts.step_ups WHERE id = $2
+       ) AS kept, handle_amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId, stepUpId]
+    );
+    expect(kept.rows[0]?.kept).toBe(true);
+    expect(kept.rows[0]?.amr).toContain('passkey');
+  });
+
+  it('keeps the handle proof after the step-up row is cleaned up, when a later code exchanges', async () => {
+    const { accountId, sessionId } = await webSession();
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() - interval '1 minute', now() + interval '8 minutes')
+       RETURNING id`,
+      [accountId, sessionId, passkeyId]
+    );
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: string }>(
+      `UPDATE uts.browser_sessions AS session SET
+         handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
+         handle_amr = array(
+           SELECT DISTINCT method
+           FROM unnest(session.handle_amr || '{passkey}'::uts.auth_method[]) method
+         )
+       WHERE session.id = $1
+       RETURNING handle_auth_time::text AS auth_time`,
+      [sessionId, stepUpId]
+    );
+    // The maintenance sweep deletes the expired step-up row; the session keeps its proof.
+    await owner.query('DELETE FROM uts.step_ups WHERE id = $1', [stepUpId]);
+    const issued = await exchange(await issueWebCode(accountId, sessionId), token());
+    expect(issued.outcome).toBe('issued');
+    if (issued.outcome !== 'issued') return;
+    expect(issued.session.amr).toContain('passkey');
+    const stored = await owner.query<{ auth_time: string; amr: string }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(stored.rows[0]?.auth_time).toBe(proofAuthTime);
+    expect(stored.rows[0]?.amr).toContain('passkey');
+  });
+
+  it('refuses a per-session-only runtime control scope before consuming the code or rotating the handle', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const before = await sessionRow(sessionId);
+    const scope = PERSONAL_RUNTIME_CONTROL_SCOPES.interruptSession;
+    const code = await issueWebCode(accountId, sessionId, { scopes: [scope] });
+    expect(await exchange(code, token())).toEqual({ outcome: 'invalid_scope' });
+    // Neither the code nor the working browser handle was touched.
+    const stored = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+      [sha256(code.code)]
+    );
+    expect(stored.rows).toEqual([{ status: 'issued' }]);
+    const after = await sessionRow(sessionId);
+    expect(after.handle_hash).toEqual(before.handle_hash);
+    expect(after.handle_amr).toEqual(before.handle_amr);
+    expect(
+      (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
+    ).toBe('active');
+    // The live browser session still mints the same scope through its own route.
+    expect(
+      await sessions.mint({ ...handleInput(handle), scope, stepUp: false, orgId: null })
+    ).toMatchObject({ outcome: 'issued', scopes: [scope] });
   });
 
   it('refuses a code whose browser session ended or a subject revocation covers', async () => {

@@ -122,18 +122,16 @@ export async function verifyEmailCode(
   if (ip !== null && (await emailNetworkAtLimit(tx, ip))) return { outcome: 'network_limited' };
   const hash = bytes(input.emailHash);
   const l = emailCodeLimits;
-  const stopped = await tx
-    .select({ emailHash: l.emailHash })
+  // Lock the mailbox's limit row before its codes, the order `startEmail` uses. Reading the stop
+  // state under this lock keeps a wrong entry that stops the mailbox and a concurrent start from
+  // taking the two rows in opposite orders, which would deadlock them. No row means no code was
+  // ever started for this address.
+  const [limit] = await tx
+    .select({ stopped: sql<boolean>`(${l.status} = 'stopped' and ${l.stoppedUntil} > now())` })
     .from(l)
-    .where(
-      and(
-        eq(l.purpose, 'sign_in'),
-        eq(l.emailHash, hash),
-        eq(l.status, 'stopped'),
-        gt(l.stoppedUntil, now)
-      )
-    );
-  if (stopped.length !== 0) return { outcome: 'codes_stopped' };
+    .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, hash)))
+    .for('update');
+  if (limit?.stopped === true) return { outcome: 'codes_stopped' };
 
   const c = emailCodes;
   const [row] = await tx

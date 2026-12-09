@@ -584,7 +584,9 @@ const signIn = () =>
     lastUsed: null,
   });
 
+const DEVICE_CODE_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000001';
 const device: PendingDevice = {
+  deviceCodeId: DEVICE_CODE_ID,
   accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
@@ -595,8 +597,18 @@ const device: PendingDevice = {
   city: null,
 };
 const APPROVAL_SESSION = 'a'.repeat(43);
+const APPROVAL_BINDING = 'b'.repeat(43);
 const approval = (source: UserCodeSource) =>
-  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID, APPROVAL_SESSION);
+  deviceApprovalPage(
+    'ABCD-EFGH',
+    source,
+    'Kilo',
+    device,
+    RP_ID,
+    APPROVAL_SESSION,
+    undefined,
+    APPROVAL_BINDING
+  );
 
 describe('passkey sign-in on the issuer host', () => {
   it('hides the passkey and shows the notice when the browser reports no related origins', async () => {
@@ -788,6 +800,8 @@ describe('device approval on the issuer host', () => {
           user_code: 'ABCD-EFGH',
           source: 'link',
           approval_session: APPROVAL_SESSION,
+          approval_binding: APPROVAL_BINDING,
+          device_code_id: DEVICE_CODE_ID,
           approve: false,
         },
       },

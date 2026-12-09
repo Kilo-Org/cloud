@@ -95,15 +95,24 @@ async function refresh(
   cached: CachedClient | null
 ): Promise<ClientResolution> {
   const etag = cached?.status === 'active' ? cached.etag : null;
+  // The version the fetch started from: the save replaces only that row, so an answer that
+  // commits after another fetch's newer document never overwrites it.
+  const expectedFetchedAt = cached?.status === 'active' ? cached.fetchedAt : null;
   const fetched: MetadataFetchOutcome = await fetchClientMetadata(clientId, etag, deps.fetcher);
   switch (fetched.kind) {
     case 'not_modified': {
       if (cached?.status !== 'active') {
         return remember(deps, clientId, { kind: 'refused', reason: 'unexpected 304' });
       }
-      await deps.store(store => store.extendClient(clientId, fetched.cacheSeconds));
+      const extended = await deps.store(store =>
+        store.extendClient(clientId, fetched.cacheSeconds, cached.etag)
+      );
       deps.failures.delete(clientId);
-      return served(cached);
+      // The row the conditional extension read is authoritative: a client blocked or a document
+      // replaced while this 304 was in flight answers its current status, never the stale copy.
+      return extended === null
+        ? remember(deps, clientId, { kind: 'unavailable', retryAfterSeconds: 1 })
+        : served(extended);
     }
     case 'document': {
       const saved = await deps.store(store =>
@@ -112,6 +121,7 @@ async function refresh(
           metadata: fetched.metadata,
           etag: fetched.etag,
           cacheSeconds: fetched.cacheSeconds,
+          expectedFetchedAt,
         })
       );
       deps.failures.delete(clientId);

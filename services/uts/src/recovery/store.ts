@@ -1,4 +1,4 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import type { UtsEnvironment, UtsRecoveryClearRefusal } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore } from '../db/client';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
@@ -9,32 +9,20 @@ import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entrie
  */
 export type ClearCredentialRecoveryOutcome =
   | { status: 'cleared'; entries: FeedEntry[]; replayed: boolean }
-  | {
-      status: 'refused';
-      error:
-        | 'not_quarantined'
-        | 'unknown_subject'
-        | 'hold_active'
-        | 'mailbox_pending'
-        | 'stale_version';
-    }
+  | { status: 'refused'; error: UtsRecoveryClearRefusal }
   | { status: 'block_too_recent'; retryAfterSeconds: number };
 
 /**
  * The SQLSTATE constraint each refusal names, so the route can answer a clean status without
  * reading a message. The routine raises every one of them itself; anything else stays a failure.
  */
-const REFUSALS: Readonly<
-  Record<
-    string,
-    'not_quarantined' | 'unknown_subject' | 'hold_active' | 'mailbox_pending' | 'stale_version'
-  >
-> = {
+const REFUSALS: Readonly<Record<string, UtsRecoveryClearRefusal>> = {
   credential_recovery_not_required: 'not_quarantined',
   credential_recovery_no_account: 'unknown_subject',
   credential_recovery_hold_active: 'hold_active',
   credential_recovery_mailbox_pending: 'mailbox_pending',
   credential_recovery_stale_version: 'stale_version',
+  credential_recovery_operation_conflict: 'operation_conflict',
 };
 
 /** One row the routine answers: a feed entry, or the replay marker that carries the flag alone. */
@@ -52,9 +40,12 @@ const BLOCK_FLOOR_RETRY_SECONDS = 60;
 
 /**
  * Clears one account's credential-recovery quarantine through
- * `uts.clear_credential_recovery` (0051), the `uts_owner`-owned definer routine that writes the
- * operation receipt, the audit row naming the operator and that account, the account's own
- * `unblocked_account` feed entry and the account update in one statement.
+ * `uts.clear_credential_recovery` (0051, re-created in 0058), the `uts_owner`-owned definer routine
+ * that writes the operation receipt, the audit row naming the operator and that account, the
+ * account's own `unblocked_account` feed entry and the account update in one statement.
+ *
+ * A repeat of an operation id whose account another quarantine holds again is a terminal
+ * `operation_conflict`, never a receipt-key collision, and it leaves the newer quarantine in place.
  *
  * This must run on the operator connection (`IDENTITY_STORE_OPERATOR`, logins
  * `uts_kid_revoker_a`/`_b` inheriting the `uts_kid_revoker` capability role — never `uts_owner`,

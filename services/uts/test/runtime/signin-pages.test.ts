@@ -27,6 +27,7 @@ const PASSKEY_CONNECT = "connect-src 'self' https://app.kilo.ai/.well-known/weba
 const APPROVAL_SESSION = 'a'.repeat(43);
 
 const device: PendingDevice = {
+  deviceCodeId: '7c1e7f1e-6a4e-4d4e-9c1e-000000000001',
   accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],

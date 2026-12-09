@@ -914,12 +914,19 @@ describe('the audited git-forge migration revocation', () => {
         org: ORG,
       })
     ).toEqual([]);
-    const tombstones = await owner.query<{ kind: string; subject_id: string }>(
-      `SELECT kind, subject_id FROM uts.revocations
-       WHERE kind = 'workflow_grant' AND subject_id = $1`,
+    // No row exists yet, so no consumer holds a token: the cancellation is durable and names the
+    // abandoning account, and it publishes no ownerless feed entry another account's retirement
+    // could plant against the grant's real owner.
+    const retired = await owner.query<{ grant_id: string; account_id: string }>(
+      'SELECT grant_id, account_id FROM uts.retired_workflow_migrations WHERE grant_id = $1',
       [grantId]
     );
-    expect(tombstones.rows).toEqual([{ kind: 'workflow_grant', subject_id: grantId }]);
+    expect(retired.rows).toEqual([{ grant_id: grantId, account_id: accountId }]);
+    const feed = await owner.query<{ kind: string }>(
+      `SELECT kind FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = $1`,
+      [grantId]
+    );
+    expect(feed.rows).toHaveLength(0);
 
     // The mint that arrives late refuses the tombstoned grant and creates no row.
     expect(
@@ -938,6 +945,171 @@ describe('the audited git-forge migration revocation', () => {
       [accountId]
     );
     expect(rows.rows[0].count).toBe(0);
+  });
+
+  it('ends the grant after its creation audit rows are purged', async () => {
+    const accountId = await member();
+    const idempotencyKey = `backfill-${randomUUID()}`;
+    const grantId = await migrated(accountId, idempotencyKey);
+    const purged = await owner.query(
+      `DELETE FROM uts.audit_events
+        WHERE event_type = 'ai.kilo.uts.workflow_grant.created' AND account_id = $1`,
+      [accountId]
+    );
+    expect(purged.rowCount ?? 0).toBeGreaterThan(0);
+
+    // The grant's own provenance outlives the audit partitions: a replay is still the same grant
+    // and a retirement still ends it.
+    expect(
+      await grants.migrateGitForgeGrant({
+        environment,
+        accountId,
+        scopes: [GITLAB_SCOPE],
+        org: ORG,
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey,
+        migratedByWorkload: 'web',
+      })
+    ).toEqual({ outcome: 'created', grantId });
+    const provenance = await owner.query<{ server_migration: boolean }>(
+      'SELECT server_migration FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(provenance.rows).toEqual([{ server_migration: true }]);
+    expect(
+      await grants.revokeMigratedGitForgeGrant({
+        environment,
+        grantId,
+        accountId,
+        revokedByWorkload: 'web',
+      })
+    ).toEqual([expect.objectContaining({ kind: 'workflow_grant', id: grantId })]);
+    const row = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(row.rows[0].status).toBe('revoked');
+  });
+
+  it('keeps a pre-mint cancellation after the feed entry expires', async () => {
+    const accountId = await member();
+    const idempotencyKey = `backfill-${randomUUID()}`;
+    const grantId = await deriveMigratedGitForgeGrantId({
+      environment,
+      accountId,
+      org: ORG,
+      scopes: [GITLAB_SCOPE],
+      idempotencyKey,
+    });
+    const revoke = {
+      environment,
+      accountId,
+      revokedByWorkload: 'web',
+      idempotencyKey,
+      scopes: [GITLAB_SCOPE],
+      org: ORG,
+    };
+    expect(await grants.revokeMigratedGitForgeGrant(revoke)).toEqual([]);
+    const retired = await owner.query<{ grant_id: string; account_id: string }>(
+      'SELECT grant_id, account_id FROM uts.retired_workflow_migrations WHERE grant_id = $1',
+      [grantId]
+    );
+    expect(retired.rows).toEqual([{ grant_id: grantId, account_id: accountId }]);
+
+    // The 20-minute window the old feed entry lived in has long expired (and no entry was written
+    // for a grant that never existed): the durable tombstone alone must refuse the mint.
+    await owner.query(
+      `DELETE FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = $1`,
+      [grantId]
+    );
+    expect(
+      await grants.migrateGitForgeGrant({
+        environment,
+        accountId,
+        scopes: [GITLAB_SCOPE],
+        org: ORG,
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey,
+        migratedByWorkload: 'web',
+      })
+    ).toEqual({ outcome: 'subject_revoked' });
+    const rows = await owner.query<{ count: number }>(
+      'SELECT count(*)::integer AS count FROM uts.workflow_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(rows.rows[0].count).toBe(0);
+  });
+
+  it('keeps a cancellation recorded for another account from blocking the owner', async () => {
+    const accountId = await member();
+    const otherAccountId = await member();
+    const idempotencyKey = `backfill-${randomUUID()}`;
+    const grantId = await deriveMigratedGitForgeGrantId({
+      environment,
+      accountId,
+      org: ORG,
+      scopes: [GITLAB_SCOPE],
+      idempotencyKey,
+    });
+
+    // A retirement that names another account records its own tombstone, and it publishes no
+    // ownerless feed entry that would block the grant's real owner for its 20-minute window.
+    expect(
+      await grants.revokeMigratedGitForgeGrant({
+        environment,
+        grantId,
+        accountId: otherAccountId,
+        revokedByWorkload: 'web',
+      })
+    ).toEqual([]);
+    const retired = await owner.query<{ account_id: string }>(
+      'SELECT account_id FROM uts.retired_workflow_migrations WHERE grant_id = $1',
+      [grantId]
+    );
+    expect(retired.rows).toEqual([{ account_id: otherAccountId }]);
+
+    // The owner's delayed mint still creates the grant it derives.
+    expect(
+      await grants.migrateGitForgeGrant({
+        environment,
+        accountId,
+        scopes: [GITLAB_SCOPE],
+        org: ORG,
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey,
+        migratedByWorkload: 'web',
+      })
+    ).toEqual({ outcome: 'created', grantId });
+  });
+
+  it('still refuses a mint an older Worker cancelled through the feed alone', async () => {
+    const accountId = await member();
+    const idempotencyKey = `backfill-${randomUUID()}`;
+    const grantId = await deriveMigratedGitForgeGrantId({
+      environment,
+      accountId,
+      org: ORG,
+      scopes: [GITLAB_SCOPE],
+      idempotencyKey,
+    });
+    // A Worker from before the durable table recorded the cancellation only as the 20-minute feed
+    // entry: the mint keeps honouring it for the rest of that window.
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+       VALUES ('workflow_grant', $1, now() + interval '20 minutes')`,
+      [grantId]
+    );
+    expect(
+      await grants.migrateGitForgeGrant({
+        environment,
+        accountId,
+        scopes: [GITLAB_SCOPE],
+        org: ORG,
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey,
+        migratedByWorkload: 'web',
+      })
+    ).toEqual({ outcome: 'subject_revoked' });
   });
 
   it('never resurrects a revoked migration grant when its checkpoint key replays', async () => {

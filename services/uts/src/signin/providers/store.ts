@@ -73,7 +73,14 @@ export type StartFlowInput = {
 
 export type StartFlowResult =
   | { outcome: 'started'; workosConnectionId: string | null }
-  | { outcome: 'no_session' | 'gate_required' | 'no_sso_connection' | 'sso_changed' };
+  | {
+      outcome:
+        | 'no_session'
+        | 'gate_required'
+        | 'no_sso_connection'
+        | 'sso_changed'
+        | 'sso_unavailable';
+    };
 
 /**
  * What the provider showed about the person beyond the identity: the OAuth client the provider
@@ -158,6 +165,8 @@ export type CompleteFlowResult =
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
   | { outcome: 'linked'; returnTo: string }
   | { outcome: 'invalid_state' }
+  /** The live SSO authority read failed; the flow stays issued and a retry can complete it. */
+  | { outcome: 'authority_unavailable' }
   | {
       outcome:
         | AccountRefusal
@@ -327,6 +336,12 @@ export type ProviderSignInStore = {
   ssoDispatchOf(domain: string): Promise<SsoDispatch>;
   /** The confirmation card of an IdP-initiated sign-in's connection, when this issuer serves it. */
   ssoConnectionCard(connectionId: string): Promise<SsoConnectionCard | undefined>;
+  /**
+   * The live SSO authority of one WorkOS connection, read without a memoized answer: a callback
+   * checks it before it spends the provider's single-use code. Null when UTS has no SSO port.
+   * Optional because a store built without the SSO side (an email-only fake) has none to read.
+   */
+  ssoAuthorityOf?(connectionId: string): Promise<OrgAuthority | null>;
   readFlow(
     stateHash: Uint8Array,
     binderHash: Uint8Array,
@@ -464,6 +479,8 @@ export function identityStoreProviderSignIn(
     ssoDispatchOf: async domain => (sso === null ? 'none' : await ssoDispatchOf(sso, domain)),
     ssoConnectionCard: async connectionId =>
       freshSso === null ? undefined : await ssoConnectionCard(freshSso, connectionId),
+    ssoAuthorityOf: async connectionId =>
+      freshSso === null ? null : await ssoAuthorityForConnection(freshSso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
     completeFlow: async input => {

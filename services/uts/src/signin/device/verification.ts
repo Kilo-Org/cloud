@@ -52,6 +52,10 @@ const DecisionSchema = z.strictObject({
   user_code: z.string().max(32),
   source: z.enum(['typed', 'link']),
   approval_session: z.string().length(43),
+  /** The first-party page's own proof of the source and code it showed. */
+  approval_binding: BindingSchema.optional(),
+  /** The first-party pending row the page showed, which its decision must match. */
+  device_code_id: z.uuid().optional(),
   approve: z.boolean(),
   third_party: z
     .strictObject({
@@ -70,6 +74,24 @@ const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
 // Tie approval and sign-out to the displayed sign-in without exposing the cookie or its store hash.
 async function approvalSession(cookie: string): Promise<string> {
   return base64url(await sha256(`uts-device-approval:${cookie}`));
+}
+
+/**
+ * The proof that a first-party approval page showed this source for this code in this browser.
+ * The decision only echoes `source`, so without this a page rendered for a code that arrived in a
+ * link could approve it as typed and skip the passkey tier B check the link requires. The value
+ * rides in the page that rendered it, so two pending approvals in one browser, or the same code
+ * opened twice with another source, never overwrite each other. A first-party decision finds its
+ * code by its `user_code_hash` and the row id the page showed, so binding both decides the same
+ * row the statement will decide: a short code reused by a newer row never accepts an older page.
+ */
+async function firstPartyApprovalBinding(
+  key: UserCodeKey,
+  context: Pick<ApprovalContext, 'cookie' | 'code' | 'source' | 'deviceCodeId'>
+): Promise<string> {
+  return base64url(
+    await userCodeHash(key, JSON.stringify(['uts-first-party-device-approval', context]))
+  );
 }
 
 type ApprovalContext = {
@@ -200,7 +222,14 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           name,
           read,
           deps.config.relyingParty.rpId,
-          await approvalSession(cookie)
+          await approvalSession(cookie),
+          undefined,
+          await firstPartyApprovalBinding(key, {
+            cookie,
+            code: normalized,
+            source,
+            deviceCodeId: read.deviceCodeId,
+          })
         );
       }
       case 'pending_third_party': {
@@ -329,28 +358,49 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
     if (body.approval_session !== (await approvalSession(cookie))) {
       return jsonResponse({ error: 'session_changed' }, 409);
     }
-    const consent = body.third_party;
+    const thirdParty = body.third_party;
     const key = await importUserCodeKey(deps.userCodeSecret);
-    if (consent !== undefined) {
+    const codeHash = await userCodeHash(key, normalized);
+    let deviceCodeId: string;
+    let expected: string;
+    if (thirdParty === undefined) {
+      // The page's own proof names the source and the pending row it showed: a link page cannot
+      // approve as typed and skip the passkey check the link requires, and an older page cannot
+      // decide a newer row that reused its short code.
+      if (body.device_code_id === undefined) return jsonResponse({ error: 'client_denied' }, 404);
+      deviceCodeId = body.device_code_id;
+      expected = await firstPartyApprovalBinding(key, {
+        cookie,
+        code: normalized,
+        source: body.source,
+        deviceCodeId,
+      });
+    } else {
       if (deps.thirdParty === undefined) return jsonResponse({ error: 'client_denied' }, 404);
+      deviceCodeId = thirdParty.device_code_id;
       const context = {
         cookie,
         code: normalized,
         source: body.source,
-        deviceCodeId: consent.device_code_id,
+        deviceCodeId,
       };
-      const expected = await approvalBinding(
+      expected = await approvalBinding(
         key,
         context,
-        consent.page_binding,
-        body.approve ? consent.organization : 'deny'
+        thirdParty.page_binding,
+        body.approve ? thirdParty.organization : 'deny'
       );
-      const encoder = new TextEncoder();
-      if (!timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))) {
-        return jsonResponse({ error: 'client_denied' }, 404);
-      }
     }
-    const codeHash = await userCodeHash(key, normalized);
+    const consent = thirdParty ?? { binding: body.approval_binding ?? '' };
+    const encoder = new TextEncoder();
+    // A missing or wrongly shaped proof never reaches the constant-time compare, which refuses
+    // different lengths.
+    if (
+      consent.binding.length !== expected.length ||
+      !timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))
+    ) {
+      return jsonResponse({ error: 'client_denied' }, 404);
+    }
     const sessionHash = await sha256(cookie);
     const outcome = await deps.signIn(store =>
       store.decideDeviceCode({
@@ -360,11 +410,11 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
         clientIp: requestNetwork(request).clientIp,
         source: body.source,
         approve: body.approve,
-        ...(consent !== undefined && {
+        deviceCodeId,
+        ...(thirdParty !== undefined && {
           thirdParty: {
-            deviceCodeId: consent.device_code_id,
-            orgId: consent.organization,
-            consent: consent.consent,
+            orgId: thirdParty.organization,
+            consent: thirdParty.consent,
             scopes: deps.scopes,
           },
         }),

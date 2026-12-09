@@ -2,9 +2,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
   UTS_GRANT_TYPES,
+  UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
@@ -25,7 +27,13 @@ import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/d
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
-import { TestDatabase, insertAccount, insertGatePass, waitForLockWaiters } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertDeviceSession,
+  insertGatePass,
+  waitForLockWaiters,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -100,6 +108,7 @@ async function client(deviceGrant = false): Promise<string> {
     },
     etag: '"v1"',
     cacheSeconds: 600,
+    expectedFetchedAt: null,
   });
   return clientId;
 }
@@ -173,8 +182,8 @@ describe('third-party device approval and redemption', () => {
         source: 'typed' as const,
         clientIp: null,
         approve: true,
+        deviceCodeId: pending.deviceCodeId,
         thirdParty: {
-          deviceCodeId: pending.deviceCodeId,
           orgId: null,
           consent: [SCOPE],
           scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
@@ -183,7 +192,7 @@ describe('third-party device approval and redemption', () => {
       expect(
         await signIn.decideDeviceCode({
           ...approve,
-          thirdParty: { ...approve.thirdParty, deviceCodeId: randomUUID() },
+          deviceCodeId: randomUUID(),
         })
       ).toBe('unknown_code');
       expect(await signIn.decideDeviceCode({ ...approve, source: 'link' })).toBe('gate_required');
@@ -332,8 +341,8 @@ describe('third-party device approval and redemption', () => {
       source: 'typed' as const,
       clientIp: null,
       approve: true,
+      deviceCodeId: pending.deviceCodeId,
       thirdParty: {
-        deviceCodeId: pending.deviceCodeId,
         orgId: null,
         consent: [SCOPE],
         scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
@@ -430,8 +439,8 @@ describe('third-party device approval and redemption', () => {
             source: 'typed',
             clientIp: null,
             approve: true,
+            deviceCodeId: pending.deviceCodeId,
             thirdParty: {
-              deviceCodeId: pending.deviceCodeId,
               orgId,
               consent: [SCOPE],
               scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
@@ -660,7 +669,7 @@ function exchangeInput(
 describe('client metadata cache', () => {
   it('stores and refreshes an active client, and keeps a blocked one blocked with its old copy', async () => {
     const clientId = await client();
-    expect(await thirdParty.readClient(clientId)).toEqual({
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
       status: 'active',
       record: {
         clientId,
@@ -677,7 +686,7 @@ describe('client metadata cache', () => {
       [clientId]
     );
     expect(await thirdParty.readClient(clientId)).toMatchObject({ fresh: false });
-    await thirdParty.extendClient(clientId, 900);
+    await thirdParty.extendClient(clientId, 900, '"v1"');
     expect(await thirdParty.readClient(clientId)).toMatchObject({ fresh: true });
 
     await owner.query(
@@ -694,6 +703,7 @@ describe('client metadata cache', () => {
         },
         etag: null,
         cacheSeconds: 600,
+        expectedFetchedAt: null,
       })
     ).toEqual({ status: 'blocked' });
     const row = await owner.query(
@@ -716,6 +726,7 @@ describe('client metadata cache', () => {
         },
         etag: null,
         cacheSeconds: 86401,
+        expectedFetchedAt: null,
       })
     ).rejects.toMatchObject({ sqlState: '22023' });
     expect(await thirdParty.readClient(clientId)).toBeNull();
@@ -1169,6 +1180,184 @@ describe('the broker exchange statement', () => {
         exchangeInput({ accountId, clientId, grantId: familyId, lifetimeSeconds: 301 })
       )
     ).rejects.toMatchObject({ sqlState: '22023' });
+  });
+
+  it('re-checks an organization-bound third-party family on exchange, refresh and introspection', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const orgId = randomUUID();
+    const browserSessionId = randomUUID();
+    const sessionTokenHash = sha256(token());
+    const authTime = new Date();
+    const workosConnectionId = `conn_${randomUUID()}`;
+    const workosOrganizationId = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    const seeded = authorityFixture.connection(orgId, {
+      workosConnectionId,
+      workosOrganizationId,
+    });
+    await owner.query(
+      `INSERT INTO uts.browser_sessions
+       (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
+         sso_connection_id, sso_organization_id, selected_sso_activation)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days',
+         $5, $6, $7)`,
+      [
+        browserSessionId,
+        accountId,
+        sessionTokenHash,
+        authTime,
+        workosConnectionId,
+        workosOrganizationId,
+        seeded.selectedSsoActivation,
+      ]
+    );
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId,
+      scopes: [SCOPE],
+    });
+    if (consent.outcome !== 'granted') throw new Error('expected a required-SSO consent');
+    const codeHash = sha256(token());
+    const codeChallenge = sha256(token()).toString('base64url');
+    const redirectUri = 'https://client.example.com/callback';
+    await expect(
+      grants.issueCode({
+        environment,
+        codeHash,
+        client: { kind: 'third_party', clientId, consentId: consent.consentId },
+        accountId,
+        browserSessionId,
+        redirectUri,
+        audiences: ['kilo-mcp'],
+        scopes: [SCOPE],
+        orgId,
+        codeChallenge,
+        authTime,
+        amr: ['sso'],
+      })
+    ).resolves.toEqual({ outcome: 'issued', orgRole: 'member' });
+    const grantId = randomUUID();
+    let current = sha256(token());
+    await expect(
+      grants.exchangeCode({
+        environment,
+        codeHash,
+        clientId,
+        redirectUri,
+        codeChallenge,
+        binding: { kind: 'third_party' },
+        grantId,
+        refreshTokenHash: current,
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', orgId });
+    const rotate = async () => {
+      const next = sha256(token());
+      const result = await grants.refreshThirdParty({
+        environment,
+        clientId,
+        tokenHash: current,
+        newTokenHash: next,
+        scopes: null,
+        resources: null,
+      });
+      if (result.outcome === 'issued') current = next;
+      return result;
+    };
+    const introspect = () => grants.introspect({ tokenHash: current, clientId, proof: null });
+    const delegated = exchangeInput({
+      accountId,
+      clientId,
+      grantId,
+      orgId,
+      subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
+    });
+    await expect(rotate()).resolves.toMatchObject({
+      outcome: 'issued',
+      familyId: grantId,
+      orgRole: 'member',
+    });
+    await expect(introspect()).resolves.toMatchObject({ outcome: 'active', grantId });
+    await expect(grants.exchangeDelegated(delegated)).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+    // A removed membership refuses the family's refresh, introspection and broker exchange.
+    authorityFixture.removeMember(accountId, orgId);
+    await expect(rotate()).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
+    await expect(grants.exchangeDelegated(delegated)).resolves.toEqual({
+      outcome: 'invalid_grant',
+    });
+    authorityFixture.member(accountId, orgId, 'member');
+    await expect(rotate()).resolves.toMatchObject({ outcome: 'issued', familyId: grantId });
+    await expect(grants.exchangeDelegated(delegated)).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+    // A re-bound connection no longer matches the proof the family was issued under.
+    authorityFixture.replaceConnection(orgId, `conn_${randomUUID()}`);
+    await expect(rotate()).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
+    await expect(grants.exchangeDelegated(delegated)).resolves.toEqual({
+      outcome: 'invalid_grant',
+    });
+  });
+
+  it('re-checks every organization-bound first-party exchange, not only the extension', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const workosConnectionId = `conn_${randomUUID()}`;
+    const workosOrganizationId = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    const seeded = authorityFixture.connection(orgId, {
+      workosConnectionId,
+      workosOrganizationId,
+    });
+    const deviceSessionId = await insertDeviceSession(owner, accountId, 'mobile');
+    const grantId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, org_id, idle_expires_at, expires_at,
+         selected_sso_connection, selected_sso_organization, selected_sso_activation
+       ) VALUES ($1, $2, $3, 'kilo-mobile', 'mobile', $4, $5,
+         ARRAY['kilo-api:cloud-agent.sessions.write']::text[], $6,
+         now() + interval '30 days', now() + interval '90 days', $7, $8, $9)`,
+      [
+        grantId,
+        accountId,
+        deviceSessionId,
+        randomBytes(32),
+        randomBytes(32),
+        orgId,
+        workosConnectionId,
+        workosOrganizationId,
+        seeded.selectedSsoActivation,
+      ]
+    );
+    const input = exchangeInput({
+      accountId,
+      clientId: 'kilo-mobile',
+      clientKind: 'first_party',
+      grantId,
+      orgId,
+      subjectScope: 'kilo-api:cloud-agent.sessions.write',
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      actor: UTS_RUNTIME_DELEGATION_ACTOR,
+      subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
+    });
+    await expect(grants.exchangeDelegated(input)).resolves.toMatchObject({ outcome: 'issued' });
+    authorityFixture.removeMember(accountId, orgId);
+    await expect(grants.exchangeDelegated(input)).resolves.toEqual({ outcome: 'invalid_grant' });
+    authorityFixture.member(accountId, orgId, 'member');
+    await expect(grants.exchangeDelegated(input)).resolves.toMatchObject({ outcome: 'issued' });
+    authorityFixture.replaceConnection(orgId, `conn_${randomUUID()}`);
+    await expect(grants.exchangeDelegated(input)).resolves.toEqual({ outcome: 'invalid_grant' });
   });
 });
 

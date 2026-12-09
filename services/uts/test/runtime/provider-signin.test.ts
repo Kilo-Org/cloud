@@ -20,6 +20,7 @@ import type { PendingAuthorization } from '../../src/oauth/authorize';
 import type { BrowserSession, CliOrgPreflight } from '../../src/signin/store';
 import { SESSION_COOKIE } from '../../src/signin/session';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
+import type { OrgAuthority } from '../../src/sso-authority/ports';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { ProviderFailure } from '../../src/signin/providers/exchange';
 import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
@@ -339,6 +340,11 @@ function methodsWith(
       (async () => {
         throw new Error('unexpected ssoConnectionCard call');
       }),
+    // Not recorded: every WorkOS callback that names a connection reads it; a test that checks the
+    // read passes one, and the rest answer that the connection has no SSO policy.
+    ssoAuthorityOf:
+      implementation.ssoAuthorityOf ??
+      (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),
     readFlow:
       implementation.readFlow ??
       (async () => {
@@ -840,6 +846,98 @@ describe('provider routes', () => {
     expect(html).toContain('<a href="/device" class="back-link">Back</a>');
     expect(html).not.toContain(sealed.split('?')[1]);
     expect(calls).toEqual([]);
+  });
+
+  it('keeps the flow binder cookie when the flow read fails retryably before the provider exchange', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const callback = () =>
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      });
+    for (const [failure, cleared] of [
+      ['retryable', false],
+      ['permanent', true],
+    ] as const) {
+      const { methods } = methodsWith({
+        readFlow: async () => {
+          throw storeFailure(failure);
+        },
+      });
+      const response = await finishFlow(callback(), methods, 'google', state, async () => {
+        throw new Error('the provider code must not be exchanged');
+      });
+      expect(response.status).toBe(cleared ? 500 : 503);
+      const setCookie = response.headers.get('Set-Cookie');
+      if (cleared) expect(setCookie).toContain('Max-Age=0');
+      else expect(setCookie).toBeNull();
+    }
+  });
+
+  it('checks a named WorkOS connection before spending the provider code, and keeps the binder', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: webReturnTo(),
+        connection: 'conn_test',
+        organization: 'org_test',
+        appOrganizationId: crypto.randomUUID(),
+      }),
+      ssoAuthorityOf: async () => ({ kind: 'unavailable' }),
+    });
+    const exchange = vi.fn(async () => {
+      throw new Error('the provider code must not be exchanged');
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/workos/callback?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'workos',
+      state,
+      exchange
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('ends the binder when the authority read fails after the provider code was spent', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: webReturnTo(),
+        connection: 'conn_test',
+        organization: 'org_test',
+        appOrganizationId: crypto.randomUUID(),
+      }),
+      completeFlow: async () => ({ outcome: 'authority_unavailable' }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/workos/callback?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'workos',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'workos-subject',
+          email: 'member@example.test',
+          emailProven: true,
+          workosConnectionId: 'conn_test',
+          workosOrganizationId: 'org_test',
+        },
+      })
+    );
+    expect(response.status).toBe(503);
+    // The spent callback cannot be retried, so the retry starts a fresh sign-in.
+    expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
   });
 
   it('answers a provider denial with 400, a broken answer with 502 and an outage with 503', async () => {

@@ -189,7 +189,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (request.method !== 'GET' && request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET, POST' });
   }
-  const params = paramsOf(new URL(request.url).searchParams);
+  const searchParams = new URL(request.url).searchParams;
+  const params = paramsOf(searchParams);
 
   const clientIdParam = params.one('client_id');
   const redirectParam = params.one('redirect_uri');
@@ -410,8 +411,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   let freshAfterMs: number | undefined;
   if (webKeys !== undefined) {
     if (
-      params.one('max_age').status !== 'absent' ||
-      params.one('fresh_after').status !== 'absent'
+      searchParams.getAll('max_age').length > 0 ||
+      searchParams.getAll('fresh_after').length > 0
     ) {
       return refuse('invalid_request', 'browser recovery requires a signed request');
     }
@@ -501,10 +502,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       : refuse(decision.error, 'the authorization could not be completed');
   }
   const { approval } = decision;
-  if (
-    freshAfterMs !== undefined &&
-    (approval.authTime.getTime() <= freshAfterMs || approval.orgId !== null)
-  ) {
+  if (freshAfterMs !== undefined && approval.authTime.getTime() <= freshAfterMs) {
+    return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  // A recovery request restores one personal session; an approval that selected an organization
+  // is a different action and would mint a code the signed request never asked for.
+  if (recoveryRequest !== undefined && approval.orgId !== null) {
     return fail('access_denied', 'a fresh browser sign-in is required');
   }
   if (isExtension && approval.orgId !== orgHint) {

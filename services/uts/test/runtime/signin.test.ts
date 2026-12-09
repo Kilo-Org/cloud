@@ -176,10 +176,17 @@ describe('sign-in hand-off', () => {
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' http://127.0.0.1:4100;"
     );
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(body)?.[1];
+    if (confirmation === undefined) throw new Error('expected the form binding');
     const confirm = (origin: string) =>
       new Request(authorizeUrl, {
         method: 'POST',
-        headers: { Cookie: `__Host-uts_session=${COOKIE}`, Origin: origin },
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: origin,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `confirmation=${confirmation}`,
       });
     expect((await handoff(confirm('https://evil.example'), cli)).status).toBe('interaction');
     const result = await handoff(confirm(ORIGIN), cli);
@@ -197,22 +204,70 @@ describe('sign-in hand-off', () => {
   });
 
   it('shows every private-use-scheme request a page, and approves only the confirm page POST (RFC 8252 section 8.6)', async () => {
-    const handoff = signInHandoff(fakeSignIn({ readSession: async () => session(0) }).deps, null);
+    const live = session(0);
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
     const mobile = pending('private_use_scheme');
     const shown = await handoff(withCookie(authorizeUrl), mobile);
     if (shown.status !== 'interaction') throw new Error('expected the confirm page');
-    expect(await shown.response.text()).toContain('id="confirm-app"');
+    const html = await shown.response.clone().text();
+    expect(html).toContain('id="confirm-app"');
     // The form's POST ends in a redirect to the app, which `form-action` must allow.
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' com.kilocode.kiloapp:;"
     );
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(html)?.[1];
+    if (confirmation === undefined) throw new Error('expected the form binding');
     const confirm = (origin: string) =>
       new Request(authorizeUrl, {
         method: 'POST',
-        headers: { Cookie: `__Host-uts_session=${COOKIE}`, Origin: origin },
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: origin,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `confirmation=${confirmation}`,
       });
     expect((await handoff(confirm('https://evil.example'), mobile)).status).toBe('interaction');
     expect((await handoff(confirm(ORIGIN), mobile)).status).toBe('approved');
+  });
+
+  it('re-renders the confirm page for the account signed in now instead of approving another tab', async () => {
+    const first = session(60);
+    const second = { ...session(0), accountId: 'oauth/other-user' };
+    let live: BrowserSession = first;
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
+    const mobile = pending('private_use_scheme');
+    const shown = await handoff(withCookie(authorizeUrl), mobile);
+    if (shown.status !== 'interaction') throw new Error('expected the confirm page');
+    const firstBinding = /name="confirmation" value="([^"]+)"/.exec(
+      await shown.response.text()
+    )?.[1];
+    if (firstBinding === undefined) throw new Error('expected the form binding');
+    // Another tab signs into a second account before this page's form is submitted.
+    live = second;
+    const post = (confirmation: string) =>
+      new Request(authorizeUrl, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `confirmation=${confirmation}`,
+      });
+    const stale = await handoff(post(firstBinding), mobile);
+    if (stale.status !== 'interaction') throw new Error('expected the confirm page again');
+    expect(stale.response.status).toBe(200);
+    const html = await stale.response.text();
+    expect(html).toContain('id="confirm-app"');
+    const secondBinding = /name="confirmation" value="([^"]+)"/.exec(html)?.[1];
+    if (secondBinding === undefined) throw new Error('expected the current session binding');
+    expect(secondBinding).not.toBe(firstBinding);
+    const approved = await handoff(post(secondBinding), mobile);
+    expect(approved).toMatchObject({
+      status: 'approved',
+      approval: { accountId: second.accountId },
+    });
   });
 
   it('approves the web BFF on its exact HTTPS callback without the confirm page', async () => {
@@ -662,10 +717,12 @@ describe('device authorization', () => {
 });
 
 describe('device verification page', () => {
+  const DEVICE_CODE_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000001';
   const pageUrl = (code?: string) =>
     `${config.endpoints.issuer}/device${code === undefined ? '' : `?user_code=${code}`}`;
-  const pendingDevice: DeviceCodeRead = {
+  const pendingDevice = {
     outcome: 'pending',
+    deviceCodeId: DEVICE_CODE_ID,
     accountEmail: 'issuer-account@example.test',
     clientId: 'kilo-cli',
     scopes: ['gateway:models.read'],
@@ -674,20 +731,49 @@ describe('device verification page', () => {
     userAgent: '<script>alert(1)</script>',
     country: 'DE',
     city: 'Berlin',
-  };
-  const approvalPageHtml = async (cookie: string) => {
+  } satisfies DeviceCodeRead;
+  const approvalPage = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
     const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
     const page = await handleDevicePage(
-      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie }),
+      pageForm(
+        '/device',
+        {
+          user_code: 'BCDF-GHJK',
+          ...(source === 'link' ? { linked_code: 'BCDF-GHJK' } : {}),
+        },
+        { cookie }
+      ),
       deviceDeps(store.deps)
     );
-    return await page.text();
+    const html = await page.text();
+    return {
+      html,
+      approvalSession: /data-approval-session="([^"]+)"/.exec(html)?.[1],
+      approvalBinding: /data-approval-binding="([^"]+)"/.exec(html)?.[1],
+    };
   };
-  const approvalSessionOf = async (cookie: string) => {
-    const binding = /data-approval-session="([^"]+)"/.exec(await approvalPageHtml(cookie))?.[1];
+  const approvalPageHtml = async (cookie: string) => (await approvalPage(cookie)).html;
+  const approvalSessionOf = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
+    const binding = (await approvalPage(cookie, source)).approvalSession;
     if (binding === undefined) throw new Error('expected an approval session');
     return binding;
   };
+  const approvalBindingOf = async (cookie: string, source: 'typed' | 'link') => {
+    const binding = (await approvalPage(cookie, source)).approvalBinding;
+    if (binding === undefined) throw new Error('expected a page approval binding');
+    return binding;
+  };
+  /** A decision POST from the approval page, carrying its session cookie and its page binding. */
+  const decisionRequest = (cookie: string, body: Record<string, unknown>) =>
+    new Request(`${config.endpoints.issuer}/device/decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: ORIGIN,
+        Cookie: `__Host-uts_session=${cookie}`,
+      },
+    });
   const signOutFormOf = async (cookie: string): Promise<Record<string, string>> => {
     const binding = /name="approval_session" value="([^"]+)"/.exec(
       await approvalPageHtml(cookie)
@@ -883,7 +969,8 @@ describe('device verification page', () => {
     expect(html).not.toContain('<script>alert');
     expect(store.calls.map(call => call.method)).toEqual(['readDeviceCode']);
     expect(EntryInputSchema.parse(store.calls[0].input[0]).clientIp).toBe('198.51.100.7');
-    // The page after a lookup ends the tab's code (src/signin/script.ts).
+    // The page after a lookup ends the tab's code (src/signin/script.ts) and carries the proof of
+    // the source it showed for this code in the page itself; no session cookie is set here.
     expect(html).toContain('data-page="device-approval"');
     expect(response.headers.get('Set-Cookie')).toBeNull();
   });
@@ -1065,6 +1152,7 @@ describe('device verification page', () => {
 
   it('answers each decision outcome with its status, and passes the code source on', async () => {
     const binding = await approvalSessionOf(COOKIE);
+    const linkBinding = await approvalBindingOf(COOKIE, 'link');
     for (const [outcome, status] of [
       ['approved', 200],
       ['denied', 200],
@@ -1075,11 +1163,14 @@ describe('device verification page', () => {
     ] as const) {
       const store = fakeSignIn({ decideDeviceCode: async () => outcome });
       const response = await handleDeviceDecision(
-        pageJson(
-          '/device/decision',
-          { user_code: 'BCDF-GHJK', source: 'link', approval_session: binding, approve: true },
-          { cookie: COOKIE }
-        ),
+        decisionRequest(COOKIE, {
+          user_code: 'BCDF-GHJK',
+          source: 'link',
+          approval_session: binding,
+          approval_binding: linkBinding,
+          device_code_id: DEVICE_CODE_ID,
+          approve: true,
+        }),
         deviceDeps(store.deps)
       );
       expect(response.status).toBe(status);
@@ -1106,6 +1197,169 @@ describe('device verification page', () => {
     );
     expect(invalid.status).toBe(400);
     expect([...crossOrigin.calls, ...sourceless.calls]).toEqual([]);
+  });
+
+  it('refuses a first-party decision that claims another source than its approval page showed', async () => {
+    const binding = await approvalSessionOf(COOKIE);
+    const linkBinding = await approvalBindingOf(COOKIE, 'link');
+    const typedBinding = await approvalBindingOf(COOKIE, 'typed');
+    expect(typedBinding).not.toBe(linkBinding);
+    const store = fakeSignIn({ decideDeviceCode: async () => 'approved' });
+    // The page came from a link, so approving it needs a passkey: the link page's own proof
+    // posted as typed names a source the page never showed, so nothing is approved.
+    const spoofed = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'typed',
+        approval_session: binding,
+        approval_binding: linkBinding,
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(spoofed.status).toBe(404);
+    expect(await spoofed.json()).toEqual({ error: 'client_denied' });
+    // Without a page binding the decision is refused too.
+    const missing = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'link',
+        approval_session: binding,
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(missing.status).toBe(404);
+    expect(store.calls).toEqual([]);
+    // The source the page showed is accepted.
+    const accepted = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'link',
+        approval_session: binding,
+        approval_binding: linkBinding,
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(accepted.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+  });
+
+  it('keeps a linked page and a typed page of one code distinct, so neither approves for the other', async () => {
+    const binding = await approvalSessionOf(COOKIE);
+    const typedBinding = await approvalBindingOf(COOKIE, 'typed');
+    const linkBinding = await approvalBindingOf(COOKIE, 'link');
+    // Both pages stay valid: the typed decision carries the typed page's proof and the linked
+    // decision its own, whichever the browser rendered last.
+    for (const [source, proof] of [
+      ['typed', typedBinding],
+      ['link', linkBinding],
+    ] as const) {
+      const store = fakeSignIn({ decideDeviceCode: async () => 'approved' });
+      const response = await handleDeviceDecision(
+        decisionRequest(COOKIE, {
+          user_code: 'BCDF-GHJK',
+          source,
+          approval_session: binding,
+          approval_binding: proof,
+          device_code_id: DEVICE_CODE_ID,
+          approve: true,
+        }),
+        deviceDeps(store.deps)
+      );
+      expect(response.status).toBe(200);
+      expect(z.object({ source: z.string() }).parse(store.calls[0].input[0]).source).toBe(source);
+    }
+    // A typed page cannot approve as a link that needs a passkey the page never offered.
+    const store = fakeSignIn({ decideDeviceCode: async () => 'approved' });
+    const swapped = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'link',
+        approval_session: binding,
+        approval_binding: typedBinding,
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(swapped.status).toBe(404);
+    expect(store.calls).toEqual([]);
+  });
+
+  it('cannot approve or deny a newer row that reused the short code from an older page', async () => {
+    const OLD_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000002';
+    const NEW_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000003';
+    let current = OLD_ID;
+    const store = fakeSignIn({
+      readDeviceCode: async () => ({ ...pendingDevice, deviceCodeId: current }),
+      decideDeviceCode: async input =>
+        input.deviceCodeId === current ? 'approved' : 'unknown_code',
+    });
+    const oldHtml = await (
+      await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    const approvalSession = /data-approval-session="([^"]+)"/.exec(oldHtml)?.[1];
+    const oldBinding = /data-approval-binding="([^"]+)"/.exec(oldHtml)?.[1];
+    expect(/data-device-code-id="([^"]+)"/.exec(oldHtml)?.[1]).toBe(OLD_ID);
+    // The old row expired or was cleaned up, and a newer request reused the same short code.
+    current = NEW_ID;
+    for (const approve of [true, false]) {
+      const response = await handleDeviceDecision(
+        decisionRequest(COOKIE, {
+          user_code: 'BCDF-GHJK',
+          source: 'typed',
+          approval_session: approvalSession,
+          approval_binding: oldBinding,
+          device_code_id: OLD_ID,
+          approve,
+        }),
+        deviceDeps(store.deps)
+      );
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'unknown_code' });
+    }
+    // The old page's proof names the old row, so claiming the new row fails before the store.
+    const claimed = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'typed',
+        approval_session: approvalSession,
+        approval_binding: oldBinding,
+        device_code_id: NEW_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(claimed.status).toBe(404);
+    expect(await claimed.json()).toEqual({ error: 'client_denied' });
+    // The page rendered for the new row decides it.
+    const newHtml = await (
+      await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    const decided = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'typed',
+        approval_session: approvalSession,
+        approval_binding: /data-approval-binding="([^"]+)"/.exec(newHtml)?.[1],
+        device_code_id: NEW_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(decided.status).toBe(200);
+    expect(await decided.json()).toEqual({ outcome: 'approved' });
   });
 });
 
@@ -1228,6 +1482,50 @@ describe('device grant at the token endpoint', () => {
     const body = TokenResponseSchema.parse(await response.json());
     expect(body.refresh_token).toMatch(/^kilo_rt_/);
     expect(body.refresh_token_expires_in).toBeGreaterThan(29 * 86_400);
+  });
+
+  it('derives one refresh credential from the device code and its DPoP key', async () => {
+    const result: DeviceExchangeResult = {
+      outcome: 'issued',
+      subjectId: 'oauth/runtime-user',
+      grantId: crypto.randomUUID(),
+      orgRole: null,
+      orgId: null,
+      authTime: new Date(Date.now() - 60_000),
+      amr: ['passkey', 'device_grant'],
+      tokenIds: [crypto.randomUUID()],
+      scopes: ['gateway:models.read'],
+      refreshExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+    };
+    const { grant: hook, store } = grant(result);
+    const deps = oauthDeps(fakeGrants().access, {
+      device: { status: 'served', grant: hook, pages: deviceDeps(store.deps) },
+    });
+    const key = await dpopKey();
+    const request = async () =>
+      formRequest(
+        '/token',
+        {
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          device_code: deviceCode,
+          client_id: 'kilo-cli',
+        },
+        { DPoP: await dpopProof(key) }
+      );
+    // Two overlapping polls with the same code and key carry different proofs but must answer the
+    // one refresh credential the grant holds, so the later answer never breaks the earlier one.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect((await handleOAuthRequest(await request(), '/token', deps))?.status).toBe(200);
+    }
+    const hashes = store.calls
+      .filter(call => call.method === 'exchangeDeviceCode')
+      .map(
+        call =>
+          z.object({ refreshTokenHash: z.instanceof(Uint8Array) }).parse(call.input[0])
+            .refreshTokenHash
+      );
+    expect(hashes).toHaveLength(2);
+    expect(Buffer.from(hashes[1]).equals(Buffer.from(hashes[0]))).toBe(true);
   });
 });
 

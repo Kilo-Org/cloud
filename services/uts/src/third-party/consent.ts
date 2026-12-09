@@ -14,6 +14,7 @@ import {
   type AppListing,
   type ConsentView,
   type OrganizationPicker,
+  PERSONAL_ORG_VALUE,
   appsPage,
   confirmAppPage,
   consentPage,
@@ -102,12 +103,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return { status: 'denied' };
     }
     const client = pending.client;
+    // Every consent and confirm page is bound to the browser session that rendered it, so a form
+    // from another account's tab cannot approve this request under the signed-in account.
+    const formBinding = await authorizationFormBinding(session.sessionId, request);
     const selected =
       pending.orgHint !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
-        ? {
-            organizationId: pending.orgHint,
-            binding: await authorizationFormBinding(session.sessionId, request),
-          }
+        ? { organizationId: pending.orgHint, binding: formBinding }
         : undefined;
     const view = async (
       state: ConsentView['state'],
@@ -135,7 +136,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             picker,
             redirectUri: pending.redirectUri,
             rpId: deps.config.relyingParty.rpId,
-            confirmation: selected?.binding,
+            confirmation: formBinding,
             state,
           })
         );
@@ -162,6 +163,26 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         })
       );
 
+    /**
+     * The page the current session must see after a form whose binding does not name it (a tab
+     * that signed into another account): the request is never approved from that form, and the
+     * account that is signed in now reviews it under its own session.
+     */
+    const fresh = async (): Promise<HandoffResult> => {
+      let consentId: string | null;
+      try {
+        consentId = await existing();
+      } catch (error) {
+        return failed(error);
+      }
+      if (consentId !== null && client.redirectKind !== 'https') {
+        return interaction(
+          confirmAppPage(client.name, pending.redirectUri, undefined, undefined, formBinding)
+        );
+      }
+      return await view('ask');
+    };
+
     if (request.method !== 'POST') {
       let consentId: string | null;
       try {
@@ -174,7 +195,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       // can listen on a loopback port, so a request that returns to either completes only from
       // the confirm page's same-origin POST, never a GET.
       if (client.redirectKind !== 'https') {
-        return interaction(confirmAppPage(client.name, pending.redirectUri, undefined, selected));
+        return interaction(
+          confirmAppPage(client.name, pending.redirectUri, undefined, selected, formBinding)
+        );
       }
       return approved(session, pending, consentId);
     }
@@ -186,11 +209,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     if (form.status === 'invalid') {
       return interaction(messagePage('Allow an app', 'Open this page again.', 400, null));
     }
-    if (selected !== undefined) {
-      const confirmation = form.params.one('confirmation');
-      if (confirmation.status !== 'present' || confirmation.value !== selected.binding) {
-        return { status: 'denied' };
-      }
+    const confirmation = form.params.one('confirmation');
+    if (confirmation.status !== 'present' || confirmation.value !== formBinding) {
+      return selected !== undefined ? { status: 'denied' } : await fresh();
     }
     const decision = form.params.one('decision');
     if (decision.status === 'present' && decision.value === 'deny') return { status: 'denied' };
@@ -206,9 +227,11 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
     const orgField = form.params.one('organization');
     const submittedOrg =
-      orgField.status === 'present' && orgField.value !== ''
-        ? z.uuid().safeParse(orgField.value).data
-        : null;
+      orgField.status !== 'present'
+        ? null
+        : orgField.value === PERSONAL_ORG_VALUE
+          ? null
+          : z.uuid().safeParse(orgField.value).data;
     if (
       orgField.status === 'repeated' ||
       submittedOrg === undefined ||

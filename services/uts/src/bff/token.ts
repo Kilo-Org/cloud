@@ -51,16 +51,14 @@ function refuseDpop(request: Request): Response | null {
 
 /** Scopes restricted to a per-session mint are not accepted by browser exchanges. */
 function stepUpRefusal(scopes: readonly string[], deps: WebClientDeps): Response | null {
-  if (scopes.some(isPersonalRuntimeControlScope)) {
-    return oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session');
-  }
-  return needsPerSessionMint(scopes, deps.scopes)
-    ? oauthError(
+  if (!needsPerSessionMint(scopes, deps.scopes)) return null;
+  return scopes.some(isPersonalRuntimeControlScope)
+    ? oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session')
+    : oauthError(
         'invalid_scope',
         400,
         'a staff or step-up scope is minted only per browser session'
-      )
-    : null;
+      );
 }
 
 /** Signs the session's tokens with the session id as `sid`, then answers with the session. */

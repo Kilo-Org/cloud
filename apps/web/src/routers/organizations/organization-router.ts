@@ -232,7 +232,8 @@ export const organizationsRouter = createTRPCRouter({
     // the cloned headers keep the browser consent alive after the request scope ends.
     if (isGitForgeAutoEnrollCandidate(opts.ctx)) {
       const headersList = new Headers(opts.ctx.headersList);
-      await runAfterResponse(() => scheduleGitForgeAutoEnroll({ user, headersList }));
+      const webSessionId = opts.ctx.webSessionId;
+      await runAfterResponse(() => scheduleGitForgeAutoEnroll({ user, headersList, webSessionId }));
     }
 
     return directOrganizations.map((organization): UserOrganizationWithInheritedChildren => ({

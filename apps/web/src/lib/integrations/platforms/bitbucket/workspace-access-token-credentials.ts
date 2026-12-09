@@ -30,6 +30,7 @@ import {
   type BitbucketWorkspaceAccessTokenValidation,
 } from './workspace-access-token-adapter';
 import {
+  BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
   BITBUCKET_WORKSPACE_GRANT_ID_KEY,
   BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
   BitbucketWorkspaceAccessTokenMetadataSchema,
@@ -254,16 +255,13 @@ export async function disconnectBitbucketWorkspaceAccessToken(
   input: DisconnectBitbucketWorkspaceAccessTokenInput
 ): Promise<{ integrationId: string }> {
   const organizationId = canonicalizeOrganizationId(input.organizationId);
-  await preauthorizeOrganizationManager(organizationId, input.actorUserId, input.authority);
 
-  // Phase 1 retires the bound grant and fences the row, all under the organization lock. A bind
-  // that committed while this waited is read here and retired. `auth_invalid_at` then keeps both
-  // the backfill and the auto-enroll from binding a new grant before phase 2 deletes the row.
+  // Fence grant writers, but keep the credential and grant live for webhook cleanup.
   await db.transaction(async tx => {
     await acquireOrganizationCredentialLock(tx, organizationId);
     await requireOrganizationManager(tx, organizationId, input.actorUserId, input.authority);
     const [integration] = await tx
-      .select({ id: platform_integrations.id, metadata: platform_integrations.metadata })
+      .select({ id: platform_integrations.id })
       .from(platform_integrations)
       .where(
         and(
@@ -273,23 +271,19 @@ export async function disconnectBitbucketWorkspaceAccessToken(
           eq(
             platform_integrations.integration_type,
             BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
-          )
+          ),
+          eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE)
         )
       )
       .for('update');
     if (!integration) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
     }
-    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(integration.metadata);
-    const workflowGrantId = metadata.success ? metadata.data.workflowGrantId : undefined;
-    if (workflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
-      // The binding row is what UTS admits a release against. A failure aborts here, leaving the
-      // row (and its Code Reviewer state) untouched for a clean retry.
-      await input.retireWorkflowGrant(workflowGrantId);
-    }
     await tx
       .update(platform_integrations)
-      .set({ auth_invalid_at: sql`now()`, auth_invalid_reason: 'disconnecting' })
+      .set({
+        metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || jsonb_build_object(${BITBUCKET_WORKSPACE_DISCONNECTING_KEY}::text, true)`,
+      })
       .where(
         and(
           eq(platform_integrations.id, input.integrationId),
@@ -298,8 +292,7 @@ export async function disconnectBitbucketWorkspaceAccessToken(
       );
   });
 
-  // Only a retired binding reaches the destructive cleanup: webhook deletion and disabling the
-  // Code Reviewer never run while a live workspace grant remains.
+  // The webhook broker requires a live credential and, when bound, its live workspace grant.
   await input.beforeDisconnect?.();
 
   return db.transaction(async tx => {
@@ -316,7 +309,6 @@ export async function disconnectBitbucketWorkspaceAccessToken(
         metadata: platform_integrations.metadata,
         workspaceUuid: platform_integrations.platform_account_id,
         workspaceSlug: platform_integrations.platform_account_login,
-        authInvalidReason: platform_integrations.auth_invalid_reason,
       })
       .from(platform_integrations)
       .where(
@@ -334,14 +326,13 @@ export async function disconnectBitbucketWorkspaceAccessToken(
     if (!integration || !integration.workspaceUuid || !integration.workspaceSlug) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
     }
-    if (integration.authInvalidReason !== 'disconnecting') {
-      // Another writer changed the fence between the phases: never delete under an unknown state.
+    if (!hasForgeGrantMetadataKey(integration.metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY)) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
     }
     const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(integration.metadata);
     const workflowGrantId = metadata.success ? metadata.data.workflowGrantId : undefined;
     if (workflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
-      // Defensive: no auto-enroll can bind now, but a direct metadata write still could.
+      // Failed retirement rolls back the delete, leaving the committed fence in place for retry.
       await input.retireWorkflowGrant(workflowGrantId);
     }
 
@@ -388,6 +379,7 @@ export async function rotateBitbucketWorkspaceAccessToken(
       integrationId: platform_integrations.id,
       workspaceUuid: platform_integrations.platform_account_id,
       workspaceSlug: platform_integrations.platform_account_login,
+      metadata: platform_integrations.metadata,
       credentialId: platform_access_token_credentials.id,
       credentialVersion: platform_access_token_credentials.credential_version,
     })
@@ -412,7 +404,10 @@ export async function rotateBitbucketWorkspaceAccessToken(
   }
   const observedWorkspaceUuid = observed.workspaceUuid;
   const observedWorkspaceSlug = observed.workspaceSlug;
-  if (observed.credentialVersion >= 2_147_483_647) {
+  if (
+    hasForgeGrantMetadataKey(observed.metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY) ||
+    observed.credentialVersion >= 2_147_483_647
+  ) {
     throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
   }
 
@@ -476,6 +471,7 @@ export async function rotateBitbucketWorkspaceAccessToken(
         throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
       }
       if (
+        hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY) ||
         current.credentialId !== observed.credentialId ||
         current.credentialVersion !== observed.credentialVersion ||
         current.workspaceUuid !== observedWorkspaceUuid ||
@@ -762,6 +758,7 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
       .for('update');
     if (!current) return 'skipped';
     if (
+      hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY) ||
       hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_GRANT_ID_KEY) ||
       hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY)
     ) {

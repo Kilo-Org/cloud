@@ -17,6 +17,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
 import { createGitForgeGrant } from './git-forge-grants';
 import {
+  BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
   BITBUCKET_WORKSPACE_GRANT_ID_KEY,
   BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
 } from './bitbucket/metadata';
@@ -52,7 +53,7 @@ type AutoEnrollContext = {
   managerOrganizationIds: string[];
   deadlineAt: number;
   redis: RedisClient;
-  sessionFingerprint: string | null;
+  sessionFingerprint: string;
 };
 
 /** The whole deferred pass stops starting new items after this budget. */
@@ -60,8 +61,8 @@ const AUTO_ENROLL_BUDGET_MS = 60_000;
 /** One request per user per window does the work; the rest of the page loads skip it. */
 const AUTO_ENROLL_WINDOW_KEY_PREFIX = 'git-forge-auto-enroll:';
 const AUTO_ENROLL_WINDOW_SECONDS = 300;
-/** A bounded slice per surface keeps one pass cheap on a page load. */
-const MAX_CANDIDATES_PER_PASS = 10;
+const MAX_CANDIDATES_PER_PASS = 100;
+const MAX_ATTEMPTS_PER_PASS = 10;
 /** A contended lock fails within the pass instead of waiting it out. */
 const MAX_LOCK_TIMEOUT_MS = 3_000;
 /** A refused consent is not retried for an hour, for this session identity only. */
@@ -70,8 +71,6 @@ const DENIED_BACKOFF_SECONDS = 3_600;
 /** A transient failure retries sooner, shared across sessions of this user. */
 const ERROR_BACKOFF_KEY_PREFIX = 'git-forge-auto-enroll:err:';
 const ERROR_BACKOFF_SECONDS = 900;
-/** The UTS authority cookie the browser session fingerprint comes from. */
-const AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
 
 /** Per-process single-flight: a burst of requests before the cache write lands shares one run. */
 const inFlight = new Set<string>();
@@ -107,31 +106,13 @@ function logItemError(platform: string, resourceId: string, error: unknown): voi
  */
 export function isGitForgeAutoEnrollCandidate(ctx: {
   browserSessionFamily?: string | null;
-}): boolean {
-  return process.env.UTS_FORGE_GRANT_AUTO_ENROLL !== 'off' && ctx.browserSessionFamily === 'uts';
-}
-
-/**
- * An opaque fingerprint of the UTS browser authority cookie: a prefix of its SHA-256, never the
- * value and never logged. A refusal is scoped to this session, so a fresh SSO session can enroll
- * the same connection immediately.
- */
-export function utsBrowserSessionFingerprint(headers: Headers): string | null {
-  const cookie = headers.get('cookie');
-  if (cookie === null) return null;
-  for (const pair of cookie.split(';')) {
-    const separator = pair.indexOf('=');
-    if (separator === -1) continue;
-    const name = pair
-      .slice(0, separator)
-      .trim()
-      .replace(/^__Host-/, '');
-    if (!name.startsWith(AUTHORITY_COOKIE_PREFIX)) continue;
-    const value = pair.slice(separator + 1).trim();
-    if (value.length === 0) continue;
-    return createHash('sha256').update(value).digest('hex').slice(0, 16);
-  }
-  return null;
+  webSessionId?: string;
+}): ctx is { browserSessionFamily: 'uts'; webSessionId: string } {
+  return (
+    process.env.UTS_FORGE_GRANT_AUTO_ENROLL !== 'off' &&
+    ctx.browserSessionFamily === 'uts' &&
+    ctx.webSessionId !== undefined
+  );
 }
 
 async function deferredRedis(): Promise<RedisClient | null> {
@@ -167,12 +148,11 @@ async function claimAutoEnrollWindow(userId: string): Promise<WindowClaim> {
 }
 
 function deniedBackoffKey(input: {
-  sessionFingerprint: string | null;
+  sessionFingerprint: string;
   platform: Surface;
   integrationId: string;
 }): string {
-  // A missing fingerprint (never for a verified UTS session) falls back to a per-surface key.
-  return `${DENIED_BACKOFF_KEY_PREFIX}${input.sessionFingerprint ?? 'anonymous'}:${input.platform}:${input.integrationId}`;
+  return `${DENIED_BACKOFF_KEY_PREFIX}${input.sessionFingerprint}:${input.platform}:${input.integrationId}`;
 }
 
 function errorBackoffKey(input: {
@@ -226,6 +206,7 @@ function bindLockTimeout(deadlineAt: number): number {
 export async function scheduleGitForgeAutoEnroll(ctx: {
   user: { id: string };
   headersList: Headers;
+  webSessionId: string;
 }): Promise<void> {
   const userId = ctx.user.id;
   const deadlineAt = Date.now() + AUTO_ENROLL_BUDGET_MS;
@@ -242,6 +223,7 @@ export async function scheduleGitForgeAutoEnroll(ctx: {
     await enrollUnenrolledGitForgeGrants({
       userId,
       headers,
+      webSessionId: ctx.webSessionId,
       deadlineAt,
       redis: window.redis,
     });
@@ -279,6 +261,7 @@ async function loadDirectManagerOrganizationIds(userId: string): Promise<string[
 export async function enrollUnenrolledGitForgeGrants(input: {
   userId: string;
   headers: Headers;
+  webSessionId: string;
   deadlineAt?: number;
   redis?: RedisClient | null;
 }): Promise<GitForgeAutoEnrollSummary> {
@@ -306,7 +289,7 @@ export async function enrollUnenrolledGitForgeGrants(input: {
     managerOrganizationIds,
     deadlineAt,
     redis,
-    sessionFingerprint: utsBrowserSessionFingerprint(input.headers),
+    sessionFingerprint: createHash('sha256').update(input.webSessionId).digest('hex'),
   };
 
   let candidates = 0;
@@ -334,14 +317,14 @@ export async function enrollUnenrolledGitForgeGrants(input: {
 
 /**
  * Settles a mint whose bind did not report success. The database decides whether it actually
- * bound: `bound` counts as enrolled and is never revoked; `pending` is recorded for the drain.
+ * bound: only a grant the database already binds counts as enrolled.
  */
 async function settleFailedMint(
   context: AutoEnrollContext,
   record: BitbucketAutoEnrollOrphanInput
-): Promise<'bound' | 'pending'> {
+): Promise<'bound' | 'retired' | 'pending' | 'unrecorded'> {
   const outcome = await settleBitbucketAutoEnrollMint({ redis: context.redis, record });
-  if (outcome === 'pending') {
+  if (outcome !== 'bound') {
     await setBackoff(
       context.redis,
       errorBackoffKey({
@@ -373,10 +356,12 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
         eq(platform_integrations.integration_type, 'workspace_access_token'),
         eq(platform_integrations.integration_status, 'active'),
         isNull(platform_integrations.auth_invalid_at),
+        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_ID_KEY})`,
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY})`
       )
     )
+    .orderBy(platform_integrations.id)
     .limit(MAX_CANDIDATES_PER_PASS);
 
   const candidates = rows.filter(row => row.organizationId !== null);
@@ -396,13 +381,15 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
   );
   const blocked = await readBlockedBackoffs(context.redis, [...deniedKeys, ...errorKeys]);
 
+  let attempts = 0;
   for (const [index, row] of candidates.entries()) {
     const organizationId = row.organizationId;
     if (organizationId === null) continue;
-    if (Date.now() >= context.deadlineAt) break;
+    if (Date.now() >= context.deadlineAt || attempts >= MAX_ATTEMPTS_PER_PASS) break;
     if (blocked.has(deniedKeys[index] ?? '') || blocked.has(errorKeys[index] ?? '')) {
       continue;
     }
+    attempts += 1;
     let mintedGrantId: string | null = null;
     try {
       const created = await createGitForgeGrant(context.headers, context.userId, {
@@ -505,7 +492,8 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
         eq(platform_integrations.platform, 'bitbucket'),
         eq(platform_integrations.integration_type, 'workspace_access_token'),
         eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at)
+        isNull(platform_integrations.auth_invalid_at),
+        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`
       )
     )
     .where(
@@ -524,6 +512,7 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
         )
       )
     )
+    .orderBy(platform_integrations.id, agent_configs.id)
     .limit(MAX_CANDIDATES_PER_PASS);
 
   const candidates = rows.filter(row => row.organizationId !== null && row.workspaceUuid !== null);
@@ -543,14 +532,16 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
   );
   const blocked = await readBlockedBackoffs(context.redis, [...deniedKeys, ...errorKeys]);
 
+  let attempts = 0;
   for (const [index, row] of candidates.entries()) {
     const organizationId = row.organizationId;
     const workspaceUuid = row.workspaceUuid;
     if (organizationId === null || workspaceUuid === null) continue;
-    if (Date.now() >= context.deadlineAt) break;
+    if (Date.now() >= context.deadlineAt || attempts >= MAX_ATTEMPTS_PER_PASS) break;
     if (blocked.has(deniedKeys[index] ?? '') || blocked.has(errorKeys[index] ?? '')) {
       continue;
     }
+    attempts += 1;
     let mintedGrantId: string | null = null;
     try {
       const created = await createGitForgeGrant(context.headers, context.userId, {

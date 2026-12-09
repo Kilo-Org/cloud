@@ -5,6 +5,7 @@ export const MAX_BITBUCKET_WORKSPACES = 500;
 /** The two metadata keys a bound workspace grant writes; either key means the row enrolled. */
 export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';
 export const BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY = 'workflowGrantSubjectId';
+export const BITBUCKET_WORKSPACE_DISCONNECTING_KEY = 'disconnecting';
 
 const NonEmptyMetadataStringSchema = z
   .string()
@@ -34,6 +35,7 @@ export const BitbucketWorkspaceAccessTokenMetadataSchema = z
      * identity; the broker admits the recorded consent subject.
      */
     workflowGrantSubjectId: NonEmptyMetadataStringSchema.optional(),
+    [BITBUCKET_WORKSPACE_DISCONNECTING_KEY]: z.boolean().optional(),
   })
   .strict();
 

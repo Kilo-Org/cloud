@@ -27,17 +27,29 @@ import { deleteBitbucketWorkspaceWebhooksFromTokenService } from './token-servic
 const mockCreateGrant = jest.fn();
 const mockEndGrant = jest.fn();
 const mockMint = jest.fn();
+const mockRetireWorkspaceGrant = jest.fn().mockResolvedValue(undefined);
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/redis'),
+  getDeferredRedisClient: async () => ({ hset: async () => 1, hdel: async () => 1 }),
+}));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   GIT_TOKEN_SERVICE_API_URL: 'http://127.0.0.1:19999',
+  BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL: 'http://127.0.0.1:19999',
 }));
 jest.mock('../git-forge-grants', () => ({
+  ...jest.requireActual('../git-forge-grants'),
   createGitForgeGrant: (...args: unknown[]) => mockCreateGrant(...args),
   endBitbucketCodeReviewWorkflowGrant: (...args: unknown[]) => mockEndGrant(...args),
+  retireBitbucketWorkspaceAccessTokenGrant: (...args: unknown[]) =>
+    mockRetireWorkspaceGrant(...args),
   mintGitForgeToken: (...args: unknown[]) => mockMint(...args),
   isUnenrolledGitForgeFallbackEnabled: () =>
     process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK !== 'off',
   logUnenrolledGitForgeFallback: () => {},
+}));
+jest.mock('../git-token-service-auth', () => ({
+  gitTokenServiceAuth: async () => ({ headers: {} }),
 }));
 
 const SCOPES = [
@@ -153,11 +165,9 @@ it.each(['denied', 'unavailable'] as const)(
 it('replaces the grant on enable, keeps it on a settings save, and ends it on disable', async () => {
   const { bot, manager, other, organization, workspace } = await setup();
   const first = crypto.randomUUID();
-  const keptMint = crypto.randomUUID();
   const second = crypto.randomUUID();
   mockCreateGrant
     .mockResolvedValueOnce({ kind: 'created', grantId: first })
-    .mockResolvedValueOnce({ kind: 'created', grantId: keptMint })
     .mockResolvedValueOnce({ kind: 'created', grantId: second });
   const enroll = (userId: string, keepLive: boolean) =>
     enrollBitbucketCodeReviewGrant({
@@ -178,9 +188,8 @@ it('replaces the grant on enable, keeps it on a settings save, and ends it on di
 
   await enroll(manager.id, false);
   await enroll(other.id, true);
-  // A settings save re-mints, then keeps the winning live row and retires its unused mint.
-  expect(mockCreateGrant).toHaveBeenCalledTimes(2);
-  expect(mockEndGrant).toHaveBeenCalledWith(keptMint, organization.id);
+  expect(mockCreateGrant).toHaveBeenCalledTimes(1);
+  expect(mockEndGrant).not.toHaveBeenCalled();
   await expect(live(binding(first))).resolves.toBe(true);
 
   await enroll(other.id, false);
@@ -217,18 +226,72 @@ it.each(['disable', 'disconnect'] as const)(
       is_enabled: true,
     });
     const caller = await createCallerForUser(manager.id);
-    mockMint.mockResolvedValue({ kind: 'refused' });
-    if (action === 'disable') {
-      await caller.organizations.reviewAgent.toggleReviewAgent({
-        organizationId: organization.id,
-        platform: 'bitbucket',
-        isEnabled: false,
-      });
-    } else {
-      await caller.organizations.bitbucket.disconnect({
-        organizationId: organization.id,
-        integrationId: workspace.integrationId,
-      });
+    mockMint.mockResolvedValue({ kind: 'issued', token: 'fixture-workflow-token' });
+    const workspaceGrantId = crypto.randomUUID();
+    if (action === 'disconnect') {
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            displayName: 'Acme',
+            workflowGrantId: workspaceGrantId,
+            workflowGrantSubjectId: manager.id,
+          },
+        })
+        .where(eq(platform_integrations.id, workspace.integrationId));
+    }
+    const observed: unknown[] = [];
+    let webhookOrder: number | undefined;
+    const fetchDelete = jest.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
+      const url = new URL(String(resource));
+      if (
+        url.origin !== 'http://127.0.0.1:19999' ||
+        url.pathname !== '/internal/bitbucket/code-review/webhooks/delete'
+      ) {
+        throw new Error('Unexpected fetch');
+      }
+      webhookOrder = fetchDelete.mock.invocationCallOrder[0];
+      const [row] = await db
+        .select({
+          authInvalidAt: platform_integrations.auth_invalid_at,
+          metadata: platform_integrations.metadata,
+        })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, workspace.integrationId));
+      observed.push(row);
+      return Response.json({ success: true });
+    });
+    try {
+      if (action === 'disable') {
+        await caller.organizations.reviewAgent.toggleReviewAgent({
+          organizationId: organization.id,
+          platform: 'bitbucket',
+          isEnabled: false,
+        });
+      } else {
+        await caller.organizations.bitbucket.disconnect({
+          organizationId: organization.id,
+          integrationId: workspace.integrationId,
+        });
+      }
+    } finally {
+      fetchDelete.mockRestore();
+    }
+    if (action === 'disconnect') {
+      expect(observed).toEqual([
+        expect.objectContaining({
+          authInvalidAt: null,
+          metadata: expect.objectContaining({
+            disconnecting: true,
+            workflowGrantId: workspaceGrantId,
+          }),
+        }),
+      ]);
+      expect(mockRetireWorkspaceGrant).toHaveBeenCalledTimes(1);
+      expect(mockRetireWorkspaceGrant).toHaveBeenCalledWith(workspaceGrantId, organization.id);
+      expect(mockRetireWorkspaceGrant.mock.invocationCallOrder[0]).toBeGreaterThan(
+        webhookOrder ?? Infinity
+      );
     }
     expect(mockEndGrant).toHaveBeenCalledWith(grantId, organization.id);
     const [stored] = await db

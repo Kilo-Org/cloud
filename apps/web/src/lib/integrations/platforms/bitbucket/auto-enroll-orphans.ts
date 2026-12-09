@@ -1,18 +1,20 @@
 import 'server-only';
 
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { bitbucket_code_review_grants, platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import {
   endBitbucketCodeReviewWorkflowGrant,
   retireBitbucketWorkspaceAccessTokenGrant,
 } from '../git-forge-grants';
 import { BITBUCKET_WORKSPACE_GRANT_ID_KEY } from './metadata';
+import { lockBitbucketWorkspaceAccessTokenOrganization } from './workspace-access-token-organization-authorization';
 
-/** One minted grant the bind did not take, kept until UTS confirms its retirement. */
+/** A grant no longer needed by its writer, kept until retirement is confirmed. */
 export const bitbucketAutoEnrollOrphanSchema = z
   .object({
     platform: z.enum(['bitbucketWorkspace', 'bitbucketCodeReview']),
@@ -33,10 +35,16 @@ export type BitbucketAutoEnrollOrphanInput = Omit<
 >;
 
 export const BITBUCKET_AUTO_ENROLL_ORPHANS_KEY = 'git-forge-auto-enroll:orphans';
+const CURSOR_KEY = 'git-forge-auto-enroll:orphans:cursor';
 const MAX_ORPHANS_PER_TICK = 10;
+const MAX_SCANNED_PER_TICK = 50;
 const HSCAN_COUNT = 10;
 const BACKOFF_BASE_MS = 60_000;
 const BACKOFF_CAP_MS = 3_600_000;
+const cursorSchema = z.object({
+  nextCursor: z.string().regex(/^\d+$/),
+  remainingKeys: z.array(z.string()),
+});
 
 function logOrphanEvent(event: string, fields: Record<string, unknown> = {}): void {
   logExceptInTest(JSON.stringify({ event, ...fields }));
@@ -55,53 +63,77 @@ async function retireOrphanGrant(record: BitbucketAutoEnrollOrphanInput): Promis
 }
 
 /** Whether the database still binds this exact grant, so retirement must be skipped. */
-export async function bitbucketAutoEnrollGrantIsBound(
-  record: BitbucketAutoEnrollOrphanInput
-): Promise<boolean> {
-  if (record.platform === 'bitbucketWorkspace') {
-    const [row] = await db
-      .select({ metadata: platform_integrations.metadata })
-      .from(platform_integrations)
-      .where(eq(platform_integrations.id, record.integrationId))
-      .limit(1);
-    if (row === undefined) return false;
-    const metadata: unknown = row.metadata;
-    return (
-      typeof metadata === 'object' &&
-      metadata !== null &&
-      !Array.isArray(metadata) &&
-      Reflect.get(metadata, BITBUCKET_WORKSPACE_GRANT_ID_KEY) === record.grantId
-    );
+async function grantIsBound(
+  record: BitbucketAutoEnrollOrphanInput,
+  discardBoundIntent?: () => Promise<unknown>
+): Promise<'bound' | 'unbound' | 'unknown'> {
+  try {
+    return await db.transaction(async tx => {
+      // A bind whose outcome was ambiguous can still be committing. Read only after its lock.
+      await tx.execute(sql`SET LOCAL lock_timeout = '3000ms'`);
+      if (record.platform === 'bitbucketWorkspace') {
+        await lockBitbucketWorkspaceAccessTokenOrganization(tx, record.organizationId);
+        const [row] = await tx
+          .select({ id: platform_integrations.id })
+          .from(platform_integrations)
+          .where(
+            and(
+              eq(platform_integrations.id, record.integrationId),
+              sql`${platform_integrations.metadata}->>${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text = ${record.grantId}`
+            )
+          );
+        if (!row) return 'unbound';
+        await discardBoundIntent?.();
+        return 'bound';
+      }
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(record.integrationId)}, 0))`
+      );
+      const [row] = await tx
+        .select({ id: bitbucket_code_review_grants.id })
+        .from(bitbucket_code_review_grants)
+        .where(
+          and(
+            eq(bitbucket_code_review_grants.grant_id, record.grantId),
+            isNull(bitbucket_code_review_grants.revoked_at)
+          )
+        );
+      if (!row) return 'unbound';
+      // Discard before releasing the lock, so a replacement cannot enqueue a new retirement
+      // for this live grant between the read and the delete.
+      await discardBoundIntent?.();
+      return 'bound';
+    });
+  } catch {
+    return 'unknown';
   }
-  const [row] = await db
-    .select({ id: bitbucket_code_review_grants.id })
-    .from(bitbucket_code_review_grants)
-    .where(eq(bitbucket_code_review_grants.grant_id, record.grantId))
-    .limit(1);
-  return row !== undefined;
 }
 
 /** Persists the intent before any retirement: a failed retirement is never lost. */
 export async function recordBitbucketAutoEnrollOrphan(
   redis: RedisClient | null,
   record: BitbucketAutoEnrollOrphanInput
-): Promise<void> {
-  if (redis === null) return;
-  const stored: BitbucketAutoEnrollOrphan = {
-    ...record,
-    attempt: 0,
-    nextAttemptAt: Date.now(),
-  };
+): Promise<boolean> {
   try {
-    await redis.hset(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, {
-      [orphanField(record)]: JSON.stringify(stored),
-    });
+    if (redis !== null) {
+      const stored: BitbucketAutoEnrollOrphan = {
+        ...record,
+        attempt: 0,
+        nextAttemptAt: Date.now(),
+      };
+      await redis.hset(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, {
+        [orphanField(record)]: JSON.stringify(stored),
+      });
+      return true;
+    }
   } catch {
-    logOrphanEvent('git_forge_auto_enroll.orphan_unrecorded', {
-      platform: record.platform,
-      resourceId: record.integrationId,
-    });
+    // Report an unavailable client and a failed write identically.
   }
+  logOrphanEvent('git_forge_auto_enroll.orphan_unrecorded', {
+    platform: record.platform,
+    resourceId: record.integrationId,
+  });
+  return false;
 }
 
 async function forgetBitbucketAutoEnrollOrphan(
@@ -128,108 +160,125 @@ async function forgetBitbucketAutoEnrollOrphan(
 export async function settleBitbucketAutoEnrollMint(input: {
   redis: RedisClient | null;
   record: BitbucketAutoEnrollOrphanInput;
-}): Promise<'bound' | 'pending'> {
-  let bound: boolean;
-  try {
-    bound = await bitbucketAutoEnrollGrantIsBound(input.record);
-  } catch {
-    await recordBitbucketAutoEnrollOrphan(input.redis, input.record);
-    return 'pending';
+}): Promise<'bound' | 'retired' | 'pending' | 'unrecorded'> {
+  const binding = await grantIsBound(input.record);
+  if (binding === 'bound') return 'bound';
+  const recorded = await recordBitbucketAutoEnrollOrphan(input.redis, input.record);
+  if (
+    binding === 'unbound' &&
+    (await retireRecordedBitbucketAutoEnrollOrphan(input.redis, input.record))
+  ) {
+    return 'retired';
   }
-  if (bound) return 'bound';
-  await recordBitbucketAutoEnrollOrphan(input.redis, input.record);
+  return recorded ? 'pending' : 'unrecorded';
+}
+
+/** Retires an unbound grant after its writer has persisted a retirement intent. */
+export async function retireRecordedBitbucketAutoEnrollOrphan(
+  redis: RedisClient | null,
+  record: BitbucketAutoEnrollOrphanInput
+): Promise<boolean> {
   try {
-    await retireOrphanGrant(input.record);
+    await retireOrphanGrant(record);
   } catch {
     logOrphanEvent('git_forge_auto_enroll.retirement_unconfirmed', {
-      platform: input.record.platform,
-      resourceId: input.record.integrationId,
+      platform: record.platform,
+      resourceId: record.integrationId,
     });
-    return 'pending';
+    return false;
   }
-  await forgetBitbucketAutoEnrollOrphan(input.redis, input.record);
-  return 'pending';
+  await forgetBitbucketAutoEnrollOrphan(redis, record);
+  return true;
+}
+
+function parseRedisJson(raw: string | null): unknown {
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Ends the grants failed passes left behind. Bounded per tick: `HSCAN` at `count: 10`, at most ten
- * entries attempted, and per-entry exponential backoff so one stuck retirement never starves the
- * rest. An entry leaves the hash only when the database binds its grant or UTS confirms retirement.
+ * Resumes a bounded hash scan from the last tick. Backed-off grants do not use an attempt, and
+ * unexamined keys stay with the next page cursor when the deadline or attempt limit cuts a page.
  */
 export async function drainBitbucketAutoEnrollOrphans(
   deadlineAt: number,
   redisInput?: RedisClient | null
 ): Promise<{ scanned: number; retired: number; skipped: number }> {
   const counts = { scanned: 0, retired: 0, skipped: 0 };
-  let redis = redisInput ?? null;
-  if (redis === null) {
-    try {
-      redis = await getDeferredRedisClient();
-    } catch {
-      return counts;
-    }
-  }
-  let cursor = '0';
-  do {
-    if (Date.now() >= deadlineAt || counts.scanned >= MAX_ORPHANS_PER_TICK) break;
-    let page: [string, (string | number)[]];
-    try {
-      page = await redis.hscan(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, cursor, {
-        count: HSCAN_COUNT,
-      });
-    } catch {
-      return counts;
-    }
-    const [nextCursor, elements] = page;
-    for (let index = 0; index + 1 < elements.length; index += 2) {
-      if (Date.now() >= deadlineAt || counts.scanned >= MAX_ORPHANS_PER_TICK) break;
-      counts.scanned += 1;
-      const field = String(elements[index]);
-      const raw = String(elements[index + 1]);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        await redis.hdel(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, field).catch(() => undefined);
+  const redis = redisInput ?? (await getDeferredRedisClient().catch(() => null));
+  if (redis === null) return counts;
+  try {
+    const stored = cursorSchema.safeParse(parseRedisJson(await redis.get<string>(CURSOR_KEY)));
+    let cursor = stored.data?.nextCursor ?? '0';
+    let keys = stored.data?.remainingKeys ?? [];
+    let index = 0;
+    let pages = 0;
+    let attempts = 0;
+    while (
+      Date.now() < deadlineAt &&
+      counts.scanned < MAX_SCANNED_PER_TICK &&
+      attempts < MAX_ORPHANS_PER_TICK
+    ) {
+      if (index === keys.length) {
+        if ((cursor === '0' && (pages > 0 || keys.length > 0)) || pages >= MAX_SCANNED_PER_TICK)
+          break;
+        const [next, elements] = await redis.hscan(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, cursor, {
+          count: HSCAN_COUNT,
+        });
+        cursor = next;
+        keys = elements.filter((_, i) => i % 2 === 0).map(String);
+        index = 0;
+        pages += 1;
         continue;
       }
-      const record = bitbucketAutoEnrollOrphanSchema.safeParse(parsed);
+      const field = keys[index];
+      const raw = await redis.hget<string>(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, field);
+      index += 1;
+      counts.scanned += 1;
+      if (raw === null) continue;
+      const record = bitbucketAutoEnrollOrphanSchema.safeParse(parseRedisJson(raw));
       if (!record.success) {
-        await redis.hdel(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, field).catch(() => undefined);
+        await redis.hdel(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, field);
         continue;
       }
       if (record.data.nextAttemptAt > Date.now()) {
         counts.skipped += 1;
         continue;
       }
-      let bound: boolean;
-      try {
-        bound = await bitbucketAutoEnrollGrantIsBound(record.data);
-      } catch {
+      attempts += 1;
+      const binding = await grantIsBound(record.data, () =>
+        redis.hdel(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, field)
+      );
+      if (binding !== 'unbound') {
         counts.skipped += 1;
-        continue;
-      }
-      if (bound) {
-        counts.skipped += 1;
-        await redis.hdel(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, field).catch(() => undefined);
         continue;
       }
       try {
         await retireOrphanGrant(record.data);
-        counts.retired += 1;
-        await redis.hdel(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, field).catch(() => undefined);
       } catch {
         const attempt = record.data.attempt + 1;
         const nextAttemptAt = Date.now() + Math.min(BACKOFF_BASE_MS * 2 ** attempt, BACKOFF_CAP_MS);
         counts.skipped += 1;
-        await redis
-          .hset(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, {
-            [field]: JSON.stringify({ ...record.data, attempt, nextAttemptAt }),
-          })
-          .catch(() => undefined);
+        await redis.hset(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, {
+          [field]: JSON.stringify({ ...record.data, attempt, nextAttemptAt }),
+        });
+        continue;
       }
+      counts.retired += 1;
+      await redis.hdel(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, field);
     }
-    cursor = nextCursor;
-  } while (cursor !== '0');
+    const remainingKeys = keys.slice(index);
+    if (cursor !== '0' || remainingKeys.length > 0) {
+      await redis.set(CURSOR_KEY, JSON.stringify({ nextCursor: cursor, remainingKeys }));
+    } else {
+      await redis.del(CURSOR_KEY);
+    }
+  } catch {
+    logOrphanEvent('git_forge_auto_enroll.drain_unavailable');
+  }
   return counts;
 }

@@ -31,8 +31,7 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
 
 const mockScheduleGitForgeAutoEnroll = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/lib/integrations/platforms/git-forge-auto-enroll', () => ({
-  isGitForgeAutoEnrollCandidate: (ctx: { browserSessionFamily?: string | null }) =>
-    process.env.UTS_FORGE_GRANT_AUTO_ENROLL !== 'off' && ctx.browserSessionFamily === 'uts',
+  ...jest.requireActual('@/lib/integrations/platforms/git-forge-auto-enroll'),
   scheduleGitForgeAutoEnroll: (...args: unknown[]) => mockScheduleGitForgeAutoEnroll(...args),
 }));
 
@@ -779,15 +778,21 @@ describe('organizations trpc router', () => {
   it('schedules silent forge enrollment only for a UTS browser session', async () => {
     mockScheduleGitForgeAutoEnroll.mockClear();
 
+    const webSessionId = crypto.randomUUID();
+    const cookie = 'kilo-web-authority-stale=old; kilo-web-authority-current=new';
     const sessionCaller = await createSessionCallerForUser(regularUser.id, {
       browserSessionFamily: 'uts',
+      webSessionId,
+      headers: { cookie },
     });
     await sessionCaller.organizations.list();
     expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledTimes(1);
     expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledWith({
       user: expect.objectContaining({ id: regularUser.id }),
       headersList: expect.any(Headers),
+      webSessionId,
     });
+    expect(mockScheduleGitForgeAutoEnroll.mock.calls[0][0].headersList.get('cookie')).toBe(cookie);
 
     mockScheduleGitForgeAutoEnroll.mockClear();
     const bearerCaller = await createCallerForUser(regularUser.id);

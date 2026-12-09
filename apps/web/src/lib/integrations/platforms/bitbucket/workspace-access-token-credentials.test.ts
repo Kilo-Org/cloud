@@ -23,6 +23,7 @@ import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/orga
 
 import {
   connectBitbucketWorkspaceAccessToken,
+  enrollUnenrolledBitbucketWorkspaceAccessTokenGrant,
   disconnectBitbucketWorkspaceAccessToken,
   rotateBitbucketWorkspaceAccessToken,
 } from './workspace-access-token-credentials';
@@ -167,6 +168,41 @@ describe('Bitbucket Workspace Access Token credentials', () => {
       .where(isNotNull(organizations.parent_organization_id));
     await db.delete(organizations);
     await db.delete(kilocode_users);
+  });
+
+  it('refuses a rotation and a new grant bind while disconnect cleanup is running', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Acme Organization', actor.id, 0);
+    const fetchSpy = mockSuccessfulProviderValidation();
+    const input = {
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+    };
+    const { integrationId } = await connectBitbucketWorkspaceAccessToken(input);
+    fetchSpy.mockClear();
+    const createWorkflowGrant = jest.fn();
+    await disconnectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      integrationId,
+      authority: 'member',
+      beforeDisconnect: async () => {
+        await expect(
+          rotateBitbucketWorkspaceAccessToken({ ...input, integrationId, createWorkflowGrant })
+        ).rejects.toMatchObject({ code: 'credential_conflict' });
+        await expect(
+          enrollUnenrolledBitbucketWorkspaceAccessTokenGrant({
+            organizationId: organization.id,
+            userId: actor.id,
+            integrationId,
+            grantId: crypto.randomUUID(),
+          })
+        ).resolves.toBe('skipped');
+      },
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(createWorkflowGrant).not.toHaveBeenCalled();
   });
 
   it('atomically connects an organization workspace with encrypted credentials, initialized cache, and audit', async () => {
@@ -867,6 +903,7 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     ).resolves.toEqual([
       {
         metadata: {
+          disconnecting: true,
           displayName: 'Acme Workspace',
           workflowGrantId: grantId,
           workflowGrantSubjectId: expect.any(String),
@@ -885,6 +922,7 @@ describe('Bitbucket Workspace Access Token credentials', () => {
       })
     ).resolves.toEqual({ integrationId: connected.integrationId });
     expect(retired).toHaveBeenCalledWith(grantId);
+    expect(retired).toHaveBeenCalledTimes(1);
     await expect(integrationRows()).resolves.toEqual([]);
   });
 

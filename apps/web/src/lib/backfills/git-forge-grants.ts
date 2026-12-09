@@ -49,6 +49,7 @@ import {
 } from '@/lib/integrations/platforms/git-forge-grants';
 import { GITHUB_USER_TOKEN_SCOPE } from '@/lib/integrations/platforms/github/forge-grant';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
+import { BITBUCKET_WORKSPACE_DISCONNECTING_KEY } from '@/lib/integrations/platforms/bitbucket/metadata';
 
 /** The four forge connections the cutover enrols, one counter set each. */
 export type GitForgeBackfillPlatform =
@@ -765,6 +766,7 @@ async function isConnectionStillEligibleForIntent(
         integration.status !== 'active' ||
         integration.authInvalidAt !== null ||
         integration.organizationId === null ||
+        hasForgeGrantMetadataKey(integration.metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY) ||
         hasForgeGrantMetadataKey(integration.metadata, BITBUCKET_WORKSPACE_GRANT_ID_KEY) ||
         hasForgeGrantMetadataKey(integration.metadata, BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY)
       )
@@ -803,7 +805,8 @@ async function isConnectionStillEligibleForIntent(
           and(
             eq(platform_integrations.id, intent.integrationId),
             eq(platform_integrations.platform, 'bitbucket'),
-            eq(platform_integrations.integration_type, 'workspace_access_token')
+            eq(platform_integrations.integration_type, 'workspace_access_token'),
+            sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`
           )
         )
         .limit(1);
@@ -1519,6 +1522,7 @@ function bitbucketWorkspacePendingPredicate(): SQL | undefined {
     eq(platform_integrations.integration_status, 'active'),
     isNull(platform_integrations.auth_invalid_at),
     isNotNull(platform_integrations.owned_by_organization_id),
+    sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
     sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_ID_KEY})`,
     sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY})`
   );
@@ -1648,6 +1652,7 @@ async function runBitbucketWorkspaceBackfill(input: {
         if (metadataString(current.metadata, BITBUCKET_WORKSPACE_GRANT_ID_KEY) === created.grantId)
           return 'already_bound';
         if (
+          hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY) ||
           hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_GRANT_ID_KEY) ||
           hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY)
         ) {
@@ -1718,7 +1723,8 @@ function bitbucketCodeReviewJoin(): SQL | undefined {
     eq(platform_integrations.platform, 'bitbucket'),
     eq(platform_integrations.integration_type, 'workspace_access_token'),
     eq(platform_integrations.integration_status, 'active'),
-    isNull(platform_integrations.auth_invalid_at)
+    isNull(platform_integrations.auth_invalid_at),
+    sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`
   );
 }
 
@@ -1887,7 +1893,8 @@ async function runBitbucketCodeReviewBackfill(input: {
             and(
               eq(platform_integrations.id, row.integrationId),
               eq(platform_integrations.integration_status, 'active'),
-              isNull(platform_integrations.auth_invalid_at)
+              isNull(platform_integrations.auth_invalid_at),
+              sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`
             )
           )
           .for('update');

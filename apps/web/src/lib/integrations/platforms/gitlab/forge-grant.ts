@@ -165,6 +165,12 @@ export type GitLabForgeGrantEnrollmentOptions = {
   /** Called with a grant this enrolment minted but did not bind. */
   onAbandonedGrant?: (grantId: string) => Promise<void>;
   /**
+   * Runs inside the binding transaction, after the existing-binding check and before the binding
+   * write. The backfill uses it to take the per-grant advisory lock and refuse the bind when the
+   * durable intent state says the grant is being retired. Return false to abort the binding.
+   */
+  beforeCommitInTx?: (tx: DrizzleTransaction, grantId: string) => Promise<boolean>;
+  /**
    * Whether `enrollSelectedGitLabProjects` raises a TRPC error for an outcome a UI caller must
    * see. The backfill reads the outcome itself and passes false; the default keeps the throwing.
    */
@@ -525,6 +531,8 @@ export async function enrollGitLabForgeGrant(
         }
         if (rows.length !== projectIds.length) return 'refused';
         if (onCommitInTx && !(await onCommitInTx(tx))) return 'refused';
+        if (options?.beforeCommitInTx && !(await options.beforeCommitInTx(tx, grant.grantId)))
+          return 'refused';
         // The deadline may have ended during the provider work above: bind nothing and let the
         // caller retire the minted grant instead of committing a write the run no longer owns.
         if (options?.signal?.aborted) {

@@ -25,14 +25,18 @@ import {
   user_github_app_tokens,
   user_github_forge_grants,
 } from '@kilocode/db/schema';
-import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  deriveMigratedGitForgeGrantId,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import {
   GITLAB_CREDENTIALS_READ_SCOPE,
   GITLAB_FORGE_GRANT_METADATA_KEY,
   readGitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { z } from 'zod';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
@@ -116,8 +120,12 @@ export type GitForgeMigrationIntent = {
   userId: string;
   scopes: readonly string[];
   org?: string | null;
-  /** Set once UTS returns `201 { grant_id }`. */
-  grantId?: string;
+  /**
+   * The exact UTS grant this attempt mints, derived from the other fields before the mint. Every
+   * intent names its grant even when the mint response never reached the web app, so a lost
+   * response or a crashed tick still retires or reconciles exactly that grant.
+   */
+  grantId: string;
   /**
    * `in_flight`: written BEFORE calling UTS (or after an ambiguous timeout where the connection
    * is still eligible and a retry reuses `idempotencyKey` without revoking).
@@ -129,20 +137,48 @@ export type GitForgeMigrationIntent = {
   createdAt: number;
 };
 
+export type GitForgeMigrationIntentClaim =
+  | { kind: 'claimed'; intent: GitForgeMigrationIntent }
+  | { kind: 'existing'; intent: GitForgeMigrationIntent }
+  | { kind: 'unavailable' };
+
+export type GitForgeMigrationIntentRead =
+  | { kind: 'found'; intent: GitForgeMigrationIntent }
+  | { kind: 'missing' }
+  | { kind: 'unavailable' };
+
+/** How the durable `retire` transition answered. */
+export type GitForgeMigrationIntentRetirement = 'retiring' | 'missing' | 'mismatch' | 'unavailable';
+
 /**
- * The durable per-connection intent queue. The default is a Redis hash, failing open when the
- * cache is unconfigured; a test replaces it.
+ * The durable per-connection intent queue. The default is a Redis hash; a test replaces it. Every
+ * mutation is one atomic command, and every read keeps a missing entry apart from an unreachable
+ * cache so a binder fails closed instead of committing over an unknown intent.
  */
 export type GitForgeMigrationIntentStore = {
   list(): Promise<GitForgeMigrationIntent[]>;
-  read(connectionKey: string): Promise<GitForgeMigrationIntent | null>;
-  write(intent: GitForgeMigrationIntent): Promise<void>;
-  remove(connectionKey: string): Promise<void>;
+  read(connectionKey: string): Promise<GitForgeMigrationIntentRead>;
+  /** Writes `intent` only while the connection has no entry, and answers the entry that exists. */
+  claim(intent: GitForgeMigrationIntent): Promise<GitForgeMigrationIntentClaim>;
+  /** Durably transitions this exact attempt to `retire`; the revocation only ever follows it. */
+  markRetiring(
+    connectionKey: string,
+    idempotencyKey: string
+  ): Promise<GitForgeMigrationIntentRetirement>;
+  /** Deletes the entry only while it still names `idempotencyKey`. */
+  remove(connectionKey: string, idempotencyKey: string): Promise<boolean>;
+};
+
+/** The reconciliation pass's position in the sorted pending-intent connection keys. */
+export type GitForgeReconcileCursorStore = {
+  read(): Promise<string | null>;
+  write(cursor: string | null): Promise<void>;
 };
 
 /** The process-wide collaborators a test replaces; production uses the Redis defaults. */
 export type GitForgeBackfillDependencies = {
   cursorStore?: GitForgeBackfillCursorStore;
+  reconcileCursorStore?: GitForgeReconcileCursorStore;
   /** Resolves the tick's lock, or null when another tick still holds it. */
   acquireLock?: () => Promise<GitForgeBackfillRunLock | null>;
   intentStore?: GitForgeMigrationIntentStore;
@@ -159,6 +195,8 @@ const DEFAULT_BATCH_SIZES = {
 const DEFAULT_WORK_BUDGET_MS = 180_000;
 
 const CURSOR_KEY_PREFIX = 'git-forge-backfill:cursor:';
+/** One reconciliation pass's position in the sorted pending-intent connection keys. */
+const RECONCILE_CURSOR_KEY = 'git-forge-backfill:reconcile-cursor';
 const RUN_LOCK_KEY = 'git-forge-backfill:lock';
 /** One hash field per connection's pending migration mint, written before the UTS call. */
 const MIGRATION_INTENTS_KEY = 'git-forge-backfill:intents';
@@ -237,11 +275,22 @@ const migrationIntentSchema = z
     userId: z.string().min(1),
     scopes: z.array(z.string().min(1)).min(1),
     org: z.string().nullable().optional(),
-    grantId: z.uuid().optional(),
+    grantId: z.uuid(),
     state: z.enum(['in_flight', 'retire']),
     createdAt: z.number().int().nonnegative(),
   })
   .strict();
+
+/** The stored entry, or null when it is absent or holds a shape this deployment cannot read. */
+function parseIntent(raw: unknown): GitForgeMigrationIntent | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = migrationIntentSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 
 function parseCursor(raw: string): GitForgeBackfillCursor | null {
   try {
@@ -278,22 +327,96 @@ const redisCursorStore: GitForgeBackfillCursorStore = {
 };
 
 /**
+ * The reconciliation pass's position, so a run of pending `in_flight` intents at the start of the
+ * sorted keys can never starve the disconnected connections sorted after them. A cursor is an
+ * optimization: an unavailable cache restarts the pass from the first key.
+ */
+const redisReconcileCursorStore: GitForgeReconcileCursorStore = {
+  async read() {
+    try {
+      const redis = await getDeferredRedisClient();
+      const raw = await redis.get(RECONCILE_CURSOR_KEY);
+      return typeof raw === 'string' && raw.length > 0 ? raw : null;
+    } catch {
+      return null;
+    }
+  },
+  async write(cursor) {
+    try {
+      const redis = await getDeferredRedisClient();
+      if (cursor === null) await redis.del(RECONCILE_CURSOR_KEY);
+      else await redis.set(RECONCILE_CURSOR_KEY, cursor, { ex: CURSOR_TTL_SECONDS });
+    } catch {
+      // The next pass starts from the beginning; the retirement itself is idempotent.
+    }
+  },
+};
+
+// Writes the candidate only while the connection has no entry; otherwise answers the existing one.
+const CLAIM_INTENT_SCRIPT = `
+local existing = redis.call('HGET', KEYS[1], ARGV[1])
+if not existing then
+  redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+  redis.call('EXPIRE', KEYS[1], ARGV[3])
+  return {'claimed'}
+end
+return {'existing', existing}
+`;
+
+// Stamps this exact attempt as retiring; a newer attempt's entry is never touched.
+const MARK_RETIRING_INTENT_SCRIPT = `
+local existing = redis.call('HGET', KEYS[1], ARGV[1])
+if not existing then return 'missing' end
+local ok, intent = pcall(cjson.decode, existing)
+if not ok or type(intent) ~= 'table' then return 'mismatch' end
+if intent['idempotencyKey'] ~= ARGV[2] then return 'mismatch' end
+if intent['state'] ~= 'retire' then
+  intent['state'] = 'retire'
+  redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(intent))
+  redis.call('EXPIRE', KEYS[1], ARGV[3])
+end
+return 'retiring'
+`;
+
+// Deletes the entry only while it still names this exact attempt.
+const REMOVE_INTENT_SCRIPT = `
+local existing = redis.call('HGET', KEYS[1], ARGV[1])
+if not existing then return 0 end
+local ok, intent = pcall(cjson.decode, existing)
+if not ok or type(intent) ~= 'table' then return 0 end
+if intent['idempotencyKey'] ~= ARGV[2] then return 0 end
+return redis.call('HDEL', KEYS[1], ARGV[1])
+`;
+
+const RETIREMENT_ANSWERS: readonly GitForgeMigrationIntentRetirement[] = [
+  'retiring',
+  'missing',
+  'mismatch',
+  'unavailable',
+];
+
+/**
  * The deployment's pending-mint queue: a hash field per connection, so an ambiguous mint is
- * replayed under its own key and a lost race is retired. Every command fails open, because a
- * queue that cannot be written must never abort the tick.
+ * replayed under its own key and a lost race is retired. Listing fails open (a drain is
+ * best-effort), while every write and read a binder depends on fails closed: an unreachable cache
+ * is never mistaken for an absent or non-retiring intent.
  */
 const redisIntentStore: GitForgeMigrationIntentStore = {
   async list() {
     try {
       const redis = await getDeferredRedisClient();
-      const raw = await redis.hgetall(MIGRATION_INTENTS_KEY);
-      if (!raw) return [];
+      const raw: unknown = await redis.hgetall(MIGRATION_INTENTS_KEY);
+      // The cache client runs with automatic deserialization off, so HGETALL arrives as the
+      // alternating field/value entries the server sends; a plain object supplies its values.
+      const stored: unknown[] = Array.isArray(raw)
+        ? raw.filter((_entry, index) => index % 2 === 1)
+        : typeof raw === 'object' && raw !== null
+          ? Object.values(raw)
+          : [];
       const intents: GitForgeMigrationIntent[] = [];
-      for (const value of Object.values(raw)) {
-        const parsed = migrationIntentSchema.safeParse(
-          typeof value === 'string' ? JSON.parse(value) : value
-        );
-        if (parsed.success) intents.push(parsed.data);
+      for (const value of stored) {
+        const parsed = parseIntent(value);
+        if (parsed !== null) intents.push(parsed);
       }
       return intents;
     } catch {
@@ -304,33 +427,55 @@ const redisIntentStore: GitForgeMigrationIntentStore = {
   async read(connectionKey) {
     try {
       const redis = await getDeferredRedisClient();
-      const raw = await redis.hget(MIGRATION_INTENTS_KEY, connectionKey);
-      if (raw === null) return null;
-      const parsed = migrationIntentSchema.safeParse(
-        typeof raw === 'string' ? JSON.parse(raw) : raw
+      const raw: unknown = await redis.hget(MIGRATION_INTENTS_KEY, connectionKey);
+      if (raw === null) return { kind: 'missing' };
+      const intent = parseIntent(raw);
+      return intent === null ? { kind: 'missing' } : { kind: 'found', intent };
+    } catch {
+      return { kind: 'unavailable' };
+    }
+  },
+  async claim(intent) {
+    try {
+      const redis = await getDeferredRedisClient();
+      const answer: unknown = await redis.eval(
+        CLAIM_INTENT_SCRIPT,
+        [MIGRATION_INTENTS_KEY],
+        [intent.connectionKey, JSON.stringify(intent), String(MIGRATION_INTENT_TTL_SECONDS)]
       );
-      return parsed.success ? parsed.data : null;
+      if (!Array.isArray(answer)) return { kind: 'unavailable' };
+      if (answer[0] === 'claimed') return { kind: 'claimed', intent };
+      if (answer[0] !== 'existing') return { kind: 'unavailable' };
+      const existing = parseIntent(answer[1]);
+      return existing === null ? { kind: 'unavailable' } : { kind: 'existing', intent: existing };
     } catch {
-      return null;
+      return { kind: 'unavailable' };
     }
   },
-  async write(intent) {
+  async markRetiring(connectionKey, idempotencyKey) {
     try {
       const redis = await getDeferredRedisClient();
-      await redis.hset(MIGRATION_INTENTS_KEY, {
-        [intent.connectionKey]: JSON.stringify(intent),
-      });
-      await redis.expire(MIGRATION_INTENTS_KEY, MIGRATION_INTENT_TTL_SECONDS);
+      const answer: unknown = await redis.eval(
+        MARK_RETIRING_INTENT_SCRIPT,
+        [MIGRATION_INTENTS_KEY],
+        [connectionKey, idempotencyKey, String(MIGRATION_INTENT_TTL_SECONDS)]
+      );
+      return RETIREMENT_ANSWERS.find(candidate => candidate === answer) ?? 'unavailable';
     } catch {
-      // The structured failure line the caller already wrote stays the record.
+      return 'unavailable';
     }
   },
-  async remove(connectionKey) {
+  async remove(connectionKey, idempotencyKey) {
     try {
       const redis = await getDeferredRedisClient();
-      await redis.hdel(MIGRATION_INTENTS_KEY, connectionKey);
+      const answer: unknown = await redis.eval(
+        REMOVE_INTENT_SCRIPT,
+        [MIGRATION_INTENTS_KEY],
+        [connectionKey, idempotencyKey]
+      );
+      return answer === 1;
     } catch {
-      // A later tick retries the same key; the retirement is idempotent.
+      return false;
     }
   },
 };
@@ -457,22 +602,37 @@ function metadataString(metadata: unknown, key: string): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-/** The UTS retirement body for an intent: the exact grant, or the key that derives it. */
-function migrationIntentRevokeInput(intent: GitForgeMigrationIntent) {
-  return intent.grantId === undefined
-    ? {
-        idempotencyKey: intent.idempotencyKey,
-        userId: intent.userId,
-        scopes: intent.scopes,
-        org: intent.org ?? null,
-      }
-    : { grantId: intent.grantId, userId: intent.userId };
+/**
+ * The per-grant Postgres advisory lock: a bind and a retirement of the same grant serialize, so
+ * no tick revokes a grant another tick is about to commit. The durable `retire` state is written
+ * before the lock is taken, so a binder that reaches this lock later finds it and aborts.
+ */
+async function lockMigrationGrant(tx: DrizzleTransaction, grantId: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`git-forge-migration-grant:${grantId}`}, 0))`
+  );
+}
+
+/** Whether the intent still owns this exact attempt in `in_flight`; an unknown answer refuses. */
+async function intentAllowsBind(
+  store: GitForgeMigrationIntentStore,
+  intent: GitForgeMigrationIntent
+): Promise<boolean> {
+  const current = await store.read(intent.connectionKey);
+  return (
+    current.kind === 'found' &&
+    current.intent.idempotencyKey === intent.idempotencyKey &&
+    current.intent.state === 'in_flight'
+  );
 }
 
 /** Ends one intent's grant, answering whether UTS confirmed it is gone. */
 async function revokeMigrationIntent(intent: GitForgeMigrationIntent): Promise<boolean> {
   try {
-    const revocation = await revokeMigratedGitForgeGrant(migrationIntentRevokeInput(intent));
+    const revocation = await revokeMigratedGitForgeGrant({
+      grantId: intent.grantId,
+      userId: intent.userId,
+    });
     return revocation.kind === 'revoked';
   } catch {
     return false;
@@ -480,11 +640,13 @@ async function revokeMigrationIntent(intent: GitForgeMigrationIntent): Promise<b
 }
 
 /** Whether the intent's exact grant is bound to the live connection in Postgres right now. */
-async function isGrantCurrentlyBound(intent: GitForgeMigrationIntent): Promise<boolean> {
-  if (intent.grantId === undefined) return false;
+async function isGrantCurrentlyBound(
+  executor: typeof db | DrizzleTransaction,
+  intent: GitForgeMigrationIntent
+): Promise<boolean> {
   switch (intent.platform) {
     case 'github': {
-      const [bound] = await db
+      const [bound] = await executor
         .select({ grantId: user_github_forge_grants.grant_id })
         .from(user_github_forge_grants)
         .where(eq(user_github_forge_grants.grant_id, intent.grantId))
@@ -492,7 +654,7 @@ async function isGrantCurrentlyBound(intent: GitForgeMigrationIntent): Promise<b
       return bound !== undefined;
     }
     case 'bitbucket_workspace': {
-      const [integration] = await db
+      const [integration] = await executor
         .select({ metadata: platform_integrations.metadata })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, intent.resourceId))
@@ -503,7 +665,7 @@ async function isGrantCurrentlyBound(intent: GitForgeMigrationIntent): Promise<b
       );
     }
     case 'bitbucket_code_review': {
-      const [bound] = await db
+      const [bound] = await executor
         .select({ id: bitbucket_code_review_grants.id })
         .from(bitbucket_code_review_grants)
         .where(
@@ -517,7 +679,7 @@ async function isGrantCurrentlyBound(intent: GitForgeMigrationIntent): Promise<b
     }
     case 'gitlab': {
       if (intent.integrationId === undefined) return false;
-      const [integration] = await db
+      const [integration] = await executor
         .select({ metadata: platform_integrations.metadata })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, intent.integrationId))
@@ -525,61 +687,6 @@ async function isGrantCurrentlyBound(intent: GitForgeMigrationIntent): Promise<b
       return (
         integration !== undefined &&
         readGitLabForgeGrantBinding(integration.metadata)?.grant_id === intent.grantId
-      );
-    }
-  }
-}
-
-/**
- * Whether the connection already carries ANY live binding. A cleanup that does not know its own
- * grant id must never revoke by the derived key over such a connection: the binding may be the
- * very grant that key derives, and ending it would break the live connection.
- */
-async function hasLiveConnectionBinding(intent: GitForgeMigrationIntent): Promise<boolean> {
-  switch (intent.platform) {
-    case 'github': {
-      const [bound] = await db
-        .select({ id: user_github_forge_grants.grant_id })
-        .from(user_github_forge_grants)
-        .where(eq(user_github_forge_grants.authorization_id, intent.resourceId))
-        .limit(1);
-      return bound !== undefined;
-    }
-    case 'bitbucket_workspace': {
-      const [integration] = await db
-        .select({ metadata: platform_integrations.metadata })
-        .from(platform_integrations)
-        .where(eq(platform_integrations.id, intent.resourceId))
-        .limit(1);
-      return (
-        integration !== undefined &&
-        (hasForgeGrantMetadataKey(integration.metadata, BITBUCKET_WORKSPACE_GRANT_ID_KEY) ||
-          hasForgeGrantMetadataKey(integration.metadata, BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY))
-      );
-    }
-    case 'bitbucket_code_review': {
-      if (intent.integrationId === undefined) return false;
-      const [bound] = await db
-        .select({ id: bitbucket_code_review_grants.id })
-        .from(bitbucket_code_review_grants)
-        .where(
-          and(
-            eq(bitbucket_code_review_grants.platform_integration_id, intent.integrationId),
-            isNull(bitbucket_code_review_grants.revoked_at)
-          )
-        )
-        .limit(1);
-      return bound !== undefined;
-    }
-    case 'gitlab': {
-      if (intent.integrationId === undefined) return false;
-      const [integration] = await db
-        .select({ metadata: platform_integrations.metadata })
-        .from(platform_integrations)
-        .where(eq(platform_integrations.id, intent.integrationId))
-        .limit(1);
-      return (
-        integration !== undefined && readGitLabForgeGrantBinding(integration.metadata) !== null
       );
     }
   }
@@ -767,34 +874,39 @@ async function isConnectionStillEligibleForIntent(
 }
 
 /**
- * Ends an intent's grant without ever touching a live binding: an exact Postgres binding drops
- * the intent alone, and an unknown grant id over a bound connection is left alone. A retirement
- * UTS does not confirm stays queued for the next tick, so an orphan never stays live just because
- * this tick's call failed.
+ * Ends an intent's grant. The durable `retire` state is written first, and the per-grant advisory
+ * lock then orders the retirement against any bind of the same grant: a binder that reaches the
+ * lock after this call wrote the state reads `retire` and refuses to commit, while a binder that
+ * committed first is found bound here and the grant is never revoked. A retirement UTS does not
+ * confirm stays queued for the next tick, so an orphan never stays live because one call failed.
  */
-async function retireMigrationIntent(
+async function retireIntentSafely(
   store: GitForgeMigrationIntentStore,
   intent: GitForgeMigrationIntent
 ): Promise<boolean> {
   try {
-    if (await isGrantCurrentlyBound(intent)) {
-      await store.remove(intent.connectionKey);
+    const marked = await store.markRetiring(intent.connectionKey, intent.idempotencyKey);
+    // Cannot persist `retire`: revoking now could still race a binder, so leave it for a later tick.
+    if (marked === 'unavailable') return false;
+    // Gone, or superseded by a newer attempt: this intent owns nothing left to revoke.
+    if (marked === 'missing' || marked === 'mismatch') return true;
+    const bound = await db.transaction(async tx => {
+      await lockMigrationGrant(tx, intent.grantId);
+      return await isGrantCurrentlyBound(tx, intent);
+    });
+    if (bound) {
+      await store.remove(intent.connectionKey, intent.idempotencyKey);
       return true;
     }
-    if (intent.grantId === undefined && (await hasLiveConnectionBinding(intent))) {
-      await store.remove(intent.connectionKey);
-      return true;
-    }
-    await store.write({ ...intent, state: 'retire' });
     if (await revokeMigrationIntent(intent)) {
-      await store.remove(intent.connectionKey);
+      await store.remove(intent.connectionKey, intent.idempotencyKey);
       return true;
     }
     console.error(
       JSON.stringify({
         event: 'forge_grant_backfill.orphan_revoke_failed',
         platform: intent.platform,
-        grantId: intent.grantId ?? null,
+        grantId: intent.grantId,
       })
     );
     return false;
@@ -813,57 +925,81 @@ async function retireMigrationIntent(
 }
 
 /**
- * The intent this tick mints from: an existing `in_flight` entry (so a lost response or crashed
- * tick replays the same UTS grant idempotently), a fresh entry written BEFORE the mint, or null
- * when the connection's earlier grant is not yet retired.
+ * The intent this tick mints from: a fresh `in_flight` entry claimed atomically BEFORE the mint,
+ * carrying the exact grant id its request derives, or the entry an earlier tick left behind (so a
+ * lost response or a crashed tick replays the same UTS grant idempotently). Each intent names its
+ * grant even when no mint response arrived. `null` means this tick must not mint: the cache
+ * cannot confirm the claim, or an earlier attempt's grant could not be retired.
  */
-async function prepareMigrationIntent(input: {
+async function claimMigrationIntent(input: {
   store: GitForgeMigrationIntentStore;
+  environment: UtsEnvironment;
   base: Omit<GitForgeMigrationIntent, 'idempotencyKey' | 'state' | 'createdAt' | 'grantId'>;
 }): Promise<GitForgeMigrationIntent | null> {
-  const existing = await input.store.read(input.base.connectionKey);
-  if (existing !== null) {
-    if (existing.state === 'in_flight') return existing;
-    if (!(await retireMigrationIntent(input.store, existing))) return null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const idempotencyKey = `${input.base.connectionKey}:${randomUUID()}`;
+    const candidate: GitForgeMigrationIntent = {
+      ...input.base,
+      idempotencyKey,
+      grantId: await deriveMigratedGitForgeGrantId({
+        environment: input.environment,
+        accountId: input.base.userId,
+        org: input.base.org ?? null,
+        scopes: input.base.scopes,
+        idempotencyKey,
+      }),
+      state: 'in_flight',
+      createdAt: Date.now(),
+    };
+    const claimed = await input.store.claim(candidate);
+    if (claimed.kind === 'unavailable') return null;
+    if (claimed.kind === 'claimed') return claimed.intent;
+    if (claimed.intent.state === 'in_flight') return claimed.intent;
+    // The connection's earlier attempt lost its binding: retire it before minting under a new key.
+    if (!(await retireIntentSafely(input.store, claimed.intent))) return null;
   }
-  const intent: GitForgeMigrationIntent = {
-    ...input.base,
-    idempotencyKey: `${input.base.connectionKey}:${randomUUID()}`,
-    state: 'in_flight',
-    createdAt: Date.now(),
-  };
-  await input.store.write(intent);
-  return intent;
+  return null;
 }
 
 /**
  * Settles the intents earlier ticks left behind. A grant found bound in Postgres is dropped from
  * the queue without a revocation; an `in_flight` intent whose connection is still eligible is
  * left for its platform pass to replay under the same key; everything else is retired in UTS.
- * The drain is bounded by count and time so all four platform passes keep a slice of the tick.
+ * The pass is bounded by count and time, and its persisted cursor resumes past the keys it
+ * already examined, so a block of still-pending `in_flight` intents never starves the
+ * disconnected connections sorted after them.
  */
 async function reconcilePendingIntents(input: {
   store: GitForgeMigrationIntentStore;
+  cursorStore: GitForgeReconcileCursorStore;
   batchSize: number;
   deadlineAt: number;
 }): Promise<void> {
   if (input.batchSize <= 0) return;
-  let processed = 0;
-  for (const intent of await input.store.list()) {
-    if (processed >= input.batchSize || Date.now() >= input.deadlineAt) return;
-    processed += 1;
+  const cursor = await input.cursorStore.read();
+  const tail = (await input.store.list())
+    .filter(intent => cursor === null || intent.connectionKey > cursor)
+    .sort((left, right) =>
+      left.connectionKey < right.connectionKey
+        ? -1
+        : left.connectionKey > right.connectionKey
+          ? 1
+          : 0
+    );
+  let examinedCount = 0;
+  let lastExaminedKey: string | null = null;
+  for (const intent of tail) {
+    if (examinedCount >= input.batchSize || Date.now() >= input.deadlineAt) break;
+    examinedCount += 1;
+    lastExaminedKey = intent.connectionKey;
     try {
-      if (intent.state === 'in_flight') {
-        if (await isGrantCurrentlyBound(intent)) {
-          await input.store.remove(intent.connectionKey);
-          continue;
-        }
-        if (await isConnectionStillEligibleForIntent(intent)) continue;
-      } else if (await isGrantCurrentlyBound(intent)) {
-        await input.store.remove(intent.connectionKey);
+      if (intent.state === 'in_flight' && (await isGrantCurrentlyBound(db, intent))) {
+        await input.store.remove(intent.connectionKey, intent.idempotencyKey);
         continue;
       }
-      if (await retireMigrationIntent(input.store, intent)) continue;
+      if (intent.state === 'in_flight' && (await isConnectionStillEligibleForIntent(intent)))
+        continue;
+      await retireIntentSafely(input.store, intent);
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -875,6 +1011,12 @@ async function reconcilePendingIntents(input: {
       );
     }
   }
+  // An empty page past the last key wrapped the pass, and a pass that examined its whole tail
+  // reached the end: the next pass starts from the first key again. Otherwise the cursor keeps
+  // the position of the last examined key, even when that intent stays pending.
+  if (tail.length === 0 && cursor !== null) await input.cursorStore.write(null);
+  else if (examinedCount > 0 && examinedCount === tail.length) await input.cursorStore.write(null);
+  else if (lastExaminedKey !== null) await input.cursorStore.write(lastExaminedKey);
 }
 
 /**
@@ -1037,6 +1179,7 @@ async function runGithubBackfill(input: {
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
   intentStore: GitForgeMigrationIntentStore;
+  utsEnvironment: UtsEnvironment | null;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
   const rows = await db
@@ -1070,8 +1213,15 @@ async function runGithubBackfill(input: {
     let intent: GitForgeMigrationIntent | null = null;
     let mintedGrantId: string | null = null;
     try {
-      intent = await prepareMigrationIntent({
+      const environment = input.utsEnvironment;
+      if (environment === null) {
+        // No UTS connection this tick: nothing can be minted, so name no attempt and defer.
+        counts.deferred += 1;
+        continue;
+      }
+      intent = await claimMigrationIntent({
         store: input.intentStore,
+        environment,
         base: {
           connectionKey,
           platform: 'github',
@@ -1085,11 +1235,6 @@ async function runGithubBackfill(input: {
         counts.deferred += 1;
         continue;
       }
-      const connection = await gitForgeUtsConnection();
-      if (connection === null) {
-        counts.failed += 1;
-        continue;
-      }
       // The intent's key is replayed exactly: a lost response or a crashed tick reuses the
       // audited grant UTS already wrote, so a deferred row never mints a second one.
       const created = await migrateGitForgeGrant({
@@ -1100,20 +1245,23 @@ async function runGithubBackfill(input: {
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
-        await input.intentStore.remove(connectionKey);
+        await input.intentStore.remove(connectionKey, intent.idempotencyKey);
         continue;
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
         // A final refusal minted nothing. An ambiguous timeout keeps the intent in flight so the
         // next eligible pass replays the same key instead of revoking a grant it never saw.
-        if (created.kind === 'denied') await input.intentStore.remove(connectionKey);
+        if (created.kind === 'denied')
+          await input.intentStore.remove(connectionKey, intent.idempotencyKey);
         continue;
       }
       mintedGrantId = created.grantId;
-      await input.intentStore.write({ ...intent, grantId: created.grantId });
 
       const outcome = await db.transaction(async (tx): Promise<ForgeGrantBindOutcome> => {
+        // Serializes this bind against the same grant's retirement, and the durable `retire`
+        // state written before any revocation decides which of the two wins.
+        await lockMigrationGrant(tx, intent.grantId);
         let generation = row.connectionGeneration;
         if (generation === null) {
           const [fenced] = await tx
@@ -1176,13 +1324,15 @@ async function runGithubBackfill(input: {
           .limit(1);
         // An overlapping tick bound this exact mint: the connection is enrolled, never revoked.
         if (bound) return bound.grantId === created.grantId ? 'already_bound' : 'retire';
+        // A retirement of this grant may have won the lock: never commit the binding then.
+        if (!(await intentAllowsBind(input.intentStore, intent))) return 'retire';
         const [inserted] = await tx
           .insert(user_github_forge_grants)
           .values({
             grant_id: created.grantId,
             authorization_id: row.id,
             connection_generation: generation,
-            environment: connection.environment,
+            environment,
           })
           .onConflictDoNothing()
           .returning({ grantId: user_github_forge_grants.grant_id });
@@ -1202,20 +1352,17 @@ async function runGithubBackfill(input: {
       if (outcome === 'retire') {
         counts.deferred += 1;
         mintedGrantId = null;
-        await retireMigrationIntent(input.intentStore, {
-          ...intent,
-          grantId: created.grantId,
-        });
+        await retireIntentSafely(input.intentStore, intent);
         continue;
       }
       counts.enrolled += 1;
-      await input.intentStore.remove(connectionKey);
+      await input.intentStore.remove(connectionKey, intent.idempotencyKey);
       mintedGrantId = null;
     } catch (error) {
       counts.failed += 1;
       logItemError('github', row.id, error);
       if (intent !== null && mintedGrantId !== null) {
-        await retireMigrationIntent(input.intentStore, { ...intent, grantId: mintedGrantId });
+        await retireIntentSafely(input.intentStore, { ...intent, grantId: mintedGrantId });
         mintedGrantId = null;
       }
     }
@@ -1264,6 +1411,7 @@ async function runBitbucketWorkspaceBackfill(input: {
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
   intentStore: GitForgeMigrationIntentStore;
+  utsEnvironment: UtsEnvironment | null;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
   const rows = await db
@@ -1292,6 +1440,11 @@ async function runBitbucketWorkspaceBackfill(input: {
     let intent: GitForgeMigrationIntent | null = null;
     let mintedGrantId: string | null = null;
     try {
+      const environment = input.utsEnvironment;
+      if (environment === null) {
+        counts.deferred += 1;
+        continue;
+      }
       const organizationId = row.organizationId;
       if (organizationId === null) {
         counts.deferred += 1;
@@ -1316,8 +1469,9 @@ async function runBitbucketWorkspaceBackfill(input: {
         counts.deferred += 1;
         continue;
       }
-      intent = await prepareMigrationIntent({
+      intent = await claimMigrationIntent({
         store: input.intentStore,
+        environment,
         base: {
           connectionKey,
           platform: 'bitbucket_workspace',
@@ -1342,18 +1496,21 @@ async function runBitbucketWorkspaceBackfill(input: {
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
-        await input.intentStore.remove(connectionKey);
+        await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
         continue;
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
-        if (created.kind === 'denied') await input.intentStore.remove(connectionKey);
+        if (created.kind === 'denied')
+          await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
         continue;
       }
       mintedGrantId = created.grantId;
-      await input.intentStore.write({ ...intent, grantId: created.grantId });
 
       const outcome = await db.transaction(async (tx): Promise<ForgeGrantBindOutcome> => {
+        // Serializes this bind against the same grant's retirement, and the durable `retire`
+        // state written before any revocation decides which of the two wins.
+        await lockMigrationGrant(tx, prepared.grantId);
         const [current] = await tx
           .select({
             metadata: platform_integrations.metadata,
@@ -1372,6 +1529,8 @@ async function runBitbucketWorkspaceBackfill(input: {
         ) {
           return 'retire';
         }
+        // A retirement of this grant may have won the lock: never commit the binding then.
+        if (!(await intentAllowsBind(input.intentStore, prepared))) return 'retire';
         const binding = JSON.stringify({
           [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: created.grantId,
           [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: prepared.userId,
@@ -1388,20 +1547,17 @@ async function runBitbucketWorkspaceBackfill(input: {
       if (outcome === 'retire') {
         counts.deferred += 1;
         mintedGrantId = null;
-        await retireMigrationIntent(input.intentStore, {
-          ...intent,
-          grantId: created.grantId,
-        });
+        await retireIntentSafely(input.intentStore, prepared);
         continue;
       }
       counts.enrolled += 1;
-      await input.intentStore.remove(connectionKey);
+      await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
       mintedGrantId = null;
     } catch (error) {
       counts.failed += 1;
       logItemError('bitbucket_workspace', row.id, error);
       if (intent !== null && mintedGrantId !== null) {
-        await retireMigrationIntent(input.intentStore, { ...intent, grantId: mintedGrantId });
+        await retireIntentSafely(input.intentStore, { ...intent, grantId: mintedGrantId });
         mintedGrantId = null;
       }
     }
@@ -1488,6 +1644,7 @@ async function runBitbucketCodeReviewBackfill(input: {
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
   intentStore: GitForgeMigrationIntentStore;
+  utsEnvironment: UtsEnvironment | null;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
   const rows = await bitbucketCodeReviewConfigs(input.cursor)
@@ -1503,6 +1660,11 @@ async function runBitbucketCodeReviewBackfill(input: {
     let intent: GitForgeMigrationIntent | null = null;
     let mintedGrantId: string | null = null;
     try {
+      const environment = input.utsEnvironment;
+      if (environment === null) {
+        counts.deferred += 1;
+        continue;
+      }
       const organizationId = row.organizationId;
       if (organizationId === null || row.workspaceUuid === null) {
         counts.deferred += 1;
@@ -1527,8 +1689,9 @@ async function runBitbucketCodeReviewBackfill(input: {
       const authorizedAt = new Date(row.configCreatedAt).toISOString();
       const workspaceUuid = row.workspaceUuid;
       const connectionKey = bitbucketCodeReviewConnectionKey(row.configId, row.integrationId);
-      intent = await prepareMigrationIntent({
+      intent = await claimMigrationIntent({
         store: input.intentStore,
+        environment,
         base: {
           connectionKey,
           platform: 'bitbucket_code_review',
@@ -1554,16 +1717,16 @@ async function runBitbucketCodeReviewBackfill(input: {
       });
       if (created.kind === 'subject_revoked') {
         counts.deferred += 1;
-        await input.intentStore.remove(connectionKey);
+        await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
         continue;
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
-        if (created.kind === 'denied') await input.intentStore.remove(connectionKey);
+        if (created.kind === 'denied')
+          await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
         continue;
       }
       mintedGrantId = created.grantId;
-      await input.intentStore.write({ ...intent, grantId: created.grantId });
 
       // The lifecycle lock is the exact one `disableBitbucketCodeReviewerForIntegration` takes,
       // so a disable serializes with this commit instead of racing it. It is held only here,
@@ -1572,6 +1735,9 @@ async function runBitbucketCodeReviewBackfill(input: {
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(row.integrationId)}, 0))`
         );
+        // Serializes this bind against the same grant's retirement, and the durable `retire`
+        // state written before any revocation decides which of the two wins.
+        await lockMigrationGrant(tx, prepared.grantId);
         const [config] = await tx
           .select({ id: agent_configs.id })
           .from(agent_configs)
@@ -1612,6 +1778,8 @@ async function runBitbucketCodeReviewBackfill(input: {
             ? 'already_bound'
             : 'retire';
         }
+        // A retirement of this grant may have won the lock: never commit the binding then.
+        if (!(await intentAllowsBind(input.intentStore, prepared))) return 'retire';
         await tx.insert(bitbucket_code_review_grants).values({
           grant_id: created.grantId,
           organization_id: organizationId,
@@ -1624,20 +1792,17 @@ async function runBitbucketCodeReviewBackfill(input: {
       if (outcome === 'retire') {
         counts.deferred += 1;
         mintedGrantId = null;
-        await retireMigrationIntent(input.intentStore, {
-          ...intent,
-          grantId: created.grantId,
-        });
+        await retireIntentSafely(input.intentStore, prepared);
         continue;
       }
       counts.enrolled += 1;
-      await input.intentStore.remove(connectionKey);
+      await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
       mintedGrantId = null;
     } catch (error) {
       counts.failed += 1;
       logItemError('bitbucket_code_review', row.integrationId, error);
       if (intent !== null && mintedGrantId !== null) {
-        await retireMigrationIntent(input.intentStore, { ...intent, grantId: mintedGrantId });
+        await retireIntentSafely(input.intentStore, { ...intent, grantId: mintedGrantId });
         mintedGrantId = null;
       }
     }
@@ -1728,6 +1893,7 @@ async function runGitLabBackfill(input: {
   cursor: GitForgeBackfillCursor | null;
   cursorStore: GitForgeBackfillCursorStore;
   intentStore: GitForgeMigrationIntentStore;
+  utsEnvironment: UtsEnvironment | null;
 }): Promise<GitForgeBackfillCounts> {
   const counts = zeroCounts();
   const rows = await gitlabConfigs(input.cursor)
@@ -1746,6 +1912,11 @@ async function runGitLabBackfill(input: {
     let intent: GitForgeMigrationIntent | null = null;
     let mintedGrantId: string | null = null;
     try {
+      const environment = input.utsEnvironment;
+      if (environment === null) {
+        counts.deferred += 1;
+        continue;
+      }
       const personalUserId = row.ownerUserId;
       const organizationId = row.ownerOrganizationId;
       let owner: { type: 'user'; id: string } | { type: 'org'; id: string };
@@ -1796,8 +1967,9 @@ async function runGitLabBackfill(input: {
         credentialVersion: credential.credentialVersion,
         allowTombstone: false,
       };
-      intent = await prepareMigrationIntent({
+      intent = await claimMigrationIntent({
         store: input.intentStore,
+        environment,
         base: {
           connectionKey,
           platform: 'gitlab',
@@ -1829,10 +2001,9 @@ async function runGitLabBackfill(input: {
           });
           if (created.kind === 'created') {
             mintedGrantId = created.grantId;
-            await input.intentStore.write({ ...prepared, grantId: created.grantId });
           } else if (created.kind === 'denied' || created.kind === 'subject_revoked') {
             // A final refusal minted nothing: drop the intent so the row mints cleanly later.
-            await input.intentStore.remove(connectionKey);
+            await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
           }
           return created;
         },
@@ -1840,16 +2011,22 @@ async function runGitLabBackfill(input: {
           expectedConnection,
           signal,
           throwOnEnrollmentFailure: false,
+          // Inside the enrolment's short binding transaction: the per-grant lock orders it
+          // against this grant's retirement, and the durable `retire` state decides the winner.
+          beforeCommitInTx: async (tx, grantId) => {
+            await lockMigrationGrant(tx, grantId);
+            return await intentAllowsBind(input.intentStore, prepared);
+          },
           onAbandonedGrant: async grantId => {
             mintedGrantId = null;
-            await retireMigrationIntent(input.intentStore, { ...prepared, grantId });
+            await retireIntentSafely(input.intentStore, { ...prepared, grantId });
           },
         }
       );
       // The exact transaction outcome decides the counter: never a guess from the signal.
       if (outcome === 'enrolled') {
         counts.enrolled += 1;
-        await input.intentStore.remove(connectionKey);
+        await input.intentStore.remove(connectionKey, prepared.idempotencyKey);
       } else if (outcome === 'denied' || outcome === 'unavailable') counts.failed += 1;
       else counts.deferred += 1;
       mintedGrantId = null;
@@ -1857,7 +2034,7 @@ async function runGitLabBackfill(input: {
       counts.failed += 1;
       logItemError('gitlab', row.integrationId, error);
       if (intent !== null && mintedGrantId !== null) {
-        await retireMigrationIntent(input.intentStore, { ...intent, grantId: mintedGrantId });
+        await retireIntentSafely(input.intentStore, { ...intent, grantId: mintedGrantId });
         mintedGrantId = null;
       }
     }
@@ -1908,7 +2085,11 @@ export async function runGitForgeGrantsBackfill(
 
   try {
     const cursorStore = dependencies.cursorStore ?? redisCursorStore;
+    const reconcileCursorStore = dependencies.reconcileCursorStore ?? redisReconcileCursorStore;
     const intentStore = dependencies.intentStore ?? redisIntentStore;
+    // One read for the tick: every intent derives its grant id in the exact environment the
+    // mint will use, so the caller and UTS name the same grant before the mint is attempted.
+    const utsEnvironment = (await gitForgeUtsConnection())?.environment ?? null;
     const batchSizes = {
       github: options.batchSizes?.github ?? DEFAULT_BATCH_SIZES.github,
       bitbucketWorkspace:
@@ -1929,6 +2110,7 @@ export async function runGitForgeGrantsBackfill(
       : Number.POSITIVE_INFINITY;
     await reconcilePendingIntents({
       store: intentStore,
+      cursorStore: reconcileCursorStore,
       batchSize: options.reconcileBatchSize ?? MAX_RECONCILE_PER_TICK,
       deadlineAt: reconcileDeadlineAt,
     });
@@ -1953,6 +2135,7 @@ export async function runGitForgeGrantsBackfill(
         cursor: await cursorStore.read('github'),
         cursorStore,
         intentStore,
+        utsEnvironment,
       }),
       bitbucketWorkspace: await runBitbucketWorkspaceBackfill({
         batchSize: batchSizes.bitbucketWorkspace,
@@ -1960,6 +2143,7 @@ export async function runGitForgeGrantsBackfill(
         cursor: await cursorStore.read('bitbucket_workspace'),
         cursorStore,
         intentStore,
+        utsEnvironment,
       }),
       bitbucketCodeReview: await runBitbucketCodeReviewBackfill({
         batchSize: batchSizes.bitbucketCodeReview,
@@ -1967,6 +2151,7 @@ export async function runGitForgeGrantsBackfill(
         cursor: await cursorStore.read('bitbucket_code_review'),
         cursorStore,
         intentStore,
+        utsEnvironment,
       }),
       gitlab: await runGitLabBackfill({
         batchSize: batchSizes.gitlab,
@@ -1974,6 +2159,7 @@ export async function runGitForgeGrantsBackfill(
         cursor: await cursorStore.read('gitlab'),
         cursorStore,
         intentStore,
+        utsEnvironment,
       }),
     };
   } finally {

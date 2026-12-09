@@ -1,4 +1,5 @@
 import {
+  deriveMigratedGitForgeGrantId,
   isCanonicalGitForgeGrantScopeSet,
   type UtsEnvironment,
   type UtsOrgRole,
@@ -177,46 +178,6 @@ function allowsScopes(scopes: readonly string[], role: UtsOrgRole | null) {
       (role !== null && subjects.roles.includes(role))
     );
   });
-}
-
-/**
- * The domain prefix of the migration grant id derivation. Changing it changes every grant id, so
- * the version suffix stays until the derivation itself changes.
- */
-const MIGRATED_GIT_FORGE_GRANT_DOMAIN = 'kilo:uts:migrate-git-forge:v1';
-
-/**
- * The grant id one migration request always mints: a v5-shaped UUID over the request's identity
- * fields, so a replayed backfill step addresses the same grant instead of creating a second one.
- * Web Crypto runs the same digest in a Worker and in the test runner.
- */
-export async function deriveMigratedGitForgeGrantId(input: {
-  environment: UtsEnvironment;
-  accountId: string;
-  org: string | null;
-  scopes: readonly string[];
-  idempotencyKey: string;
-}): Promise<string> {
-  const canonical = JSON.stringify([
-    MIGRATED_GIT_FORGE_GRANT_DOMAIN,
-    input.environment,
-    input.accountId,
-    input.org ?? '',
-    [...input.scopes].sort().join(','),
-    input.idempotencyKey,
-  ]);
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
-  const bytes = new Uint8Array(digest).slice(0, 16);
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20, 32),
-  ].join('-');
 }
 
 /**

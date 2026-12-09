@@ -3,6 +3,7 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from './scopes';
 import {
   WorkflowGrantMigrateGitForgeRequestSchema,
   WorkflowGrantMigrateGitForgeRevokeRequestSchema,
+  deriveMigratedGitForgeGrantId,
   isCanonicalGitForgeGrantScopeSet,
 } from './workflow-grants';
 
@@ -140,6 +141,52 @@ describe('WorkflowGrantMigrateGitForgeRevokeRequestSchema', () => {
         grant_id: GRANT,
       }).success
     ).toBe(false);
+  });
+});
+
+describe('deriveMigratedGitForgeGrantId', () => {
+  const input = {
+    environment: 'production' as const,
+    accountId: 'app-user-42',
+    org: ORG,
+    scopes: [GITLAB],
+    idempotencyKey: 'backfill:connection-1',
+  };
+
+  it('derives one stable version-5 UUID for a replayed request', async () => {
+    const first = await deriveMigratedGitForgeGrantId(input);
+    const replay = await deriveMigratedGitForgeGrantId(input);
+    expect(replay).toBe(first);
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    // An independent derivation of the same canonical input must agree across processes.
+    expect(await deriveMigratedGitForgeGrantId({ ...input, scopes: [GITLAB] })).toBe(first);
+  });
+
+  it('derives a different grant id for every identity field', async () => {
+    const derived = new Set([
+      await deriveMigratedGitForgeGrantId(input),
+      await deriveMigratedGitForgeGrantId({ ...input, environment: 'staging' }),
+      await deriveMigratedGitForgeGrantId({ ...input, accountId: 'app-user-43' }),
+      await deriveMigratedGitForgeGrantId({ ...input, org: null }),
+      await deriveMigratedGitForgeGrantId({ ...input, scopes: [GITHUB] }),
+      await deriveMigratedGitForgeGrantId({ ...input, idempotencyKey: 'backfill:connection-2' }),
+    ]);
+    expect(derived.size).toBe(6);
+  });
+
+  it('ignores the order of the scope set', async () => {
+    const canonical = await deriveMigratedGitForgeGrantId({
+      ...input,
+      org: null,
+      scopes: CODE_REVIEW,
+    });
+    expect(
+      await deriveMigratedGitForgeGrantId({
+        ...input,
+        org: null,
+        scopes: [...CODE_REVIEW].reverse(),
+      })
+    ).toBe(canonical);
   });
 });
 

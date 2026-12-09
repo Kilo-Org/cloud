@@ -178,6 +178,28 @@ async function ssmErrorCode(response: Response) {
   return body.success ? body.data.__type.split('#').pop() : undefined;
 }
 
+function invalidCloudFormationError(): never {
+  throw new AwsRequestError(422, 'InvalidCloudFormationError');
+}
+const cloudFormationErrorXml = createAwsQueryXmlReader(
+  'http://cloudformation.amazonaws.com/doc/2010-05-15/',
+  invalidCloudFormationError
+);
+
+/** CloudFormation reports the error code in the XML body, not in a header. */
+async function cloudFormationErrorCode(response: Response) {
+  try {
+    const root = cloudFormationErrorXml.parse(
+      await readAwsResponse(response, 8_192),
+      'ErrorResponse'
+    );
+    const error = cloudFormationErrorXml.child(root, 'Error');
+    return error ? cloudFormationErrorXml.scalar(error, 'Code') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The AWS calls of the stack proxy, all made with its own instance role. */
 export function createProxyAws(input: {
   role: InstanceRole;
@@ -463,6 +485,8 @@ export function createProxyControlAws(input: {
         service: 'cloudformation',
         credentials: await input.role.credentials(),
         fetch: input.fetch,
+        // A completed stack rejects every signal with a ValidationError the caller must recognize.
+        readErrorCode: cloudFormationErrorCode,
       });
       const body = new URLSearchParams({
         Action: 'SignalResource',

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import type { AwsStackProxyMessage } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { InstanceNetworkState, ProxyControlAws } from './proxy-aws.js';
+import { createProxyControlAws } from './proxy-aws.js';
 import {
   proxyClaimBoot,
   proxyClaimReconcile,
@@ -241,6 +242,49 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     vi.mocked(f.aws.signalResource).mockClear();
     await expect(proxyClaimSignal(f.deps)).resolves.toEqual({ signaled: 'skipped' });
     expect(f.aws.signalResource).not.toHaveBeenCalled();
+  });
+
+  it('reads a raw CloudFormation XML rejection through the signal client', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: true,
+    });
+    const role = {
+      identity: async () => identity,
+      networkState: async () => ({
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      }),
+      credentials: async () => ({
+        accessKeyId: 'ASIATEST000000000000',
+        secretAccessKey: 'test-secret',
+        sessionToken: 'test-session',
+      }),
+    };
+    const fetch = vi.fn(
+      async () =>
+        new Response(
+          '<ErrorResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><Error><Type>Sender</Type><Code>ValidationError</Code><Message>Stack is not in a state that can be signaled</Message></Error><RequestId>request-id</RequestId></ErrorResponse>',
+          { status: 400 }
+        )
+    );
+    const aws = createProxyControlAws({ role, identity, fetch });
+
+    await expect(
+      aws.signalResource(config.stackName, config.proxyResourceId, identity.instanceId, 'SUCCESS')
+    ).rejects.toMatchObject({ code: 'ValidationError' });
+    // The boot treats that recognized rejection as a completed stack and keeps the healthy proxy.
+    await expect(proxyClaimSignal({ ...f.deps, aws })).resolves.toEqual({ signaled: 'skipped' });
+    expect(f.removeLocalAddress).not.toHaveBeenCalled();
+    expect(f.writeSignalMarker).toHaveBeenCalledTimes(1);
   });
 
   it('a rejected FAILURE signal on a finished stack leaves its address and EIP alone', async () => {

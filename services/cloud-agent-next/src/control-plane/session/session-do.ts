@@ -219,10 +219,14 @@ import type {
   PreparingStep,
   SessionStatus,
 } from '../../shared/protocol.js';
+import { dispatchedKilocodeModelId } from '../../shared/model-utils.js';
 import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import {
   CONTROL_PLANE_SETUP_EVENTS,
+  CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
+  VARIANT_RECOVERY_OUTCOMES,
+  type VariantRecoveryOutcome,
   controlPlaneAdmitAnswerPayloadSchema,
   controlPlaneAnswerPayloadSchema,
   controlPlaneCredentialSourceSchema,
@@ -503,6 +507,19 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
  * Receipts outlive the deadline so a late attempt still applies once and its retry cannot repeat it.
  */
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
+/**
+ * The wrapper's report that a selected variant was dropped before the native
+ * model switch or rejected by the runtime. Both pairs are bounded catalog names;
+ * the wrapper sends no identifiers. The DO compares them with the persisted
+ * selection so an incomplete lookup or a stale report cannot clear a newer one.
+ */
+const variantRecoveryEventSchema = z
+  .object({
+    model: z.string().min(1).max(200),
+    variant: z.string().min(1).max(50),
+    outcome: z.enum(VARIANT_RECOVERY_OUTCOMES),
+  })
+  .strict();
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -3911,6 +3928,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           await this.cacheAvailableCommands(event.properties);
           continue;
         }
+        if (event.type === CONTROL_PLANE_VARIANT_RECOVERY_EVENT) {
+          // Session-setting diagnostics, never transcript content.
+          await this.recordVariantRecovery(event.properties);
+          continue;
+        }
         if (event.type === CONTROL_PLANE_WRAPPER_FINALIZING_EVENT) {
           // Spec §10 "Finalization running".
           this.emitCloudStatus({ type: 'finalizing' });
@@ -3966,6 +3988,48 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.worktreeChanges.onEvent(event.type, event.properties);
       }
     });
+  }
+
+  /**
+   * Clears the persisted variant only when the stored model and variant still
+   * match the pair the wrapper reported. A report about an older selection, or
+   * for a session whose model already changed, leaves the stored selection and
+   * its immutable registration untouched. One bounded diagnostic line records
+   * the decision; turn completion is counted by the existing run metric, so a
+   * clear never claims a recovered turn by itself.
+   */
+  private async recordVariantRecovery(properties: Record<string, unknown>): Promise<void> {
+    const parsed = variantRecoveryEventSchema.safeParse(properties);
+    if (!parsed.success) return;
+    const metadata = this.metadata;
+    const storedVariant = metadata?.agent?.variant;
+    // A report for a session with no stored variant has nothing to clear; this
+    // also keeps a replayed event from logging a second, stale outcome.
+    if (metadata === null || storedVariant === undefined) return;
+    const storedModel = dispatchedKilocodeModelId(metadata.agent?.model);
+    let outcome: VariantRecoveryOutcome | 'clear_skipped_stale' = parsed.data.outcome;
+    if (storedVariant === parsed.data.variant && storedModel === parsed.data.model) {
+      const agent = { ...(metadata.agent ?? {}) };
+      delete agent.variant;
+      try {
+        const updated = serializeSessionMetadata({ ...metadata, agent });
+        await this.ctx.storage.put(SESSION_METADATA_KEY, updated);
+        this.metadata = updated;
+      } catch {
+        // An invalid update must not fail event ingest; the stored selection stays.
+        outcome = 'clear_skipped_stale';
+      }
+    } else {
+      outcome = 'clear_skipped_stale';
+    }
+    logger
+      .withFields({
+        metric: 'agent_variant_recovery',
+        model: parsed.data.model,
+        variant: parsed.data.variant,
+        outcome,
+      })
+      .info('Cloud Agent model variant recovery');
   }
 
   async onOutcome(outcome: ControlPlaneOutcome): Promise<void> {

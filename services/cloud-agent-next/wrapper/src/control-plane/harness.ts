@@ -131,6 +131,12 @@ export type Harness = {
       variant?: string;
     }
   ): Promise<void>;
+  /**
+   * The variant the last `submit` or `command` omitted because the runtime model
+   * catalog does not list it, consumed once. `undefined` means the selection was
+   * kept or the lookup was inconclusive.
+   */
+  takeVariantFallback?(): { model: string; variant: string } | undefined;
   compact(
     input: HarnessSession & {
       /** Native message identity for Kilo v2; the Kilo v1 summarize API cannot accept an ID. */

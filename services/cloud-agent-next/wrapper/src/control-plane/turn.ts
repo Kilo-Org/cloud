@@ -8,6 +8,7 @@ import {
 } from '../../../src/shared/assistant-failure.js';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+  CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
   controlPlaneFailureReasonSchema,
   type CodeReviewPublicationResult,
@@ -184,6 +185,10 @@ export type Turn = {
   /** Latched from the native supervisor for the one-time restart resubmission rule. */
   progressed: boolean;
   resubmitted: boolean;
+  /** One `preflight_dropped` report per turn, even when a batch submits several prompts. */
+  variantFallbackReported: boolean;
+  /** One `rejected_cleared` report per turn, so a repeated error event does not clear twice. */
+  variantClearReported: boolean;
   submitting: Promise<void>;
   publication?: ReturnType<typeof createReviewPublication>;
   gateResult?: 'pass' | 'fail';
@@ -603,23 +608,27 @@ export function createTurnManager(deps: TurnManagerDeps) {
       prompts: [],
       progressed: false,
       resubmitted: false,
+      variantFallbackReported: false,
+      variantClearReported: false,
       submitting: Promise.resolve(),
     };
     const submitPublication = (client: Harness, signal: AbortSignal) => {
       const agent = turn.prompts.at(-1)?.payload.agent;
-      return client.submit({
-        sessionId: route.kiloSessionId,
-        directory: route.directory,
-        messageId: createMessageId(),
-        prompt:
-          route.reviewPublicationTarget === undefined
-            ? PUBLICATION_RECOVERY_PROMPT
-            : GITLAB_PUBLICATION_RECOVERY_PROMPT,
-        ...(agent?.mode ? { agent: agent.mode } : {}),
-        ...(agent?.model ? { model: agent.model } : {}),
-        ...(agent?.variant ? { variant: agent.variant } : {}),
-        signal,
-      });
+      return client
+        .submit({
+          sessionId: route.kiloSessionId,
+          directory: route.directory,
+          messageId: createMessageId(),
+          prompt:
+            route.reviewPublicationTarget === undefined
+              ? PUBLICATION_RECOVERY_PROMPT
+              : GITLAB_PUBLICATION_RECOVERY_PROMPT,
+          ...(agent?.mode ? { agent: agent.mode } : {}),
+          ...(agent?.model ? { model: agent.model } : {}),
+          ...(agent?.variant ? { variant: agent.variant } : {}),
+          signal,
+        })
+        .then(() => reportVariantFallback(turn, client));
     };
     if (hasNativeDrain(deps.runtimes.get(route.runtimeKey)))
       turn.completion = createTurnCompletion({
@@ -883,6 +892,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       if (runtime.isRetiredClient(client) && client.isUnavailableError(error)) return;
       throw error;
     }
+    reportVariantFallback(turn, client);
     if (isCurrent()) {
       pending.acknowledged = true;
       refreshActivity(route.runtimeKey);
@@ -1264,8 +1274,56 @@ export function createTurnManager(deps: TurnManagerDeps) {
     return sessionlessOwner(key);
   }
 
+  /**
+   * Reports the variant that the harness omitted before the native model switch.
+   * The message id is unchanged, so the fallback never admits a second native
+   * user message. One report per turn covers a batch of prompts.
+   */
+  function reportVariantFallback(turn: Turn, client: Harness): void {
+    const fallback = client.takeVariantFallback?.();
+    if (fallback === undefined || turn.variantFallbackReported) return;
+    turn.variantFallbackReported = true;
+    emitEvents(turn.route.sessionId, [
+      {
+        type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
+        properties: { ...fallback, outcome: 'preflight_dropped' },
+      },
+    ]);
+  }
+
+  /** The explicit non-default variant this turn selected, if any. */
+  function usedVariant(turn: Turn): { model: string; variant: string } | undefined {
+    for (let index = turn.prompts.length - 1; index >= 0; index -= 1) {
+      const agent = turn.prompts[index]?.payload.agent;
+      if (
+        agent?.model === undefined ||
+        agent.model === '' ||
+        agent.variant === undefined ||
+        agent.variant === '' ||
+        agent.variant === 'default'
+      )
+        continue;
+      return { model: agent.model, variant: agent.variant };
+    }
+    return undefined;
+  }
+
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
     const failure = classifyAssistantFailure(properties.error ?? properties);
+    // The runtime rejected a variant that survived the pre-flight lookup. The
+    // failing turn keeps its terminal failure; only the stored pair is cleared.
+    if (failure.reason === 'variant_unsupported' && !turn.variantClearReported) {
+      const used = usedVariant(turn);
+      if (used !== undefined) {
+        turn.variantClearReported = true;
+        emitEvents(turn.route.sessionId, [
+          {
+            type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
+            properties: { ...used, outcome: 'rejected_cleared' },
+          },
+        ]);
+      }
+    }
     sendOutcome(turn, 'failed', failure.safeMessage, {
       assistantReason: failure.reason,
       providerOwnership: failure.providerOwnership,

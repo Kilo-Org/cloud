@@ -62,7 +62,6 @@ beforeAll(async () => {
       updated_at timestamptz NOT NULL DEFAULT now(),
       deletion_started_at timestamptz,
       deletion_sole_root_session_id text,
-      updated_at timestamptz NOT NULL DEFAULT now(),
       session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
     );
     CREATE TEMP TABLE cli_sessions_v2 (

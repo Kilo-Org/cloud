@@ -24,6 +24,8 @@ import { answerStackProxyRequest } from './stack-proxy-requests.js';
 const LINK_TAG = 'link';
 const MAX_MESSAGE_BYTES = 256 * 1024;
 const MAX_UNPROVEN_LINKS = 4;
+/** Durable Object storage accepts at most 128 keys per delete call. */
+const DELETE_BATCH = 128;
 /** The proxy measures freshness from receipt, so allow for delivery before trusting expiry. */
 const EXPIRY_MARGIN_MS = 5_000;
 const CLOSE = { protocol: 4400, unauthorized: 4401, replaced: 4409, unavailable: 4503 } as const;
@@ -149,30 +151,42 @@ export class AwsStackProxy extends DurableObject<Env> {
   async webSocketError(): Promise<void> {}
 
   /**
-   * Records where the stack proxy's instance role lives. Only setup calls this: a grant must never
-   * restore authority that `disconnect()` took away.
+   * Records where the stack proxy's instance role lives. Setup calls this before a launch and a
+   * connection check calls it after reading the stack. A disconnect is final for the installation:
+   * the marker stays, so no later call restores authority. A fresh setup uses a new installation.
    */
-  async configure(stack: AwsStackProxyStack): Promise<void> {
+  async configure(stack: AwsStackProxyStack): Promise<boolean> {
     const next = stackSchema.parse(stack);
     const current = await this.stackAuthority();
-    if (current && JSON.stringify(current) === JSON.stringify(next)) return;
-    await this.ctx.storage.put(KEYS.stack, next);
-    await this.ctx.storage.delete([KEYS.activeLink, KEYS.disconnected]);
+    if (current && JSON.stringify(current) === JSON.stringify(next)) return true;
+    // The marker check and the authority write must commit together: a disconnect that runs
+    // between them must still leave the installation revoked.
+    const authorized = await this.ctx.storage.transaction(async txn => {
+      if (disconnectedSchema.safeParse(await txn.get(KEYS.disconnected)).success) return false;
+      await txn.put(KEYS.stack, next);
+      await txn.delete(KEYS.activeLink);
+      return true;
+    });
+    if (!authorized) return false;
     this.activeLinkCache = null;
     // A link proven against another account must prove itself again.
     for (const socket of this.ctx.getWebSockets(LINK_TAG))
       socket.close(CLOSE.unauthorized, 'stack changed');
+    return true;
   }
 
   /** Disconnects the stack proxy and keeps its authority revoked across later grants and boots. */
   async disconnect(): Promise<void> {
     await this.ctx.storage.put(KEYS.disconnected, { at: Date.now() });
     await this.ctx.storage.delete([KEYS.stack, KEYS.activeLink, KEYS.freshSentAt]);
-    await this.ctx.storage.delete(await this.grantKeys());
-    this.grants = undefined;
     this.activeLinkCache = null;
+    this.grants = undefined;
+    // Fence the live link before cleanup so it cannot renew or answer while grants are deleted.
     for (const socket of this.ctx.getWebSockets(LINK_TAG))
       socket.close(CLOSE.unauthorized, 'stack disconnected');
+    const keys = await this.grantKeys();
+    for (let start = 0; start < keys.length; start += DELETE_BATCH)
+      await this.ctx.storage.delete(keys.slice(start, start + DELETE_BATCH));
   }
 
   /** Current live proxy link status for stack verification and settings display. */

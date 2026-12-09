@@ -12,23 +12,15 @@ When a shared web environment variable needs to be added or rotated, add or rota
 
 ## Webhook events bucket
 
-The webhook events R2 bucket (`R2_WEBHOOK_EVENTS_BUCKET_NAME`) holds the
-`{ payload, headers }` of GitHub and GitLab `webhook_events_v2` rows, keyed
-`YYYY/MM/DD/<id>.json` by the row's UTC `created_at`. It must have an R2 object
-lifecycle rule that deletes objects 60 days after upload. The rule is bucket
-configuration in Cloudflare, not repository code, so a deploy does not create
-or change it.
+`R2_WEBHOOK_EVENTS_BUCKET_NAME` holds the `{ payload, headers }` of GitHub and
+GitLab `webhook_events_v2` rows at `YYYY/MM/DD/<id>.json` (UTC `created_at`).
 
-- Code never deletes these objects: not on `releaseWebhookEvent`, not on user
-  deletion, and not in the `cleanup-webhook-events` cron, which only drops
-  partitions. The lifecycle rule is the only deletion, so a deleted user's
-  payloads stay in the bucket for up to 60 days after upload.
-- `WEBHOOK_EVENTS_RETENTION_DAYS` matches the rule; change both together.
-- Until the bucket name and its access key are configured, rows store the
-  payload and headers instead, with a warning per event. Readers must check
-  the row before R2.
-- Readers must handle a missing object (`NoSuchKey`): uploads are best effort
-  and objects expire.
+- Its R2 lifecycle rule must delete objects 60 days after upload, matching
+  `WEBHOOK_EVENTS_RETENTION_DAYS`; change both together. The rule is Cloudflare
+  configuration, not code.
+- Code never deletes these objects, including on release and user deletion.
+- Until the bucket and its access key are configured, rows store the payload
+  and headers instead. Readers check the row first and handle `NoSuchKey`.
 
 ## Client Server State
 

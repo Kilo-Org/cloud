@@ -1807,6 +1807,108 @@ describe('scoped preview options over the real Worker HTTP route', () => {
   });
 });
 
+describe('header-selected listPreviewServices SSO deferral', () => {
+  const fixture = utsFixture;
+  const ssoOrg = '11111111-1111-4111-8111-111111111111';
+  const openOrg = '22222222-2222-4222-8222-222222222222';
+  const worktreeId = 'worktree_22345678-1234-4234-8234-123456789abc';
+  const memberId = 'current-app-user';
+
+  beforeEach(() => {
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { organizationId: string }) =>
+        params.organizationId !== ssoOrg
+    );
+  });
+
+  function workspaceFor(organizationId: string, userId: string) {
+    return {
+      workspaceId: worktreeId,
+      userId,
+      organizationId,
+      name: null,
+      repositoryProvider: 'github',
+      gitUrl: 'https://github.com/Kilo-Org/cloud',
+      gitBranch: 'main',
+      profileId: null,
+      deletionState: 'active',
+      created: 1,
+      updated: 1,
+      lastActivity: 1,
+      sessions: [],
+      nextSessionCursor: null,
+    };
+  }
+
+  async function mintPersonal() {
+    return (await fixture).mint({
+      aud: 'kilo-api',
+      scope: 'kilo-api:cloud-agent.sessions.read',
+      sub: memberId,
+      client_id: 'kilo-web',
+    });
+  }
+
+  async function requestList(token: string, organizationId: string, workspaceUserId: string) {
+    const server = new Hono<HonoContext>();
+    server.use('/trpc/*', authMiddleware);
+    server.use(
+      '/trpc/*',
+      trpcServer({
+        router: appRouter,
+        endpoint: '/trpc',
+        createContext: createTrpcContext,
+      })
+    );
+    const url = new URL('https://worker.test/trpc/listPreviewServices');
+    url.searchParams.set('input', JSON.stringify({ worktreeId, organizationId }));
+    return server.fetch(
+      new Request(url, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-kilocode-organizationid': organizationId,
+        },
+      }),
+      {
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        SESSION_INGEST: {
+          getCloudAgentWorkspace: async () => workspaceFor(organizationId, workspaceUserId),
+        } as unknown as Env['SESSION_INGEST'],
+      } as unknown as Env
+    );
+  }
+
+  it('gives an outsider the same workspace-denied 403 for an SSO-required and an open organization', async () => {
+    const token = await mintPersonal();
+    const messages: string[] = [];
+    for (const organizationId of [ssoOrg, openOrg]) {
+      const res = await requestList(token, organizationId, 'user_other');
+      expect(res.status).toBe(403);
+      const body = (await res.json()) as { error: { message: string } };
+      messages.push(body.error.message);
+    }
+    expect(messages).toEqual(['Workspace access denied', 'Workspace access denied']);
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('tells an authorized member lacking SSO that the organization requires SSO sign-in', async () => {
+    const res = await requestList(await mintPersonal(), ssoOrg, memberId);
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: { message: string } };
+    expect(body.error.message).toBe('This organization requires SSO sign-in');
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: ssoOrg })
+    );
+  });
+});
+
 describe('UTS worktree-chat browser admission', () => {
   const fixture = utsFixture;
   const organization = '11111111-1111-4111-8111-111111111111';

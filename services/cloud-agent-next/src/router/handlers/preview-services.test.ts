@@ -266,6 +266,7 @@ describe('listPreviewServices', () => {
         workspaceId: worktreeId,
         sessionLimit: 1,
       });
+      expect(getCloudAgentWorkspace).toHaveBeenCalledTimes(1);
       expect(sandbox.getByName).toHaveBeenCalledWith(sandboxId);
       expect(previewTarget).toHaveBeenCalledWith({
         ownerId: userId,

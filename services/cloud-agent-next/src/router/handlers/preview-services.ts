@@ -66,6 +66,7 @@ export const listPreviewServices = protectedProcedure
         kiloUserId: ctx.userId,
         worktreeId: input.worktreeId,
         expectedOrganizationId: organizationId,
+        workspace,
       });
       if (target.status === 'ok') {
         return getSandboxControlStub(ctx.env, target.coordinates.logicalSandboxId).previewServices({

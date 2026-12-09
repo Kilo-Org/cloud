@@ -948,12 +948,20 @@ export const authMiddleware = createMiddleware<HonoContext>(
             kiloApiBaseRoute === 'sessions.read' || kiloApiBaseRoute === 'sessions.write'
               ? (org ?? requestOrg ?? null)
               : org;
-          const ssoRefused = await organizationSsoRefusal(
-            c,
-            ssoOrganizationId,
-            decision.claims,
-            procedureName ?? undefined
-          );
+          // A header-selected `listPreviewServices` on a personal token defers its SSO
+          // decision to the handler, which proves workspace ownership first: an outsider
+          // must hear only "Workspace access denied", for an SSO-required and an open
+          // organization alike, while a member still answers to the live policy.
+          const deferListPreviewServicesSso =
+            procedureName === 'listPreviewServices' && org === null && requestOrg !== undefined;
+          const ssoRefused = deferListPreviewServicesSso
+            ? null
+            : await organizationSsoRefusal(
+                c,
+                ssoOrganizationId,
+                decision.claims,
+                procedureName ?? undefined
+              );
           if (ssoRefused !== null) return ssoRefused;
           if (offersRead) {
             if (org === null) {
@@ -991,7 +999,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsSessionReaderUserId', userId);
             // The handler acts only for the exact organization the SSO decision answered for;
             // no other header or claim may become its tenant.
-            const authorizedOrganization = ssoOrganizationId ?? undefined;
+            const authorizedOrganization = deferListPreviewServicesSso
+              ? requestOrg
+              : (ssoOrganizationId ?? undefined);
             if (authorizedOrganization !== undefined) {
               c.set('utsSessionReaderOrganizationId', authorizedOrganization);
             }
@@ -1003,7 +1013,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
             }
           }
           return withInteractiveSessionSso(
-            interactiveSessionSso(decision.claims, ssoOrganizationId),
+            interactiveSessionSso(
+              decision.claims,
+              deferListPreviewServicesSso ? null : ssoOrganizationId
+            ),
             next
           );
         }

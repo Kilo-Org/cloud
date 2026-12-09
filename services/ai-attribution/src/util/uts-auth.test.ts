@@ -140,6 +140,8 @@ describe('the attribution UTS arm', () => {
       organizationId: ORGANIZATION_ID,
       amr: undefined,
       interactive: true,
+      tokenOrganizationId: ORGANIZATION_ID,
+      ssoOrganizationId: undefined,
     });
     expect(claims === undefined ? [] : 'apiTokenPepper' in claims).toBe(false);
   });

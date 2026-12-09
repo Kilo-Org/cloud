@@ -1257,11 +1257,12 @@ async function runGithubBackfill(input: {
         continue;
       }
       mintedGrantId = created.grantId;
+      const activeIntent = intent;
 
       const outcome = await db.transaction(async (tx): Promise<ForgeGrantBindOutcome> => {
         // Serializes this bind against the same grant's retirement, and the durable `retire`
         // state written before any revocation decides which of the two wins.
-        await lockMigrationGrant(tx, intent.grantId);
+        await lockMigrationGrant(tx, activeIntent.grantId);
         let generation = row.connectionGeneration;
         if (generation === null) {
           const [fenced] = await tx
@@ -1325,7 +1326,7 @@ async function runGithubBackfill(input: {
         // An overlapping tick bound this exact mint: the connection is enrolled, never revoked.
         if (bound) return bound.grantId === created.grantId ? 'already_bound' : 'retire';
         // A retirement of this grant may have won the lock: never commit the binding then.
-        if (!(await intentAllowsBind(input.intentStore, intent))) return 'retire';
+        if (!(await intentAllowsBind(input.intentStore, activeIntent))) return 'retire';
         const [inserted] = await tx
           .insert(user_github_forge_grants)
           .values({

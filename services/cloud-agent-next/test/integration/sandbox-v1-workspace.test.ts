@@ -1685,6 +1685,104 @@ describe('sandbox v1 lifecycle and eviction', () => {
 });
 
 describe('sandbox v1 process and prepare fencing', () => {
+  it.each(['capacity', 'not_ready'] as const)(
+    'checks %s before admitting a retry with an expired process key',
+    async code => {
+      const { stub, provider } = await adoptedStub();
+      await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+      const { wrapper, allocationId } = await connect(provider);
+      await wrapper.hello({ wrapperId: 'wr_retry', allocationId, sandboxV1: true });
+      const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+      if (prepare?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
+      const starts: string[] = [];
+      wrapper.onFrame(frame => {
+        if (frame.type !== 'sandbox.process.start') return;
+        starts.push(frame.processId);
+        wrapper.send({
+          type: 'sandbox.result',
+          requestId: frame.requestId,
+          ok: true,
+          result: { processId: frame.processId },
+        });
+      });
+      try {
+        if (code === 'capacity') {
+          wrapper.send({
+            type: 'sandbox.result',
+            requestId: prepare.requestId,
+            ok: true,
+            result: { outcome: 'blank', setupExecuted: false },
+          });
+          await waitFor(async () =>
+            expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+          );
+          wrapper.heartbeat(
+            false,
+            false,
+            Array.from({ length: 64 }, (_, index) => ({
+              processId: `p-live-${index}`,
+              status: 'running' as const,
+            }))
+          );
+          await waitFor(async () => expect(await stub.getWorkspaceProcesses()).toHaveLength(64));
+        } else {
+          expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe(
+            'preparing'
+          );
+        }
+
+        await runInDurableObject(stub, async (_instance, state) => {
+          const db = drizzle(state.storage, { logger: false });
+          for (const [name, ageHours] of [
+            ['recent', 1],
+            ['expired', 25],
+          ] as const) {
+            const pid = `p-${name}`;
+            const endedAt = Date.now() - ageHours * 60 * 60_000;
+            recordSandboxProcessStart(db, {
+              pid,
+              argv: ['true'],
+              cwd: null,
+              allocationGeneration: allocationId,
+              idempotencyKey: `key-${name}`,
+              requestSha256: `sha-${name}`,
+              startedAt: endedAt,
+            });
+            db.update(sandboxProcessesTable)
+              .set({ status: 'exited', ended_at: endedAt })
+              .where(eq(sandboxProcessesTable.pid, pid))
+              .run();
+          }
+        });
+
+        expect((await stub.getWorkspaceProcesses()).map(row => row.pid)).toContain('p-expired');
+
+        const retry = { processId: 'p-retry', argv: ['true'], timeoutMs: 1_000 };
+        await expect(
+          stub.startWorkspaceProcess({
+            ...retry,
+            idempotencyKey: 'key-expired',
+            requestSha256: 'sha-expired',
+          })
+        ).resolves.toMatchObject({ ok: false, error: { code } });
+        await expect(
+          stub.startWorkspaceProcess({
+            ...retry,
+            idempotencyKey: 'key-recent',
+            requestSha256: 'sha-recent',
+          })
+        ).resolves.toEqual({ ok: true, processId: 'p-recent', replayed: true });
+        expect(starts).toEqual([]);
+        const rows = await stub.getWorkspaceProcesses();
+        expect(rows).toHaveLength(code === 'capacity' ? 65 : 1);
+        expect(rows.map(row => row.pid)).not.toContain('p-retry');
+        expect(rows.map(row => row.pid)).not.toContain('p-expired');
+      } finally {
+        wrapper.close();
+      }
+    }
+  );
+
   it('does not replay a failed start as a success', async () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await prepareToReady(stub, provider);

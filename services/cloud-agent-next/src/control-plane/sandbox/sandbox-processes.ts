@@ -79,7 +79,7 @@ export function readSandboxProcess(
 }
 
 /** The process a client idempotency key already names, or null. */
-export function findSandboxProcessByIdempotencyKey(
+function findSandboxProcessByIdempotencyKey(
   db: SandboxProcessDatabase,
   idempotencyKey: string
 ): SandboxProcessRecord | null {
@@ -139,15 +139,14 @@ export type RecordProcessStartInput = {
   startedAt: number;
 };
 
-export type RecordProcessStartResult =
-  | { kind: 'created'; record: SandboxProcessRecord }
-  | { kind: 'replayed'; record: SandboxProcessRecord }
-  | { kind: 'conflict'; existing: SandboxProcessRecord };
-
-export function recordSandboxProcessStart(
+/** Looks up a retained start before the caller checks admission for a new one. */
+export function classifySandboxProcessStart(
   db: SandboxProcessDatabase,
-  input: RecordProcessStartInput
-): RecordProcessStartResult {
+  input: Pick<RecordProcessStartInput, 'pid' | 'idempotencyKey' | 'requestSha256' | 'startedAt'>
+):
+  | { kind: 'replayed'; record: SandboxProcessRecord }
+  | { kind: 'conflict'; existing: SandboxProcessRecord }
+  | null {
   pruneTerminalSandboxProcesses(db, input.startedAt);
   const existing = readSandboxProcess(db, input.pid);
   if (existing !== null && existing.idempotencyKey !== input.idempotencyKey)
@@ -162,6 +161,14 @@ export function recordSandboxProcessStart(
       ? { kind: 'replayed', record }
       : { kind: 'conflict', existing: record };
   }
+  return null;
+}
+
+/** Records a start after the caller has confirmed it is new and admissible. */
+export function recordSandboxProcessStart(
+  db: SandboxProcessDatabase,
+  input: RecordProcessStartInput
+): { kind: 'created'; record: SandboxProcessRecord } {
   db.insert(sandboxProcessesTable)
     .values({
       pid: input.pid,

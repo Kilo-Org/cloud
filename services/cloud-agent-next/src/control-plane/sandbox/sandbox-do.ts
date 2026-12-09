@@ -602,10 +602,10 @@ import {
 import {
   abandonSandboxProcesses,
   acknowledgeSandboxProcessSignal,
+  classifySandboxProcessStart,
   clearSandboxProcessSignal,
   deleteSandboxProcess,
   deleteSandboxProcesses,
-  findSandboxProcessByIdempotencyKey,
   listSandboxProcesses,
   liveSandboxProcesses,
   markSandboxProcessRunning,
@@ -12106,19 +12106,23 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
-    const startedAt = Date.now();
     const recorded = await this.enqueue(async () => {
-      const existing =
-        readSandboxProcess(this.db, input.processId) ??
-        (input.idempotencyKey === undefined
-          ? null
-          : findSandboxProcessByIdempotencyKey(this.db, input.idempotencyKey));
+      const allocation = await this.readAllocation();
+      const start = {
+        pid: input.processId,
+        argv: input.argv,
+        cwd: cwd ?? null,
+        allocationGeneration: allocation.allocationId ?? this.sandboxId,
+        idempotencyKey: input.idempotencyKey ?? null,
+        requestSha256: input.requestSha256 ?? null,
+        startedAt: Date.now(),
+      };
+      const existing = classifySandboxProcessStart(this.db, start);
       if (
         existing === null &&
         liveSandboxProcesses(this.db).length >= SANDBOX_PROCESS_INVENTORY_MAX
       )
         return { kind: 'capacity' as const };
-      const allocation = await this.readAllocation();
       const current = this.workspaceSpec();
       if (
         existing === null &&
@@ -12128,15 +12132,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           allocation.kind !== 'connected')
       )
         return { kind: 'not_ready' as const };
-      const result = recordSandboxProcessStart(this.db, {
-        pid: input.processId,
-        argv: input.argv,
-        cwd: cwd ?? null,
-        allocationGeneration: allocation.allocationId ?? this.sandboxId,
-        idempotencyKey: input.idempotencyKey ?? null,
-        requestSha256: input.requestSha256 ?? null,
-        startedAt,
-      });
+      const result = existing ?? recordSandboxProcessStart(this.db, start);
       logControlDiagnostic('sandbox_v1_process_admitted', {
         sandboxId: this.sandboxId,
         workspaceId: workspace?.workspaceId,

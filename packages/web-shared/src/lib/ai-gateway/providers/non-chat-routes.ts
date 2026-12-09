@@ -117,9 +117,10 @@ function byokRefusal(
  * does not apply to these endpoints; the gateway settings decide afterwards whether the route may
  * serve the request.
  *
- * A key that would serve the model but is disabled or unreadable makes Kilo's route subject to the
- * owner's Kilo-credits fallback setting: off, the request is refused (an unreadable key keeps its
- * own `unreadable` result); on, it continues on Kilo's route. These endpoints have no upstream
+ * An enabled key that would serve the model but cannot be decrypted yields to the owner's next key.
+ * When none serves, Kilo's route is subject to the owner's Kilo-credits fallback setting: off, the
+ * request is refused (keys that were all unreadable keep their own `unreadable` result); on, it
+ * continues on Kilo's route. A disabled key does not count. These endpoints have no upstream
  * failover, so an upstream failure of a key is returned as is.
  */
 export async function resolveEmbeddingOrDecisionRoute(input: {
@@ -219,8 +220,9 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
 /**
  * Picks the route of a transcription request. Transcriptions run only on OpenRouter: through the
  * owner's enabled OpenRouter key, otherwise on Kilo's account. The organization provider
- * allow-list does not restrict gateway keys, as on chat. A disabled or unreadable OpenRouter key
- * makes Kilo's route subject to the owner's Kilo-credits fallback setting, as for embeddings.
+ * allow-list does not restrict gateway keys, as on chat. An enabled OpenRouter key that cannot be
+ * decrypted makes Kilo's route subject to the owner's Kilo-credits fallback setting, as for
+ * embeddings; a disabled one does not count.
  */
 export async function resolveTranscriptionRoute(input: {
   requestedModel: string;

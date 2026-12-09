@@ -53,6 +53,7 @@ import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 
@@ -606,6 +607,46 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(response.status).toBe(400);
       expect(signer.calls).toHaveLength(0);
       expect(await readQuota(sandbox)).toEqual({ utcDay, count: 5 });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('refreshes a stale SCM capability before signing a warm session', async () => {
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy();
+    const signer = createFakeSigner();
+    try {
+      // A warm route can outlive the three-hour capability cache; the route
+      // itself stays live.
+      await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (grant === undefined || grant.scm?.capability === undefined)
+          throw new Error('missing signing grant');
+        writeScopeGrant(db, {
+          ...grant,
+          scm: {
+            ...grant.scm,
+            capability: { ...grant.scm.capability, expiresAt: Date.now() - 1 },
+          },
+        });
+      });
+
+      const response = await requestGitSign(
+        handle,
+        origin,
+        signingCommit('stale capability'),
+        signer
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('BEGIN SSH SIGNATURE');
+      expect(signer.calls).toHaveLength(1);
+
+      const expiresAt = await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        return listScopeGrants(db)[0]?.scm?.capability?.expiresAt;
+      });
+      expect(expiresAt).toBeGreaterThan(Date.now());
     } finally {
       wrapper.close();
     }

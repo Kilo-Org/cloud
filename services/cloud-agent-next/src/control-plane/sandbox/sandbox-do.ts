@@ -213,9 +213,12 @@ import type { NetworkSecretResolution } from '../../network-secrets/contract.js'
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
 import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
+  grantGitSigning,
   hasRuntimeCredentialProxy,
   prepareCredentialGrant,
+  refreshScmCapability,
   resolveSessionCredential,
+  sessionCredentialGrantSchema,
   sessionCredentialsPayloadFromGrant,
   unanimousWorkspaceGitSigning,
   type SessionCredentialGrant,
@@ -3185,14 +3188,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ) {
         return deny('session_not_live');
       }
+      // A route lease outlives the three-hour SCM capability cache. The git
+      // credential proxy refreshes a stale capability on demand, so signing
+      // refreshes it here instead of failing until the route is renewed.
+      const refreshedGrant = await this.refreshedScmCapabilityForSigning(route.grant);
+      if (refreshedGrant === null) return deny('signing_grant_unavailable');
       const grants = (await listRoutes(this.db))
         .filter(candidate => candidate.state !== 'failed' && candidate.grant !== null)
         .map(candidate => candidate.grant as SessionCredentialGrant);
       if (unanimousWorkspaceGitSigning(grants) === null) return deny('workspace_mixed');
-      const capability = route.grant.scm?.capability;
-      const outboundContainerId = route.grant.outboundContainerId;
+      const capability = refreshedGrant.scm?.capability;
+      const outboundContainerId = refreshedGrant.outboundContainerId;
       if (
-        route.grant.scm?.purpose !== 'github' ||
+        refreshedGrant.scm?.purpose !== 'github' ||
         capability === undefined ||
         outboundContainerId === undefined ||
         capability.outboundContainerId !== outboundContainerId ||
@@ -3211,6 +3219,44 @@ export class SandboxControlV2 extends DurableObject<Env> {
         provider,
       };
     });
+  }
+
+  /**
+   * The route's grant with a current SCM capability. A capability is reused only
+   * while it is current for this container; otherwise it is reissued and written
+   * back to the scope grant, exactly as the git credential proxy path does.
+   */
+  private async refreshedScmCapabilityForSigning(
+    grant: SessionCredentialGrant
+  ): Promise<SessionCredentialGrant | null> {
+    const outboundContainerId = grant.outboundContainerId;
+    const repository = grant.repository;
+    if (outboundContainerId === undefined || repository === undefined || repository.type === 'git')
+      return grant;
+    const capability = grant.scm?.capability;
+    if (
+      capability !== undefined &&
+      capability.outboundContainerId === outboundContainerId &&
+      capability.expiresAt > Date.now()
+    ) {
+      return grant;
+    }
+    try {
+      const scm = await refreshScmCapability(
+        this.env,
+        grant,
+        repository,
+        outboundContainerId,
+        Date.now(),
+        grant.scm
+      );
+      const refreshed = sessionCredentialGrantSchema.safeParse({ ...grant, scm });
+      if (!refreshed.success || grantGitSigning(refreshed.data) === null) return null;
+      writeScopeGrant(this.db, refreshed.data);
+      return refreshed.data;
+    } catch {
+      return null;
+    }
   }
 
   /** Binds a verified runtime credential proxy handle to the route's grant. */

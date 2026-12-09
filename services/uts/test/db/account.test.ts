@@ -416,7 +416,7 @@ describe('PAT create', () => {
     const first = await db.connect('uts_app_a');
     const second = await secondConnection();
     const { result } = await new IdentityStore(first).transaction(async tx => {
-      expect((await createPat(tx, patInput(holder).input)).outcome).toBe('created');
+      expect((await createPat(tx, patInput(holder).input, null)).outcome).toBe('created');
       const contender = second.account.createPat(patInput(holder).input);
       await waitUntilBlocked(second.pid);
       return { result: contender };

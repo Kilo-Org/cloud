@@ -761,9 +761,13 @@ export async function handleNativeEmailStart(
       expiresAt: stored.expiresAt,
     });
     await deps.methods
-      .store(store =>
-        store.settleEmailStart?.({ emailHash, id: stored.id, delivered: sent === 'sent' })
-      )
+      .store(async store => {
+        await store.settleEmailStart?.({
+          emailHash,
+          id: stored.id,
+          delivered: sent === 'sent',
+        });
+      })
       .catch((error: unknown) =>
         console.error(
           JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) })
@@ -954,7 +958,7 @@ async function settleIdentity(
         environment: deps.config.environment,
         sessionTokenHash,
         network,
-        proof: { outcome: 'redeemed_email', email: verified.email, returnTo: verified.returnTo },
+        proof: verified,
         method: 'email_code',
         expectedAccount,
       });

@@ -1306,6 +1306,7 @@ const consent = (state: 'ask' | 'gate', stepUp = false): Response =>
     orgId: null,
     redirectUri: 'https://app.example/callback',
     rpId: RP_ID,
+    sessionId: '11111111-1111-4111-8111-111111111111',
     state,
     stepUp,
   });
@@ -1523,6 +1524,7 @@ describe('consent step-up per organization', () => {
       },
       redirectUri: 'https://app.example/callback',
       rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
       state: 'ask',
       stepUp: true,
       consentedOrgs: new Set([ORG_A]),

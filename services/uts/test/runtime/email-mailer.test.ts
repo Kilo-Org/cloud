@@ -76,7 +76,7 @@ function storeRecording(withCode = true) {
     completeSignUp: unexpected,
     startEmail: async () => {
       calls.push('startEmail');
-      return { outcome: 'stored', withCode, expiresAt: new Date('2026-11-27T12:10:00Z') };
+      return { outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode, expiresAt: new Date('2026-11-27T12:10:00Z') };
     },
     verifyEmailCode: async () => {
       calls.push('verifyEmailCode');

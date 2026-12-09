@@ -990,6 +990,7 @@ describe('noscript notices', () => {
         orgId: null,
         redirectUri: 'https://app.example/callback',
         rpId: RP_ID,
+        sessionId: '11111111-1111-4111-8111-111111111111',
         state,
         stepUp,
       }).text();
@@ -1025,6 +1026,7 @@ describe('consent step-up per organization', () => {
       orgId: null,
       redirectUri: 'https://app.example/callback',
       rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
       state: 'ask',
       stepUp: true,
       ...view,

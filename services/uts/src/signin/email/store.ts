@@ -39,6 +39,7 @@ const EmailProofSchema = z.object({
   returnTo: z.string(),
   turnstilePassed: z.boolean(),
 });
+const EmailLinkSchema = EmailProofSchema.extend({ binderHash: z.instanceof(Uint8Array) });
 
 export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<StartEmailResult> {
   requireInputs(

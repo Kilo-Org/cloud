@@ -338,9 +338,13 @@ export async function handleEmailRequest(
     // just this start. A settlement failure leaves both codes valid, which only widens, so it
     // is logged and never fails a mail the user already holds.
     await methods
-      .store(store =>
-        store.settleEmailStart?.({ emailHash, id: stored.id, delivered: sent === 'sent' })
-      )
+      .store(async store => {
+        await store.settleEmailStart?.({
+          emailHash,
+          id: stored.id,
+          delivered: sent === 'sent',
+        });
+      })
       .catch((error: unknown) =>
         console.error(
           JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) })

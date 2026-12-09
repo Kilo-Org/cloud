@@ -113,6 +113,7 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
     name: 'Example',
     redirectUris: [REDIRECT],
     authorizationCode: true,
+    refreshToken: true,
     deviceGrant: false,
   },
   etag: '"v1"',
@@ -163,6 +164,7 @@ describe('the third-party client resolver', () => {
         name: 'Example',
         redirectUris: [REDIRECT],
         authorizationCode: true,
+        refreshToken: true,
         deviceGrant: false,
       },
     });
@@ -1648,11 +1650,13 @@ describe('the apps page', () => {
   const accountConsents = (
     consents = [listing],
     accountId = ACCOUNT_A,
-    primaryEmail = EMAIL_A
+    primaryEmail = EMAIL_A,
+    nextCursor: { grantedAt: Date; consentId: string } | null = null
   ) => ({
     accountId,
     primaryEmail,
     consents,
+    nextCursor,
   });
   const withdrawPost = (
     consentId: string,
@@ -1738,11 +1742,8 @@ describe('the apps page', () => {
     const longSubject = 'u'.repeat(200);
     const store = fakeStore({
       listConsents: async () => accountConsents([listing], longSubject, EMAIL_A),
-      withdrawConsent: async () => ({
-        outcome: 'withdrawn',
-        endedFamilies: 1,
-        feedEntries: [entry()],
-      }),
+      withdrawConsent: async () => ({ outcome: 'withdrawn', remainingForClient: 0, endedFamilies: 1,
+      feedEntries: [entry()], }),
     });
     const shown = await handleAppsPage(
       getApps(`${APPS_URL}?account=${longSubject}`),
@@ -1762,11 +1763,8 @@ describe('the apps page', () => {
     const entries = [entry(), entry()];
     const publisher = recordingPublisher();
     const store = fakeStore({
-      withdrawConsent: async () => ({
-        outcome: 'withdrawn',
-        endedFamilies: 2,
-        feedEntries: entries,
-      }),
+      withdrawConsent: async () => ({ outcome: 'withdrawn', remainingForClient: 0, endedFamilies: 2,
+      feedEntries: entries, }),
       listConsents: async () => accountConsents([]),
     });
     const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
@@ -1795,11 +1793,8 @@ describe('the apps page', () => {
   it('preserves the withdrawal confirmation and account binding if another tab switched sessions before reload', async () => {
     const publisher = recordingPublisher();
     const store = fakeStore({
-      withdrawConsent: async () => ({
-        outcome: 'withdrawn',
-        endedFamilies: 1,
-        feedEntries: [entry()],
-      }),
+      withdrawConsent: async () => ({ outcome: 'withdrawn', remainingForClient: 0, endedFamilies: 1,
+      feedEntries: [entry()], }),
       listConsents: async () => accountConsents([], ACCOUNT_B, EMAIL_B),
     });
     const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
@@ -1819,11 +1814,8 @@ describe('the apps page', () => {
 
   it('says so when no vouching feed object took the entries, and the withdrawal stands', async () => {
     const store = fakeStore({
-      withdrawConsent: async () => ({
-        outcome: 'withdrawn',
-        endedFamilies: 1,
-        feedEntries: [entry()],
-      }),
+      withdrawConsent: async () => ({ outcome: 'withdrawn', remainingForClient: 0, endedFamilies: 1,
+      feedEntries: [entry()], }),
       listConsents: async () => accountConsents([]),
     });
     const page = await handleAppsPage(

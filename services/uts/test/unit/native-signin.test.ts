@@ -274,11 +274,8 @@ function emailStartDeps(options: {
   const provider = fakeProviderStore({
     startEmail:
       options.startEmail ??
-      (async () => ({
-        outcome: 'stored',
-        withCode: true,
-        expiresAt: new Date(Date.now() + 600_000),
-      })),
+      (async () => ({ outcome: 'stored', id: '11111111-1111-4111-8111-111111111111', withCode: true,
+      expiresAt: new Date(Date.now() + 600_000), })),
   });
   const deps = nativeDeps({
     signIn,
@@ -358,11 +355,8 @@ function settlingEmailDeps() {
   const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
   const provider = fakeProviderStore({
     localSignInOwner: async () => 'account-1',
-    verifyEmailCode: async () => ({
-      outcome: 'redeemed_email',
-      email: EMAIL,
-      returnTo: '/signin/done',
-    }),
+    verifyEmailCode: async () => ({ outcome: 'redeemed_email', turnstilePassed: false, email: EMAIL,
+    returnTo: '/signin/done', }),
     finishResolvedEmail: async () => ({
       outcome: 'signed_in',
       returnTo: '/signin/done',
@@ -906,11 +900,8 @@ describe('native sign-in token', () => {
   it('issues the authorization code the /token exchange needs', async () => {
     const provider = fakeProviderStore({
       localSignInOwner: async () => 'account-1',
-      verifyEmailCode: async () => ({
-        outcome: 'redeemed_email',
-        email: EMAIL,
-        returnTo: '/signin/done',
-      }),
+      verifyEmailCode: async () => ({ outcome: 'redeemed_email', turnstilePassed: false, email: EMAIL,
+      returnTo: '/signin/done', }),
       finishResolvedEmail: async () => ({
         outcome: 'signed_in',
         returnTo: '/signin/done',
@@ -983,11 +974,8 @@ describe('native sign-in token', () => {
     const organizationId = crypto.randomUUID();
     const provider = fakeProviderStore({
       localSignInOwner: async () => 'account-1',
-      verifyEmailCode: async () => ({
-        outcome: 'redeemed_email',
-        email: EMAIL,
-        returnTo: '/signin/done',
-      }),
+      verifyEmailCode: async () => ({ outcome: 'redeemed_email', turnstilePassed: false, email: EMAIL,
+      returnTo: '/signin/done', }),
       finishResolvedEmail: async () => ({
         outcome: 'signed_in',
         returnTo: '/signin/done',
@@ -1083,11 +1071,8 @@ describe('native sign-in token', () => {
   it('asks for the web sign-up when no account holds the identity', async () => {
     const provider = fakeProviderStore({
       localSignInOwner: async () => undefined,
-      verifyEmailCode: async () => ({
-        outcome: 'redeemed_email',
-        email: EMAIL,
-        returnTo: '/signin/done',
-      }),
+      verifyEmailCode: async () => ({ outcome: 'redeemed_email', turnstilePassed: false, email: EMAIL,
+      returnTo: '/signin/done', }),
     });
     const result = await call(
       nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, config: EMAIL_CONFIG }),

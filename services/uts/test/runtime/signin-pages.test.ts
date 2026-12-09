@@ -860,7 +860,7 @@ describe('noscript notices', () => {
         ).text()
       )
     ).toBe('Approving or denying a device needs JavaScript.');
-    const consent = (state: 'ask' | 'gate') =>
+    const consent = (state: 'ask' | 'gate', stepUp = false) =>
       consentPage({
         clientName: 'Example App',
         clientId: 'https://app.example/client',
@@ -869,8 +869,13 @@ describe('noscript notices', () => {
         redirectUri: 'https://app.example/callback',
         rpId: RP_ID,
         state,
+        stepUp,
       }).text();
     expect(noscript(await consent('gate'))).toBe(
+      'Allowing this app needs a passkey check, which needs JavaScript.'
+    );
+    // A stale sign-in pre-arms the step-up on the first view, so the page needs the notice then.
+    expect(noscript(await consent('ask', true))).toBe(
       'Allowing this app needs a passkey check, which needs JavaScript.'
     );
     for (const html of [
@@ -880,6 +885,108 @@ describe('noscript notices', () => {
     ]) {
       expect(html).not.toContain('<noscript>');
     }
+  });
+});
+
+describe('consent step-up per organization', () => {
+  const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const organizations = [
+    { id: ORG_A, name: 'Org A' },
+    { id: ORG_B, name: 'Org B' },
+  ];
+  const page = (view: Partial<Parameters<typeof consentPage>[0]> = {}) =>
+    consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      state: 'ask',
+      stepUp: true,
+      ...view,
+    }).text();
+
+  it('pre-arms the step-up only for the organizations the store would gate', async () => {
+    const html = await page({
+      picker: { organizations, selected: ORG_B, allowPersonal: true },
+      consentedOrgs: new Set([ORG_A]),
+    });
+    expect(html).toContain(`<option value="${ORG_A}">Org A</option>`);
+    expect(html).toContain(`<option value="${ORG_B}" selected data-step-up="true">Org B</option>`);
+    expect(html).toContain(
+      `<option value="personal" data-step-up="true">Personal account</option>`
+    );
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" data-passkey>'
+    );
+    expect(html).toContain(
+      '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
+    );
+  });
+
+  it('keeps a plain Allow, a hidden notice and no noscript for a consented selection', async () => {
+    const html = await page({
+      picker: { organizations, selected: ORG_A, allowPersonal: true },
+      consentedOrgs: new Set([ORG_A, null]),
+    });
+    expect(html).toContain(`<option value="${ORG_A}" selected>Org A</option>`);
+    expect(html).toContain(`<option value="${ORG_B}" data-step-up="true">Org B</option>`);
+    expect(html).toContain('<option value="personal">Personal account</option>');
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+    expect(html).not.toContain('<noscript>');
+  });
+
+  it('gates a page the store answered with a gate, whatever the consent set says', async () => {
+    const html = await page({ state: 'gate', consentedOrgs: new Set([null]) });
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>You signed in more than 10 minutes ago. Select Allow with passkey to confirm.</p>'
+    );
+    expect(html).toContain(
+      '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
+    );
+  });
+
+  it('treats an organization the picker does not list as the personal selection', async () => {
+    const former = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const html = await page({
+      picker: { organizations, selected: former, allowPersonal: true },
+      consentedOrgs: new Set([null]),
+    });
+    // No listed option carries `selected`, so a browser selects the first one, Personal account,
+    // whose exact consent makes the page plain.
+    expect(html).toContain('<option value="personal">Personal account</option>');
+    expect(html).not.toContain(' selected');
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+  });
+
+  it('marks each stale-sign-in notice as a passkey control only while it is visible', async () => {
+    expect(await page()).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" data-passkey>'
+    );
+    expect(await page({ consentedOrgs: new Set([null]) })).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" hidden>'
+    );
+    expect(await page({ state: 'gate' })).toContain(
+      '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>'
+    );
+  });
+
+  it('does not pre-arm a fresh session even with consented organizations', async () => {
+    const html = await page({ stepUp: false, consentedOrgs: new Set([ORG_A]) });
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-step-up');
   });
 });
 

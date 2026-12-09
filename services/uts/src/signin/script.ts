@@ -84,10 +84,17 @@ const SCRIPT = `'use strict';
     }
   })();
 
+  let passkeysUnavailable = false;
   const showUnavailable = () => {
-    for (const element of document.querySelectorAll('[data-passkey]')) element.hidden = true;
-    const notice = document.getElementById('passkey-unavailable');
-    if (notice) notice.hidden = false;
+    passkeysUnavailable = true;
+    const passkeys = document.querySelectorAll('[data-passkey]');
+    for (const element of passkeys) element.hidden = true;
+    // A consent page whose selected organization needs no passkey has no such control: the notice
+    // would say the page cannot do what it is waiting to do, so it stays hidden there.
+    if (passkeys.length > 0 || PAGE !== 'consent') {
+      const notice = document.getElementById('passkey-unavailable');
+      if (notice) notice.hidden = false;
+    }
     status('');
   };
   if (RP_ID !== undefined) {
@@ -1330,21 +1337,59 @@ const SCRIPT = `'use strict';
     const enable = disabled => {
       for (const element of controls) element.disabled = disabled;
     };
+    const orgSelect = document.getElementById('consent-organization');
+    const allowButton = document.getElementById('consent-allow');
+    const stepUpNotice = document.getElementById('consent-step-up-notice');
     let allowing = false;
     let noPasskey = false;
     let choice = null;
+    // The selected organization decides whether Allow needs the step-up: one whose exact consent
+    // the store reuses allows at once. A page with no picker has no selection to read, so this
+    // answers null there.
+    const syncStepUp = () => {
+      if (orgSelect === null || allowButton === null) {
+        return null;
+      }
+      const selected = orgSelect.selectedOptions?.[0] ?? null;
+      const needed = selected !== null && selected.hasAttribute('data-step-up');
+      if (needed) {
+        allowButton.setAttribute('data-step-up', '');
+        allowButton.setAttribute('data-passkey', '');
+        allowButton.textContent = 'Allow with passkey';
+      } else {
+        allowButton.removeAttribute('data-step-up');
+        allowButton.removeAttribute('data-passkey');
+        allowButton.textContent = 'Allow';
+      }
+      if (stepUpNotice) {
+        stepUpNotice.hidden = !needed || passkeysUnavailable;
+        if (needed) stepUpNotice.setAttribute('data-passkey', '');
+        else stepUpNotice.removeAttribute('data-passkey');
+      }
+      // A browser that cannot run the ceremony keeps Allow only for the organization that needs
+      // no passkey; the notice stands in for the one that does.
+      if (passkeysUnavailable) {
+        allowButton.hidden = needed;
+        const unavailable = document.getElementById('passkey-unavailable');
+        if (unavailable) unavailable.hidden = !needed;
+      }
+      if (!allowing) allowButton.disabled = noPasskey && needed;
+      return needed;
+    };
+    if (orgSelect !== null) {
+      orgSelect.addEventListener('change', syncStepUp);
+      syncStepUp();
+    }
     const release = () => {
       allowing = false;
       dropChoice(choice);
       choice = null;
       consentForm.removeAttribute('aria-busy');
       enable(false);
-      // Allowing needs a passkey this account does not have: Deny stays the only choice, on a
-      // restored page too.
-      if (noPasskey) {
-        const allow = document.getElementById('consent-allow');
-        if (allow) allow.disabled = true;
-      }
+      if (orgSelect !== null) orgSelect.disabled = false;
+      // Allowing needs a passkey this account does not have: an organization that reuses a
+      // consent still allows without one, so only a step-up option keeps Allow out.
+      if (noPasskey && allowButton !== null) allowButton.disabled = syncStepUp() ?? true;
     };
     onRestore(release);
     const submitChoice = submitter => {
@@ -1370,9 +1415,15 @@ const SCRIPT = `'use strict';
       // fires \`invalid\` and no submit event; the page must not stay locked then.
       const invalid = () => release();
       consentForm.addEventListener('invalid', invalid, true);
+      const selectedOrg = orgSelect !== null ? orgSelect.value : null;
+      if (orgSelect !== null) orgSelect.disabled = true;
       try {
         status('Confirm with your passkey.');
         await assertion('step_up');
+        if (orgSelect !== null && orgSelect.value !== selectedOrg) {
+          release();
+          return;
+        }
         submitter.removeAttribute('data-step-up');
         release();
         consentForm.requestSubmit(submitter);

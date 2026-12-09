@@ -4089,6 +4089,69 @@ describe('api routes', () => {
     expect(fns.deleteWhere).toHaveBeenCalled();
   });
 
+  it('logs a safe reason when the hosted tombstone query fails', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          status: 'admitted',
+          canonical_result: {
+            hostedBindings: [
+              {
+                kiloSessionId: sessionId,
+                organizationId: null,
+                cloudAgentSessionId,
+              },
+            ],
+          },
+        },
+      ]);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    } as never);
+    tombstoneSessionSyncMock.mockRejectedValue(new Error(`query failed for usr_test ${sessionId}`));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toEqual({ success: true, cleanupPending: true });
+      const logged = errorSpy.mock.calls
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('rejects a revoked organization member before any hosted tombstone', async () => {
     const sessionId = 'ses_12345678901234567890123456';
     const { db, fns } = makeDbFakes();

@@ -57,6 +57,19 @@ vi.mock('./services/personal-session-tree', async importOriginal => {
   return { ...actual, commitPersonalSessionErase: vi.fn() };
 });
 
+const hostedRpcMocks = vi.hoisted(() => ({ rows: vi.fn(), tombstone: vi.fn() }));
+vi.mock('./services/hosted-workspace-session', async importOriginal => ({
+  ...(await importOriginal<typeof import('./services/hosted-workspace-session')>()),
+  deleteHostedWorkspaceSessionRows: hostedRpcMocks.rows,
+}));
+vi.mock('./services/hosted-delete-ledger', async importOriginal => ({
+  ...(await importOriginal<typeof import('./services/hosted-delete-ledger')>()),
+  tombstoneHostedDeleteRecord: hostedRpcMocks.tombstone,
+}));
+vi.mock('./services/session-local-state', () => ({
+  clearSessionLocalState: vi.fn(async () => undefined),
+}));
+
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_session_retirements,
@@ -3078,6 +3091,50 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
 
     expect(resetCloneStage).not.toHaveBeenCalled();
     expect(deleteFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('deleteHostedWorkspaceSession tombstone failure', () => {
+  it('logs a safe reason and keeps the retryable refusal', async () => {
+    const userId = 'oauth/delete-hosted-owner';
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    hostedRpcMocks.rows.mockResolvedValue({
+      deleted: false,
+      deletedSessionIds: [],
+      rows: [],
+    });
+    hostedRpcMocks.tombstone.mockRejectedValue(
+      new Error(`query failed for ${userId} ${sessionId}`)
+    );
+    const ctx = {
+      waitUntil: () => undefined,
+      passThroughOnException: () => undefined,
+    } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as ConstructorParameters<typeof SessionIngestRPC>[1];
+    const rpc = new SessionIngestRPC(ctx, env);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(
+        rpc.deleteHostedWorkspaceSession({
+          kiloUserId: userId,
+          workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+          sessionId,
+          cloudAgentSessionId,
+        })
+      ).rejects.toThrow('session_sync_tombstone_pending');
+      const logged = errorSpy.mock.calls
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain(userId);
+      expect(logged).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

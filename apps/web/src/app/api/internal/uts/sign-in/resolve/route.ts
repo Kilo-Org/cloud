@@ -54,6 +54,7 @@ import {
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import {
+  MAILBOX_OBSERVATION_WINDOW_MS,
   utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
   WORKOS_PROOF_ISSUER,
@@ -65,7 +66,7 @@ import {
   readUserAuthorityVersion,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, eq, gt, ne, or, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, ne, or, sql } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -560,13 +561,13 @@ async function persistLiveMailboxProof(
   providerClientId: string | undefined,
   providerObservedAt: string | undefined,
   environment: WebStsDeployment['environment']
-): Promise<boolean> {
+): Promise<'recorded' | 'skipped' | 'retry'> {
   // Only these two are legacy providers whose row proves its subject but never its mailbox.
-  if (provider !== 'github' && provider !== 'discord') return false;
+  if (provider !== 'github' && provider !== 'discord') return 'skipped';
   const issuer = LIVE_PROOF_ISSUERS[provider];
   // A proof records when the provider said so; without that instant there is nothing to record.
   if (issuer === undefined || providerClientId === undefined || providerObservedAt === undefined)
-    return false;
+    return 'skipped';
   const mailbox = getDeliveredEmailAddress(emailHint);
   return await withWebAuthorityWriter(async tx => {
     const [account] = await tx
@@ -579,22 +580,34 @@ async function persistLiveMailboxProof(
       .from(users)
       .where(eq(users.id, accountId))
       .for('update');
-    if (!account) return false;
-    if (isBlockedAccount(account) || hasPendingDeletionRequest(account)) return false;
-    if (getDeliveredEmailAddress(account.email) !== mailbox) return false;
-    if (await mailboxWriteBlocked(tx, accountId)) return false;
-    if (await pendingAuthority(tx, accountId)) return false;
-    const handoff = await tx.query.uts_auth_import_handoffs.findFirst({
-      where: and(
-        eq(uts_auth_import_handoffs.user_id, accountId),
-        eq(uts_auth_import_handoffs.receipt_provider, provider),
-        eq(uts_auth_import_handoffs.receipt_method, subject),
-        eq(uts_auth_import_handoffs.cancelled, false),
-        gt(uts_auth_import_handoffs.hold_until, sql`now()`)
-      ),
-      columns: { id: true },
-    });
-    if (handoff) return false;
+    if (!account) return 'skipped';
+    if (isBlockedAccount(account) || hasPendingDeletionRequest(account)) return 'skipped';
+    if (getDeliveredEmailAddress(account.email) !== mailbox) return 'skipped';
+    if (await mailboxWriteBlocked(tx, accountId)) return 'skipped';
+    if (await pendingAuthority(tx, accountId)) return 'skipped';
+    // Use the same receipt scope and observation window as the mirror.
+    const [handoff] = await tx
+      .select({
+        pending: sql<boolean | null>`bool_or(${uts_auth_import_handoffs.hold_until} > now())`,
+        observedAt: sql<string | null>`max(${uts_auth_import_handoffs.receipt_at})::text`,
+      })
+      .from(uts_auth_import_handoffs)
+      .where(
+        and(
+          eq(uts_auth_import_handoffs.user_id, accountId),
+          eq(uts_auth_import_handoffs.receipt_provider, provider),
+          eq(uts_auth_import_handoffs.receipt_method, subject),
+          eq(uts_auth_import_handoffs.cancelled, false),
+          isNotNull(uts_auth_import_handoffs.receipt_at)
+        )
+      );
+    if (handoff.pending) return 'retry';
+    if (
+      handoff.observedAt !== null &&
+      Date.parse(providerObservedAt) <=
+        Date.parse(handoff.observedAt) + MAILBOX_OBSERVATION_WINDOW_MS
+    )
+      return 'skipped';
     const [method] = await tx
       .select({
         providerAccountId: methods.provider_account_id,
@@ -605,7 +618,7 @@ async function persistLiveMailboxProof(
       .where(and(eq(methods.kilo_user_id, accountId), exactProviderKey(provider, subject)))
       .limit(1)
       .for('update');
-    if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return false;
+    if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return 'skipped';
     // A production observation of this method is authoritative, whatever shape it has: a full
     // proof, a negative one, or a receipt-only withdrawal. Refreshing any would rewrite what
     // production saw.
@@ -613,7 +626,7 @@ async function persistLiveMailboxProof(
       utsAuthMethodObservationSchema.safeParse(method.proof).data?.sourceEnvironment ===
       'production'
     )
-      return false;
+      return 'skipped';
     await persistUtsSignInProof(
       tx,
       accountId,
@@ -630,7 +643,7 @@ async function persistLiveMailboxProof(
       })
     );
     await advanceUserAuthorityVersion(tx, accountId);
-    return true;
+    return 'recorded';
   });
 }
 
@@ -724,7 +737,7 @@ async function resolve(
       (source.outcome === 'unsupported_snapshot' &&
         source.reason === 'mailbox_proof_refresh_required'))
   ) {
-    const recorded = await persistLiveMailboxProof(
+    const proof = await persistLiveMailboxProof(
       subject,
       input.provider,
       input.subject,
@@ -733,7 +746,8 @@ async function resolve(
       providerObservedAt,
       environment
     );
-    if (recorded) source = await loadWebAccountMirror(subject);
+    if (proof === 'retry') return retry;
+    if (proof === 'recorded') source = await loadWebAccountMirror(subject);
   }
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome === 'budget_exhausted') return retry;

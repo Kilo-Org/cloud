@@ -1147,7 +1147,7 @@ it('moves a proven GitHub sign-in onto its own unproved method as the primary ma
   ).toEqual([{ provider: 'github' }]);
 });
 
-it('does not record live proof for a matching handoff started after the snapshot', async () => {
+it('retries without recording live proof when a matching handoff starts after the snapshot', async () => {
   const fixture = await seed('github');
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
@@ -1170,9 +1170,41 @@ it('does not record live proof for a matching handoff started after the snapshot
     await (
       await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
     ).json()
-  ).toEqual({ outcome: 'mailbox_unverified' });
+  ).toEqual({ outcome: 'retry' });
   expect(await proofOf(fixture.id)).toBeNull();
   expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('keeps proof and authority unchanged for an expired receipt still within the observation window', async () => {
+  const fixture = await seed('github');
+  const now = Date.now();
+  await db.insert(uts_auth_import_handoffs).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    expires_at: new Date(now + 60_000).toISOString(),
+    receipt_provider: 'github',
+    receipt_method: fixture.subject,
+    receipt_at: new Date(now - 15_000).toISOString(),
+    hold_until: new Date(now - 5_000).toISOString(),
+  });
+  await db
+    .insert(uts_web_authority_versions)
+    .values({ stream: 'user', subject: fixture.id, source_version: 3 });
+  const response = await call(
+    { provider: 'github', subject: fixture.subject, emailHint: fixture.email },
+    { ...workerHeaders, 'x-uts-provider-observed-at': new Date(now - 5_000).toISOString() }
+  );
+  expect(await response.json()).toEqual({ outcome: 'mailbox_unverified' });
+  expect(await proofOf(fixture.id)).toBeNull();
+  expect(
+    await db.query.uts_web_authority_versions.findFirst({
+      where: and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, fixture.id)
+      ),
+      columns: { source_version: true },
+    })
+  ).toEqual({ source_version: 3 });
 });
 
 it("refreshes another environment's positive proof with this deployment's observation", async () => {

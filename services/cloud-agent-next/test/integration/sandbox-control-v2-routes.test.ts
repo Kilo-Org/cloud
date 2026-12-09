@@ -1230,6 +1230,20 @@ describe('SandboxControlV2 routes and forwarding', () => {
           attemptDeadlineAt: 10_000,
         });
         await onRouteFailed(ctx, SESSION, 'workspace_setup_failed', 'git_clone_timeout', true);
+        writeRoute(db, {
+          ...route,
+          attemptId: `${attemptId}-missing-branch`,
+          attemptDeadlineAt: 10_000,
+        });
+        await onRouteFailed(
+          ctx,
+          SESSION,
+          'workspace_setup_failed',
+          'git_branch_missing',
+          true,
+          undefined,
+          4
+        );
       } finally {
         withFields.mockRestore();
         info.mockRestore();
@@ -1266,6 +1280,15 @@ describe('SandboxControlV2 routes and forwarding', () => {
           reason: 'workspace_setup_failed',
           stage: 'wrapper_reported',
           subtype: 'git_clone_timeout',
+        }),
+        expect.objectContaining({
+          diagnosticEvent: 'route_failed',
+          sessionId: SESSION,
+          attemptId: `${attemptId}-missing-branch`,
+          reason: 'workspace_setup_failed',
+          stage: 'wrapper_reported',
+          subtype: 'git_branch_missing',
+          remoteBranchRefCount: 4,
         }),
       ])
     );
@@ -3498,22 +3521,45 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await wrapper.next();
     const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
 
-    wrapper.send({
-      type: 'session.failed',
-      sessionId: SESSION,
-      reason: 'workspace_setup_failed',
-      step: 'clone',
-      subtype: 'git_clone_timeout',
+    // Capture the diagnostic the Sandbox DO writes for the failure the wrapper
+    // reports over the socket: forwarding the count is the behaviour under test.
+    const failedDiagnostics: Record<string, unknown>[] = [];
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      const bounded = fields as unknown as Record<string, unknown>;
+      if (bounded.diagnosticEvent === 'route_failed') failedDiagnostics.push(bounded);
+      return logger;
     });
-    await waitFor(() =>
-      expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
-        state: 'failed',
-        attemptId,
+    try {
+      wrapper.send({
+        type: 'session.failed',
+        sessionId: SESSION,
         reason: 'workspace_setup_failed',
-        subtype: 'git_clone_timeout',
-      })
-    );
-    expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
+        step: 'checkout',
+        subtype: 'git_branch_missing',
+        // The wrapper's clone ref count must survive the frame's strict parse.
+        remoteBranchRefCount: 4,
+      });
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'workspace_setup_failed',
+          subtype: 'git_branch_missing',
+        })
+      );
+      const failedRow = await readRouteRow(stub, SESSION);
+      expect(failedRow?.state).toBe('failed');
+      expect(failedRow?.failure_subtype).toBe('git_branch_missing');
+      expect(failedDiagnostics).toContainEqual(
+        expect.objectContaining({
+          diagnosticEvent: 'route_failed',
+          subtype: 'git_branch_missing',
+          remoteBranchRefCount: 4,
+        })
+      );
+    } finally {
+      withFields.mockRestore();
+    }
 
     wrapper.send({ type: 'session.ready', sessionId: SESSION });
     await new Promise(resolve => setTimeout(resolve, 50));

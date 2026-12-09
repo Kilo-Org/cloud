@@ -10,7 +10,11 @@ import type {
 } from '../shared/control-plane-protocol.js';
 import type { AgentSandboxProvider } from '../types.js';
 import { grantScmEntries, selectScmEntry } from '../sandbox-control/session-credential-members.js';
-import { classifyScmAuthorization, type ResolvedScmCapability } from './authorization.js';
+import {
+  classifyScmAuthorization,
+  type AuthorizationClass,
+  type ResolvedScmCapability,
+} from './authorization.js';
 import {
   hasManagedScmCapability,
   managedScmHosts,
@@ -55,6 +59,17 @@ export type ScopedScmAdmissionDependencies<
   }) => Promise<{ grant: G; credential: string } | null>;
   persist: (grant: G) => void;
   memberIds: (grant: G) => readonly string[];
+  /**
+   * Admits an unmanaged request whose target no grant covers. The AWS stack proxy uses this
+   * for public release downloads from standard SCM hosts. The request authority lets the
+   * caller restrict the exception to reads without Authorization or Private-Token headers;
+   * a managed credential still needs a grant for the host.
+   */
+  allowUnmanagedTarget?: (request: {
+    url: URL;
+    method: string;
+    authorizationClass: AuthorizationClass;
+  }) => boolean;
   now?: () => number;
 };
 
@@ -167,7 +182,14 @@ export async function admitScopedScmRequest<
       const current = await deps.readContext();
       if (!sameAllocation(current, context) || !isIdentityCurrent()) return null;
       const grants = activeScopedScmGrants(current, now(), deps.memberIds);
-      return admittedTarget(url, grants) ? grants : null;
+      const admitted =
+        admittedTarget(url, grants) ||
+        deps.allowUnmanagedTarget?.({
+          url,
+          method: input.target.method,
+          authorizationClass: authorization.authorizationClass,
+        }) === true;
+      return admitted ? grants : null;
     }
     const grants = await currentGrants();
     if (!grants) return deny('target_denied');

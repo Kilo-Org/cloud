@@ -1,4 +1,5 @@
 import type { ScopedScmGrant } from '../scm-broker/scoped-admission.js';
+import type { AuthorizationClass } from '../scm-broker/authorization.js';
 import {
   controlPlaneScmForwardAdmissionSchema,
   type ControlPlaneScmForwardAdmission,
@@ -25,6 +26,24 @@ import {
 
 export type AwsScmAdmission = Omit<ControlPlaneScmForwardAdmission, 'oidcToken'>;
 const scmAdmissionSchema = controlPlaneScmForwardAdmissionSchema.omit({ oidcToken: true });
+
+/**
+ * Public release downloads (gh, glab, bun) carry no Authorization or Private-Token header
+ * and use read-only methods, so they need no repository grant. The stack proxy still
+ * preserves other end-to-end headers such as Cookie. Requests with Authorization,
+ * Private-Token, or write methods still require a grant whose host matches the target.
+ */
+export function allowPublicScmDownload(request: {
+  url: URL;
+  method: string;
+  authorizationClass: AuthorizationClass;
+}): boolean {
+  return (
+    request.authorizationClass === 'none' &&
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    STANDARD_SCM_HOSTS.includes(request.url.hostname)
+  );
+}
 
 export async function admitAwsScm<G extends ScopedScmGrant, C extends AwsScopedEgressContext<G>>(
   deps: Pick<ScopedScmAdmissionDependencies<G, C>, 'resolve' | 'persist' | 'memberIds'> & {
@@ -57,6 +76,7 @@ export async function admitAwsScm<G extends ScopedScmGrant, C extends AwsScopedE
       resolve: deps.resolve,
       persist: deps.persist,
       memberIds: deps.memberIds,
+      allowUnmanagedTarget: allowPublicScmDownload,
       now: deps.identity.now,
       async authenticate(context) {
         const identity = await deps.identity.authenticate(context, proof);

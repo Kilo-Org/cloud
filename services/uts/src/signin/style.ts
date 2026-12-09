@@ -174,9 +174,9 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
 @media (any-pointer: coarse) {
   .code-slots .code-slot { min-block-size: var(--control-size-touch); }
 }
-/* With an enlarged root font size the card is narrow in ems, so the eight boxes wrap to two rows
-   of four and the dash gives its place to them. Each box then keeps a whole character with no
-   clipping, while a 320px-and-wider card at the default size keeps one row. */
+/* With an enlarged root font size the card is narrow in ems, so the eight boxes wrap across as
+   many columns as fit and the dash gives its place to them. Each box then keeps a whole character
+   with no clipping, while a 320px-and-wider card at the default size keeps one row. */
 @container (max-width: 15em) {
   .code-slots { grid-template-columns: repeat(auto-fit, minmax(min(100%, 1.2em), 1fr)); }
   .code-slots .code-dash { display: none; }

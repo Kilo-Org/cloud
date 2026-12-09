@@ -80,7 +80,7 @@ import { signSessionShareToken } from '../services/session-share-token';
 import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { sessionRetirementForCreation } from '../services/session-creation-fence';
-import { drainSessionErases } from '../services/session-erasure';
+import { drainSessionErases, logSessionErasePending } from '../services/session-erasure';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
 import { observeSessionDelete, type RecordSessionDeleteStage } from './session-delete-observation';
@@ -289,8 +289,8 @@ async function finishPersonalSessionErase(
     ) {
       return c.json({ success: true }, 200);
     }
-  } catch (error) {
-    console.error('Failed to drain session erase worklist', { kiloUserId, rootSessionId, error });
+  } catch {
+    logSessionErasePending('http_session_delete', 'sweep_failed');
   }
   return c.json({ success: true, cleanup: 'pending' }, 202);
 }

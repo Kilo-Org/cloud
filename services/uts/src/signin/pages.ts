@@ -1158,7 +1158,12 @@ export const PERSONAL_ORG_VALUE = 'personal';
 function organizationPicker(
   picker: OrganizationPicker,
   bindings?: ReadonlyMap<string, string>,
-  personalValue = ''
+  personalValue = '',
+  /** The organizations whose consent the store reuses; the others need the passkey check. */
+  stepUp?: {
+    required: boolean;
+    consentedOrgs?: ReadonlySet<string | null> | undefined;
+  }
 ): string {
   if (picker.organizations.length === 0) {
     // A form with no picker would post no `organization`, and the hand-off would fall back to the
@@ -1167,15 +1172,17 @@ function organizationPicker(
       ? `<input type="hidden" name="organization" value="${escapeHtml(personalValue)}">`
       : '';
   }
+  // The selected organization decides whether Allow needs the step-up, so the option itself says
+  // it: a browser without the script keeps the gate, and the script moves it with the selection.
   const options = picker.organizations
     .map(({ id, name }) => {
       const binding = bindings?.get(id);
-      return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
+      return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}${stepUp?.required === true && stepUp.consentedOrgs?.has(id) !== true ? ' data-step-up="true"' : ''}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
     })
     .join('');
   const personalSelected = picker.selected === null ? ' selected' : '';
   const empty = picker.allowPersonal
-    ? `<option value="${escapeHtml(personalValue)}"${personalSelected}>Personal account</option>`
+    ? `<option value="${escapeHtml(personalValue)}"${personalSelected}${stepUp?.required === true && stepUp.consentedOrgs?.has(null) !== true ? ' data-step-up="true"' : ''}>Personal account</option>`
     : `<option value="" disabled${personalSelected}>Select an organization</option>`;
   return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization"${picker.allowPersonal ? '' : ' required'}>${empty}${options}</select>`;
 }
@@ -1201,6 +1208,11 @@ export type ConsentView = {
    * passkey step-up and then submits, so the user needs one click rather than a rejected POST.
    */
   stepUp?: boolean;
+  /**
+   * The organizations (and `null` for the account itself) whose active exact-scope consent the
+   * store reuses without the tier B check. Absent when the page did not read them.
+   */
+  consentedOrgs?: ReadonlySet<string | null>;
   /** The scopes whose boxes stay ticked when the page renders again after a rejected form. */
   checkedScopes?: ReadonlySet<string>;
 };
@@ -1224,9 +1236,18 @@ function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<s
  */
 export function consentPage(view: ConsentView): Response {
   const requiresStepUp = view.state === 'gate' || view.stepUp === true;
+  // The organization the picker preselects, or the request's own. One that holds this exact
+  // consent needs no tier B check, because the store reuses the consent before its gate runs.
+  const initialOrg = view.picker === undefined ? view.orgId : view.picker.selected;
+  const initialConsented =
+    view.state !== 'gate' &&
+    view.consentedOrgs !== undefined &&
+    (view.picker === undefined || view.picker.selected !== null || view.picker.allowPersonal) &&
+    view.consentedOrgs.has(initialOrg);
+  const initialNeedsStepUp = requiresStepUp && !initialConsented;
   const notices = {
     ask: requiresStepUp
-      ? '<p class="notice" role="status">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n'
+      ? `<p id="consent-step-up-notice" class="notice" role="status"${initialNeedsStepUp ? '' : ' hidden'}>You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n`
       : '',
     untick:
       '<p class="notice notice-error" role="alert">Tick each box to allow this access, or deny it.</p>\n',
@@ -1236,7 +1257,7 @@ export function consentPage(view: ConsentView): Response {
     view.orgId === null
       ? ''
       : `\n<dt>Organization</dt><dd><code>${escapeHtml(view.orgId)}</code></dd>`;
-  const stepUp = requiresStepUp ? ' data-step-up data-passkey' : '';
+  const stepUp = initialNeedsStepUp ? ' data-step-up data-passkey' : '';
   const response = render(
     `Allow ${view.clientName}?`,
     'consent',
@@ -1247,9 +1268,9 @@ export function consentPage(view: ConsentView): Response {
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
 <form method="post" id="consent-form">
-${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE)}${consentBoxes(view.lines, view.checkedScopes)}
+${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${consentBoxes(view.lines, view.checkedScopes)}
 <div class="actions">
-<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${requiresStepUp ? 'Allow with passkey' : 'Allow'}</button>
+<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${initialNeedsStepUp ? 'Allow with passkey' : 'Allow'}</button>
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
 </div>
 </form>`,
@@ -1261,7 +1282,7 @@ ${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organi
     },
     false,
     null,
-    requiresStepUp ? 'Allowing this app needs a passkey check, which needs JavaScript.' : null
+    initialNeedsStepUp ? 'Allowing this app needs a passkey check, which needs JavaScript.' : null
   );
   response.headers.set(
     'Content-Security-Policy',

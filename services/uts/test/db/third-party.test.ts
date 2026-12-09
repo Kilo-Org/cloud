@@ -837,6 +837,68 @@ describe('consent', () => {
     ).toBeNull();
   });
 
+  it('lists only the active exact-scope consents the picker may reuse', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const session = await browserSession(accountId);
+    const org = randomUUID();
+    authorityFixture.member(accountId, org, 'member');
+    const granted = async (orgId: string | null, scopes: string[]) => {
+      const result = await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash: session,
+        clientId,
+        orgId,
+        scopes,
+      });
+      if (result.outcome !== 'granted') throw new Error(`expected granted, got ${result.outcome}`);
+      return result.consentId;
+    };
+    await granted(null, [SCOPE]);
+    await granted(org, [SCOPE]);
+    // A different scope set is a different consent, and a withdrawn one no longer counts.
+    const delegated = await granted(null, [DELEGATED]);
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE])).toEqual(
+      new Set([null, org])
+    );
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [DELEGATED])).toEqual(
+      new Set([null])
+    );
+    expect(
+      await thirdParty.withdrawConsent({
+        environment,
+        sessionTokenHash: session,
+        consentId: delegated,
+      })
+    ).toMatchObject({ outcome: 'withdrawn' });
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [DELEGATED])).toEqual(
+      new Set()
+    );
+    // A consent bound to a selected SSO activation belongs to that sign-in, never to the picker.
+    await owner.query(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        accountId,
+        clientId,
+        randomUUID(),
+        [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+        await insertGatePass(owner, accountId, 'third_party_approve'),
+        randomUUID(),
+      ]
+    );
+    expect(
+      await thirdParty.exactConsentedOrganizations(accountId, clientId, [
+        KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      ])
+    ).toEqual(new Set());
+    // Another account's consents never answer, even for the same client and scopes.
+    expect(
+      await thirdParty.exactConsentedOrganizations(await insertAccount(owner), clientId, [SCOPE])
+    ).toEqual(new Set());
+  });
+
   it('refuses a sign-in older than 10 minutes with one denied row a minute, and writes no consent', async () => {
     const accountId = await insertAccount(owner);
     const clientId = await client();

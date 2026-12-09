@@ -50,13 +50,16 @@ type FakeElement = {
   textContent: string;
   name: string;
   value: string;
-  passkey: boolean;
   dataset: Record<string, string>;
   attributes: Map<string, string>;
   listeners: Listener[];
   submitListeners: Listener[];
   invalidListeners: Listener[];
   buttons: FakeElement[];
+  /** A select's options, in page order. */
+  options: FakeElement[];
+  /** A select's selected option, as a browser reports it. */
+  selectedOptions: FakeElement[];
   /** Every element of the page, so a selector can answer one inside a container. */
   pageElements: FakeElement[];
   /** Listeners of every other event type (`input`, `focus`), by type. */
@@ -145,9 +148,11 @@ function parse(
   const forms: FakeElement[] = [];
   let body: FakeElement | null = null;
   let currentForm: FakeElement | null = null;
+  let currentSelect: FakeElement | null = null;
   for (const tag of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
     if (tag[1] === '/') {
       if (tag[2] === 'form') currentForm = null;
+      if (tag[2] === 'select') currentSelect = null;
       continue;
     }
     const attributes = new Map<string, string>();
@@ -170,13 +175,14 @@ function parse(
       textContent: '',
       name: attributes.get('name') ?? '',
       value: attributes.get('value') ?? '',
-      passkey: attributes.has('data-passkey'),
       dataset,
       attributes,
       listeners: [],
       submitListeners: [],
       invalidListeners: [],
       buttons: [],
+      options: [],
+      selectedOptions: [],
       pageElements: elements,
       otherListeners: new Map(),
       width: 400,
@@ -251,9 +257,26 @@ function parse(
         if (selector === 'input[name="cf-turnstile-response"]') {
           return element.children.find(child => child.name === 'cf-turnstile-response') ?? null;
         }
+        if (selector === 'option[data-step-up]') {
+          return element.options.find(option => option.attributes.has('data-step-up')) ?? null;
+        }
         return null;
       },
     };
+    if (tag[2] === 'option' && currentSelect !== null) currentSelect.options.push(element);
+    if (tag[2] === 'select') {
+      currentSelect = element;
+      // A browser reports the option with the `selected` attribute, or the first one; a test
+      // that picks another sets the select's `value`, which a browser then reports too.
+      Object.defineProperty(element, 'selectedOptions', {
+        get: () => {
+          const byValue = element.options.find(option => option.value === element.value);
+          if (byValue !== undefined) return [byValue];
+          const chosen = element.options.find(option => option.attributes.has('selected'));
+          return chosen === undefined ? element.options.slice(0, 1) : [chosen];
+        },
+      });
+    }
     if (currentForm !== null) {
       currentForm.children.push(element);
       element.parentElement = currentForm;
@@ -445,7 +468,8 @@ async function load(response: Response, browser: Browser) {
             (element.attributes.get('class') ?? '').split(' ').includes('cf-turnstile')
           );
         }
-        if (selector === '[data-passkey]') return elements.filter(element => element.passkey);
+        if (selector === '[data-passkey]')
+          return elements.filter(element => element.attributes.has('data-passkey'));
         if (selector === 'form') return pageForms;
         if (selector === 'button') return elements.filter(element => element.tag === 'button');
         if (selector === '[aria-busy]')
@@ -600,7 +624,7 @@ async function load(response: Response, browser: Browser) {
       visibility = hidden ? 'hidden' : 'visible';
     },
     intervals: () => intervals.size,
-    passkeyElements: elements.filter(item => item.passkey),
+    passkeyElements: elements.filter(item => item.attributes.has('data-passkey')),
     reloads: () => reloads,
     replacements,
     assigned,
@@ -1475,6 +1499,113 @@ describe('one decision per form', () => {
     await page.pageShow();
     expect(page.element('consent-allow').disabled).toBe(true);
     expect(page.element('consent-deny').disabled).toBe(false);
+  });
+});
+
+describe('consent step-up per organization', () => {
+  const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const picked = (selected: string | null) =>
+    consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      picker: {
+        organizations: [
+          { id: ORG_A, name: 'Org A' },
+          { id: ORG_B, name: 'Org B' },
+        ],
+        selected,
+        allowPersonal: true,
+      },
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      state: 'ask',
+      stepUp: true,
+      consentedOrgs: new Set([ORG_A]),
+    });
+
+  it('moves the step-up with the selection, and runs it only for the organization it gates', async () => {
+    const page = await load(picked(ORG_A), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    // The preselected organization's consent is reused: the first view needs no passkey.
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    page.element('consent-organization').value = ORG_B;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(true);
+    expect(page.element('consent-allow').textContent).toBe('Allow with passkey');
+    expect(page.element('consent-step-up-notice').hidden).toBe(false);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('drops the step-up again for an organization whose consent the store reuses', async () => {
+    const page = await load(picked(ORG_B), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(true);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('consent-allow').textContent).toBe('Allow');
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests).toEqual([]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('keeps Allow working for a consented organization in a browser without passkeys', async () => {
+    const page = await load(picked(null), { capabilities: { relatedOrigins: false } });
+    // The personal account has no consent: the ceremony is needed and this browser cannot run
+    // it, so the notice stands in for Allow.
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('passkey-unavailable').hidden).toBe(false);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('passkey-unavailable').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests).toEqual([]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('leaves the unavailable notice hidden when the preselected organization needs no passkey', async () => {
+    const page = await load(picked(ORG_A), { capabilities: { relatedOrigins: false } });
+    expect(page.passkeyElements).toEqual([]);
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('passkey-unavailable').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests).toEqual([]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('lets an account without a passkey allow through a consented organization after a refusal', async () => {
+    const page = await load(picked(ORG_B), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+        ],
+      },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-allow').disabled).toBe(true);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').disabled).toBe(false);
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-form').submits).toBe(1);
   });
 });
 

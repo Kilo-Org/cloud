@@ -142,6 +142,16 @@ export type ThirdPartyStore = {
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
   /**
+   * The organizations (and `null` for the account itself) whose active consent this client holds
+   * for exactly these scopes, which `grantConsent` reuses without the tier B check. Only consents
+   * the picker offers count: one that names a selected SSO activation is bound to that sign-in.
+   */
+  exactConsentedOrganizations(
+    accountId: string,
+    clientId: string,
+    scopes: readonly string[]
+  ): Promise<ReadonlySet<string | null>>;
+  /**
    * Whether this browser session holds a gate step-up completed within 10 minutes: the passkey
    * check the tier B gate accepts beside a recent sign-in.
    */
@@ -391,6 +401,24 @@ export function identityStoreThirdParty(
       });
     },
 
+    exactConsentedOrganizations: (accountId, clientId, scopes) =>
+      store.drizzle(async db => {
+        const rows = await db
+          .select({ orgId: thirdPartyConsents.orgId })
+          .from(thirdPartyConsents)
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, accountId),
+              eq(thirdPartyConsents.clientId, clientId),
+              // The statement's own test (`consent-store.ts`): the same scope set, the same
+              // status, and no selected SSO activation, so a picker offers exactly what it reuses.
+              sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
+              isNull(thirdPartyConsents.selectedSsoActivation),
+              eq(thirdPartyConsents.status, 'active')
+            )
+          );
+        return new Set(rows.map(row => row.orgId));
+      }),
     hasFreshGateStepUp: (accountId, browserSessionId) =>
       store.drizzle(async db => {
         const [row] = await db

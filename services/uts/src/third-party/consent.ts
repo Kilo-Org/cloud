@@ -147,12 +147,29 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         // A stale sign-in pre-arms the passkey step-up, unless this session already passed a gate
         // step-up within 10 minutes: the store's gate accepts that instead of a recent sign-in.
         // The common fresh-session path reads nothing extra.
-        const stepUp =
+        const sessionNeedsStepUp =
           state === 'gate' ||
           (needsPasskeyStepUp(session.authTime, now()) &&
             !(await deps.thirdParty(store =>
               store.hasFreshGateStepUp(session.accountId, session.sessionId)
             )));
+        // The picker's preselected organization may already hold this exact consent, which the
+        // store reuses without the tier B check, so the page must not demand a passkey for it.
+        // Only a listed organization can be reused: a gate already found the submitted one
+        // wanting, and every other page has no choice of organization to consult.
+        const consentedOrgs =
+          sessionNeedsStepUp &&
+          state !== 'gate' &&
+          picker !== undefined &&
+          picker.organizations.length > 0
+            ? await deps.thirdParty(store =>
+                store.exactConsentedOrganizations(
+                  session.accountId,
+                  client.clientId,
+                  pending.scopes
+                )
+              )
+            : undefined;
         return interaction(
           consentPage({
             clientName: client.name,
@@ -164,7 +181,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             rpId: deps.config.relyingParty.rpId,
             confirmation: formBinding,
             state,
-            stepUp,
+            stepUp: sessionNeedsStepUp,
+            consentedOrgs,
             checkedScopes,
           })
         );

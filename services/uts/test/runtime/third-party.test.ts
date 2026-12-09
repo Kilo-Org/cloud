@@ -1,3 +1,4 @@
+Finished in 6ms on 1 files using 8 threads.
 import {
   DeviceAuthorizationResponseSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -83,6 +84,11 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
       implementation.consentOrganizations
     ),
     findConsent: recorded('findConsent', calls, implementation.findConsent),
+    exactConsentedOrganizations: recorded(
+      'exactConsentedOrganizations',
+      calls,
+      implementation.exactConsentedOrganizations
+    ),
     hasFreshGateStepUp: recorded('hasFreshGateStepUp', calls, implementation.hasFreshGateStepUp),
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
@@ -870,7 +876,7 @@ describe('the consent screen', () => {
       'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
     );
     expect(html).toContain(
-      '<p class="notice" role="status">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>'
+      '<p id="consent-step-up-notice" class="notice" role="status">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>'
     );
     expect(html).toContain(
       '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
@@ -959,6 +965,86 @@ describe('the consent screen', () => {
         session
       )
     ).toMatchObject({ status: 'approved', approval: { orgId: alternate } });
+  });
+
+  it('asks for no passkey when the preselected organization already holds this exact consent', async () => {
+    const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const alternate = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const organizations = [
+      { id: prior, name: 'Prior Org', lastConsented: true },
+      { id: alternate, name: 'Alternate Org', lastConsented: false },
+    ];
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      consentOrganizations: async () => organizations,
+      exactConsentedOrganizations: async () => new Set<string | null>([prior]),
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const deps = {
+      config,
+      thirdParty: store.access,
+      scopes: testScopes,
+      organizationPickerEnabled: true,
+      now: () => NOW,
+    };
+    const handoff = consentStep(deps, noSignInMethods);
+    const shown = await handoff(new Request(authorizeUrl), pending, stale);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    // An ordinary prompt: submitting the organization whose consent the store reuses needs no
+    // passkey, so the page starts plain and only the other options demand one.
+    expect(shown.response.status).toBe(200);
+    const html = await shown.response.text();
+    expect(html).toContain(`<option value="${prior}" selected>Prior Org</option>`);
+    expect(html).toContain(
+      `<option value="${alternate}" data-step-up="true">Alternate Org</option>`
+    );
+    expect(html).toContain(
+      `<option value="${PERSONAL_ORG_VALUE}" data-step-up="true">Personal account</option>`
+    );
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).not.toContain('<noscript>');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+    expect(store.calls.map(call => call.method)).toEqual([
+      'findConsent',
+      'consentOrganizations',
+      'hasFreshGateStepUp',
+      'exactConsentedOrganizations',
+    ]);
+    expect(store.calls.at(-1)).toEqual({
+      method: 'exactConsentedOrganizations',
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+    });
+    const approved = await handoff(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: prior,
+        confirmation: confirmationOf(html),
+      }),
+      pending,
+      stale
+    );
+    expect(approved).toMatchObject({ status: 'approved', approval: { orgId: prior } });
+    expect(store.calls.at(-1)).toMatchObject({ method: 'grantConsent', input: { orgId: prior } });
+
+    // A recent sign-in reuses the same consent behind the store's own gate: it reads neither a
+    // fresh step-up nor the consenting organizations.
+    const fresh = fakeStore({
+      findConsent: async () => null,
+      consentOrganizations: async () => organizations,
+    });
+    const freshShown = await consentStep({ ...deps, thirdParty: fresh.access }, noSignInMethods)(
+      new Request(authorizeUrl),
+      pending,
+      { ...session, authTime: new Date(NOW - 60_000) }
+    );
+    if (freshShown.status !== 'interaction') throw new Error('expected the consent page');
+    expect(await freshShown.response.text()).toContain('id="consent-allow">Allow</button>');
+    expect(fresh.calls.map(call => call.method)).toEqual(['findConsent', 'consentOrganizations']);
   });
 
   it('keeps an explicit personal choice personal under the request organization hint', async () => {

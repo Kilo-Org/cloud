@@ -206,10 +206,12 @@ failed sign-in attempt, not as a background error.
 | Document host redirects | `401 invalid_client`. Redirects are never followed. |
 | Too many new clients from one network, or Kilo's own fetch budget is spent | `429 temporarily_unavailable` with `Retry-After`. Retryable. |
 
-Kilo limits how often it fetches a failing document: after a failure it waits 60 seconds before
-trying that `client_id` again in the same instance, doubling per consecutive failure up to one hour.
-A cached, working document costs no fetch. Plan for the case where a user retries immediately after
-you fixed a document: the retry can still see the cached refusal for up to a minute.
+Kilo limits how often it fetches a failing document. After the first failure it waits 60 seconds
+before trying that `client_id` again in the same instance; each further consecutive failure doubles
+the wait, up to one hour, and the remembered refusal is served for the whole window. A cached,
+working document costs no fetch. Plan for the case where a user retries right after you fixed a
+document: the retry still sees the remembered refusal, for a minute after the first failure and for
+as long as an hour after a run of them.
 
 ## 3. Start authorization
 
@@ -231,7 +233,7 @@ GET https://uts.kiloapps.io/authorize
 | `code_challenge` | Yes | `BASE64URL(SHA256(ASCII(code_verifier)))`, 43 characters. |
 | `code_challenge_method` | Yes | `S256` |
 | `state` | Recommended | At most 1024 characters, returned unchanged on the callback. |
-| `org` | No | A Kilo organization UUID to preselect on the consent screen. |
+| `org` | No | A Kilo organization UUID to preselect on the consent screen, used when the user has no earlier active consent for your app. |
 
 Every parameter may appear at most once, except `resource`, which may repeat. A parameter sent
 without a value counts as absent.
@@ -240,15 +242,20 @@ Generate a fresh `code_verifier` of 43 to 128 characters from `[A-Za-z0-9._~-]` 
 authorization attempt:
 
 ```bash
-verifier=$(openssl rand -base64 64 | tr -d '=+/\n' | cut -c1-64)
-challenge=$(printf %s "$verifier" | openssl dgst -sha256 -binary | openssl base64 -A \
+CODE_VERIFIER=$(openssl rand -base64 64 | tr -d '=+/\n' | cut -c1-64)
+CODE_CHALLENGE=$(printf %s "$CODE_VERIFIER" | openssl dgst -sha256 -binary | openssl base64 -A \
   | tr '+/' '-_' | tr -d '=')
 ```
 
-A complete authorization URL:
+A complete authorization URL, built from the challenge above in the same shell:
 
-```text
-https://uts.kiloapps.io/authorize?response_type=code&client_id=https%3A%2F%2Fapp.example.com%2Foauth%2Fclient.json&redirect_uri=https%3A%2F%2Fapp.example.com%2Foauth%2Fcallback&scope=kilo-gateway%3Ainference&resource=https%3A%2F%2Fai-gateway.kilo.ai&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&state=6f1c2d9a
+```bash
+AUTHORIZE_URL="https://uts.kiloapps.io/authorize?response_type=code\
+&client_id=https%3A%2F%2Fapp.example.com%2Foauth%2Fclient.json\
+&redirect_uri=https%3A%2F%2Fapp.example.com%2Foauth%2Fcallback\
+&scope=kilo-gateway%3Ainference&resource=https%3A%2F%2Fai-gateway.kilo.ai\
+&code_challenge=$CODE_CHALLENGE&code_challenge_method=S256&state=6f1c2d9a"
+printf '%s\n' "$AUTHORIZE_URL"
 ```
 
 Do not send:
@@ -271,25 +278,45 @@ Consent is remembered per account, app, organization and scope set. A later requ
 client, organization and scopes completes without showing the page again.
 
 The organization picker appears when the user belongs to an organization and the requested scopes
-allow a choice. The most recent consent for your app preselects its organization. When you send
-`org`, it preselects that organization instead, and the user can still change it on the page.
+allow a choice. It preselects the organization of the user's most recent active consent for your app,
+even when you send a different `org`; only when the account holds no active organization consent for
+your app does `org` decide the preselection. The user can always change the selection on the page.
+Treat `org` as a preselection and not as a binding request: when your app needs a specific
+organization, read the issued token's `org` claim, or ask the user to pick that organization on the
+page.
 
-Approving is a sensitive action: the user must have signed in within the last 10 minutes, or confirm
-with a passkey on the spot. With a stale sign-in, the consent page says so up front and labels its
-allow button `Allow with passkey`; one click runs the passkey check and approves. This is normal and
-needs no handling in your app.
+Approving is a sensitive action, and the page handles all of it. A plain `Allow` completes the
+request without another passkey check in any of these cases:
 
-When your `redirect_uri` is a loopback URL or a private-use scheme, Kilo interposes a confirmation
-page ("Continue to the app") before it redirects, and completes only on that page's same-origin form
-post. That protects against another local app claiming your scheme or port. The flow still ends with
-the same redirect to your `redirect_uri`.
+- the browser sign-in is less than 10 minutes old;
+- this browser session already passed a passkey gate step-up in the last 10 minutes;
+- the approved organization already holds an active consent for your app that covers the requested
+  scopes.
 
-### Errors before consent
+Otherwise the page says the sign-in is stale and labels its button `Allow with passkey`: one click
+runs the passkey check and then submits the form. On a browser that cannot run that check for this
+page's relying-party domain (no related-origin passkey support), or for an account with no registered
+passkey, the button is hidden or disabled. The user recovers by signing in again, which puts the
+sign-in inside the 10-minute window, or by adding a passkey in their Kilo account settings first.
 
-Before the user acts, every error is returned to the browser as a JSON `400`, `401`, `405`, `429` or
-`503` response. Nothing is redirected, so your app never receives an error through `redirect_uri`
-until the user has signed in and approved or denied. This prevents your metadata document from
-turning the authorization endpoint into an open redirector.
+A loopback or private-use-scheme callback adds one page, and only when Kilo reuses an existing
+consent. In that case the browser lands on a "Continue to the app" page and the hand-off completes
+only on that page's same-origin form post. A first consent shows no such page: `Allow` on the consent
+page posts directly and the response is the redirect to your `redirect_uri`.
+
+RFC 8252 section 8.6 asks for that same-origin gesture because a `GET` to a loopback port or a
+private-use scheme can be set off without the user (a page load, an image, a link), so an automatic
+redirect would deliver the authorization code to whichever local listener or scheme handler answers.
+The confirmation page makes delivery an explicit action of the page in front of the user. It does not
+prove which local app owns the port or the scheme; PKCE and your `state` check are what bind the code
+to your app.
+
+### Errors on the authorization request
+
+Every check on the request itself runs before the sign-in and consent hand-off, and answers with a
+JSON `400`, `401`, `405`, `429` or `503` response. Nothing is redirected, so your app never receives
+an error through `redirect_uri` for a request Kilo refused. That keeps a broken metadata document or
+a bad parameter from turning the authorization endpoint into an open redirector.
 
 | Error | Status | Cause |
 |---|---|---|
@@ -303,6 +330,13 @@ turning the authorization endpoint into an open redirector.
 | `temporarily_unavailable` | 503 | Your document host failed or timed out. Retry after `Retry-After`. |
 | `temporarily_unavailable` | 429 | Too many new clients from the user's network, or the fetch budget is spent. Retry after `Retry-After`. |
 | `invalid_request` | 405 | The method is neither `GET` nor `POST`. |
+
+Once the browser is inside the sign-in and consent hand-off, Kilo answers the browser, not your app:
+a failure there renders an HTML page for the user and never JSON or a redirect. That covers an
+unavailable identity store (`503`), a form post from another origin (`403`), a form post that lacks
+the page's confirmation field or leaves a scope box unticked (`400`), a passkey requirement the
+session cannot satisfy (`403`), and a sign-in request too long to resume (`400`). Your app sees none
+of these responses; the browser does.
 
 After the user acts, errors return to your `redirect_uri` as query parameters with `state` and `iss`:
 `access_denied` (the user denied, or the requested organization binding cannot be minted),
@@ -343,6 +377,7 @@ Content-Type: application/x-www-form-urlencoded
 | `code_verifier` | Yes | The verifier behind your `code_challenge`. |
 
 ```bash
+CODE='the code from the callback query'
 curl -sS https://uts.kiloapps.io/token \
   -H "Content-Type: application/x-www-form-urlencoded" \
   --data-urlencode "grant_type=authorization_code" \
@@ -351,6 +386,8 @@ curl -sS https://uts.kiloapps.io/token \
   --data-urlencode "redirect_uri=https://app.example.com/oauth/callback" \
   --data-urlencode "code_verifier=$CODE_VERIFIER"
 ```
+
+The snippet reuses `CODE_VERIFIER` from step 3, so keep both in one shell session.
 
 Send no `Authorization` header and no client secret. An unknown `client_id` is refused, and there is
 no other client authentication. Send no `DPoP` header; a third-party token request that carries one
@@ -391,23 +428,31 @@ grant's hard lifetime.
 
 ### Token endpoint errors
 
-Every error is JSON `400`, `401`, `429` or `503` with `Cache-Control: no-store`.
+Every error is JSON `400`, `401`, `405`, `429`, `500` or `503` with `Cache-Control: no-store`.
 
 | Error | Status | Cause |
 |---|---|---|
 | `invalid_request` | 400 | Wrong content type, a missing or repeated field, or a malformed `code_verifier` (must be 43 to 128 of `A-Za-z0-9._~-`). |
-| `invalid_client` | 401 | Unknown `client_id`. |
+| `invalid_request` | 405 | The method is not `POST`. |
+| `invalid_client` | 401 | The `client_id` is malformed: not an HTTPS URL with a path, and not a known first-party client. This endpoint checks the shape only, so a well-formed but unregistered URL goes on to the grant lookup and answers as `invalid_grant` below. |
 | `invalid_grant` | 400 | The code is unknown, expired, already used, or was issued to another client, `redirect_uri`, or PKCE verifier. |
 | `invalid_scope` | 400 | A requested `scope` is not one you may hold, or more than 8 scopes. |
 | `invalid_target` | 400 | `resource` does not belong to a requested scope. |
 | `unsupported_grant_type` | 400 | The `grant_type` is not offered to your client. |
-| `temporarily_unavailable` | 503 | A dependency failed. Retry after `Retry-After`. |
+| `server_error` | 500 | A failure no retry fixes, such as a misconfigured signer or identity store. |
+| `temporarily_unavailable` | 503 | A dependency failed. Retry after `Retry-After`, but read the warning below before you retry a grant. |
 
 The authorization code is strictly single use for third-party clients. Redeeming it twice, even
 with the same verifier after a lost response, revokes the whole grant family: the refresh token stops
 working immediately with `invalid_grant`, while existing access tokens are not recalled. They stop
 working as services observe the revocation, and they expire within 10 minutes anyway. Do not retry a
-code exchange. If you never received the response, send the user through authorization again.
+code exchange; when you never received the response, send the user through authorization again.
+
+A `503` does not make a retry safe, because the identity store commits before the response is signed.
+A failure after that commit consumes the authorization code or rotates the refresh token, and then
+the signer outage answers `503`. The response does not say whether the store committed, so do not
+retry `authorization_code` or `refresh_token` on `503`: if the store did commit, replaying the code
+or the old refresh token is reuse and revokes the family. Re-authorize the user instead.
 
 ## 5. Call the AI Gateway
 
@@ -458,19 +503,31 @@ The gateway re-reads the user's membership and the organization's SSO policy on 
 token that was valid at issue can stop working later.
 
 A token that binds an organization under an SSO-required policy must have been minted from an SSO
-sign-in; otherwise the gateway answers `403` with `error: access_denied`. There is nothing to
-configure: the user's sign-in method decides it, and the consent screen already required a fresh
-sign-in.
+sign-in; otherwise the gateway answers `403` with `{"success":false,"error":"access_denied"}`. There
+is nothing to configure: the user's sign-in method decides it, and the consent screen already
+required a fresh sign-in.
 
 ### Gateway responses
 
+The gateway has no single error envelope, so branch on the HTTP status, then read `error_type` and,
+where it is present, `error.code`. One literal string is not enough. The bodies you meet are:
+
+- `{"success":false,"error":"<text>"}` for a refused bearer, or an unavailable account check.
+- `{"error":"<text>","error_type":"<type>"}` for a rate limit or a temporarily unavailable service.
+- `{"error":{"code":"<code>","message":"<text>"},"error_type":"<type>"}` for a missing or rejected
+  credential.
+
 | Status | Body | Meaning |
 |---|---|---|
-| `401` | `{"error":"invalid_token", ...}` | Missing, malformed, expired or revoked access token. |
-| `403` | `{"error":"org_mismatch", ...}` | The organization header or the token's binding does not match. |
-| `403` | `{"error":"access_denied", ...}` | Account blocked, domain blocked, or SSO required. |
-| `429` | rate limit body | Back off and retry. |
-| `503` | `{"error":"temporarily_unavailable", ...}` | Account check unavailable. Retry after `Retry-After`. |
+| `401` | `{"error":{"code":"PAID_MODEL_AUTH_REQUIRED",...},"error_type":"paid_model_auth_required"}` | No `Authorization` header on a model that needs a signed-in caller. |
+| `401` | `{"success":false,"error":"invalid_token"}`, with `WWW-Authenticate: Bearer error="invalid_token"`, or `{"error":{"code":"INVALID_TOKEN",...},"error_type":"authentication_required"}` | The token you sent is malformed, expired or revoked. Refresh and retry. |
+| `403` | `{"success":false,"error":"org_mismatch"}` | The organization header or the token's binding does not match. |
+| `403` | `{"success":false,"error":"access_denied"}`, or `{"success":false,"error":"Access denied (R1)"}` and its `R0` form | SSO is required, or the account or its domain is blocked. The blocked cases put a message in `error`, so branch on the status. |
+| `429` | `{"error":"Rate limit exceeded","error_type":"rate_limit_exceeded",...}`, or a promotion-limit envelope with `error.code` | Back off and retry. |
+| `503` | `{"success":false,"error":"temporarily_unavailable"}`, or `{"error":"Service Unavailable","error_type":"temporarily_unavailable"}` | The account or policy check, or the upstream service, is unavailable. Retry after `Retry-After`. |
+
+Public free models can admit a request that sends no `Authorization` header at all, so a `401` for a
+missing credential only appears on models that need a signed-in caller.
 
 A `401` for a supported endpoint, requested with no query string and no `Authorization` header,
 carries the `WWW-Authenticate` challenge that names the endpoint's metadata document. An expired
@@ -510,7 +567,9 @@ model, not from a bug.
    The old value is retired when the response is produced, not when you receive it.
 2. **Reuse revokes the whole family.** Presenting a retired refresh token, including a retry of a
    refresh whose response you lost, revokes every token in the grant family. The user must
-   re-authorize. Do not retry a refresh request, and do not race two refreshes with the same token.
+   re-authorize. A `503` is no exception: it can arrive after the rotation committed, so a retry of
+   that same refresh token is reuse and revokes the family. Do not retry a refresh request, on a
+   `503` or otherwise, and do not race two refreshes with the same token.
 3. **Serialize refreshes per user.** Hold a lock or mutex keyed by the connected account while a
    refresh runs, and have other requests wait for the result instead of starting their own refresh.
    Two concurrent refreshes with the same token guarantee a revoked family.
@@ -533,7 +592,14 @@ The 90-day maximum is absolute: after it, the refresh token stops working even i
 yesterday. Plan for a reconnect roughly once a quarter.
 
 Revoking consent at <https://uts.kiloapps.io/signin/apps> also ends the grant, as does removal of the
-user's account. Losing an organization membership ends an organization-bound grant.
+user's account.
+
+Losing an organization membership is different. Every refresh of an organization-bound grant re-reads
+the live authority and answers `400 invalid_grant` when the user is no longer a member, or when the
+organization's live SSO proof no longer matches the grant. The family row is not revoked. If
+membership comes back before the idle expiry and the policy admits the token again, a later refresh
+works with the same refresh token. Treat the `invalid_grant` as a reconnect for your app, and do not
+read it as a consent withdrawal.
 
 ### Handling `invalid_grant`
 
@@ -543,7 +609,8 @@ A refresh answers `400 invalid_grant` when:
   family's 90-day limit;
 - the token was issued to another `client_id`;
 - the user withdrew consent;
-- the account is no longer active, or the bound organization's policy no longer admits the token;
+- the account is no longer active, or the bound organization's policy no longer admits the token
+  (membership loss or a changed SSO proof, which leaves the family active);
 - the token was already rotated, in which case the family is revoked.
 
 Treat every `invalid_grant` the same way: stop refreshing, delete the stored tokens, and ask the user
@@ -575,13 +642,18 @@ published to Kilo's services so that issued access tokens stop working as each s
 successful call answers `200` with an empty body. An unknown or already revoked token also answers
 `200`, so the call is safe to repeat.
 
+`/revoke` checks only the shape of `client_id` (an HTTPS URL with a path) and never fetches your
+document, so a well-formed but unregistered URL also answers `200`. A token that belongs to another
+client changes nothing and answers `200` as well. Do not read `200` as proof that the client ID or
+the token existed.
+
 Passing the JWT access token instead of the refresh token answers `400 unsupported_token_type`. Always
 revoke the refresh token; the access token is not a revocation handle.
 
 | Error | Status | Cause |
 |---|---|---|
 | `invalid_request` | 400 | Missing `token` or `client_id`, or a body that is not form-encoded. |
-| `invalid_client` | 401 | Unknown `client_id`. |
+| `invalid_client` | 401 | The `client_id` is not an HTTPS URL with a path, and is not a known first-party client. |
 | `unsupported_token_type` | 400 | `token` looks like a JWT access token. Send the refresh token. |
 | `temporarily_unavailable` | 503 | Revocation was recorded but not yet published everywhere. Retry; the retry finds it revoked. |
 
@@ -703,18 +775,30 @@ the same token response as the authorization code flow.
 | `slow_down` | 400 | Poll less often. Add 5 seconds to your interval and continue. |
 | `access_denied` | 400 | The user denied the request. Stop. |
 | `expired_token` | 400 | The device code expired. Start a new device authorization. |
-| `invalid_grant` | 400 | The code is unknown or was already redeemed. Start a new device authorization. |
+| `invalid_grant` | 400 | The code is unknown or was already redeemed, or the user approved it and the tokens could not be issued. Start a new device authorization. |
 
 The device code is single use. Redeeming it twice revokes the grant family, exactly like a replayed
-authorization code. Do not retry a successful poll whose response you lost.
+authorization code. Do not retry a successful poll whose response you lost. A signer failure after
+the approval is consumed answers `400 invalid_grant` for the same reason, rather than a retryable
+status, so a retry never looks like reuse.
 
 `/device_authorization` can itself answer `429 slow_down` with `Retry-After` when one address has too
 many pending device codes. Wait and try again.
 
 The approval happens at `https://uts.kiloapps.io/device`. The user signs in to Kilo, sees your app
-name, metadata URL and requested access, and must have signed in within the last 10 minutes or confirm
-with a passkey. The page warns the user to continue only if they started the sign-in themselves.
-Approval records a consent that the user can withdraw at `https://uts.kiloapps.io/signin/apps`.
+name, metadata URL and requested access, and the page decides from that sign-in:
+
+- A code the user typed is approved when the browser sign-in is less than 10 minutes old, or after a
+  passkey step-up.
+- A code that arrived through `verification_uri_complete` always needs the passkey step-up, even
+  right after a fresh sign-in. The page says so and offers "Type the code from your device" instead.
+- A session that already passed a passkey step-up in the last 10 minutes approves either kind.
+
+So an account without a passkey cannot approve a link. Offer `verification_uri` and `user_code`
+prominently, keep the link optional, and the user types the code at `https://uts.kiloapps.io/device`,
+signing in again first if that sign-in is more than 10 minutes old. The page warns the user to
+continue only if they started the sign-in themselves. Approval records a consent that the user can
+withdraw at `https://uts.kiloapps.io/signin/apps`.
 
 ## 9. Current limitations and non-goals
 

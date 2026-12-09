@@ -2694,10 +2694,9 @@ describe('round-3 review fixes', () => {
     // Expired revocation entries are excluded from the publish batch.
     await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
     try {
-      await owner.query(
-        `DELETE FROM uts.revocations WHERE kind = 'session' AND subject_id = $1`,
-        [firstSession]
-      );
+      await owner.query(`DELETE FROM uts.revocations WHERE kind = 'session' AND subject_id = $1`, [
+        firstSession,
+      ]);
       await owner.query(
         `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
          VALUES ('session', $1, now() - interval '2 hours', now() - interval '1 minute')`,

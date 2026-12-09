@@ -164,18 +164,6 @@ export type GitForgeMigrationIntentStore = {
     cursor: string,
     count: number
   ): Promise<{ nextCursor: string; intents: GitForgeMigrationIntent[] } | null>;
-  /**
-   * Every entry whose connection key starts with `prefix`, under one bounded read. `overflow`
-   * means more matched than the caller asked for, so it must not assume the list is complete.
-   */
-  listByPrefix(
-    prefix: string,
-    limit: number
-  ): Promise<
-    | { kind: 'found'; intents: GitForgeMigrationIntent[] }
-    | { kind: 'overflow' }
-    | { kind: 'unavailable' }
-  >;
   read(connectionKey: string): Promise<GitForgeMigrationIntentRead>;
   /** Writes `intent` only while the connection has no entry, and answers the entry that exists. */
   claim(intent: GitForgeMigrationIntent): Promise<GitForgeMigrationIntentClaim>;
@@ -457,41 +445,6 @@ const redisIntentStore: GitForgeMigrationIntentStore = {
       return { kind: 'unavailable' };
     }
   },
-  async listByPrefix(prefix, limit) {
-    try {
-      const redis = await getDeferredRedisClient();
-      const intents: GitForgeMigrationIntent[] = [];
-      // `MATCH` filters after `COUNT`, so a matching field can sit past the first page: read
-      // until the server returns its terminal cursor, which is the only complete answer.
-      let cursor = '0';
-      do {
-        const answer: unknown = await redis.hscan(MIGRATION_INTENTS_KEY, cursor, {
-          match: `${prefix}*`,
-          count: Math.max(1, limit),
-        });
-        if (!Array.isArray(answer) || answer.length < 2) return { kind: 'unavailable' };
-        const [nextCursor, raw] = answer;
-        if (typeof nextCursor !== 'string' && typeof nextCursor !== 'number')
-          return { kind: 'unavailable' };
-        const stored: unknown[] = Array.isArray(raw)
-          ? raw.filter((_entry, index) => index % 2 === 1)
-          : typeof raw === 'object' && raw !== null
-            ? Object.values(raw)
-            : [];
-        for (const value of stored) {
-          // An entry this deployment cannot read could be a pending attempt: never claim past it.
-          const parsed = parseIntent(value);
-          if (parsed === null) return { kind: 'unavailable' };
-          intents.push(parsed);
-          if (intents.length > limit) return { kind: 'overflow' };
-        }
-        cursor = String(nextCursor);
-      } while (cursor !== '0');
-      return { kind: 'found', intents };
-    } catch {
-      return { kind: 'unavailable' };
-    }
-  },
   async claim(intent) {
     try {
       const redis = await getDeferredRedisClient();
@@ -639,22 +592,14 @@ function bitbucketCodeReviewConnectionKey(configId: string, integrationId: strin
   return `bitbucket-code-review:${configId}:${integrationId}`;
 }
 
-/**
- * A stable key per GitLab connection's active primary credential. An OAuth access token refreshes
- * in place every two hours, keeping its `id` and advancing only `credential_version`, so its key
- * names the credential alone: a refresh between ticks must replay the same idempotency key
- * instead of minting a second grant. A personal access token never refreshes, and a same-instance
- * reconnect rotates it under the same `id`, so the PAT key names its generation too.
- */
+/** A stable key per GitLab connection's active primary credential. */
 function gitlabConnectionKey(
   integrationId: string,
   credentialTable: 'pat' | 'oauth',
   credentialId: string,
   credentialVersion: number
 ): string {
-  return credentialTable === 'oauth'
-    ? `gitlab:${integrationId}:oauth:${credentialId}`
-    : `gitlab:${integrationId}:pat:${credentialId}:v${credentialVersion}`;
+  return `gitlab:${integrationId}:${credentialTable}:${credentialId}:v${credentialVersion}`;
 }
 
 /**
@@ -926,20 +871,13 @@ async function isConnectionStillEligibleForIntent(
         credential.credentialVersion === null
       )
         return false;
-      const liveKey = gitlabConnectionKey(
-        intent.integrationId,
-        credential.credentialTable,
-        credential.credentialId,
-        credential.credentialVersion
-      );
-      if (intent.connectionKey === liveKey) return true;
-      // A GitLab OAuth key written before the cutover carried the credential version, which a
-      // refresh advances without replacing the credential. That entry still names this
-      // connection's pending attempt, so the pass adopts it instead of reconciling it away.
       return (
-        credential.credentialTable === 'oauth' &&
-        intent.connectionKey.startsWith(`${liveKey}:v`) &&
-        /^v[1-9][0-9]*$/.test(intent.connectionKey.slice(liveKey.length + 1))
+        gitlabConnectionKey(
+          intent.integrationId,
+          credential.credentialTable,
+          credential.credentialId,
+          credential.credentialVersion
+        ) === intent.connectionKey
       );
     }
   }
@@ -1044,7 +982,7 @@ async function abandonRefusedIntent(
 
 function intentMatchesCandidate(
   existing: GitForgeMigrationIntent,
-  candidate: GitForgeMigrationIntentCandidate
+  candidate: GitForgeMigrationIntent
 ): boolean {
   if (
     existing.userId !== candidate.userId ||
@@ -1062,15 +1000,6 @@ function intentMatchesCandidate(
 }
 
 /**
- * One connection's pending attempt, without the per-attempt identity: what adoption, replay and
- * the reconcile pass compare when they decide whether an entry still belongs to this connection.
- */
-type GitForgeMigrationIntentCandidate = Omit<
-  GitForgeMigrationIntent,
-  'idempotencyKey' | 'state' | 'createdAt' | 'grantId'
->;
-
-/**
  * The intent this tick mints from: a fresh `in_flight` entry claimed atomically BEFORE the mint,
  * carrying the exact grant id its request derives, or a matching `in_flight` entry an earlier tick
  * left behind (same subject, organization, connection and scopes, so a lost response replays the
@@ -1082,57 +1011,11 @@ type ClaimedMigrationIntent =
   | { kind: 'ready'; intent: GitForgeMigrationIntent }
   | { kind: 'deferred' };
 
-/**
- * A connection has at most one pending attempt; more than this under one legacy prefix means the
- * cache is not reporting a connection's attempts, so the caller must not claim past them.
- */
-const MAX_LEGACY_CONNECTION_INTENTS = 8;
-
-/**
- * Settles the entries a connection left under its pre-deploy key. A GitLab OAuth key used to carry
- * the credential version, which every two-hour refresh advances, so a deploy that dropped the
- * version must adopt the pending attempt it wrote — same UTS idempotency key, same grant — or
- * retire it before claiming the new key. Claiming past an unresolved entry would mint a second
- * grant for one connection. `deferred` means the cache could not settle them, so nothing is
- * claimed this tick.
- */
-async function settleLegacyConnectionIntents(
-  store: GitForgeMigrationIntentStore,
-  prefix: string,
-  candidate: GitForgeMigrationIntentCandidate
-): Promise<
-  { kind: 'adopted'; intent: GitForgeMigrationIntent } | { kind: 'clear' } | { kind: 'deferred' }
-> {
-  const listed = await store.listByPrefix(prefix, MAX_LEGACY_CONNECTION_INTENTS);
-  if (listed.kind !== 'found') return { kind: 'deferred' };
-  for (const legacy of listed.intents) {
-    // A field under this exact prefix must be `<new key>:v<positive version>`, the only shape the
-    // earlier key produced. Anything else is a cache this deployment cannot read.
-    if (!/^[1-9][0-9]*$/.test(legacy.connectionKey.slice(prefix.length)))
-      return { kind: 'deferred' };
-    if (legacy.state === 'in_flight' && intentMatchesCandidate(legacy, candidate))
-      return { kind: 'adopted', intent: legacy };
-    if (!(await retireIntentSafely(store, legacy))) return { kind: 'deferred' };
-  }
-  return { kind: 'clear' };
-}
-
 async function claimMigrationIntent(input: {
   store: GitForgeMigrationIntentStore;
   environment: UtsEnvironment;
-  base: GitForgeMigrationIntentCandidate;
-  /**
-   * The field prefix this connection's key had before a deploy changed it. Its entries are
-   * adopted or retired before the new key is claimed; when they cannot be settled, nothing is.
-   */
-  legacyConnectionKeyPrefix?: string | null;
+  base: Omit<GitForgeMigrationIntent, 'idempotencyKey' | 'state' | 'createdAt' | 'grantId'>;
 }): Promise<ClaimedMigrationIntent> {
-  const legacyPrefix = input.legacyConnectionKeyPrefix ?? null;
-  if (legacyPrefix !== null) {
-    const settled = await settleLegacyConnectionIntents(input.store, legacyPrefix, input.base);
-    if (settled.kind === 'deferred') return { kind: 'deferred' };
-    if (settled.kind === 'adopted') return { kind: 'ready', intent: settled.intent };
-  }
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const idempotencyKey = `${input.base.connectionKey}:${randomUUID()}`;
     const candidate: GitForgeMigrationIntent = {
@@ -2239,10 +2122,6 @@ async function runGitLabBackfill(input: {
               scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
               org: organizationId,
             },
-            // The OAuth key dropped its credential version after the cutover began: a pending
-            // attempt written before that is adopted or retired here, never bypassed.
-            legacyConnectionKeyPrefix:
-              credential.credentialTable === 'oauth' ? `${connectionKey}:v` : null,
           });
           if (claimed.kind === 'deferred') {
             claimState.deferred = true;
@@ -2297,11 +2176,7 @@ async function runGitLabBackfill(input: {
       // The exact transaction outcome decides the counter: never a guess from the signal.
       if (outcome === 'enrolled' && claimState.intent !== null) {
         counts.enrolled += 1;
-        // The adopted attempt may live under its pre-deploy key, so remove that exact field.
-        await input.intentStore.remove(
-          claimState.intent.connectionKey,
-          claimState.intent.idempotencyKey
-        );
+        await input.intentStore.remove(connectionKey, claimState.intent.idempotencyKey);
       } else if (outcome === 'denied' || outcome === 'unavailable') counts.failed += 1;
       else counts.deferred += 1;
       claimState.mintedGrantId = null;

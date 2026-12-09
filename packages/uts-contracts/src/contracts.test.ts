@@ -711,9 +711,8 @@ describe('revocation feed shapes', () => {
       overrides: Record<string, unknown>,
       headers: Record<string, string> = {}
     ) =>
-      await httpsFeedSources(
-        'https://feed.example',
-        async () => Response.json({ ...body, ...overrides }, { headers })
+      await httpsFeedSources('https://feed.example', async () =>
+        Response.json({ ...body, ...overrides }, { headers })
       ).bootstrap(new AbortController().signal);
     // The header names them sorted and unique; without it the answer names none.
     const named = await bootstrap({}, { [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7,3' });

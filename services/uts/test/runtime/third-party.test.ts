@@ -1903,7 +1903,12 @@ describe('the apps page', () => {
     );
     expect(page.status).toBe(303);
     expect(page.headers.get('Location')).toBe(`/signin/apps?account=${ACCOUNT_A}`);
-    for (const grantedAt of ['1', '2026-02-30 00:00:00+00']) {
+    for (const grantedAt of [
+      '1',
+      '2026-02-30 00:00:00+00',
+      '2026-02-28 12:00:00+99:00',
+      '2026-02-28 12:00:00+16:00',
+    ]) {
       const malformed = await handleAppsPage(
         getApps(`${APPS_URL}?cursor=${encode(grantedAt, CONSENT_ID)}`),
         deps(fakeStore().access)

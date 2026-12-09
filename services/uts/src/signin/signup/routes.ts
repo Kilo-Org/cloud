@@ -62,7 +62,9 @@ function siteKeyOf(methods: SignInMethods): string | null {
  */
 function requiresVerification(pending: PendingSignUp, methods: SignInMethods): boolean {
   if (pending.provider !== 'email') return true;
-  return !pending.turnstilePassed && methods.settings.mail.status !== 'off';
+  const devMailOff =
+    methods.settings.mail.status === 'off' && methods.config.environment === 'development';
+  return !pending.turnstilePassed && !devMailOff;
 }
 
 function expiredPage(): Response {

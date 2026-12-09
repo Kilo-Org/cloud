@@ -371,7 +371,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The exact PostgreSQL timestamp text a cursor may carry: shape first, then a real calendar date. */
 const CURSOR_TIMESTAMP =
-  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|[+-]\d{2}(?::\d{2})?)$/;
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|[+-](?:0\d|1[0-5])(?::[0-5]\d)?)$/;
 
 function isCursorTimestamp(value: string): boolean {
   const match = CURSOR_TIMESTAMP.exec(value);

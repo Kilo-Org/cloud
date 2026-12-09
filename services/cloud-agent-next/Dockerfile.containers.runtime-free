@@ -38,13 +38,17 @@ ENV LANG=en_US.UTF-8
 
 RUN set -eux; \
 	arch="$(dpkg --print-architecture)"; \
-	wget -nv -O /tmp/glab.deb "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${arch}.deb"; \
+	wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+		--retry-on-http-error=429,500,502,503,504 \
+		-O /tmp/glab.deb "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${arch}.deb"; \
 	dpkg -i /tmp/glab.deb; \
 	rm /tmp/glab.deb
 
 RUN set -eux; \
 	arch="$(dpkg --print-architecture)"; \
-	wget -nv -O /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
+	wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+		--retry-on-http-error=429,500,502,503,504 \
+		-O /tmp/gh.tar.gz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
 	tar -xzf /tmp/gh.tar.gz -C /tmp; \
 	install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh; \
 	rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_${arch}"
@@ -58,7 +62,9 @@ RUN set -eux; \
 		arm64) checksum="${GH_STACK_SHA256_ARM64}" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	wget -nv -O /tmp/gh-stack "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-${arch}"; \
+	wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+		--retry-on-http-error=429,500,502,503,504 \
+		-O /tmp/gh-stack "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-${arch}"; \
 	echo "${checksum}  /tmp/gh-stack" | sha256sum -c -; \
 	install -D -m 0755 /tmp/gh-stack /usr/local/lib/gh-extensions/gh-stack/gh-stack; \
 	rm /tmp/gh-stack
@@ -70,7 +76,8 @@ RUN set -eux; \
 		arm64) node_arch="arm64" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
+	curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 \
+		"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
 	tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
 	rm /tmp/node.tar.xz; \
 	node --version; \
@@ -83,7 +90,8 @@ RUN set -eux; \
 		arm64) bun_arch="aarch64" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" -o /tmp/bun.zip; \
+	curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 \
+		"https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" -o /tmp/bun.zip; \
 	unzip -o /tmp/bun.zip -d /tmp/bun; \
 	install -m 0755 "/tmp/bun/bun-linux-${bun_arch}/bun" /usr/local/bin/bun; \
 	rm -rf /tmp/bun /tmp/bun.zip; \

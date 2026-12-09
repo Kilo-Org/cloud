@@ -751,8 +751,7 @@ function describeByokUnservableReason(reason: ByokUnservableReason): {
   retryable: boolean;
 } {
   switch (reason.route) {
-    case 'byok-key':
-    case 'direct-byok-model': {
+    case 'byok-key': {
       const key = `The BYOK key for ${reason.provider_id}`;
       switch (reason.reason) {
         case 'provider-settings':
@@ -873,15 +872,19 @@ export function byokKiloCreditsFallbackRefusedResponse(
  */
 export function credentialUnreadableResponse(
   credential: 'byok' | 'chatgpt' | 'custom-llm',
-  organizationId?: string
+  organizationId?: string,
+  { kiloCreditsFallbackApplies = true }: { kiloCreditsFallbackApplies?: boolean } = {}
 ) {
   const subject = {
     byok: 'Your BYOK API key',
     chatgpt: 'Your ChatGPT connection',
     'custom-llm': "This model's credentials",
   }[credential];
-  // A custom LLM owns its id, so no setting lets another route serve it.
-  const hint = credential === 'custom-llm' ? '' : ` ${kiloCreditsFallbackHint(organizationId)}`;
+  // A custom LLM, and a provider's own model id, own their id, so no setting lets another route serve it.
+  const hint =
+    credential === 'custom-llm' || !kiloCreditsFallbackApplies
+      ? ''
+      : ` ${kiloCreditsFallbackHint(organizationId)}`;
   const error = `${subject} could not be accessed because Kilo's credential encryption service is unavailable. Please try again in a few minutes, and contact support if this persists.${hint}`;
   return NextResponse.json(
     { error, error_type: ProxyErrorType.temporarily_unavailable, message: error },

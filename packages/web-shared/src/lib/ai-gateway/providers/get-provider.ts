@@ -197,9 +197,10 @@ export type GetProviderResult =
   | { kind: 'chatgpt-connection-unreadable' }
   /**
    * The KMS service opened none of the caller's BYOK keys that would serve the request, such as
-   * during an outage. BYOK requests are never billed to Kilo, so the request fails.
+   * during an outage, and the owner's setting does not allow Kilo credits instead. `providerModelId`:
+   * the request named a provider's own model id, which no other route serves whatever the setting.
    */
-  | { kind: 'byok-key-unreadable' }
+  | { kind: 'byok-key-unreadable'; providerModelId?: true }
   /**
    * The owner's Claude billing connection cannot bill. Serving the request any
    * other way would spend a different payer's allowance without telling them.
@@ -259,8 +260,6 @@ function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRe
     },
   };
 }
-
-type KiloCreditsFallback = ReturnType<typeof createKiloCreditsFallback>;
 
 /**
  * No key serves the catalog id over the request's API, but a catalog-mode direct BYOK key serves it
@@ -334,8 +333,7 @@ async function resolveDirectByokModel(
   request: GatewayRequest,
   /** The owner's keys, from the read that classified the id, or null when the caller cannot own keys. */
   storedKeys: StoredByokKeys | null,
-  decision: RoutingDecisionRecorder,
-  fallback: KiloCreditsFallback
+  decision: RoutingDecisionRecorder
 ): Promise<GetProviderResult | null> {
   const providerId = directByok.id;
   // The key comes from the read that produced `directByok`, so a private provider's URL and
@@ -368,27 +366,15 @@ async function resolveDirectByokModel(
   }
   const decryption = await storedKeys.decrypt(providerId);
   if (decryption.kind === 'unreadable') {
-    fallback.note({
-      route: 'direct-byok-model',
-      provider_id: providerId,
-      reason: 'unreadable-credential',
-    });
-    if (fallback.enabled) {
-      decision.step({
-        step: 'direct-byok-model',
-        outcome: 'skipped',
-        provider_id: providerId,
-        reason: 'unreadable-credential',
-      });
-      return null;
-    }
+    // The id names its provider, so no other route serves it and the Kilo-credits fallback does
+    // not apply: Kilo's gateways do not list a provider's own model ids or a private provider's.
     decision.step({
       step: 'direct-byok-model',
       outcome: 'rejected',
       provider_id: providerId,
       reason: 'unreadable-credential',
     });
-    return fallback.refuse({ kind: 'byok-key-unreadable' });
+    return { kind: 'byok-key-unreadable', providerModelId: true };
   }
   let route: ProviderRoute;
   try {
@@ -872,8 +858,7 @@ async function selectProvider(
       model.model,
       request,
       isAnonymousContext(user) ? null : await loadStoredKeys(),
-      decision,
-      fallback
+      decision
     );
     if (result) return result;
   } else {

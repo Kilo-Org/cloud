@@ -258,7 +258,11 @@ export async function resolveProviderAndPolicy(
     return reject(credentialUnreadableResponse('chatgpt', input.organizationId));
   }
   if (getProviderResult.kind === 'byok-key-unreadable') {
-    return reject(credentialUnreadableResponse('byok', input.organizationId));
+    return reject(
+      credentialUnreadableResponse('byok', input.organizationId, {
+        kiloCreditsFallbackApplies: !getProviderResult.providerModelId,
+      })
+    );
   }
   if (getProviderResult.kind === 'byok-kilo-credits-fallback-refused') {
     // A configured BYOK route could not serve, and the owner does not allow Kilo credits instead.

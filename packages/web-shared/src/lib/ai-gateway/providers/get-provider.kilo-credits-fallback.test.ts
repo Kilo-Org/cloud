@@ -688,55 +688,51 @@ describe('a provider model id with a key that cannot serve', () => {
     }
   );
 
-  test('fails as unreadable when the key is unreadable and falling back is off', async () => {
-    const routed = await run({
-      fallback: false,
-      requestedModel: DIRECT_MODEL,
-      keys: [{ providerId: 'synthetic', unreadable: true }],
-    });
+  describe.each([
+    { setting: false, autoModel: false },
+    { setting: true, autoModel: false },
+    { setting: false, autoModel: true },
+    { setting: true, autoModel: true },
+  ])(
+    'when the key is unreadable (setting $setting, auto model $autoModel)',
+    ({ setting, autoModel }) => {
+      test('is refused as unreadable for a provider model id, never falling back to Kilo', async () => {
+        const routed = await run({
+          fallback: setting,
+          autoModel,
+          requestedModel: DIRECT_MODEL,
+          keys: [{ providerId: 'synthetic', unreadable: true }],
+        });
 
-    expect(routed.result).toEqual({ kind: 'byok-key-unreadable' });
-    expect(routed.decision.steps).toContainEqual({
-      step: 'direct-byok-model',
-      outcome: 'rejected',
-      provider_id: 'synthetic',
-      reason: 'unreadable-credential',
-    });
-    expect(fallbackSteps(routed)).toEqual([
-      {
-        step: 'kilo-credits-fallback',
-        outcome: 'refused',
-        reasons: [
-          { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'unreadable-credential' },
-        ],
-      },
-    ]);
-  });
+        expect(routed.result).toEqual({ kind: 'byok-key-unreadable', providerModelId: true });
+        expect(routed.decision.steps).toContainEqual({
+          step: 'direct-byok-model',
+          outcome: 'rejected',
+          provider_id: 'synthetic',
+          reason: 'unreadable-credential',
+        });
+        expect(fallbackSteps(routed)).toEqual([]);
+        expect(routed.decision.steps.filter(step => step.step === 'kilo')).toEqual([]);
+        expect(routed.decision.result).toEqual({ kind: 'byok-key-unreadable' });
+      });
+    }
+  );
 
-  test('takes Kilo’s route when the key is unreadable and falling back is on', async () => {
-    const routed = await run({
-      fallback: true,
-      requestedModel: DIRECT_MODEL,
-      keys: [{ providerId: 'synthetic', unreadable: true }],
-    });
+  test.each([false, true])(
+    'serves a provider model id with a readable key without appending Kilo’s route (falling back %s)',
+    async fallback => {
+      const routed = await run({
+        fallback,
+        autoModel: true,
+        requestedModel: DIRECT_MODEL,
+        keys: [{ providerId: 'synthetic' }],
+      });
 
-    await expectKiloOnly(routed);
-    expect(routed.decision.steps).toContainEqual({
-      step: 'direct-byok-model',
-      outcome: 'skipped',
-      provider_id: 'synthetic',
-      reason: 'unreadable-credential',
-    });
-    expect(fallbackSteps(routed)).toEqual([
-      {
-        step: 'kilo-credits-fallback',
-        outcome: 'fell-back',
-        reasons: [
-          { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'unreadable-credential' },
-        ],
-      },
-    ]);
-  });
+      const routes = await resolvedRoutes(routed.result);
+      expect(routes).toHaveLength(1);
+      expect(routes[0]?.kiloCreditsFallback).toBeUndefined();
+    }
+  );
 
   test.each([false, true])(
     'is unaffected when no key exists, and never gets Kilo’s route appended when served (falling back %s)',
@@ -1269,39 +1265,6 @@ describe('a request that names an auto model', () => {
         step: 'kilo-credits-fallback',
         outcome: 'fell-back',
         reasons: [{ route: 'byok-key', provider_id: 'synthetic', reason: 'unsupported-api-kind' }],
-      },
-    ]);
-  });
-
-  test('falls back for a provider model id whose key is unreadable', async () => {
-    jest.mocked(getDirectByokModel).mockResolvedValue({
-      provider: catalogModel('synthetic', ['chat_completions']).provider,
-      model: {
-        id: 'hf:moonshotai/Kimi-K2.6',
-        name: 'Kimi',
-        context_length: 1,
-        max_completion_tokens: 1,
-      },
-    });
-    const keys = [{ providerId: 'synthetic' as const, unreadable: true }];
-
-    const direct = await run({ fallback: false, requestedModel: DIRECT_MODEL, keys });
-    expect(direct.result).toEqual({ kind: 'byok-key-unreadable' });
-
-    const auto = await run({
-      fallback: false,
-      requestedModel: DIRECT_MODEL,
-      keys,
-      autoModel: true,
-    });
-    await expectKiloOnly(auto);
-    expect(fallbackSteps(auto)).toEqual([
-      {
-        step: 'kilo-credits-fallback',
-        outcome: 'fell-back',
-        reasons: [
-          { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'unreadable-credential' },
-        ],
       },
     ]);
   });

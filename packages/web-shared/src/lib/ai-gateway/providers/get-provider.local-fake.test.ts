@@ -999,7 +999,7 @@ describe('getProvider direct BYOK routing', () => {
     );
     errorSpy.mockRestore();
 
-    expect(result).toEqual({ kind: 'byok-key-unreadable' });
+    expect(result).toEqual({ kind: 'byok-key-unreadable', providerModelId: true });
     expect(decisions).toHaveLength(1);
     expect(decisions[0].steps).toContainEqual({
       step: 'direct-byok-model',

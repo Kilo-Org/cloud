@@ -4490,6 +4490,57 @@ describe('POST /api/v1/chat/completions request handling', () => {
     }
   );
 
+  it.each([
+    { organizationId: undefined, hint: 'Falling back to Kilo credits is off; you can turn it on' },
+    { organizationId: 'org-1', hint: 'Falling back to Kilo credits is off for this organization' },
+  ])(
+    'names the Kilo-credits fallback setting for an unreadable key of a catalog model in $organizationId',
+    async ({ organizationId, hint }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: 'user-123', google_user_email: 'test@example.com' } as User,
+        authFailedResponse: null,
+        organizationId,
+      });
+      mockedGetProvider.mockResolvedValue({ kind: 'byok-key-unreadable' });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      const body = (await response.json()) as { message: string };
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      expect(body.message).toContain('Your BYOK API key');
+      expect(body.message).toContain(hint);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([undefined, 'org-1'])(
+    'leaves the fallback setting out of an unreadable key of a provider model id, which no setting can reroute (%s)',
+    async organizationId => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: 'user-123', google_user_email: 'test@example.com' } as User,
+        authFailedResponse: null,
+        organizationId,
+      });
+      mockedGetProvider.mockResolvedValue({ kind: 'byok-key-unreadable', providerModelId: true });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('synthetic/hf:moonshotai/kimi-k2.6')) as never
+      );
+      const body = (await response.json()) as { error_type: string; message: string };
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      expect(body.error_type).toBe('temporarily_unavailable');
+      expect(body.message).toContain('Your BYOK API key');
+      expect(body.message).not.toContain('Falling back to Kilo credits');
+      expect(body.message).not.toContain('/byok');
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
   it('answers an inaccessible custom LLM like an unknown model instead of falling back', async () => {
     mockedGetProvider.mockResolvedValue({ kind: 'custom-llm-unavailable' });
 

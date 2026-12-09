@@ -192,6 +192,38 @@ describe('the Kilo-credits fallback setting hint', () => {
     }
   );
 
+  it.each([undefined, 'org-1'])(
+    'is left out of an unreadable BYOK response when no setting can reroute the request (%s)',
+    async org => {
+      const response = credentialUnreadableResponse('byok', org, {
+        kiloCreditsFallbackApplies: false,
+      });
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('30');
+      const body = (await response.json()) as {
+        message: string;
+        error: string;
+        error_type: string;
+      };
+      expect(body.error_type).toBe(ProxyErrorType.temporarily_unavailable);
+      expect(body.message).not.toContain('Falling back to Kilo credits');
+      expect(body.message).not.toContain('/byok');
+      expect(body.message.endsWith('contact support if this persists.')).toBe(true);
+      expect(body.error).toBe(body.message);
+    }
+  );
+
+  it.each([undefined, { kiloCreditsFallbackApplies: true }, {}])(
+    'is appended to an unreadable BYOK response by default (%j)',
+    async options => {
+      const response = credentialUnreadableResponse('byok', 'org-1', options);
+
+      const body = (await response.json()) as { message: string };
+      expect(body.message.endsWith(kiloCreditsFallbackHint('org-1'))).toBe(true);
+    }
+  );
+
   it('is not appended to a custom LLM credential response, which no setting can reroute', async () => {
     const response = credentialUnreadableResponse('custom-llm', 'org-1');
 
@@ -274,10 +306,6 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
     [
       'an undecryptable key',
       { route: 'byok-key', provider_id: 'moonshotai', reason: 'unreadable-credential' },
-    ],
-    [
-      'an undecryptable provider model key',
-      { route: 'direct-byok-model', provider_id: 'synthetic', reason: 'unreadable-credential' },
     ],
     ['an undecryptable ChatGPT connection', { route: 'chatgpt', reason: 'unreadable-credential' }],
     ['a ChatGPT token refresh failure', { route: 'chatgpt', reason: 'refresh-failed' }],

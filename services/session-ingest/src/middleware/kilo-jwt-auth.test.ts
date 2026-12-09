@@ -577,10 +577,10 @@ describe('kiloJwtAuthMiddleware', () => {
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
     );
 
-    const mismatched = await request(
-      await fixture.mint({ ...claims, sso_org: 'org_other' }),
-      { env, path: '/api/sessions/active' }
-    ).response;
+    const mismatched = await request(await fixture.mint({ ...claims, sso_org: 'org_other' }), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
     expect(mismatched.status).toBe(403);
     expect(await mismatched.json()).toEqual({ success: false, error: 'sso_required' });
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
@@ -590,10 +590,10 @@ describe('kiloJwtAuthMiddleware', () => {
       ssoOrganizationId: 'org_other',
     });
 
-    const matching = await request(
-      await fixture.mint({ ...claims, sso_org: 'org_target' }),
-      { env, path: '/api/sessions/active' }
-    ).response;
+    const matching = await request(await fixture.mint({ ...claims, sso_org: 'org_target' }), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
     expect(matching.status).toBe(200);
 
     const legacy = await request(await fixture.mint(claims), {

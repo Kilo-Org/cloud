@@ -1818,8 +1818,7 @@ describe('header-selected listPreviewServices SSO deferral', () => {
     vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
     admitsInteractiveOrganizationCredential.mockImplementation(
-      async (_db: unknown, params: { organizationId: string }) =>
-        params.organizationId !== ssoOrg
+      async (_db: unknown, params: { organizationId: string }) => params.organizationId !== ssoOrg
     );
   });
 

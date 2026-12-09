@@ -140,6 +140,11 @@ export type GitLabForgeGrantExpectedConnection = {
   integrationId: string;
   credentialTable: 'pat' | 'oauth';
   credentialId: string;
+  /**
+   * The primary credential's generation at the time the caller read the connection. `pat` must
+   * still be exactly this version; `oauth` may have advanced, because a token refresh rewrites
+   * the same row in place.
+   */
   credentialVersion: number;
   /**
    * Whether the binding carries a `null` tombstone may be replaced. Only an interactive repair
@@ -251,11 +256,19 @@ async function expectedConnectionRefusal(
     integrationId,
     expected.credentialTable
   );
-  return primary !== null &&
-    primary.id === expected.credentialId &&
-    primary.version === expected.credentialVersion
-    ? null
-    : 'connection_changed';
+  // The `id` is the identity fence on both tables: every OAuth reconnect deletes the row and
+  // inserts a new one under a fresh UUID, and a revoked OAuth row is never read here at all.
+  if (primary === null || primary.id !== expected.credentialId) return 'connection_changed';
+  // A personal access token never refreshes, so only the exact generation the caller read is the
+  // same credential: a same-instance PAT reconnect updates the row in place and advances its
+  // `credential_version`.
+  if (expected.credentialTable === 'pat') {
+    return primary.version === expected.credentialVersion ? null : 'connection_changed';
+  }
+  // An OAuth access token expires every two hours, and the refresh service writes the rotated
+  // secrets in place: the row keeps this `id` and only advances `credential_version`. That
+  // refresh is the same connection, so a newer version is not a reconnect.
+  return primary.version >= expected.credentialVersion ? null : 'connection_changed';
 }
 
 export async function enrollGitLabForgeGrant(

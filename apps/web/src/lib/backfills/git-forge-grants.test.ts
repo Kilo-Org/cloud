@@ -875,6 +875,152 @@ describe('runGitForgeGrantsBackfill — GitLab Code Reviewer', () => {
     });
   });
 
+  it('enrols through an OAuth refresh that advances the credential version in place', async () => {
+    const user = await insertTestUser();
+    const { integrationId, oauthCredentialId } = await insertGitlabConfig({
+      owner: { type: 'user', id: user.id },
+      createdByUserId: user.id,
+    });
+    const { store, entries } = testIntentStore();
+    const grantId = randomUUID();
+    mockMigrateGitForgeGrant.mockImplementation(async () => {
+      // The intent claimed right before the mint names the credential, never its refresh
+      // generation: two hours of access-token refreshes keep replaying this one key.
+      expect([...entries.values()]).toEqual([
+        expect.objectContaining({
+          connectionKey: `gitlab:${integrationId}:oauth:${oauthCredentialId}`,
+        }),
+      ]);
+      return { kind: 'created', grantId };
+    });
+    mockEnrollSelectedGitLabProjects.mockImplementation(
+      async (_owner, _userId, _onCommit, _expected, createGrant) => {
+        // The enrolment's own token read refreshes the two-hour OAuth access token: the same row
+        // keeps its `id` and advances `credential_version`.
+        await db
+          .update(platform_oauth_credentials)
+          .set({ credential_version: 2 })
+          .where(eq(platform_oauth_credentials.id, oauthCredentialId));
+        await createGrant?.({ scopes: [GITLAB_CREDENTIALS_READ_SCOPE] });
+        await db
+          .update(platform_integrations)
+          .set({ metadata: { uts_forge_grant: { grant_id: grantId } } })
+          .where(eq(platform_integrations.id, integrationId));
+        return 'enrolled';
+      }
+    );
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      dependencies: { ...testDependencies(), intentStore: store },
+    });
+
+    expect(summary.gitlab).toEqual({ enrolled: 1, deferred: 0, failed: 0, remaining: 0 });
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: user.id,
+        idempotencyKey: expect.stringMatching(
+          new RegExp(`^gitlab:${integrationId}:oauth:${oauthCredentialId}:[0-9a-f-]{36}$`)
+        ),
+      })
+    );
+    expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
+    expect(entries.size).toBe(0);
+  });
+
+  it('replays the same idempotency key across an OAuth refresh between ticks', async () => {
+    const user = await insertTestUser();
+    const { integrationId, oauthCredentialId } = await insertGitlabConfig({
+      owner: { type: 'user', id: user.id },
+      createdByUserId: user.id,
+    });
+    const { store, entries } = testIntentStore();
+    const dependencies = { ...testDependencies(), intentStore: store };
+    mockEnrollSelectedGitLabProjects.mockImplementation(
+      async (_owner, _userId, _onCommit, _expected, createGrant) => {
+        const created = await createGrant?.({ scopes: [GITLAB_CREDENTIALS_READ_SCOPE] });
+        return created?.kind === 'created' ? 'enrolled' : 'unavailable';
+      }
+    );
+    mockMigrateGitForgeGrant.mockResolvedValueOnce({ kind: 'unavailable' });
+
+    const firstTick = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      dependencies,
+    });
+
+    expect(firstTick.gitlab.failed).toBe(1);
+    const firstKey = mockMigrateGitForgeGrant.mock.calls[0][0].idempotencyKey;
+    expect([...entries.values()]).toEqual([
+      expect.objectContaining({
+        connectionKey: `gitlab:${integrationId}:oauth:${oauthCredentialId}`,
+        idempotencyKey: firstKey,
+        state: 'in_flight',
+      }),
+    ]);
+
+    // The two-hour OAuth refresh lands between the ticks: the same row, a newer version.
+    await db
+      .update(platform_oauth_credentials)
+      .set({ credential_version: 2 })
+      .where(eq(platform_oauth_credentials.id, oauthCredentialId));
+
+    mockMigrateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId: randomUUID() });
+    const secondTick = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      dependencies,
+    });
+
+    // The retry replays the key the lost response was minted under, so a refresh never mints a
+    // second grant for the same connection.
+    expect(mockMigrateGitForgeGrant.mock.calls[1][0].idempotencyKey).toBe(firstKey);
+    expect(secondTick.gitlab.enrolled).toBe(1);
+    expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
+    expect(entries.size).toBe(0);
+  });
+
+  it('keys a PAT connection by its credential generation', async () => {
+    const user = await insertTestUser();
+    const { integrationId } = await insertGitlabConfig({
+      owner: { type: 'user', id: user.id },
+      createdByUserId: user.id,
+      integrationType: 'pat',
+    });
+    await insertGitlabPatCredential(integrationId, user.id);
+    const [pat] = await db
+      .select({ id: platform_access_token_credentials.id })
+      .from(platform_access_token_credentials)
+      .where(eq(platform_access_token_credentials.platform_integration_id, integrationId));
+    const { store, entries } = testIntentStore();
+    mockMigrateGitForgeGrant.mockImplementation(async () => {
+      // A PAT never refreshes; a same-instance reconnect rotates it in place, so the generation
+      // stays in the key and the reconnect never replays the older credential's mint.
+      expect([...entries.values()]).toEqual([
+        expect.objectContaining({
+          connectionKey: `gitlab:${integrationId}:pat:${pat.id}:v1`,
+        }),
+      ]);
+      return { kind: 'created', grantId: randomUUID() };
+    });
+    mockEnrollSelectedGitLabProjects.mockImplementation(
+      async (_owner, _userId, _onCommit, _expected, createGrant) => {
+        await createGrant?.({ scopes: [GITLAB_CREDENTIALS_READ_SCOPE] });
+        return 'enrolled';
+      }
+    );
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      dependencies: { ...testDependencies(), intentStore: store },
+    });
+
+    expect(summary.gitlab.enrolled).toBe(1);
+  });
+
   it('enrols an organization subject through the migration mint', async () => {
     const owner = await insertTestUser();
     const organization = await createTestOrganization('Backfill GitLab', owner.id, 0);
@@ -2123,7 +2269,7 @@ describe('runGitForgeGrantsBackfill — round-6 regressions', () => {
       createdByUserId: creator.id,
       authorizedByUserId: author.id,
     });
-    const connectionKey = `gitlab:${integrationId}:oauth:${oauthCredentialId}:v1`;
+    const connectionKey = `gitlab:${integrationId}:oauth:${oauthCredentialId}`;
     const oldGrantId = randomUUID();
     const { store, entries } = testIntentStore();
     // Tick 1 had selected the creator while the author was absent and left an ambiguous intent.

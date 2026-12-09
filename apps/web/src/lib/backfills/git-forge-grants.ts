@@ -592,14 +592,22 @@ function bitbucketCodeReviewConnectionKey(configId: string, integrationId: strin
   return `bitbucket-code-review:${configId}:${integrationId}`;
 }
 
-/** A stable key per GitLab connection's active primary credential. */
+/**
+ * A stable key per GitLab connection's active primary credential. An OAuth access token refreshes
+ * in place every two hours, keeping its `id` and advancing only `credential_version`, so its key
+ * names the credential alone: a refresh between ticks must replay the same idempotency key
+ * instead of minting a second grant. A personal access token never refreshes, and a same-instance
+ * reconnect rotates it under the same `id`, so the PAT key names its generation too.
+ */
 function gitlabConnectionKey(
   integrationId: string,
   credentialTable: 'pat' | 'oauth',
   credentialId: string,
   credentialVersion: number
 ): string {
-  return `gitlab:${integrationId}:${credentialTable}:${credentialId}:v${credentialVersion}`;
+  return credentialTable === 'oauth'
+    ? `gitlab:${integrationId}:oauth:${credentialId}`
+    : `gitlab:${integrationId}:pat:${credentialId}:v${credentialVersion}`;
 }
 
 /**

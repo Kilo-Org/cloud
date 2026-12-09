@@ -718,7 +718,8 @@ export async function saveUsageRelatedDataLocally(
       }
       return inserted;
     },
-    observationContext
+    observationContext,
+    metadataFields
   );
 }
 

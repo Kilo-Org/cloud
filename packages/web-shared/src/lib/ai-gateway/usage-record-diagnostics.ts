@@ -3,8 +3,10 @@ import 'server-only';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pool } from '@kilocode/web-shared/lib/drizzle';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
-import type { MicrodollarUsage } from '@kilocode/db/schema';
-import type { UsageRecordWriteOutcome } from './processUsage.types';
+import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
+import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
+import { routingLookupFields } from './routing-usage-lookups';
 
 export type UsageRecordObservationContext = {
   entrypoint: 'gateway' | 'writer_endpoint' | 'unknown';
@@ -23,11 +25,123 @@ function completionSuccessSampleRate(): number {
   return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 1;
 }
 
+type RoutingCoverageMetadata = RoutingUsageMetadata & Pick<UsageMetaData, 'auto_model'>;
+type RoutingField = keyof RoutingUsageMetadata;
+
+const classifierFields = [
+  'context_complexity',
+  'reasoning_complexity',
+  'risk_level',
+  'execution_mode',
+  'requires_tools',
+] as const satisfies readonly RoutingField[];
+
+const rankingFields = [
+  'fresh_pick_mode',
+  'routing_mode_setting',
+  'routing_mode_source',
+  'fresh_pick_model',
+  'routing_candidates',
+  'routing_candidate_count',
+] as const satisfies readonly RoutingField[];
+
+function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCoverageMetadata) {
+  const { auto_model, routing_outcome, classification_source, model_switched, switch_reason } =
+    metadata;
+  const tier =
+    auto_model === 'kilo-auto/frontier'
+      ? 'frontier'
+      : auto_model === 'kilo-auto/efficient' || auto_model === 'kilo-auto/balanced'
+        ? 'efficient'
+        : null;
+  if (
+    tier === null ||
+    model === 'auto-routing/classifier' ||
+    routing_outcome === ROUTING_OUTCOME_CODES.unavailable
+  )
+    return {};
+
+  // Use the same bounds as the persisted dictionary keys, including for HTTP-writer input.
+  const fields = { ...metadata, ...routingLookupFields(metadata) };
+  const hasDecision =
+    routing_outcome === ROUTING_OUTCOME_CODES.auto ||
+    fields.picked_model !== null ||
+    fields.picked_variant !== null ||
+    fields.routing_table_version !== null ||
+    fields.fresh_pick_variant !== null ||
+    fields.routing_mode_override !== null ||
+    classification_source !== null ||
+    model_switched !== null ||
+    switch_reason !== null ||
+    rankingFields.some(field => fields[field] !== null);
+  const hasLabels = fields.task_type !== null || fields.subtask_type !== null;
+  const hasClassification =
+    classification_source !== CLASSIFICATION_SOURCE_CODES.sticky &&
+    (classification_source === CLASSIFICATION_SOURCE_CODES.fresh ||
+      classification_source === CLASSIFICATION_SOURCE_CODES.cache ||
+      classifierFields.some(field => fields[field] !== null) ||
+      (routing_outcome === ROUTING_OUTCOME_CODES.fallback && !hasDecision && hasLabels));
+
+  // All-null routing metadata cannot establish coverage for legacy deliveries.
+  if (routing_outcome === null && !hasDecision && !hasClassification && !hasLabels) return {};
+
+  const expected: RoutingField[] = ['routing_outcome'];
+  if (hasDecision || hasClassification || hasLabels) expected.push('task_type', 'subtask_type');
+  if (hasDecision) {
+    expected.push(
+      'picked_model',
+      'routing_table_version',
+      'classification_source',
+      ...rankingFields
+    );
+  }
+  if (hasClassification) expected.push(...classifierFields);
+  const { picked_model, fresh_pick_model, picked_variant, fresh_pick_variant, routing_candidates } =
+    fields;
+  const retainedIncumbent =
+    (picked_model !== null && fresh_pick_model !== null && picked_model !== fresh_pick_model) ||
+    (picked_variant !== null &&
+      fresh_pick_variant !== null &&
+      picked_variant !== fresh_pick_variant);
+  if (
+    model_switched !== null ||
+    switch_reason !== null ||
+    retainedIncumbent ||
+    classification_source === CLASSIFICATION_SOURCE_CODES.sticky
+  )
+    expected.push('model_switched');
+  if (model_switched === true || switch_reason !== null) expected.push('switch_reason');
+  // An omitted candidate could be the winner. The list can prove a variant is expected
+  // only when it covers the full ranking and every candidate has a variant.
+  if (
+    fresh_pick_variant !== null ||
+    (routing_candidates !== null &&
+      routing_candidates.length > 0 &&
+      routing_candidates.length === fields.routing_candidate_count &&
+      routing_candidates.every(candidate => candidate.variant !== null))
+  )
+    expected.push('fresh_pick_variant');
+  if (
+    fields.routing_mode_override !== null ||
+    (fields.routing_mode_setting !== null &&
+      fields.fresh_pick_mode !== null &&
+      fields.routing_mode_setting !== fields.fresh_pick_mode)
+  )
+    expected.push('routing_mode_override');
+
+  return {
+    auto_routing_tier: tier,
+    routing_fields_expected: expected,
+    routing_fields_missing: expected.filter(field => fields[field] === null),
+  };
+}
+
 /** Persistence completion signals shared by direct gateway writes and the HTTP writer. */
 export async function observeUsageRecordCompletion(
-  usage: Pick<MicrodollarUsage, 'id' | 'created_at'>,
+  usage: Pick<CoreUsage, 'id' | 'created_at' | 'model'>,
   write: () => Promise<UsageRecordWriteOutcome | null>,
-  context: UsageRecordObservationContext = { entrypoint: 'unknown', writer_caller: 'unknown' }
+  context: UsageRecordObservationContext = { entrypoint: 'unknown', writer_caller: 'unknown' },
+  metadata?: RoutingCoverageMetadata
 ): Promise<UsageRecordWriteOutcome | null> {
   const startedAt = performance.now();
   let outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'error' = 'error';
@@ -56,6 +170,9 @@ export async function observeUsageRecordCompletion(
               ? { event_age_ms: Math.max(0, Date.now() - createdAt) }
               : {}),
             execution_region: getVercelExecutionRegion(),
+            ...(outcome === 'recorded' && metadata
+              ? routingFieldCoverage(usage.model, metadata)
+              : {}),
           })
         );
       }

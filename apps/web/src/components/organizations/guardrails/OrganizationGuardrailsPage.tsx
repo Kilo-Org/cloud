@@ -33,7 +33,6 @@ import { McpSkillGuardrailsSection } from './mcp-and-skills/McpSkillGuardrailsSe
 import { useDebouncedValue } from './mcp-and-skills/use-debounced-value';
 import { EnkryptDetectorList, type UpdateEnkryptDetector } from './EnkryptDetectorList';
 import {
-  applyKiloDefaultPreset,
   configKey,
   draftsEqual,
   fromDraft,
@@ -239,8 +238,7 @@ function GuardrailsForm({
               {saved.enabled
                 ? 'Requests are blocked until the input detectors are saved again. '
                 : ''}
-              Review the input detectors below, which start from Kilo Default. Your changes save
-              automatically.
+              Review the input detectors below. Your changes save automatically.
             </span>
             <Button
               type="button"
@@ -381,21 +379,6 @@ function InputGuardrailSection({
         detectors={draft.detectors}
         issues={issues}
         onUpdate={onUpdateDetector}
-        action={
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              onChange(current => ({
-                ...current,
-                detectors: applyKiloDefaultPreset(current.detectors),
-              }))
-            }
-          >
-            Apply Kilo Default
-          </Button>
-        }
       />
     </GuardrailSection>
   );

@@ -15,7 +15,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import {
   blockingEnkryptDetectorIds,
   buildEnkryptDetectRequestDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
   enforcedEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import {
@@ -50,7 +50,7 @@ mkdirSync(outputDir, { recursive: true });
  * enforced, sent to Enkrypt, and split into the blocking and the log-only scan.
  */
 function buildScanConfigs(configure: (detectors: EnkryptInputDetectors) => void) {
-  const saved = createKiloDefaultEnkryptInputDetectors();
+  const saved = createDefaultEnkryptInputDetectors();
   configure(saved);
   const enforced = enforcedEnkryptInputDetectors(saved);
   const config: EnkryptGuardrailConfig = {

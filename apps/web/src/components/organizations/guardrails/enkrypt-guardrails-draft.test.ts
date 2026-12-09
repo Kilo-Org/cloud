@@ -1,11 +1,11 @@
-import { createKiloDefaultEnkryptInputDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
+import { createDefaultEnkryptInputDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import {
-  applyKiloDefaultPreset,
   configKey,
   draftsEqual,
   fromDraft,
   fromDraftDetectors,
   getEnkryptGuardrailsIssues,
+  hasBlockingDetector,
   issueAt,
   parseLineList,
   toDraft,
@@ -17,7 +17,7 @@ function enabledDraft(): EnkryptGuardrailsDraft {
   return toDraft({
     enabled: true,
     group_id: null,
-    detectors: createKiloDefaultEnkryptInputDetectors(),
+    detectors: createDefaultEnkryptInputDetectors(),
   });
 }
 
@@ -32,7 +32,7 @@ describe('parseLineList', () => {
 
 describe('draft conversion', () => {
   it('round-trips keyword and topic lists through editable text', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.keyword_detector = {
       enabled: true,
       action: 'block',
@@ -49,7 +49,7 @@ describe('draft conversion', () => {
     const config = {
       enabled: true,
       group_id: 'bbbbbbbb-2222-4222-8222-222222222222',
-      detectors: createKiloDefaultEnkryptInputDetectors(),
+      detectors: createDefaultEnkryptInputDetectors(),
     };
     const draft = toDraft(config);
     expect(draft.group_id).toBe(config.group_id);
@@ -59,7 +59,7 @@ describe('draft conversion', () => {
 
 describe('saved PII entities the form no longer offers', () => {
   it('drops IP addresses and URLs so the draft can be saved', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'secrets', 'url'] };
     const draft = toDraft({ enabled: true, group_id: null, detectors });
 
@@ -70,7 +70,7 @@ describe('saved PII entities the form no longer offers', () => {
 
 describe('a policy saved on before its support was removed', () => {
   it('reads as off, matching what the next save stores, so autosave does not loop', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.policy_violation = { ...detectors.policy_violation, enabled: true };
     const draft = toDraft({ enabled: true, group_id: null, detectors });
     const savedResponse = toDraft({
@@ -121,32 +121,33 @@ describe('draftsEqual', () => {
   });
 });
 
-describe('applyKiloDefaultPreset', () => {
-  it('restores the default for the configurable detectors and keeps the others', () => {
-    const { detectors } = enabledDraft();
-    detectors.injection_attack = { enabled: true, action: 'block' };
-    detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
-    detectors.toxicity.enabled = true;
-    detectors.keyword_detector = { enabled: true, action: 'log', banned_keywords: 'Acme' };
-
-    const preset = applyKiloDefaultPreset(detectors);
-    expect(preset.injection_attack).toEqual({ enabled: true, action: 'log' });
-    expect(preset.pii).toEqual(createKiloDefaultEnkryptInputDetectors().pii);
-    expect(preset.pii.enabled).toBe(false);
-    expect(preset.toxicity.enabled).toBe(true);
-    expect(preset.keyword_detector).toEqual(detectors.keyword_detector);
+describe('hasBlockingDetector', () => {
+  it('is false for the default detectors, which log prompt injection and turn PII off', () => {
+    expect(hasBlockingDetector(enabledDraft().detectors)).toBe(false);
   });
 
-  it('produces a configuration that saves as is', () => {
-    const draft = enabledDraft();
-    draft.detectors = applyKiloDefaultPreset(draft.detectors);
+  it('is true while prompt injection or PII detection is on and set to Block', () => {
+    const { detectors } = enabledDraft();
+    detectors.injection_attack = { enabled: true, action: 'block' };
+    expect(hasBlockingDetector(detectors)).toBe(true);
 
-    expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
+    detectors.injection_attack = { enabled: false, action: 'block' };
+    expect(hasBlockingDetector(detectors)).toBe(false);
+
+    detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+    expect(hasBlockingDetector(detectors)).toBe(true);
+  });
+
+  it('ignores detectors the page does not configure', () => {
+    const { detectors } = enabledDraft();
+    detectors.keyword_detector = { enabled: true, action: 'block', banned_keywords: 'Acme' };
+    detectors.policy_violation = { ...detectors.policy_violation, enabled: true, action: 'block' };
+    expect(hasBlockingDetector(detectors)).toBe(false);
   });
 });
 
 describe('getEnkryptGuardrailsIssues', () => {
-  it('reports nothing for Kilo Default, on or off', () => {
+  it('reports nothing for the default detectors, on or off', () => {
     expect(getEnkryptGuardrailsIssues(enabledDraft()).size).toBe(0);
     expect(getEnkryptGuardrailsIssues({ ...enabledDraft(), enabled: false }).size).toBe(0);
   });

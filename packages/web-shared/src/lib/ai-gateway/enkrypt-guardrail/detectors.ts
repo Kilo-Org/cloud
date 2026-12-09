@@ -56,7 +56,7 @@ type EnkryptSharedDetectorDefaults = {
 };
 
 /**
- * Per-detector settings that the Kilo Default input detectors and the empty output detectors share,
+ * Per-detector settings that the default input detectors and the empty output detectors share,
  * so a default lives in one place. A new output detector fails the typecheck here. A fresh object
  * per call: callers set a detector on the result, and two calls must not share one.
  */
@@ -78,13 +78,13 @@ function enkryptDetectorDefaults(): EnkryptSharedDetectorDefaults {
 }
 
 /**
- * Kilo Default: prompt injection is logged, not blocked, and PII detection is off. When an admin
- * turns PII detection on, it starts at Log only: Enkrypt flags many identifiers in source code as
- * personal data or credentials (for example `access_token_encrypted` or type names), so blocking
- * rejects ordinary coding requests. Detectors without input controls stay off; see
- * `enforcedEnkryptInputDetectors`.
+ * The input detectors of an organization that enabled the guardrail without saving any: prompt
+ * injection is logged, not blocked, and PII detection is off. When an admin turns PII detection on,
+ * it starts at Log only: Enkrypt flags many identifiers in source code as personal data or
+ * credentials (for example `access_token_encrypted` or type names), so blocking rejects ordinary
+ * coding requests. Detectors without input controls stay off; see `enforcedEnkryptInputDetectors`.
  */
-export function createKiloDefaultEnkryptInputDetectors(): EnkryptInputDetectors {
+export function createDefaultEnkryptInputDetectors(): EnkryptInputDetectors {
   const defaults = enkryptDetectorDefaults();
   return {
     injection_attack: { enabled: true, action: 'log' },
@@ -109,14 +109,14 @@ export const ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS = [
 ] as const satisfies readonly EnkryptDetectorId[];
 
 /**
- * The input detectors the gateway enforces: the configurable ones as saved and Kilo Default, which
+ * The input detectors the gateway enforces: the configurable ones as saved and the defaults, which
  * turns them off, for every other one, whatever was saved for it. A detector without input controls
  * therefore never runs. PII detection only looks for the entities admins can select.
  */
 export function enforcedEnkryptInputDetectors(
   detectors: EnkryptInputDetectors
 ): EnkryptInputDetectors {
-  const enforced = createKiloDefaultEnkryptInputDetectors();
+  const enforced = createDefaultEnkryptInputDetectors();
   enforced.injection_attack = detectors.injection_attack;
   const entities = detectors.pii.entities.filter(isConfigurablePiiEntity);
   enforced.pii = {

@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import { configKey, draftsEqual } from '@/lib/organization/guardrails-config-key';
 import {
-  applyKiloDefaultPreset,
   buildUpdateInput,
   detectorChoice,
   fromDraft,
+  hasBlockingDetector,
   isGuardrailsFormDraft,
   type OrgGuardrailsConfig,
   toDraft,
@@ -127,25 +127,29 @@ describe('detector choices', () => {
   });
 });
 
-describe('applyKiloDefaultPreset', () => {
-  it('logs prompt injection and turns every other detector off, keeping keywords', () => {
+describe('hasBlockingDetector', () => {
+  it('is false while no configured detector is set to Block', () => {
     const detectors = config().detectors;
-    detectors.pii = { enabled: true, action: 'log', entities: ['pii'] };
-    detectors.keyword_detector = {
-      enabled: true,
-      action: 'block',
-      banned_keywords: ['alpha'],
-    };
-    const preset = applyKiloDefaultPreset(detectors);
-    expect(preset.injection_attack).toEqual({ enabled: true, action: 'log' });
-    expect(preset.pii).toEqual({ enabled: false, action: 'log', entities: ['pii'] });
-    expect(preset.policy_violation.enabled).toBe(false);
-    expect(preset.keyword_detector).toEqual({
-      enabled: false,
-      action: 'block',
-      banned_keywords: ['alpha'],
-    });
-    expect(preset.toxicity).toEqual({ enabled: false });
+    detectors.injection_attack = { enabled: true, action: 'log' };
+    detectors.pii = { enabled: false, action: 'block', entities: ['secrets'] };
+    expect(hasBlockingDetector(detectors)).toBe(false);
+  });
+
+  it('is true while prompt injection or PII detection is set to Block', () => {
+    const injection = config().detectors;
+    injection.injection_attack = { enabled: true, action: 'block' };
+    expect(hasBlockingDetector(injection)).toBe(true);
+
+    const pii = config().detectors;
+    pii.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+    expect(hasBlockingDetector(pii)).toBe(true);
+  });
+
+  it('ignores detectors the screen does not configure', () => {
+    const detectors = config().detectors;
+    detectors.injection_attack = { enabled: false, action: 'block' };
+    detectors.keyword_detector = { enabled: true, action: 'block', banned_keywords: ['x'] };
+    expect(hasBlockingDetector(detectors)).toBe(false);
   });
 });
 

@@ -14,7 +14,6 @@ import { useSaveOrgGuardrails } from '@/lib/hooks/use-org-settings-queries';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { configKey, draftsEqual } from '@/lib/organization/guardrails-config-key';
 import {
-  applyKiloDefaultPreset,
   buildUpdateInput,
   type GuardrailsDraft,
   isGuardrailsFormDraft,
@@ -158,10 +157,6 @@ export function GuardrailsForm({
     guard.handleDirtyChange(!draftsEqual(next, baseline));
   };
 
-  const applyKiloDefault = () => {
-    editDraft(current => ({ ...current, detectors: applyKiloDefaultPreset(current.detectors) }));
-  };
-
   const onSave = async () => {
     const attempt = begin();
     if (attempt === null) {
@@ -223,7 +218,6 @@ export function GuardrailsForm({
         groups={groups}
         disabled={saving}
         onChange={editDraft}
-        applyKiloDefault={applyKiloDefault}
       />
 
       <View className="gap-2">

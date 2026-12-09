@@ -41,6 +41,8 @@ export type AttemptOutcome = {
    * attributes.
    */
   reason: string | null;
+  /** The parsed 2xx body of an applied call, recorded in the event log. */
+  response?: unknown;
 };
 
 const APPLIED: AttemptOutcome = { class: 'applied', status: null, code: null, reason: null };
@@ -187,7 +189,7 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
 
   if (response.ok) {
     const parsed = init.responseSchema.safeParse(await readJson(response));
-    if (parsed.success) return APPLIED;
+    if (parsed.success) return { ...APPLIED, response: parsed.data };
     // The write landed — the status says so — but the body is not the contract
     // this Worker was built against, which means the app's deployment and this
     // one disagree. That is an operator problem rather than a bad event, so it

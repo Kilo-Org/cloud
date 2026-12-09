@@ -18,7 +18,7 @@ continues indefinitely without an external trigger. The object hibernates
 between ticks, so it is not billed for the waiting time — an always-in-memory
 poller would cost roughly 300x more duration for the same work.
 
-| | |
+|  |  |
 |---|---|
 | Idle interval | `SCIM_POLL_INTERVAL_SECONDS`, default 60, clamped to 10..3600 |
 | Page size | 100 events, the Events API's documented `limit` maximum |
@@ -134,8 +134,9 @@ table has an index on `parked_at` so the delete is a range query.
 
 Only the local recovery record goes. The cursor, `event_failures`,
 `directory_conflicts`, `parked_activations`, and every directory, group, user
-and account row at WorkOS are untouched: nothing in this service holds
-directory data, so expiry cannot drop something the loop applied.
+and account row at WorkOS are untouched. The one table that holds a copy of
+directory data is `event_log` (see below), and its own window is independent of
+this one.
 
 WorkOS keeps its own event history, and an `after` cursor is bounded by that
 history's retention — the same 90-day window that decides when recovery needs
@@ -144,9 +145,9 @@ records what this service skipped. Recovering an event whose row has expired
 depends on whether WorkOS still returns that event, which is outside this
 service's control.
 
-A prune that fails is logged as `SCIM sync parked-event prune failed` and
-nothing else: the alarm still polls, still persists the last poll and still
-arms the next tick, which retries the delete with a later cutoff.
+A prune that fails is logged as `SCIM sync retention prune failed` and nothing
+else: the alarm still polls, still persists the last poll and still arms the
+next tick, which retries the delete with a later cutoff.
 
 ### Per-directory budget
 
@@ -183,19 +184,56 @@ with a reason naming the abandoned activation. The activation park itself keeps
 its own class and reason in `parked_events`, which is the record an operator
 acts on.
 
+## Event log
+
+`event_log` holds one row per WorkOS event the loop has reached, keyed on the
+event id, so "was this event processed, and what did it do?" is answerable from
+the database rather than from log retention.
+
+| Column | Meaning |
+|---|---|
+| `event_id`, `event_type`, `directory_id`, `event_created_at` | The event's own identity |
+| `first_seen_at`, `last_attempt_at`, `completed_at` | When the loop first reached it, last attempted it, and finished it (null while held) |
+| `result` | `applied`, `parked`, or `held` |
+| `class`, `status`, `code`, `reason`, `attempts` | The outcome, in the same vocabulary as the failure and park logs; for a parked row `class`/`reason` are the park decision |
+| `detail` | The parsed 2xx body of an applied event: `{ id, created }` for an upsert, `{ kiloUserId, revokedOrganizationIds }` for a deprovision |
+| `payload` | The complete WorkOS event, as stored by WorkOS |
+
+A held event that later applies keeps the same row and its attempt count, so a
+replay or a retry never produces a second row. The row is written before the
+cursor commits, so an event the loop reached always has a record even if the
+commit throws.
+
+`payload` carries the directory user's email, name, and raw attributes. It is
+stored, not logged: Workers Logs stay free of event data. Rows are kept for
+**30 days from `last_attempt_at`** — the same window the owner approved for
+`parked_events` — and the alarm prunes them with an `event_log_last_attempt_idx`
+range delete.
+
+Every outcome is also logged as it happens: `SCIM sync applied an event` for an
+applied event, and the existing `SCIM sync held the cursor on a failed event`
+and `SCIM sync parked an event` lines. Each carries the event id, type,
+directory id, result class, and attempt count, never the payload.
+
+`GET /events` reads the table through the Durable Object: `limit` (default 50,
+capped at 500), `result=applied|parked|held`, and `directoryId` filter it,
+newest attempt first. Like `/status`, it is diagnostic and has no deployed
+ingress. It returns `payload`, so it must not be exposed without authentication.
+
 ## HTTP surface
 
 | Route | Purpose |
 |---|---|
 | `GET /health` | Worker liveness. Does not touch the Durable Object. |
 | `GET /status` | Environment, interval, cursor and its source, the held failure, the parked count — rows still inside the retention window at read time — next alarm time, and the last poll result. |
+| `GET /events` | Processed-event audit: `limit` (default 50, max 500), `result`, and `directoryId` filters over `event_log`, newest attempt first. |
 
-Both routes are unauthenticated, so the Worker has no *HTTP* ingress: no
-`workers_dev` hostname, no `routes`, and no service binding. Neither route is
-callable in production; read the poll output from Workers Logs, or stream it
-with `wrangler tail` — the cron trigger and the alarm both invoke the Worker,
-so there is traffic to see. Add
-authentication before exposing either route.
+All three routes are unauthenticated, so the Worker has no *HTTP* ingress: no
+`workers_dev` hostname, no `routes`, and no service binding. None is callable
+in production; read the poll output from Workers Logs, or stream it with
+`wrangler tail` — the cron trigger and the alarm both invoke the Worker, so
+there is traffic to see. Add authentication before exposing any of them, and
+note that `/events` returns stored event payloads.
 
 ## Mutation endpoints
 
@@ -584,7 +622,7 @@ The SDK costs about 500 KiB of bundle (93 KiB gzipped) against a 3 MiB limit.
 
 ## Environments
 
-| | Production | Staging |
+|  | Production | Staging |
 |---|---|---|
 | Worker | `cloudflare-scim-sync` | `cloudflare-scim-sync-staging` |
 | `wrangler` env | base config | `--env staging` |
@@ -740,6 +778,7 @@ holds exactly one instance, because WorkOS prescribes a single serial consumer.
 | `directory_conflicts` | Each directory's open conflict window, with the event whose conflict opened it |
 | `parked_activations` | Directories whose activation the loop parked, so no organization is bound for them |
 | `parked_events` | Events it gave up on and stepped over |
+| `event_log` | Every event it reached, with `result`, attempts, the applied response body, and the full event payload |
 
 Each instance's database is isolated and migrations apply per instance on first
 access after a deploy, so there is no centralized migration step. Changing a

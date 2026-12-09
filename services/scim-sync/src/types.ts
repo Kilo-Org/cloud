@@ -56,6 +56,27 @@ export type PollResult = {
   error: string | null;
 };
 
+/** One processed WorkOS event, as the event-log read returns it. */
+export type EventLogRow = {
+  eventId: string;
+  eventType: string;
+  directoryId: string | null;
+  eventCreatedAt: string;
+  firstSeenAt: number;
+  lastAttemptAt: number;
+  completedAt: number | null;
+  result: 'applied' | 'parked' | 'held';
+  class: AttemptClass | null;
+  status: number | null;
+  code: string | null;
+  reason: string | null;
+  attempts: number;
+  /** JSON of the 2xx body of an applied event, or null. */
+  detail: string | null;
+  /** JSON of the complete WorkOS event. */
+  payload: string;
+};
+
 export type ScimSyncDOStatus = {
   instance: string;
   environment: string;

@@ -1,9 +1,10 @@
 import { index, sqliteTable, text, integer } from 'drizzle-orm/sqlite-core';
 
 /**
- * The loop's state. Five tables, each answering one operator question: where
+ * The loop's state. Six tables, each answering one operator question: where
  * the stream is, what it is stuck on, how long each directory may hold it, what
- * it gave up on, and which directories it gave up on.
+ * it gave up on, which directories it gave up on, and what it did with every
+ * event it reached.
  */
 
 /**
@@ -64,6 +65,47 @@ export const parkedActivations = sqliteTable('parked_activations', {
   directory_id: text('directory_id').primaryKey(),
   parked_at: integer('parked_at').notNull(),
 });
+
+/**
+ * Every event the loop has reached, with how it settled. One row per WorkOS
+ * event id, written when the loop first sees the event and updated on every
+ * later attempt, so an operator can answer "was this event processed, and what
+ * did it do?" from the database rather than from log retention.
+ *
+ * `result` is `applied`, `parked`, or `held`; `completed_at` is null while an
+ * event is still held. `detail` is the parsed 2xx body for an applied event
+ * (the revoke-all route's `kiloUserId` and `revokedOrganizationIds`, an upsert's
+ * `id` and `created`), which is what connects an event to the rows it changed.
+ *
+ * `payload` is the complete WorkOS event, including the directory user's email,
+ * name, and raw attributes. It is the copy the operator asked for; the event is
+ * already stored by WorkOS and this Worker has no HTTP ingress. Rows are kept
+ * for `EVENT_LOG_RETENTION_MS` from `last_attempt_at`, then pruned by the alarm.
+ */
+export const eventLog = sqliteTable(
+  'event_log',
+  {
+    event_id: text('event_id').primaryKey(),
+    event_type: text('event_type').notNull(),
+    directory_id: text('directory_id'),
+    event_created_at: text('event_created_at').notNull(),
+    first_seen_at: integer('first_seen_at').notNull(),
+    last_attempt_at: integer('last_attempt_at').notNull(),
+    completed_at: integer('completed_at'),
+    result: text('result').notNull(),
+    class: text('class'),
+    status: integer('status'),
+    code: text('code'),
+    reason: text('reason'),
+    attempts: integer('attempts').notNull(),
+    detail: text('detail'),
+    payload: text('payload').notNull(),
+  },
+  table => [
+    index('event_log_last_attempt_idx').on(table.last_attempt_at),
+    index('event_log_directory_idx').on(table.directory_id),
+  ]
+);
 
 /**
  * Events the loop gave up on and stepped over. Nothing reads these back: they

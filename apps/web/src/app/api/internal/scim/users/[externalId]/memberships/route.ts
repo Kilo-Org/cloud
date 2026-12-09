@@ -48,7 +48,14 @@ export async function DELETE(request: NextRequest, { params }: RouteParams): Pro
   }
 
   try {
-    return NextResponse.json(await revokeAllDirectoryMemberships(externalId, parsed.data));
+    const result = await revokeAllDirectoryMemberships(externalId, parsed.data);
+    console.info('[scim] directory membership revocation', {
+      externalId,
+      directoryId: parsed.data.directoryId,
+      kiloUserId: result.kiloUserId,
+      revokedOrganizationIds: result.revokedOrganizationIds,
+    });
+    return NextResponse.json(result);
   } catch (error) {
     return directorySyncErrorResponse('revoke all memberships', externalId, error);
   }

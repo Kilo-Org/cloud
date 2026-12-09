@@ -92,6 +92,14 @@ export const CONFLICT_RETRY_BUDGET_MS = 60 * 60 * 1000;
  */
 export const PARKED_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * How long an `event_log` row and its event payload are kept, measured from
+ * its last attempt. Matches the parked-event window the owner approved for this
+ * service: the payload carries directory user data, so it is retained no
+ * longer than the recovery records beside it.
+ */
+export const EVENT_LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 /** Re-arm delay when a full page says events probably remain. */
 export const CATCH_UP_DELAY_SECONDS = 1;
 

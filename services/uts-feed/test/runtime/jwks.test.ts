@@ -754,7 +754,7 @@ describe('incomplete signers and missing feed keys', () => {
     const retryable = await get(transientSignersWithOneMisconfiguredFeed, T0);
     expect(retryable.status).toBe(503);
 
-    resetJwksState();
+    resetIsolate();
     const allFeedsMisconfigured = mintBinding(async () => ({
       status: 'answered',
       answer: {

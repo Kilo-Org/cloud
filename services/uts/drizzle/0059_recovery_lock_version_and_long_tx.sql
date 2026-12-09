@@ -314,66 +314,8 @@ END
 $$;
 --> statement-breakpoint
 
--- Repair any pre-existing out-of-range revocation timestamps in one atomic statement before
--- tightening the guard so backfill wire parsing (`PositiveInt` epoch milliseconds) never fails
--- and `revoked_before < feed_expires_at` holds without timestamp-addition overflow.
-UPDATE uts.revocations
-   SET revoked_before = CASE
-         WHEN revoked_before IS NULL THEN NULL
-         WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
-           THEN '1970-01-01T00:00:01Z'::timestamptz
-         WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
-           THEN '9999-12-31T23:59:58Z'::timestamptz
-         ELSE revoked_before
-       END,
-       feed_expires_at = CASE
-         WHEN kind = 'kid' AND (
-           NOT isfinite(feed_expires_at)
-           OR feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
-           OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
-         ) THEN greatest(revoked_at + interval '10 minutes', now() + interval '24 hours 5 seconds')
-         WHEN NOT isfinite(feed_expires_at)
-           OR feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
-           OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
-           OR (
-             revoked_before IS NOT NULL
-             AND (
-               CASE
-                 WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
-                   THEN '1970-01-01T00:00:01Z'::timestamptz
-                 WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
-                   THEN '9999-12-31T23:59:58Z'::timestamptz
-                 ELSE revoked_before
-               END
-             ) >= feed_expires_at
-           )
-         THEN greatest(
-           revoked_at + interval '10 minutes',
-           now() + interval '10 minutes',
-           CASE
-             WHEN revoked_before IS NULL THEN now()
-             WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
-               THEN '1970-01-01T00:00:02Z'::timestamptz
-             WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
-               THEN '9999-12-31T23:59:59Z'::timestamptz
-             ELSE revoked_before + interval '1 second'
-           END
-         )
-         ELSE feed_expires_at
-       END
- WHERE NOT isfinite(feed_expires_at)
-    OR feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
-    OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
-    OR (
-      revoked_before IS NOT NULL AND (
-        NOT isfinite(revoked_before)
-        OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
-        OR revoked_before > '9999-12-31T23:59:58Z'::timestamptz
-      )
-    );
---> statement-breakpoint
 -- Reject non-finite, sub-millisecond/pre-epoch, or unrepresentable revocation timestamps at the
--- database boundary so a single malformed timestamp cannot fail feed backfill parsing.
+-- database boundary BEFORE repairing pre-existing rows so concurrent writers cannot slip past.
 CREATE OR REPLACE FUNCTION uts.guard_revocation_progress() RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -419,6 +361,69 @@ BEGIN
   RETURN NEW;
 END
 $$;
+--> statement-breakpoint
+-- Repair any pre-existing out-of-range revocation timestamps in one atomic statement after the
+-- guard is active so backfill wire parsing (`PositiveInt` epoch milliseconds) never fails and
+-- `revocations_stamp` cannot push an unchanged max-boundary expiry above `9999-12-31T23:59:59Z`.
+UPDATE uts.revocations
+   SET revoked_before = CASE
+         WHEN revoked_before IS NULL THEN NULL
+         WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
+           THEN '1970-01-01T00:00:01Z'::timestamptz
+         WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
+           THEN '9999-12-31T23:59:58Z'::timestamptz
+         ELSE revoked_before
+       END,
+       feed_expires_at = CASE
+         WHEN kind = 'kid' AND (
+           NOT isfinite(feed_expires_at)
+           OR feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
+           OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
+         ) THEN greatest(revoked_at + interval '10 minutes', now() + interval '24 hours 5 seconds')
+         WHEN NOT isfinite(feed_expires_at)
+           OR feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
+           OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
+           OR (
+             revoked_before IS NOT NULL
+             AND (
+               CASE
+                 WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
+                   THEN '1970-01-01T00:00:01Z'::timestamptz
+                 WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
+                   THEN '9999-12-31T23:59:58Z'::timestamptz
+                 ELSE revoked_before
+               END
+             ) >= feed_expires_at
+           )
+         THEN greatest(
+           revoked_at + interval '10 minutes',
+           now() + interval '10 minutes',
+           CASE
+             WHEN revoked_before IS NULL THEN now()
+             WHEN NOT isfinite(revoked_before) OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
+               THEN '1970-01-01T00:00:02Z'::timestamptz
+             WHEN revoked_before > '9999-12-31T23:59:58Z'::timestamptz
+               THEN '9999-12-31T23:59:59Z'::timestamptz
+             ELSE revoked_before + interval '1 second'
+           END
+         )
+         WHEN feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz - greatest(now() - revoked_at, interval '0')
+           THEN CASE
+             WHEN feed_expires_at = '9999-12-31T23:59:59Z'::timestamptz THEN '9999-12-31T23:59:58.999Z'::timestamptz
+             ELSE '9999-12-31T23:59:59Z'::timestamptz
+           END
+         ELSE feed_expires_at
+       END
+ WHERE NOT isfinite(feed_expires_at)
+    OR feed_expires_at < '1970-01-01T00:00:00.001Z'::timestamptz
+    OR feed_expires_at > '9999-12-31T23:59:59Z'::timestamptz
+    OR (
+      revoked_before IS NOT NULL AND (
+        NOT isfinite(revoked_before)
+        OR revoked_before < '1970-01-01T00:00:00.001Z'::timestamptz
+        OR revoked_before > '9999-12-31T23:59:58Z'::timestamptz
+      )
+    );
 --> statement-breakpoint
 -- Enforce the same finite positive expiry bound inside `uts.revoke_signing_key`, which runs as
 -- `uts_owner` (SECURITY DEFINER) and therefore bypasses the non-owner trigger.

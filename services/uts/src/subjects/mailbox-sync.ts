@@ -231,6 +231,7 @@ export async function syncPrimaryEmail(
         case 'no_subject':
         case 'refused':
           return settledMailbox(receipt.outcome, entries, true, receipt.action);
+        default:
           throw new Error('Invalid mailbox receipt outcome');
       }
     }

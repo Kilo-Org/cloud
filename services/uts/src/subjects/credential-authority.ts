@@ -52,13 +52,7 @@ export async function unmirroredWorkosOf(db: UtsDb, subject: string): Promise<st
   return [...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId])))];
 }
 
-/**
- * Asks the live authority about each unmirrored connection, in parallel and before a
- * transaction. A connection the authority serves carries its verified domain set, which the
- * settlement compares with the domain the method's own address names; an absence or a mismatch is
- * unusable, and a failed read is `retry`. The account's own domain resolver would answer
- * `not_found` while SSO is off or optional, so the connection is asked about by its own id.
- */
+/** Maps a live `OrgAuthority` answer for `connectionId` to the settlement `WorkosAnswer` shape. */
 export function workosAnswerOf(authority: OrgAuthority, connectionId: string): WorkosAnswer {
   if (authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)) {
     return {
@@ -71,6 +65,13 @@ export function workosAnswerOf(authority: OrgAuthority, connectionId: string): W
   return authority.kind === 'unavailable' ? { kind: 'retry' } : { kind: 'unusable' };
 }
 
+/**
+ * Asks the live authority about each unmirrored connection, in parallel and before a
+ * transaction. A connection the authority serves carries its verified domain set, which the
+ * settlement compares with the domain the method's own address names; an absence or a mismatch is
+ * unusable, and a failed read is `retry`. The account's own domain resolver would answer
+ * `not_found` while SSO is off or optional, so the connection is asked about by its own id.
+ */
 export async function resolveUnmirroredWorkos(
   sso: SsoAuthority | null,
   connections: readonly string[]

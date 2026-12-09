@@ -136,11 +136,15 @@ async function lifecycleClient(
  * a retry of the same create replays as a no-op. A failure is recorded and never fails the Cloud
  * Agent create: the PostgreSQL ownership row remains the authority, and the backfill reconciles a
  * session whose precreate did not reach Session Sync.
+ *
+ * `not_hosted` and `session_deleted` are terminal: the identity can never be hosted by retrying, so
+ * the caller stops its recovery instead of minting another token forever.
  */
 export type HostedPrecreateResult =
   | 'created'
   | 'already_hosted'
   | 'session_deleted'
+  | 'not_hosted'
   | 'unconfigured'
   | 'failed';
 
@@ -163,7 +167,10 @@ export async function precreateHostedSession(
   if (result.ok) return result.value.created ? 'created' : 'already_hosted';
   logFailure('precreate', failureCode(result), input);
   // The tombstone proves that no hosted row exists, so retrying it forever cannot help.
-  return result.code === 'session_deleted' ? 'session_deleted' : 'failed';
+  if (result.code === 'session_deleted') return 'session_deleted';
+  // A local row, another hosted binding or another creator is permanent too: end the recovery.
+  if (NOT_HOSTED_CODES.has(result.code)) return 'not_hosted';
+  return 'failed';
 }
 
 /**
@@ -205,6 +212,7 @@ async function readHostedBinding(
 const NOT_HOSTED_CODES: ReadonlySet<string> = new Set([
   'session_type_conflict',
   'source_conflict',
+  'creator_mismatch',
   'session_deleted',
 ]);
 

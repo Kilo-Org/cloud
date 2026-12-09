@@ -138,4 +138,27 @@ describe('backfillWorktreeSessionManifest', () => {
     ).resolves.toEqual({ status: 'updated', entriesAdded: 2 });
     expect(await storedManifest()).toEqual([]);
   });
+
+  it('reports a same-length content correction as an update in a dry run', async () => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET session_manifest = ${JSON.stringify([
+        {
+          sessionId: firstChat,
+          cloudAgentSessionId: secondCloud,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: secondChat,
+          cloudAgentSessionId: secondCloud,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ])}::jsonb
+      WHERE worktree_id = ${worktreeId}
+    `);
+    await expect(
+      backfillWorktreeSessionManifest(client.db, { worktreeId, dryRun: true })
+    ).resolves.toEqual({ status: 'updated', entriesAdded: 0 });
+    expect(await storedManifest()).toHaveLength(2);
+  });
 });

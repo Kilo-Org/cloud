@@ -5,6 +5,7 @@ import {
   STS_SESSION_SYNC_SUMMARIES_READ,
 } from '@kilocode/sts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
@@ -231,6 +232,9 @@ export function createInternalRoutes(
       waitUntil: promise => c.executionCtx.waitUntil(promise),
       onStsVerified: verified => {
         workload = verified;
+        // Supplying this callback replaces the receiver's default observation, so record the
+        // accepted admission here instead of losing it.
+        observeInternalAuth('session-sync', label, 'sts', verified);
       },
     });
     if (refusal !== null) return refusal;

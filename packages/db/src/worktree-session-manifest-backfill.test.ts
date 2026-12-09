@@ -108,6 +108,11 @@ describe('classifyHostedPrecreateFailure', () => {
     expect(
       classifyHostedPrecreateFailure({ status: 403, code: 'organization_access_denied' })
     ).toEqual({ code: '403:organization_access_denied', authRefused: false });
+    // The hosted row belongs to a different creator, which is also a row-level denial.
+    expect(classifyHostedPrecreateFailure({ status: 403, code: 'creator_mismatch' })).toEqual({
+      code: '403:creator_mismatch',
+      authRefused: false,
+    });
     expect(classifyHostedPrecreateFailure({ status: null, code: 'transport_error' })).toEqual({
       code: 'transport_error',
       authRefused: false,
@@ -275,32 +280,39 @@ describe('runHostedReconciliation', () => {
     expect(seen).toEqual(rows.map(row => row.sessionId));
   });
 
-  it('counts a denied row as failed and continues past it', async () => {
-    const denied = rows[1]!;
-    const seen: string[] = [];
-    const run = await runHostedReconciliation({
-      batchSize: 2,
-      readPage: page(rows),
-      reconcile: async row => {
-        seen.push(row.sessionId);
-        if (row.sessionId !== denied.sessionId) return { outcome: 'created' };
-        const failure = classifyHostedPrecreateFailure({
-          status: 403,
-          code: 'organization_access_denied',
-        });
-        return { outcome: 'failed', failureCode: failure.code, authRefused: failure.authRefused };
-      },
-    });
-    // No credential can admit this row, so the scan reaches the end instead of stopping on it.
-    expect(run.stop).toBe('complete');
-    expect(seen).toEqual(rows.map(row => row.sessionId));
-    expect(run.summary.scanned).toBe(3);
-    expect(run.summary.created).toBe(2);
-    expect(run.summary.failed).toBe(1);
-    expect(run.summary.failures).toEqual({ '403:organization_access_denied': 1 });
-    // The cursor advances past the denied row; the nonzero exit comes from its failed count.
-    expect(run.nextCursor).toEqual({ sessionId: rows[2]!.sessionId, kiloUserId: root.kiloUserId });
-  });
+  it.each(['organization_access_denied', 'creator_mismatch'])(
+    'counts a %s row as failed and continues past it',
+    async denial => {
+      const denied = rows[1]!;
+      const seen: string[] = [];
+      const run = await runHostedReconciliation({
+        batchSize: 2,
+        readPage: page(rows),
+        reconcile: async row => {
+          seen.push(row.sessionId);
+          if (row.sessionId !== denied.sessionId) return { outcome: 'created' };
+          const failure = classifyHostedPrecreateFailure({ status: 403, code: denial });
+          return {
+            outcome: 'failed',
+            failureCode: failure.code,
+            authRefused: failure.authRefused,
+          };
+        },
+      });
+      // No credential can admit this row, so the scan reaches the end instead of stopping on it.
+      expect(run.stop).toBe('complete');
+      expect(seen).toEqual(rows.map(row => row.sessionId));
+      expect(run.summary.scanned).toBe(3);
+      expect(run.summary.created).toBe(2);
+      expect(run.summary.failed).toBe(1);
+      expect(run.summary.failures).toEqual({ [`403:${denial}`]: 1 });
+      // The cursor advances past the denied row; the nonzero exit comes from its failed count.
+      expect(run.nextCursor).toEqual({
+        sessionId: rows[2]!.sessionId,
+        kiloUserId: root.kiloUserId,
+      });
+    }
+  );
 
   it('stops a credential refusal before the refused row and keeps the cursor', async () => {
     for (const refusal of [

@@ -95,18 +95,24 @@ export function classifyHostedPrecreate(
   return { outcome: 'already_hosted' };
 }
 
-/** Session Sync's code for a row whose owner no longer has organization access. */
-const ORGANIZATION_ACCESS_DENIED = 'organization_access_denied';
+/**
+ * Session Sync's codes for a row no credential can admit: the owner no longer has organization
+ * access, or the hosted row belongs to a different creator.
+ */
+const ROW_LEVEL_DENIALS: ReadonlySet<string> = new Set([
+  'organization_access_denied',
+  'creator_mismatch',
+]);
 
 /**
  * The failure code a refused precreate contributes to the report, and whether the run must stop
  * before that row.
  *
  * Only a credential refusal stops the scan: a rerun with a fresh token retries exactly that row.
- * A row Session Sync denies because its owner lost organization access is a failed row instead:
- * no credential can admit it, so stopping would block every later row of every resumed run. A
- * scope refusal remains a credential refusal even though it answers 403, because a corrected
- * token can retry it.
+ * A row Session Sync denies for its own identity (lost organization access or a different creator)
+ * is a failed row instead: no credential can admit it, so stopping would block every later row of
+ * every resumed run. A scope refusal remains a credential refusal even though it answers 403,
+ * because a corrected token can retry it.
  */
 export function classifyHostedPrecreateFailure(answer: { status: number | null; code: string }): {
   code: string;
@@ -115,8 +121,7 @@ export function classifyHostedPrecreateFailure(answer: { status: number | null; 
   return {
     code: answer.status === null ? answer.code : `${answer.status}:${answer.code}`,
     authRefused:
-      answer.status === 401 ||
-      (answer.status === 403 && answer.code !== ORGANIZATION_ACCESS_DENIED),
+      answer.status === 401 || (answer.status === 403 && !ROW_LEVEL_DENIALS.has(answer.code)),
   };
 }
 
@@ -363,8 +368,9 @@ export async function backfillWorktreeSessionManifest(
       return { status: 'skipped', reason: 'deleting' };
     const planned = planManifest(row.session_manifest, candidates(await readMembers(db)));
     if (planned.kind === 'invalid') return { status: 'invalid' };
-    const added = planned.merged.length - planned.stored.length;
-    return added === 0 ? { status: 'unchanged' } : { status: 'updated', entriesAdded: added };
+    // Compare content, not length: a corrected Cloud Agent id keeps the length and is still a write.
+    if (sameSessionManifest(planned.stored, planned.merged)) return { status: 'unchanged' };
+    return { status: 'updated', entriesAdded: planned.merged.length - planned.stored.length };
   }
 
   return db.transaction(async tx => {

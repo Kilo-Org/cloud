@@ -129,6 +129,30 @@ describe('hosted precreate', () => {
       precreateHostedSession({ SESSION_SYNC: undefined, STS: undefined }, undefined, identity)
     ).resolves.toBe('unconfigured');
   });
+
+  it('ends a permanent identity refusal instead of retrying it', async () => {
+    for (const code of ['source_conflict', 'creator_mismatch', 'session_type_conflict']) {
+      const { env } = envWith(() => ({
+        status: 409,
+        body: { error: { code, message: 'refused' } },
+      }));
+      await expect(precreateHostedSession(env, undefined, identity)).resolves.toBe('not_hosted');
+    }
+    // A transient dependency failure keeps the recovery pending.
+    const { env } = envWith(() => ({
+      status: 503,
+      body: { error: { code: 'tenant_unavailable', message: 'later' } },
+    }));
+    await expect(precreateHostedSession(env, undefined, identity)).resolves.toBe('failed');
+  });
+
+  it('reports a tombstone as terminal, not as a transient failure', async () => {
+    const { env } = envWith(() => ({
+      status: 410,
+      body: { error: { code: 'session_deleted', message: 'gone' } },
+    }));
+    await expect(precreateHostedSession(env, undefined, identity)).resolves.toBe('session_deleted');
+  });
 });
 
 describe('hosted lease advance', () => {

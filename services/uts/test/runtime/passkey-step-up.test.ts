@@ -1,0 +1,227 @@
+import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import { describe, expect, it } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
+import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
+import { handlePasskeyStepUpPage, stepUpReturnUrl } from '../../src/signin/passkey-step-up';
+import type { BrowserSession } from '../../src/signin/store';
+import { randomCredential } from '../../src/token/credentials';
+import { ORIGIN, fakeSignIn, pageJson } from './signin-support';
+
+const COOKIE = randomCredential();
+const STEP_UP_PATH = UTS_PASSKEY_STEP_UP_PATH;
+
+function session(): BrowserSession {
+  return {
+    sessionId: crypto.randomUUID(),
+    accountId: 'oauth/runtime-user',
+    authTime: new Date(Date.now() - 60_000),
+    amr: ['sso'],
+    hasHandle: true,
+  };
+}
+
+function pageRequest(query = ''): Request {
+  return new Request(`${ORIGIN}${STEP_UP_PATH}${query}`, {
+    headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+  });
+}
+
+describe('passkey step-up page', () => {
+  it('renders the ceremony for a handle-backed session and returns to the admin path', async () => {
+    const live = session();
+    const { deps } = fakeSignIn({ readSession: async () => live });
+    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');
+    const response = await handlePasskeyStepUpPage(
+      pageRequest(
+        `?return_to=${encodeURIComponent('/admin/signing-keys')}&session_id=${live.sessionId}`
+      ),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Security-Policy')).toContain(
+      `connect-src 'self' https://${deps.config.relyingParty.rpId}/.well-known/webauthn`
+    );
+    const html = await response.text();
+    expect(html).toContain('id="passkey-step-up-button"');
+    expect(html).toContain(`data-return-to="${webOrigin}/admin/signing-keys"`);
+    expect(html).toContain(`data-session-id="${live.sessionId}"`);
+    expect(html).toContain(`data-rp-id="${deps.config.relyingParty.rpId}"`);
+    expect(html).toContain('id="passkey-unavailable"');
+    expect(html).toContain('id="passkey-step-up-failed"');
+    expect(html).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
+  });
+
+  it('recovers when the Web session id is not the issuer session', async () => {
+    const live = session();
+    const webOrigin = resourceOriginOf('development', 'kilo-api');
+    for (const sessionId of [crypto.randomUUID(), 'not-a-uuid']) {
+      const { deps } = fakeSignIn({ readSession: async () => live });
+      const response = await handlePasskeyStepUpPage(
+        pageRequest(`?return_to=%2Fadmin&session_id=${sessionId}`),
+        deps
+      );
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).not.toContain('passkey-step-up-button');
+      expect(html).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
+    }
+  });
+
+  it('accepts an absolute admin URL on the web origin and nothing else', () => {
+    const origin = resourceOriginOf('development', 'kilo-api');
+    expect(stepUpReturnUrl('development', '/admin')).toBe(`${origin}/admin`);
+    expect(stepUpReturnUrl('development', '/admin/users?tab=1')).toBe(
+      `${origin}/admin/users?tab=1`
+    );
+    expect(stepUpReturnUrl('development', `${origin}/admin/signing-keys`)).toBe(
+      `${origin}/admin/signing-keys`
+    );
+    for (const candidate of [
+      null,
+      '',
+      'https://evil.test/admin',
+      '//evil.test/admin',
+      '/users/sign_in',
+      '/admin/../users',
+      '/admin@evil.test',
+      '/admin//evil.test',
+      String.raw`/\evil.test/admin`,
+    ]) {
+      expect(stepUpReturnUrl('development', candidate)).toBe(`${origin}/admin`);
+    }
+  });
+
+  it('falls back to /admin for an open-redirect attempt instead of echoing it', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');
+    const response = await handlePasskeyStepUpPage(
+      pageRequest(`?return_to=${encodeURIComponent('https://evil.test/admin')}`),
+      deps
+    );
+    const html = await response.text();
+    expect(html).toContain(`data-return-to="${webOrigin}/admin"`);
+    expect(html).not.toContain('evil.test');
+  });
+
+  it('recovers to the Web admin re-auth flow without a handle-backed session', async () => {
+    const webOrigin = resourceOriginOf('development', 'kilo-api');
+    const anonymous = fakeSignIn({});
+    const anonymousResponse = await handlePasskeyStepUpPage(
+      new Request(`${ORIGIN}${STEP_UP_PATH}?return_to=%2Fadmin`),
+      anonymous.deps
+    );
+    expect(anonymousResponse.status).toBe(200);
+    const anonymousHtml = await anonymousResponse.text();
+    expect(anonymousHtml).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
+    expect(anonymousHtml).toContain(
+      `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}"`
+    );
+    expect(anonymousHtml).not.toContain('passkey-step-up-button');
+
+    const handleLess = fakeSignIn({
+      readSession: async () => ({ ...session(), hasHandle: false }),
+    });
+    const handleLessResponse = await handlePasskeyStepUpPage(
+      pageRequest('?return_to=%2Fadmin'),
+      handleLess.deps
+    );
+    expect(handleLessResponse.status).toBe(200);
+    expect(await handleLessResponse.text()).toContain('/admin/secrets?reauth_required=1');
+  });
+
+  it('answers a retryable session read with 503 and the validated retry target', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw new IdentityStoreError('retryable', {
+          sqlState: '08006',
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ECONNRESET',
+        });
+      },
+    });
+    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');
+    const sessionId = crypto.randomUUID();
+    const response = await handlePasskeyStepUpPage(
+      pageRequest(
+        `?return_to=${encodeURIComponent('/admin/signing-keys')}&session_id=${sessionId}`
+      ),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    const html = await response.text();
+    expect(html).toContain('Sign-in is not available right now. Try again in a moment.');
+    const retry = `${webOrigin}/admin/signing-keys`;
+    expect(html).toContain(`return_to=${encodeURIComponent(retry)}&amp;session_id=${sessionId}`);
+  });
+
+  it('refuses passkey options for a session the page did not name', async () => {
+    const live = session();
+    const { deps, calls } = fakeSignIn({ readSession: async () => live });
+    const response = await handlePasskeyOptions(
+      pageJson(
+        '/signin/passkey/options',
+        { ceremony: 'step_up', expectedSessionId: crypto.randomUUID() },
+        { cookie: COOKIE }
+      ),
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'session_mismatch' });
+    expect(calls.map(call => call.method)).toEqual(['readSession']);
+  });
+
+  it('answers a retryable options store failure with 503', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw new IdentityStoreError('retryable', {
+          sqlState: '08006',
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ECONNRESET',
+        });
+      },
+    });
+    const response = await handlePasskeyOptions(
+      pageJson(
+        '/signin/passkey/options',
+        { ceremony: 'step_up', expectedSessionId: crypto.randomUUID() },
+        { cookie: COOKIE }
+      ),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+  });
+
+  it('refuses passkey verification for a session the page did not name', async () => {
+    const live = session();
+    const { deps, calls } = fakeSignIn({ readSession: async () => live });
+    const response = await handlePasskeyVerify(
+      pageJson(
+        '/signin/passkey/verify',
+        {
+          ceremony: 'step_up',
+          expectedSessionId: crypto.randomUUID(),
+          response: {
+            id: 'AAAA',
+            rawId: 'AAAA',
+            type: 'public-key',
+            clientExtensionResults: {},
+            response: {
+              clientDataJSON: 'AAAA',
+              authenticatorData: 'AAAA',
+              signature: 'AAAA',
+            },
+          },
+        },
+        { cookie: COOKIE }
+      ),
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'session_mismatch' });
+    expect(calls.map(call => call.method)).toEqual(['readSession']);
+  });
+});

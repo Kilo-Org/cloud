@@ -143,7 +143,10 @@ export async function enrollBitbucketCodeReviewGrant(input: {
     scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
     org: input.organizationId,
   });
-  if (created.kind !== 'created') return created;
+  if (created.kind !== 'created') {
+    // The browser consent mint never reports a revoked subject; only the audited migration does.
+    return created.kind === 'unavailable' ? created : { kind: 'denied' };
+  }
   await revokeBitbucketCodeReviewGrants(input.organizationId, input.workspace.integrationId);
   await db.insert(bitbucket_code_review_grants).values({
     grant_id: created.grantId,

@@ -143,6 +143,7 @@ beforeEach(() => {
     {
       metadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID },
       createdByUserId: 'user_1',
+      member: true,
     },
   ];
   mockFallbackEnabled.value = true;
@@ -482,11 +483,41 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
       expect(mockLogFallback).not.toHaveBeenCalled();
     });
 
-    it('refuses a bound workspace for a non-connector without a consent subject', async () => {
+    it('releases a bound workspace for a non-creator member as the connector subject', async () => {
       mockIntegrationRows = [
         {
           metadata: { displayName: 'Acme', workflowGrantId: WORKSPACE_GRANT_ID },
-          createdByUserId: 'someone-else',
+          createdByUserId: 'connector-user',
+          member: true,
+        },
+      ];
+
+      await expect(fetchBitbucketWorkspaceAccessToken(releaseInput)).resolves.toMatchObject({
+        status: 'available',
+      });
+      expect(mockMintGitForgeToken).toHaveBeenCalledWith(
+        expect.objectContaining({ grantId, userId: 'connector-user', org: 'org_1' })
+      );
+      expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
+        '/internal/bitbucket/workspace-access-token',
+        'connector-user',
+        'org_1',
+        expect.any(String),
+        'uts-workflow-token',
+        { unenrolledFallback: false }
+      );
+    });
+
+    it('refuses a bound workspace for a caller outside the organization', async () => {
+      mockIntegrationRows = [
+        {
+          metadata: {
+            displayName: 'Acme',
+            workflowGrantId: WORKSPACE_GRANT_ID,
+            workflowGrantSubjectId: 'subject_2',
+          },
+          createdByUserId: 'connector-user',
+          member: false,
         },
       ];
 
@@ -494,6 +525,7 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
         status: 'reconnect_required',
       });
       expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+      expect(mockGitTokenServiceAuth).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
@@ -506,6 +538,7 @@ describe('fetchBitbucketWorkspaceAccessToken — release contract', () => {
             workflowGrantSubjectId: 'user_1',
           },
           createdByUserId: 'someone-else',
+          member: true,
         },
       ];
 

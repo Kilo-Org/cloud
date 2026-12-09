@@ -34,6 +34,7 @@ import {
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORK_GRANT_REVOKE_SCOPE,
   utsExchangeRules,
@@ -66,11 +67,15 @@ export const STS_CALLER_WORKLOADS: Readonly<
   development: { exchange: exchangeActors('development'), internal: [...UTS_INTERNAL_WORKLOADS] },
 };
 
-/** The narrow production admissions for the Web identity routes. */
+/**
+ * The narrow production admissions for the Web identity routes, plus the audited git-forge
+ * migration mint the flag-gated Web backfill calls.
+ */
 const PRODUCTION_WEB_WORKLOAD = 'web';
 const PRODUCTION_WEB_SCOPES: ReadonlySet<string> = new Set([
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
 ]);
 const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   UTS_AUTHORITY_SCOPE,
@@ -158,6 +163,11 @@ function internalAdmission(
       tokenScope === routeScope
     );
   }
+  // The audited git-forge migration is a production Web route: the environment's internal
+  // workload list admits `web` on every staged route, so the scope is refused here by name.
+  if (routeScope === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE && environment === 'staging') {
+    return false;
+  }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
   return (
     environment === 'production' &&
@@ -196,6 +206,7 @@ const UTS_STS_SCOPES = [
     SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
     ...discordStreamScopes,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,
     UTS_KEYS_REVOKE_KID_SCOPE,

@@ -84,12 +84,19 @@ const PasskeyNameSchema = z
 const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), autofill: z.boolean().optional() }),
   z.strictObject({ ceremony: z.literal('registration') }),
-  z.strictObject({ ceremony: z.literal('step_up') }),
+  z.strictObject({
+    ceremony: z.literal('step_up'),
+    expectedSessionId: z.uuid().optional(),
+  }),
 ]);
 
 const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), response: AuthenticationResponseSchema }),
-  z.strictObject({ ceremony: z.literal('step_up'), response: AuthenticationResponseSchema }),
+  z.strictObject({
+    ceremony: z.literal('step_up'),
+    response: AuthenticationResponseSchema,
+    expectedSessionId: z.uuid().optional(),
+  }),
   z.strictObject({
     ceremony: z.literal('registration'),
     response: RegistrationResponseSchema,
@@ -110,7 +117,8 @@ type Refusal =
   | 'no_passkey'
   | 'account_inactive'
   | 'account_managed_by_web'
-  | 'sso_required';
+  | 'sso_required'
+  | 'session_mismatch';
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
   no_session: 401,
@@ -126,6 +134,8 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
   account_managed_by_web: 409,
   // The account's address is in a domain whose org requires SSO (design 5.2).
   sso_required: 403,
+  // Another tab replaced the issuer cookie after this page rendered for one session.
+  session_mismatch: 403,
 };
 
 function refused(reason: Refusal): Response {
@@ -169,6 +179,15 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const challenge = await newChallenge();
 
   try {
+    // The page named the session it was rendered for: the cookie must still be that session
+    // before any challenge is issued.
+    if (body.ceremony === 'step_up' && body.expectedSessionId !== undefined) {
+      if (sessionTokenHash === null) return refused('no_session');
+      const session = await deps.signIn(store => store.readSession(sessionTokenHash));
+      if (session === null || session.sessionId !== body.expectedSessionId) {
+        return refused('session_mismatch');
+      }
+    }
     const created = await deps.signIn(async store =>
       store.createChallenge({
         ceremony,
@@ -245,6 +264,13 @@ async function verifySignIn(
 
   const sessionTokenHash = await sessionHashOf(request);
   if (sessionTokenHash === null) return refused('no_session');
+  // The cookie may have been replaced by another tab since the options were issued.
+  if (body.expectedSessionId !== undefined) {
+    const session = await store.readSession(sessionTokenHash);
+    if (session === null || session.sessionId !== body.expectedSessionId) {
+      return refused('session_mismatch');
+    }
+  }
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return refused('unknown_challenge');
   const local = await store.readAssertion({
@@ -272,12 +298,17 @@ async function verifySignIn(
     backedUp: result.backedUp,
     environment: deps.config.environment,
     sessionTokenHash,
+    expectedSessionId: body.expectedSessionId,
   });
   if (stepUp.outcome !== 'completed') {
     return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);
   }
   return jsonResponse(
-    { outcome: 'step_up_completed', expires_at: stepUp.expiresAt.toISOString() },
+    {
+      outcome: 'step_up_completed',
+      expires_at: stepUp.expiresAt.toISOString(),
+      handle_updated: stepUp.handleUpdated,
+    },
     200
   );
 }

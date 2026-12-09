@@ -6,6 +6,7 @@ const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
 const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
+const mockRepairGitLabForgeGrantEnrollment = jest.fn();
 const mockEnrollBitbucketCodeReviewGrant = jest.fn();
 const mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
@@ -90,6 +91,8 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
   enrollSelectedGitLabProjects: jest.fn(),
+  repairGitLabForgeGrantEnrollment: (...args: unknown[]) =>
+    mockRepairGitLabForgeGrantEnrollment(...args),
 }));
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
@@ -4689,6 +4692,40 @@ describe('personalReviewAgent.patchReviewConfig', () => {
 
     expect(result.success).toBe(true);
     expect(result.webhookSync).toBeNull();
+    expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
+  });
+
+  it('repairs the GitLab forge binding on an enabled non-selection patch', async () => {
+    mockRepairGitLabForgeGrantEnrollment.mockClear();
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+      },
+      is_enabled: true,
+      created_by: testUser.id,
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'gitlab',
+      focusAreas: ['performance'],
+    });
+
+    // The save changed no selection, but its enabled connection may still have
+    // no readable `uts_forge_grant` binding; the repair never fails the save.
+    expect(result.success).toBe(true);
+    expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledTimes(1);
+    expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledWith(
+      { type: 'user', id: testUser.id, userId: testUser.id },
+      testUser.id
+    );
     expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
   });
 

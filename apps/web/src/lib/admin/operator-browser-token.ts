@@ -2,6 +2,8 @@ import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import {
   KILO_WEB_CLIENT_ID,
+  UTS_ENDPOINTS,
+  UTS_PASSKEY_STEP_UP_PATH,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
 } from '@kilocode/uts-contracts';
@@ -17,6 +19,34 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
+
+/** One `/admin` page path, or an exact `/admin` path with a query or fragment. */
+const ADMIN_RETURN_PATH = /^\/admin(?:\/|\?|#|$)/;
+const MAX_RETURN_PATH_LENGTH = 2048;
+/** The Web session id the issuer page and its verification are bound to (a UUID). */
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * The issuer page that proves a fresh passkey for this browser session, then returns to
+ * `returnPath`. A non-admin or ambiguous path falls back to `/admin`, so the generated URL
+ * can never carry an open redirect. `sessionId` binds the page and its ceremony to this
+ * request's session, so another tab that replaced the issuer cookie cannot complete it.
+ */
+export function utsStepUpUrl(returnPath: string, sessionId?: string): string {
+  const adminPath =
+    returnPath.length <= MAX_RETURN_PATH_LENGTH &&
+    ADMIN_RETURN_PATH.test(returnPath) &&
+    !returnPath.includes('//') &&
+    !returnPath.includes('@') &&
+    !returnPath.includes('\\')
+      ? returnPath
+      : '/admin';
+  const query = new URLSearchParams({ return_to: adminPath });
+  if (sessionId !== undefined && SESSION_ID.test(sessionId)) {
+    query.set('session_id', sessionId);
+  }
+  return `${UTS_ENDPOINTS.production.issuer}${UTS_PASSKEY_STEP_UP_PATH}?${query.toString()}`;
+}
 
 /** The browser session this request authenticated with, as the staff routes read it. */
 export type OperatorBrowserContext = {
@@ -84,6 +114,11 @@ export async function mintOperatorBrowserToken(
   const mint = await setup.client.mintAccountToken(credential.handle, { scope: params.scope });
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
   if (mint.kind === 'retryable') throw params.unavailable();
+  if (mint.kind === 'failed' && mint.error === 'insufficient_user_authentication') {
+    // The session is live but its passkey proof is stale or absent (an SSO sign-in). The
+    // operator continues on the issuer's step-up page and retries this action.
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
+  }
   if (mint.kind !== 'ok') {
     if (mint.httpStatus === 403) {
       throw new TRPCError({

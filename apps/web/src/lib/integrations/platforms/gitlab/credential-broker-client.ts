@@ -96,7 +96,8 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 export async function fetchGitLabCredential(
   actor: GitLabCredentialActor,
   selector: GitLabCredentialSelector,
-  purpose: 'runtime' | 'enrollment' = 'runtime'
+  purpose: 'runtime' | 'enrollment' = 'runtime',
+  signal?: AbortSignal
 ): Promise<GitLabCredentialBrokerResult> {
   const parsedSelector = GitLabCredentialSelectorSchema.safeParse(selector);
   if (!parsedSelector.success) return { status: 'invalid_request' };
@@ -149,7 +150,10 @@ export async function fetchGitLabCredential(
         },
         body,
         redirect: 'error',
-        signal: AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS),
+        signal:
+          signal === undefined
+            ? AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS)
+            : AbortSignal.any([AbortSignal.timeout(GITLAB_CREDENTIAL_REQUEST_TIMEOUT_MS), signal]),
       }
     );
   } catch {

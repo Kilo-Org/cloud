@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import {
@@ -269,6 +269,11 @@ export async function completeSignIn(
 export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<StepUpResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  // The page was rendered for one session. If another tab replaced the cookie, the ceremony
+  // must not stamp the new session's handle, and nothing of this challenge is consumed.
+  if (input.expectedSessionId !== undefined && live.id !== input.expectedSessionId) {
+    return { outcome: 'session_mismatch' };
+  }
   const [challenge] = await tx
     .update(c)
     .set({ status: 'consumed', consumedAt: now })
@@ -284,6 +289,28 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     returning ${s.id}, ${s.expiresAt}
   `);
   const stepUpId = rows[0].id;
+  // Fold the completed ceremony into the session's BFF handle, exactly as the secret-CRUD
+  // confirmation does: the mint's freshness check then sees the passkey proof this ceremony
+  // just made, even when the session signed in another way (`sso`) first. A UTS-only session
+  // has no handle columns, and `browser_sessions_handle_shape` allows either none or all.
+  const updated = await tx
+    .update(browserSessions)
+    .set({
+      handleAuthTime: sql`now()`,
+      handleAmr: sql`case when coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) @> ARRAY['passkey']::uts.auth_method[]
+        then ${browserSessions.handleAmr}
+        else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
+    })
+    .where(
+      and(
+        eq(browserSessions.id, live.id),
+        isNotNull(browserSessions.handleHash),
+        eq(browserSessions.status, 'active'),
+        gt(browserSessions.expiresAt, sql`now()`),
+        gt(browserSessions.idleExpiresAt, sql`now()`)
+      )
+    )
+    .returning({ id: browserSessions.id });
   await writeSignInAudit(
     tx,
     input.environment,
@@ -295,7 +322,12 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     live.accountId,
     { stepUpId, purpose: 'gate', passkeyId: input.passkeyId, sessionId: live.id }
   );
-  return { outcome: 'completed', stepUpId, expiresAt: new Date(rows[0].expires_at) };
+  return {
+    outcome: 'completed',
+    stepUpId,
+    expiresAt: new Date(rows[0].expires_at),
+    handleUpdated: updated.length === 1,
+  };
 }
 
 export async function recordPasskeyFailure(

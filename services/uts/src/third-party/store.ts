@@ -11,7 +11,13 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
+import {
+  accounts,
+  browserSessions,
+  stepUps,
+  thirdPartyClients,
+  thirdPartyConsents,
+} from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
@@ -143,6 +149,21 @@ export type ThirdPartyStore = {
   ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
+  /**
+   * The organizations (and `null` for the account itself) whose active consent this client holds
+   * for exactly these scopes, which `grantConsent` reuses without the tier B check. Only consents
+   * the picker offers count: one that names a selected SSO activation is bound to that sign-in.
+   */
+  exactConsentedOrganizations(
+    accountId: string,
+    clientId: string,
+    scopes: readonly string[]
+  ): Promise<ReadonlySet<string | null>>;
+  /**
+   * Whether this browser session holds a gate step-up completed within 10 minutes: the passkey
+   * check the tier B gate accepts beside a recent sign-in.
+   */
+  hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
   listConsents(sessionTokenHash: Uint8Array): Promise<AccountConsents | null>;
@@ -387,6 +408,43 @@ export function identityStoreThirdParty(
         return row?.id ?? null;
       });
     },
+
+    exactConsentedOrganizations: (accountId, clientId, scopes) =>
+      store.drizzle(async db => {
+        const rows = await db
+          .select({ orgId: thirdPartyConsents.orgId })
+          .from(thirdPartyConsents)
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, accountId),
+              eq(thirdPartyConsents.clientId, clientId),
+              // The statement's own test (`consent-store.ts`): the same scope set, the same
+              // status, and no selected SSO activation, so a picker offers exactly what it reuses.
+              sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
+              isNull(thirdPartyConsents.selectedSsoActivation),
+              eq(thirdPartyConsents.status, 'active')
+            )
+          );
+        return new Set(rows.map(row => row.orgId));
+      }),
+    hasFreshGateStepUp: (accountId, browserSessionId) =>
+      store.drizzle(async db => {
+        const [row] = await db
+          .select({ accountId: stepUps.accountId })
+          .from(stepUps)
+          .where(
+            and(
+              eq(stepUps.accountId, accountId),
+              eq(stepUps.browserSessionId, browserSessionId),
+              isNull(stepUps.deviceSessionId),
+              eq(stepUps.purpose, 'gate'),
+              gt(stepUps.completedAt, sql`now() - interval '10 minutes'`),
+              gt(stepUps.expiresAt, sql`now()`)
+            )
+          )
+          .limit(1);
+        return row !== undefined;
+      }),
 
     async consentOrganizations(accountId, clientId) {
       const unavailable = () =>

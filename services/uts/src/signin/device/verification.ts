@@ -3,13 +3,15 @@ import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
 import { classifyFailure } from '../../oauth/errors';
-import { readForm } from '../../oauth/params';
+import { readForm, type Params } from '../../oauth/params';
 import type { FeedPublish } from '../../revocation/publish';
 import { jsonResponse } from '../../responses';
+import { localSsoActivation } from '../../subjects/selected-sso';
 import { consentLines, consentOrganizationPicker } from '../../third-party/consent';
 import { base64url, sha256 } from '../../token/credentials';
+import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from '../cli-org-continuation';
 import type { SignInDeps } from '../deps';
-import { signInChoices } from '../flows';
+import { beginConnectionFlow, signInChoices } from '../flows';
 import { requestSession } from '../handoff';
 import { ssoDomain } from '../identity-settlement';
 import { requestNetwork } from '../network';
@@ -23,7 +25,7 @@ import {
 } from '../pages';
 import { isSameOriginPost, readSameOriginJson } from '../requests';
 import { endSessionCookie, sessionCookieValue } from '../session';
-import type { PendingDevice, UserCodeSource } from '../store';
+import type { DeviceOrganization, PendingDevice, UserCodeSource } from '../store';
 import { type DeviceDeps, resolveDeviceClient } from './authorization';
 import { continuationOf, newContinuation } from './continuation';
 import {
@@ -105,6 +107,88 @@ async function ssoAvailableFor(
 }
 
 /**
+ * What the approval page may offer for a first-party code's organization. A required SSO the
+ * session does not satisfy offers the selected-organization flow; no Web read happens here.
+ */
+function firstPartyOrganizationFor(
+  deps: DeviceDeps,
+  read: PendingDevice & { organization?: DeviceOrganization }
+) {
+  const organization = read.organization;
+  if (organization === undefined) return undefined;
+  return {
+    ...organization,
+    ssoAvailable: organization.canStartSso && deps.methods.settings.sso.status === 'on',
+  };
+}
+
+/**
+ * Starts the selected organization's SSO flow for the approval page's refusal. The pending code
+ * names the organization; the live session and the page's approval binding decide whether this
+ * request may start it. The callback returns to `/device`, where the tab still holds the code.
+ */
+async function startOrganizationSso(
+  request: Request,
+  deps: DeviceDeps,
+  params: Params,
+  normalized: string,
+  cookie: string
+): Promise<Response> {
+  try {
+    const sso = deps.methods.settings.sso;
+    if (sso.status !== 'on') {
+      return unavailablePage(sso.status === 'unavailable', UTS_DEVICE_VERIFICATION_PATH);
+    }
+    const approval = params.one('approval_session');
+    if (approval.status !== 'present' || approval.value !== (await approvalSession(cookie))) {
+      return deviceMessagePage('Open this page again.', 403);
+    }
+    const key = await importUserCodeKey(deps.userCodeSecret);
+    const codeHash = await userCodeHash(key, normalized);
+    const sessionHash = await sha256(cookie);
+    const read = await deps.signIn(store =>
+      store.readDeviceCode({
+        userCodeHash: codeHash,
+        sessionTokenHash: sessionHash,
+        clientIp: requestNetwork(request).clientIp,
+        rpId: deps.config.relyingParty.rpId,
+      })
+    );
+    if (
+      read.outcome !== 'pending' ||
+      read.organization === undefined ||
+      !read.organization.ssoRequired ||
+      read.organization.eligible ||
+      !read.organization.canStartSso
+    ) {
+      return deviceCodeEntryPage(UNKNOWN_CODE, null);
+    }
+    const organization = read.organization;
+    const start = await beginConnectionFlow(
+      request,
+      deps.methods,
+      sso,
+      {
+        orgId: organization.id,
+        sessionId: read.sessionId,
+        activation: localSsoActivation(read.sessionId, organization.id),
+      },
+      UTS_DEVICE_VERIFICATION_PATH,
+      'page'
+    );
+    if (start.kind === 'started') return start.response;
+    return start.kind === 'changed'
+      ? deviceMessagePage('Your sign-in changed. Start again.', 409)
+      : unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+  } catch (error) {
+    return unavailablePage(
+      classifyFailure(error, 'device_sso') === 'retryable',
+      UTS_DEVICE_VERIFICATION_PATH
+    );
+  }
+}
+
+/**
  * The proof that a first-party approval page showed this source for this code in this browser.
  * The decision only echoes `source`, so without this a page rendered for a code that arrived in a
  * link could approve it as typed and skip the passkey tier B check the link requires. The value
@@ -181,7 +265,37 @@ function queryLinkRedirect(request: Request, fromUrl: string): Response {
  * One statement.
  */
 async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Response> {
-  const fromUrl = new URL(request.url).searchParams.get('user_code');
+  const url = new URL(request.url);
+  // The selected-organization SSO callback returns here with its signed outcome. A verified
+  // sign-in shows the entry page with the updated session; a refusal says so; an unavailable
+  // start offers the page again.
+  const cookie = sessionCookieValue(request);
+  const outcome = url.searchParams.has(CLI_ORG_SSO_CONTINUATION)
+    ? cookie === null
+      ? null
+      : cliOrgSsoContinuation(url, cookie)
+    : undefined;
+  if (outcome !== undefined) {
+    if (outcome === null || outcome === 'denied' || outcome === 'refused') {
+      return deviceMessagePage(
+        'Your organization did not complete the sign-in. Start again from your device.',
+        403
+      );
+    }
+    if (outcome === 'unavailable') {
+      return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+    }
+    const clean = new URL(request.url);
+    clean.searchParams.delete(CLI_ORG_SSO_CONTINUATION);
+    return new Response(null, {
+      status: 303,
+      headers: {
+        Location: `${clean.pathname}${clean.search}`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+  const fromUrl = url.searchParams.get('user_code');
   if (fromUrl !== null) return queryLinkRedirect(request, fromUrl);
   const continuation = continuationOf(request);
   const handoff = continuation?.code ?? null;
@@ -227,6 +341,9 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
   const entered = form.params.one('user_code');
   const normalized = entered.status === 'present' ? normalizeUserCode(entered.value) : null;
   if (normalized === null) return deviceCodeEntryPage(UNKNOWN_CODE, null);
+  if (form.params.one('sso_org').status === 'present') {
+    return startOrganizationSso(request, deps, form.params, normalized, cookie);
+  }
   const linkedParam = form.params.one('linked_code');
   const source: UserCodeSource =
     linkedParam.status === 'present' && normalizeUserCode(linkedParam.value) === normalized
@@ -259,7 +376,8 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
             code: normalized,
             source,
             deviceCodeId: read.deviceCodeId,
-          })
+          }),
+          firstPartyOrganizationFor(deps, read)
         );
       }
       case 'pending_third_party': {

@@ -154,6 +154,7 @@ describe('third-party device approval and redemption', () => {
           userCodeHash,
           clientId,
           scopes: [SCOPE],
+          orgId: null,
           network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
         })
       ).toMatchObject({ outcome: 'created' });
@@ -331,6 +332,7 @@ describe('third-party device approval and redemption', () => {
         userCodeHash,
         clientId,
         scopes: [SCOPE],
+        orgId: null,
         network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
       })
     ).toMatchObject({ outcome: 'created' });
@@ -427,6 +429,7 @@ describe('third-party device approval and redemption', () => {
           userCodeHash,
           clientId,
           scopes: [SCOPE],
+          orgId: null,
           network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
         })
       ).toMatchObject({ outcome: 'created' });
@@ -837,6 +840,68 @@ describe('consent', () => {
     ).toBeNull();
   });
 
+  it('lists only the active exact-scope consents the picker may reuse', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const session = await browserSession(accountId);
+    const org = randomUUID();
+    authorityFixture.member(accountId, org, 'member');
+    const granted = async (orgId: string | null, scopes: string[]) => {
+      const result = await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash: session,
+        clientId,
+        orgId,
+        scopes,
+      });
+      if (result.outcome !== 'granted') throw new Error(`expected granted, got ${result.outcome}`);
+      return result.consentId;
+    };
+    await granted(null, [SCOPE]);
+    await granted(org, [SCOPE]);
+    // A different scope set is a different consent, and a withdrawn one no longer counts.
+    const delegated = await granted(null, [DELEGATED]);
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE])).toEqual(
+      new Set([null, org])
+    );
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [DELEGATED])).toEqual(
+      new Set([null])
+    );
+    expect(
+      await thirdParty.withdrawConsent({
+        environment,
+        sessionTokenHash: session,
+        consentId: delegated,
+      })
+    ).toMatchObject({ outcome: 'withdrawn' });
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [DELEGATED])).toEqual(
+      new Set()
+    );
+    // A consent bound to a selected SSO activation belongs to that sign-in, never to the picker.
+    await owner.query(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [
+        accountId,
+        clientId,
+        randomUUID(),
+        [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+        await insertGatePass(owner, accountId, 'third_party_approve'),
+        randomUUID(),
+      ]
+    );
+    expect(
+      await thirdParty.exactConsentedOrganizations(accountId, clientId, [
+        KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      ])
+    ).toEqual(new Set());
+    // Another account's consents never answer, even for the same client and scopes.
+    expect(
+      await thirdParty.exactConsentedOrganizations(await insertAccount(owner), clientId, [SCOPE])
+    ).toEqual(new Set());
+  });
+
   it('refuses a sign-in older than 10 minutes with one denied row a minute, and writes no consent', async () => {
     const accountId = await insertAccount(owner);
     const clientId = await client();
@@ -859,6 +924,48 @@ describe('consent', () => {
         ])
       ).rowCount
     ).toBe(0);
+  });
+
+  it('finds a fresh gate step-up of its browser session and ignores an old one', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionHash = await browserSession(accountId, 20);
+    const { rows } = await owner.query<{ id: string }>(
+      'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+      [sessionHash]
+    );
+    const browserSessionId = rows[0]?.id;
+    if (browserSessionId === undefined) throw new Error('expected the browser session');
+    const passkey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+         backed_up, rp_id, name, user_handle, gate_pass_id)
+       VALUES ($1, $2, $3, false, false, 'app.kilo.ai', 'laptop', $4, $5)
+       RETURNING id`,
+      [
+        accountId,
+        randomBytes(32),
+        randomBytes(32),
+        randomBytes(32),
+        await insertGatePass(owner, accountId, 'passkey_add'),
+      ]
+    );
+    const passkeyId = passkey.rows[0]?.id;
+    if (passkeyId === undefined) throw new Error('expected the passkey');
+    const stepUp = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')
+       RETURNING id`,
+      [accountId, browserSessionId, passkeyId]
+    );
+    expect(await thirdParty.hasFreshGateStepUp(accountId, browserSessionId)).toBe(true);
+    expect(await thirdParty.hasFreshGateStepUp(accountId, randomUUID())).toBe(false);
+    // A completion older than 10 minutes no longer passes the gate.
+    await owner.query(
+      `UPDATE uts.step_ups
+       SET completed_at = now() - interval '11 minutes', expires_at = now() - interval '1 minute'
+       WHERE id = $1`,
+      [stepUp.rows[0]?.id]
+    );
+    expect(await thirdParty.hasFreshGateStepUp(accountId, browserSessionId)).toBe(false);
   });
 
   it('answers no_session, unknown_client and org_denied without writing', async () => {

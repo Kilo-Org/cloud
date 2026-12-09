@@ -142,7 +142,13 @@ describe('the Gateway runtime delegation decision', () => {
       act: { sub: 'cloud-agent-next' },
     });
 
-    expect(decision).toEqual({ kind: 'uts', subject, boundOrganizationId: organization });
+    // The delegation bills its signed organization, but only when the request repeats it.
+    expect(decision).toEqual({
+      kind: 'uts',
+      subject,
+      boundOrganizationId: organization,
+      requireOrganizationHeader: true,
+    });
   });
 
   test('pins a personal cloud-agent-next delegation to the personal payer', async () => {
@@ -160,6 +166,26 @@ describe('the Gateway runtime delegation decision', () => {
     const organization = '11111111-1111-4111-8111-111111111111';
     const decision = await decideGatewayToken({
       sub: subject,
+      org: organization,
+      sid: crypto.randomUUID(),
+    });
+
+    expect(decision).toEqual({
+      kind: 'uts',
+      subject,
+      boundOrganizationId: organization,
+      interactiveSso: { amr: undefined },
+    });
+  });
+
+  test('admits a session-bound first-party CLI organization token', async () => {
+    // Any first-party client that mints an org-bound inference grant is that organization's
+    // credential, not just the web BFF.
+    const subject = crypto.randomUUID();
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const decision = await decideGatewayToken({
+      sub: subject,
+      client_id: 'kilo-cli',
       org: organization,
       sid: crypto.randomUUID(),
     });

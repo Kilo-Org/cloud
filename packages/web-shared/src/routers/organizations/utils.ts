@@ -59,7 +59,14 @@ import {
   type CallerRoleRow,
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  resolveEffectiveOrganizationSsoPolicies,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsInteractiveOrganizationCredential,
+  admitsInteractiveOrganizationPolicy,
+} from '@kilocode/worker-utils/organization-sso';
 
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
@@ -701,16 +708,29 @@ export async function resolveOrganizationAccessWithRoles(
 /**
  * Membership-only gate for surfaces where a support grant can never stand in
  * (the fake `is_admin: false` contexts and credential issuers).
+ *
+ * Pass the request context as `credential` when the caller has one: the input target must then
+ * equal the organization the credential signs, and an interactive UTS bearer answers to the target
+ * organization's live SSO policy before a write runs. A non-SSO organization admits every
+ * interactive credential, and a caller that passes no credential keeps the plain membership gate.
  */
 export async function ensureMemberOrganizationAccess(
   user: { id: string },
   organizationId: Organization['id'],
-  roles?: readonly OrganizationRole[]
+  roles?: readonly OrganizationRole[],
+  credential?: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    userBearerFamily?: 'uts';
+    utsInteractiveSso?: { amr: readonly string[] | undefined };
+  }
 ): Promise<OrganizationRole> {
+  if (credential !== undefined) assertSignedOrganizationTarget(credential, organizationId);
   const rows = await loadEffectiveMembershipRows(user.id, organizationId);
   const role = effectiveMembershipRole(rows, roles);
-  if (role) return role;
-  throw await organizationRoleDeniedError(rows, organizationId);
+  if (!role) throw await organizationRoleDeniedError(rows, organizationId);
+  if (credential !== undefined) await assertOrganizationSso(credential, organizationId);
+  return role;
 }
 
 export async function requireLiveOrganization(organizationId: Organization['id']): Promise<void> {
@@ -872,9 +892,16 @@ export async function ensureOrganizationsAccess(
   organizationIds: Organization['id'][],
   roles?: readonly OrganizationRole[]
 ): Promise<void> {
+  const uniqueIds = [...new Set(organizationIds)];
+  // The credential's own tenant constraints decide before membership: a signed organization must
+  // be the one the batch names, and every organization in the batch answers to its live SSO
+  // policy for an interactive bearer. A non-SSO organization admits every interactive credential.
+  for (const organizationId of uniqueIds) {
+    assertSignedOrganizationTarget(ctx, organizationId);
+  }
   const accessByOrg = await getOrganizationsAccessRoles(ctx, organizationIds, roles);
   const allowedRoles = defaultedAllowedRoles(roles);
-  for (const organizationId of new Set(organizationIds)) {
+  for (const organizationId of uniqueIds) {
     const role = accessByOrg.get(organizationId);
     if (!role || !allowedRoles.includes(role)) {
       throw new TRPCError({
@@ -883,6 +910,7 @@ export async function ensureOrganizationsAccess(
       });
     }
   }
+  await assertOrganizationsSso(ctx, uniqueIds);
 }
 
 /**
@@ -937,7 +965,8 @@ function assertSignedOrganizationTarget(
   organizationId: string
 ): void {
   const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
-  if (signed !== undefined && signed !== organizationId) {
+  // The same organization may arrive in either UUID case; canonical spelling decides.
+  if (signed !== undefined && signed.toLowerCase() !== organizationId.toLowerCase()) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Organization does not match the credential',
@@ -981,6 +1010,48 @@ async function assertOrganizationSso(
       code: 'FORBIDDEN',
       message: 'This organization requires SSO sign-in',
     });
+  }
+}
+
+/**
+ * {@link assertOrganizationSso} for a batch: one read of every named organization's live policy
+ * instead of one read per organization, and the same admission rule per organization.
+ */
+async function assertOrganizationsSso(
+  ctx: Pick<
+    OrganizationAccessContext,
+    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId'
+  >,
+  organizationIds: readonly string[]
+): Promise<void> {
+  const sso = ctx.utsInteractiveSso;
+  if (ctx.userBearerFamily !== 'uts' || sso === undefined || organizationIds.length === 0) return;
+  const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  for (const organizationId of canonicalIds) {
+    const policy = policies.get(organizationId);
+    if (
+      policy === undefined ||
+      !admitsInteractiveOrganizationPolicy(policy, {
+        amr: sso.amr,
+        ...(ctx.signedOrganizationId !== undefined && {
+          tokenOrganizationId: ctx.signedOrganizationId,
+        }),
+      })
+    ) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
   }
 }
 

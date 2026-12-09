@@ -2802,7 +2802,10 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
       };
       asked.push(body.pairs);
       return status === 200
-        ? Response.json({ live: body.pairs.filter(pair => pair.sid === LIVE_SID) })
+        ? Response.json({
+            live: body.pairs.filter(pair => pair.sid === LIVE_SID),
+            held: [],
+          })
         : new Response(null, { status });
     });
     restoreFetch = () => utsFetch.mockRestore();
@@ -2886,9 +2889,12 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
         pairs: { user_id: string; sid: string }[];
       };
       asked.push(body.pairs);
-      return Response.json({ live: body.pairs.filter(pair => pair.sid === LIVE_SID) });
+      return Response.json({
+        live: body.pairs.filter(pair => pair.sid === LIVE_SID),
+        held: [],
+      });
     });
-    utsFetch.mockImplementationOnce(async () => Response.json({ live: [] }));
+    utsFetch.mockImplementationOnce(async () => Response.json({ live: [], held: [] }));
 
     const result = await getDO('grants-revoked-late').dispatchPush(
       baseInput({ idempotencyKey: 'g4' })
@@ -2978,15 +2984,48 @@ describe('NotificationChannelDO.dispatchPush with UTS delivery grants', () => {
     expect(submitted).toEqual(['legacy-token']);
   });
 
+  it('suppresses a grant a prepared hold masks, stays retryable, and sends after the abort', async () => {
+    const utsFetch = grantsAnswer(200);
+    installDbMock({
+      tokens: [{ user_id: 'user-1', token: 'held-token', uts_sid: DEAD_SID }],
+    });
+    // The hold masks the account: the grant is held, not ended, and nothing is retired.
+    utsFetch.mockImplementationOnce(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: { user_id: string; sid: string }[];
+      };
+      asked.push(body.pairs);
+      return Response.json({ live: [], held: body.pairs });
+    });
+    // After the abort every pair is live again, at both the token read and the admission.
+    utsFetch.mockImplementation(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: { user_id: string; sid: string }[];
+      };
+      asked.push(body.pairs);
+      return Response.json({ live: body.pairs, held: [] });
+    });
+    const stub = getDO('grants-held');
+
+    const first = await stub.dispatchPush(baseInput({ idempotencyKey: 'g9' }));
+
+    // A retryable failure with no terminal marker, so the replay after the abort sends.
+    expect(first.kind).toBe('failed');
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    const replay = await stub.dispatchPush(baseInput({ idempotencyKey: 'g9' }));
+    expect(replay.kind).toBe('delivered');
+    expect(submitted).toEqual(['held-token']);
+  });
+
   it('answers no_tokens when the only grant ends between the token read and the send', async () => {
     const utsFetch = grantsAnswer(200);
     installDbMock({
       tokens: [{ user_id: 'user-1', token: 'live-token', uts_sid: LIVE_SID }],
     });
     utsFetch.mockImplementationOnce(async () =>
-      Response.json({ live: [{ user_id: 'user-1', sid: LIVE_SID }] })
+      Response.json({ live: [{ user_id: 'user-1', sid: LIVE_SID }], held: [] })
     );
-    utsFetch.mockImplementationOnce(async () => Response.json({ live: [] }));
+    utsFetch.mockImplementationOnce(async () => Response.json({ live: [], held: [] }));
 
     const result = await getDO('grants-ended-late').dispatchPush(
       baseInput({ idempotencyKey: 'g5' })

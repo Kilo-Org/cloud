@@ -39,6 +39,12 @@ export type BrowserSignOutOptions = {
   callbackUrl: string;
   /** End every browser session of the original account. */
   revokeAllBrowsers?: boolean;
+  /**
+   * The account this sign-out is for, when the caller knows it. The legacy revocation refuses
+   * with `session_changed` when the cookie now names another account, and an automatic retry is
+   * offered only for a bound account: an unbound retry after a 503 could rotate a newer sign-in.
+   */
+  expectedUserId?: string;
 };
 
 /**
@@ -137,15 +143,17 @@ function finishConfirmedSignOut(callbackUrl: string): void {
 /**
  * Signs this browser out, then loads `callbackUrl`.
  *
- * `nextauth`: exactly the NextAuth sign-out of before, after the revocation when asked for, which
- * the sign-out follows even when it fails.
+ * `nextauth`: exactly the NextAuth sign-out of before, after the revocation when asked for. A
+ * revocation that never answered still signs this browser out; a non-2xx answer does not, so the
+ * server session is not left live behind a discarded browser. A 503 resumes only when the call
+ * was bound to an account (`expectedUserId`).
  *
  * `uts`: a cookie-free prepare pins the original browser authority. Commit and retry present
  * only that receipt; they never choose another account from the browser's newer cookies.
  */
 export async function signOutBrowser(
   mode: BrowserSessionMode,
-  { callbackUrl, revokeAllBrowsers = false }: BrowserSignOutOptions
+  { callbackUrl, revokeAllBrowsers = false, expectedUserId }: BrowserSignOutOptions
 ): Promise<void> {
   if (mode === 'unresolved') throw new SignOutUnfinishedError(null);
   if (mode === 'nextauth') {
@@ -154,7 +162,15 @@ export async function signOutBrowser(
       return;
     }
     // A network failure still signs this browser out and surfaces its error, as before.
-    const response = await fetch(REVOKE_PATH, { method: 'POST' }).catch(async error => {
+    const response = await fetch(REVOKE_PATH, {
+      method: 'POST',
+      ...(expectedUserId === undefined
+        ? {}
+        : {
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ expectedUserId }),
+          }),
+    }).catch(async error => {
       await signOut({ callbackUrl });
       throw error;
     });
@@ -167,8 +183,16 @@ export async function signOutBrowser(
     if (!response.ok) {
       throw new SignOutUnfinishedError(
         retryAfterSeconds(response),
-        response.status === 503
-          ? () => signOutBrowser('nextauth', { callbackUrl, revokeAllBrowsers: true })
+        // A 503 retry repeats only an account this attempt was bound to. Without one, another tab
+        // may have signed in as someone else since, so a retry must be a fresh action rather than
+        // an automatic POST of whatever cookies now exist.
+        response.status === 503 && expectedUserId !== undefined
+          ? () =>
+              signOutBrowser('nextauth', {
+                callbackUrl,
+                revokeAllBrowsers: true,
+                expectedUserId,
+              })
           : undefined
       );
     }

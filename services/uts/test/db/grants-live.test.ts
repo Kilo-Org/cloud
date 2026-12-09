@@ -81,8 +81,8 @@ describe('the grant liveness read', () => {
       { user_id: account, sid: crypto.randomUUID() },
     ]);
 
-    expect(answer).toEqual([{ user_id: account, sid: live }]);
-    expect(answer.map(pair => pair.sid)).not.toContain(unasked);
+    expect(answer).toEqual({ live: [{ user_id: account, sid: live }], held: [] });
+    expect(answer.live.map(pair => pair.sid)).not.toContain(unasked);
   });
 
   it('leaves out a revoked grant, session or account, another client, and an expired grant', async () => {
@@ -118,13 +118,13 @@ describe('the grant liveness read', () => {
       sid,
     }));
 
-    expect(await read()(pairs)).toEqual([{ user_id: account, sid: live }]);
+    expect(await read()(pairs)).toEqual({ live: [{ user_id: account, sid: live }], held: [] });
 
     await owner.query(
       `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
       [account]
     );
-    expect(await read()(pairs)).toEqual([]);
+    expect(await read()(pairs)).toEqual({ live: [], held: [] });
   });
 
   it('keeps a grant whose account a prepared hold masks, and leaves out one blocked before the hold', async () => {
@@ -141,16 +141,19 @@ describe('the grant liveness read', () => {
       `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
       [account]
     );
-    // The hold clears on its own, so the grant is still the user's: delivery keeps it.
-    expect(await read()([{ user_id: account, sid: grant }])).toEqual([
-      { user_id: account, sid: grant },
-    ]);
+    const pair = { user_id: account, sid: grant };
+    // The hold clears on its own, so the grant is still the user's: a caller that did not ask
+    // keeps it live, and registration ownership never changes hands during the hold.
+    expect(await read()([pair])).toEqual({ live: [pair], held: [] });
+    // A caller that asks separates it, so delivery is suppressed without retiring the row.
+    expect(await read()([pair], { held: true })).toEqual({ live: [], held: [pair] });
     // A hold that began on an already blocked account never makes the grant live.
     await owner.query(
       `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE intent_id = $1`,
       [intentId]
     );
-    expect(await read()([{ user_id: account, sid: grant }])).toEqual([]);
+    expect(await read()([pair])).toEqual({ live: [], held: [] });
+    expect(await read()([pair], { held: true })).toEqual({ live: [], held: [] });
   });
 
   it('fails when the store does not answer, rather than answering no live grant', async () => {

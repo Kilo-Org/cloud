@@ -485,6 +485,7 @@ describe('home-widget exchange: statement outcomes', () => {
     ['dpop_replay', 400, 'invalid_dpop_proof'],
     ['invalid_scope', 400, 'invalid_scope'],
     ['org_denied', 400, 'invalid_grant'],
+    ['temporarily_unavailable', 503, 'temporarily_unavailable'],
   ] as const)(
     'answers %s as %i %s, with nothing signed or published',
     async (outcome, status, error) => {

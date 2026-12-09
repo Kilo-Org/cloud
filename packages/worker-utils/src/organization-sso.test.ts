@@ -134,3 +134,51 @@ describe('the interactive organization SSO admission', () => {
     ).resolves.toBe(false);
   });
 });
+
+describe('the inherited organization SSO policy', () => {
+  const CHILD = '33333333-3333-4333-8333-333333333333';
+  const PARENT = '44444444-4444-4444-8444-444444444444';
+
+  /** A child organization with no domains of its own whose parent claims one. */
+  function inheritedDb(): OrganizationSsoDb {
+    return fakeDb([
+      [
+        organizationRow({
+          id: CHILD,
+          parentOrganizationId: PARENT,
+          parentId: PARENT,
+          parentDomains: ['parent.example.test'],
+        }),
+      ],
+      [
+        {
+          id: PARENT,
+          domain: 'parent.example.test',
+          matchedDomain: 'parent.example.test',
+          parentOrganizationId: null,
+          workosOrganizationId: 'org_parent',
+        },
+      ],
+    ]);
+  }
+
+  it('admits a credential bound to the policy source organization', async () => {
+    await expect(
+      admitsInteractiveOrganizationCredential(inheritedDb(), {
+        organizationId: CHILD.toUpperCase(),
+        amr: ['sso'],
+        tokenOrganizationId: PARENT.toUpperCase(),
+      })
+    ).resolves.toBe(true);
+  });
+
+  it('refuses a credential bound to another organization', async () => {
+    await expect(
+      admitsInteractiveOrganizationCredential(inheritedDb(), {
+        organizationId: CHILD,
+        amr: ['sso'],
+        tokenOrganizationId: '55555555-5555-4555-8555-555555555555',
+      })
+    ).resolves.toBe(false);
+  });
+});

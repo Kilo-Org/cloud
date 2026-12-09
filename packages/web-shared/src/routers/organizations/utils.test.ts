@@ -2523,6 +2523,74 @@ describe('organization credential binding', () => {
       createCaller(utsCtx(user)).memberPing({ organizationId: organization.id })
     ).resolves.toBe(user.id);
   });
+
+  test('refuses a signed organization in a batch that names another', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [other.id])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [signed.id])
+    ).resolves.toBeUndefined();
+  });
+
+  test('refuses a personal bearer on an SSO-required organization in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: undefined } }), [
+        organization.id,
+      ])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }), [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('the direct membership gate binds the signed organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      ensureMemberOrganizationAccess(
+        user,
+        other.id,
+        undefined,
+        utsCtx(user, { signedOrganizationId: signed.id })
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('the direct membership gate enforces the organization SSO policy', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureMemberOrganizationAccess(
+        user,
+        organization.id,
+        undefined,
+        utsCtx(user, { utsInteractiveSso: { amr: undefined } })
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureMemberOrganizationAccess(
+        user,
+        organization.id,
+        undefined,
+        utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })
+      )
+    ).resolves.toBe('owner');
+  });
 });
 
 /**

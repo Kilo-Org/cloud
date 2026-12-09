@@ -599,6 +599,70 @@ describe('widget grant status reads', () => {
     expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
   });
 
+  it('answers a retryable 503 while a prepared hold masks the app grant, and resumes after the abort', async () => {
+    const parent = await appGrant();
+    const intentId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [intentId, parent.accountId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [parent.accountId]
+    );
+    // The app latches no refusal: the exchange retries once the hold aborts.
+    expect(await grants.exchangeHomeWidget(widgetExchange(parent).input)).toEqual({
+      outcome: 'temporarily_unavailable',
+    });
+    // An ended parent grant stays terminal despite the same hold: the hold never revives it.
+    const revoked = await appGrant({ accountId: parent.accountId });
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [revoked.grantId]
+    );
+    expect(await grants.exchangeHomeWidget(widgetExchange(revoked).input)).toEqual({
+      outcome: 'invalid_grant',
+    });
+    const expired = await appGrant({ accountId: parent.accountId });
+    await owner.query(
+      `UPDATE uts.refresh_grants
+         SET created_at = now() - interval '300 days',
+             last_used_at = now() - interval '2 days',
+             idle_expires_at = now() - interval '1 day',
+             expires_at = now() - interval '1 day'
+       WHERE id = $1`,
+      [expired.grantId]
+    );
+    expect(await grants.exchangeHomeWidget(widgetExchange(expired).input)).toEqual({
+      outcome: 'invalid_grant',
+    });
+    // A hold that began on an account blocked already keeps the terminal answer.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE intent_id = $1`,
+      [intentId]
+    );
+    expect(await grants.exchangeHomeWidget(widgetExchange(parent).input)).toEqual({
+      outcome: 'invalid_grant',
+    });
+    // The abort restores the account and resolves the hold: the same app grant exchanges again.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'active' WHERE intent_id = $1`,
+      [intentId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'active', blocked_at = NULL WHERE id = $1`,
+      [parent.accountId]
+    );
+    await owner.query(
+      `UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE intent_id = $1`,
+      [intentId]
+    );
+    expect((await grants.exchangeHomeWidget(widgetExchange(parent).input)).outcome).toBe('issued');
+  });
+
   it('answers the widget grant once it expires', async () => {
     const widget = await issuedWidget(await appGrant());
     // Move the whole lifetime into the past, so every lifetime check still holds.

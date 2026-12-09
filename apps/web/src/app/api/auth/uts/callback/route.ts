@@ -134,14 +134,23 @@ export async function GET(request: NextRequest): Promise<Response> {
         // The retirement receipt and the new authority either both commit or neither does.
       }
       if (setCookies === null) {
-        // Publication failed after the exchange consumed the continuation: put the claim back and
-        // release the reservation, so reloading this callback finishes the sign-in the exchange
-        // already secured instead of reporting a stale callback. The row's own deadline bounds it.
+        // Publication failed after the exchange consumed the continuation: put the claim back, so
+        // reloading this callback finishes the sign-in the exchange already secured instead of
+        // reporting a stale callback. The reservation is released only once its proof is back:
+        // releasing it after a failed restore would destroy both the proof and the reservation.
+        // The row's own deadline bounds a reservation that stays behind.
         if (claim !== undefined) {
+          let restored = true;
           if (claim.continuation !== undefined) {
-            await restoreBrowserContinuation(claim.continuation).catch(() => undefined);
+            try {
+              await restoreBrowserContinuation(claim.continuation);
+            } catch {
+              restored = false;
+            }
           }
-          await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+          if (restored) {
+            await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
+          }
         }
         return browserSessionResponse({
           status: 503,

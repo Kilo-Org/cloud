@@ -56,7 +56,8 @@ export async function exchangeWidget(
   await lockAccount(tx, located.accountId, 'key share');
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, true);
   if (
-    !parent?.live ||
+    !parent ||
+    !parent.grantLive ||
     parent.id !== input.parentGrantId ||
     parent.clientId !== input.clientId ||
     parent.clientId !== 'kilo-mobile' ||
@@ -84,6 +85,12 @@ export async function exchangeWidget(
     }
     return { outcome: 'dpop_mismatch' };
   }
+  // A prepared hold that began on an active account masks it as blocked while the removal is in
+  // flight. The hold clears on its own, so the exchange answers a retryable 503 instead of the
+  // terminal refusal that would make the app latch a widget-grant refusal. A hold that began
+  // blocked, or a blocked account without a prepared hold, stays terminal.
+  if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
+  if (!parent.accountActive) return { outcome: 'invalid_grant' };
   if (!(await consumeProof(tx, parent.jkt, input.proof.jti))) return { outcome: 'dpop_replay' };
   if (
     !storedOrgAuthority(authority, {

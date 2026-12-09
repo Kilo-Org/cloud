@@ -15,11 +15,17 @@ jest.mock('@/lib/auth/auth-audit', () => ({
 
 const user = defineTestUser({ id: 'synthetic-viewer' });
 const APP = 'http://localhost:3000';
-function revoke(cookie: string, headers: Record<string, string> = {}) {
+function revoke(cookie: string, headers: Record<string, string> = {}, body?: unknown) {
   return POST(
     new Request(`${APP}/api/auth/revoke-web-session`, {
       method: 'POST',
-      headers: { cookie, 'sec-fetch-site': 'same-origin', ...headers },
+      headers: {
+        cookie,
+        'sec-fetch-site': 'same-origin',
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...headers,
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
   );
 }
@@ -124,4 +130,32 @@ test('untagged email/NextAuth revocation and the existing unavailable result are
   expect(unavailable.status).toBe(503);
   expect(unavailable.headers.get('retry-after')).toBe('7');
   expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
+test('a revocation bound to another account is refused without revoking either', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null });
+  const changed = await revoke('next-auth.session-token=fixture', {}, {
+    expectedUserId: 'synthetic-other-account',
+  });
+  expect(changed.status).toBe(409);
+  expect(await changed.json()).toEqual({ error: 'session_changed' });
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+});
+
+test('a revocation bound to the current account revokes it', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null });
+  const revoked = await revoke('next-auth.session-token=fixture', {}, {
+    expectedUserId: user.id,
+  });
+  expect(revoked.status).toBe(200);
+  expect(await revoked.json()).toEqual({ success: true, revoked: true });
+  expect(revokeWebSessions).toHaveBeenCalledWith(user.id, undefined, true);
+});
+
+test('a revocation with no live session says so instead of reporting a revoked one', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValue({ user: null, authFailedResponse: undefined });
+  const empty = await revoke('next-auth.session-token=fixture');
+  expect(empty.status).toBe(200);
+  expect(await empty.json()).toEqual({ success: true, revoked: false });
+  expect(revokeWebSessions).not.toHaveBeenCalled();
 });

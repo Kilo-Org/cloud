@@ -2,7 +2,7 @@ import { and, eq, gt, gte, notExists, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
-import { accounts, authorityHolds, browserSessions, dpopProofs, revocations } from '../db/schema';
+import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -72,35 +72,65 @@ export async function subjectIsActive(db: UtsDb, accountId: string): Promise<boo
   return account?.status === 'active';
 }
 
+export type BrowserSessionState = {
+  session: typeof browserSessions.$inferSelect;
+  /** The session row and its device revocation fence are current, whatever the account says. */
+  sessionLive: boolean;
+  accountActive: boolean;
+  /** A prepared hold that saved an active account masks the account as blocked. */
+  accountHeld: boolean;
+};
+
 /**
- * Whether a stored, unexpired browser session exists but its account is masked by a prepared
- * authority hold that saved an active account. The hold clears without the account being blocked,
- * so a session read answers a retryable 503 instead of the terminal `invalid_session`.
+ * One statement's view of a browser session and its account. Every value comes from one SQL
+ * snapshot, so a caller never reads a live session and then a blocked account from a hold that
+ * committed in between: the hold's own answer is `temporarily_unavailable`, while a session that
+ * ended, expired or was revoked stays `invalid_session` even during a hold.
  */
-export async function heldWebSession(db: UtsDb, handleHash: Uint8Array): Promise<boolean> {
-  const [held] = await db
-    .select({ accountId: browserSessions.accountId })
+export async function webSessionState(
+  db: UtsDb,
+  handleHash: Uint8Array
+): Promise<BrowserSessionState | undefined> {
+  const sessionLive = and(
+    eq(browserSessions.status, 'active'),
+    gt(browserSessions.idleExpiresAt, sql`now()`),
+    gt(browserSessions.expiresAt, sql`now()`),
+    subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
+  );
+  const [state] = await db
+    .select({
+      session: browserSessions,
+      sessionLive: sql<boolean>`${sessionLive}`,
+      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
+        SELECT 1 FROM uts.authority_holds AS h
+        WHERE h.subject = ${accounts.id}
+          AND h.state = 'prepared'
+          AND h.saved_status = 'active'
+      ))`,
+    })
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-    .innerJoin(
-      authorityHolds,
-      and(
-        eq(authorityHolds.subject, browserSessions.accountId),
-        eq(authorityHolds.state, 'prepared'),
-        eq(authorityHolds.savedStatus, 'active')
-      )
-    )
-    .where(
-      and(
-        eq(browserSessions.handleHash, byteaParameter(handleHash)),
-        eq(browserSessions.status, 'active'),
-        gt(browserSessions.idleExpiresAt, sql`now()`),
-        gt(browserSessions.expiresAt, sql`now()`),
-        eq(accounts.status, 'blocked'),
-        // A subject-wide revocation or account cutoff ends the session for good, hold or not.
-        subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
-      )
-    )
-    .limit(1);
-  return held !== undefined;
+    .where(eq(browserSessions.handleHash, byteaParameter(handleHash)));
+  return state;
+}
+
+export type WebSessionRead =
+  | { outcome: 'active'; session: typeof browserSessions.$inferSelect }
+  /** A prepared authority hold masks the account: the same handle works once it clears. */
+  | { outcome: 'temporarily_unavailable' }
+  | { outcome: 'invalid_session' };
+
+/**
+ * The one classification every browser-session handle operation makes: a session that ended,
+ * expired or was revoked is `invalid_session` first, so a hold can never revive it; a live
+ * session on an active account is `active`; a live session whose active account a prepared hold
+ * masks is the retryable `temporarily_unavailable`.
+ */
+export async function readWebSession(db: UtsDb, handleHash: Uint8Array): Promise<WebSessionRead> {
+  const state = await webSessionState(db, handleHash);
+  if (state === undefined || !state.sessionLive) return { outcome: 'invalid_session' };
+  if (state.accountActive) return { outcome: 'active', session: state.session };
+  if (state.accountHeld) return { outcome: 'temporarily_unavailable' };
+  return { outcome: 'invalid_session' };
 }

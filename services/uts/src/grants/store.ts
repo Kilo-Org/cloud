@@ -240,7 +240,15 @@ export type HomeWidgetExchangeInput = {
  */
 export type HomeWidgetExchangeResult =
   | ({ outcome: 'issued'; refreshExpiresAt: Date; feedEntries: FeedEntry[] } & Minted)
-  | { outcome: 'invalid_grant' | 'invalid_scope' | 'dpop_mismatch' | 'dpop_replay' | 'org_denied' }
+  | {
+      outcome:
+        | 'invalid_grant'
+        | 'invalid_scope'
+        | 'dpop_mismatch'
+        | 'dpop_replay'
+        | 'org_denied'
+        | 'temporarily_unavailable';
+    }
   | { outcome: 'rate_limited'; retryAfterSeconds: number };
 
 export type GrantStore = {

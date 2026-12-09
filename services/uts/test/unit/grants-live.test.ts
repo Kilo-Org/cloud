@@ -57,7 +57,10 @@ const PAIRS: GrantPair[] = [
 
 describe('POST /internal/grants/live', () => {
   it('answers the live subset for notifications and the web app', async () => {
-    const read = vi.fn(async (pairs: readonly GrantPair[]) => [pairs[0]]);
+    const read = vi.fn(async (pairs: readonly GrantPair[]) => ({
+      live: [pairs[0]!],
+      held: [],
+    }));
     for (const workload of ['notifications', 'web']) {
       const response = await call(post({ pairs: PAIRS }, workload), {
         serviceTokens: tokens,
@@ -66,11 +69,30 @@ describe('POST /internal/grants/live', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ live: [PAIRS[0]] });
     }
-    expect(read).toHaveBeenCalledWith(PAIRS);
+    expect(read).toHaveBeenCalledWith(PAIRS, undefined);
+  });
+
+  it('separates held grants only for a caller that asks', async () => {
+    const read = vi.fn(async (pairs: readonly GrantPair[], _options?: { held?: boolean }) => ({
+      live: [pairs[0]!],
+      held: [pairs[1]!],
+    }));
+    const asked = await call(post({ pairs: PAIRS, held: true }), {
+      serviceTokens: tokens,
+      read,
+    });
+    expect(asked.status).toBe(200);
+    expect(await asked.json()).toEqual({ live: [PAIRS[0]], held: [PAIRS[1]] });
+    expect(read).toHaveBeenLastCalledWith(PAIRS, { held: true });
+    // A caller that did not ask never receives a field its strict parser would reject, and a
+    // masked grant stays live for it so registration ownership never changes hands.
+    const plain = await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read });
+    expect(await plain.json()).toEqual({ live: [PAIRS[0]] });
+    expect(read).toHaveBeenLastCalledWith(PAIRS, undefined);
   });
 
   it('refuses another workload, another scope and no credential before any read', async () => {
-    const read = vi.fn(async () => []);
+    const read = vi.fn(async () => ({ live: [], held: [] }));
     expect(
       (await call(post({ pairs: PAIRS }, 'cloud-agent'), { serviceTokens: tokens, read })).status
     ).toBe(403);
@@ -89,7 +111,7 @@ describe('POST /internal/grants/live', () => {
   });
 
   it('refuses an empty, oversized, malformed or listing request', async () => {
-    const read = vi.fn(async () => []);
+    const read = vi.fn(async () => ({ live: [], held: [] }));
     const many = Array.from({ length: 201 }, () => ({ user_id: 'user-a', sid: SID }));
     for (const body of [
       { pairs: [] },
@@ -98,6 +120,7 @@ describe('POST /internal/grants/live', () => {
       { pairs: [{ user_id: 'user-a' }] },
       { user_id: 'user-a' },
       { pairs: PAIRS, extra: true },
+      { pairs: PAIRS, held: 'yes' },
     ]) {
       expect((await call(post(body), { serviceTokens: tokens, read })).status).toBe(400);
     }

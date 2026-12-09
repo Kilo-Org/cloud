@@ -116,7 +116,11 @@ const inheritedMembershipScopes = new Set<string>([
   ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
 ]);
 
-/** The answer to a statement that refused the call. */
+/**
+ * The answer to a statement that refused the call. A prepared hold that masks an active account
+ * answers its own 503 so a caller can tell a deliberate hold from a generic upstream outage and
+ * never serve a stale cached `active` over it; a retry after the hold aborts succeeds.
+ */
 function refusal(
   outcome:
     | 'assertion_replay'
@@ -129,7 +133,9 @@ function refusal(
   if (outcome === 'assertion_replay') return invalidClient();
   if (outcome === 'invalid_session') return invalidSession();
   if (outcome === 'org_denied' || outcome === 'staff_required') return orgDenied();
-  if (outcome === 'temporarily_unavailable') return temporarilyUnavailable();
+  if (outcome === 'temporarily_unavailable') {
+    return jsonResponse({ error: 'account_held' }, 503, { 'Retry-After': '2' });
+  }
   return stepUpRequired();
 }
 

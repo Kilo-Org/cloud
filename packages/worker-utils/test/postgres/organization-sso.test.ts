@@ -282,6 +282,7 @@ describe('admitsInteractiveOrganizationCredential', () => {
       name: 'Worker Inherited Proof Child',
       parent_organization_id: parent.id,
     });
+    const other = await createOrganization({ name: 'Worker Inherited Proof Other' }, [domain()]);
 
     await expect(
       admitsInteractiveOrganizationCredential(client.db, {
@@ -290,6 +291,22 @@ describe('admitsInteractiveOrganizationCredential', () => {
         tokenOrganizationId: child.id,
       })
     ).resolves.toBe(true);
+    // The inherited policy's source is the parent, so a session bound through the parent is the
+    // same proof for the child.
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: child.id.toUpperCase(),
+        amr: ['sso'],
+        tokenOrganizationId: parent.id.toUpperCase(),
+      })
+    ).resolves.toBe(true);
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: child.id,
+        amr: ['sso'],
+        tokenOrganizationId: other.id,
+      })
+    ).resolves.toBe(false);
   });
 
   it('refuses every sign-in record when the policy is misconfigured', async () => {

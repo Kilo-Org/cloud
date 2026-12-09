@@ -1079,6 +1079,86 @@ describe('first-party refresh', () => {
     expect(await introspect()).toEqual({ outcome: 'inactive' });
   });
 
+  it('keeps a revoked grant and a wrong proof terminal under a prepared hold, and a live one retryable', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    // The hold masks an otherwise active account for the length of a credential removal.
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [accountId]
+    );
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [randomUUID(), accountId]
+    );
+    const refresh = (overrides: Partial<FirstPartyRefreshInput> = {}) =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+        ...overrides,
+      });
+    const introspect = (proof = proofOf(grant.jkt)) =>
+      grants.introspect({ tokenHash: sha256(grant.refreshToken), clientId: 'kilo-cli', proof });
+    // A live grant behind the same snapshot is retryable, never terminal.
+    expect(await refresh()).toEqual({ outcome: 'temporarily_unavailable' });
+    expect(await introspect()).toEqual({ outcome: 'temporarily_unavailable' });
+    // A wrong key is a denial, not a hold answer, and is still audited.
+    expect(await refresh({ proof: proofOf(randomBytes(32)) })).toEqual({
+      outcome: 'dpop_mismatch',
+    });
+    expect(await introspect(proofOf(randomBytes(32)))).toEqual({ outcome: 'inactive' });
+    const denied = (await auditRows(accountId)).filter(
+      row => row.type === 'ai.kilo.uts.token.denied'
+    );
+    expect(denied.at(-1)).toMatchObject({
+      event: { data: { outcome: 'denied', outcomeDetail: 'dpop key mismatch' } },
+    });
+    // A revoked grant stays terminal despite the same hold: the hold never revives it.
+    await owner.query(`UPDATE uts.refresh_grants SET status = 'revoked' WHERE id = $1`, [
+      grant.grantId,
+    ]);
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+    expect(await introspect()).toEqual({ outcome: 'inactive' });
+  });
+
+  it('answers retryable while a hold transaction holds the subject lock, and issues once it commits', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    const blocker = await db.connectAsOwner();
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+      });
+    // A credential removal holds the subject's user stream for its whole transaction; the
+    // non-blocking shared lock is what tells a refresh the hold is still open.
+    await blocker.query('BEGIN');
+    try {
+      await blocker.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+        [accountId]
+      );
+      expect(await refresh()).toEqual({ outcome: 'temporarily_unavailable' });
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    // The same token answers issued once the hold transaction ends.
+    expect(await refresh()).toMatchObject({ outcome: 'issued' });
+  });
+
   it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {
     const accountId = await insertAccount(owner);
     const grantId = randomUUID();

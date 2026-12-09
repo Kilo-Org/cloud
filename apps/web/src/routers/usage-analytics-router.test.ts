@@ -4,6 +4,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
@@ -1119,6 +1120,53 @@ describe('scopes', () => {
 
     expect(summary.requestCount).toBe(14);
     expect(summary.distinctUsers).toBe(2);
+  });
+
+  /** A verified UTS user bearer, with the tenant facts its token signed. */
+  function utsCallerFor(
+    testUser: TestUser,
+    extra: {
+      signedOrganizationId?: string;
+      utsInteractiveSso?: { amr: readonly string[] | undefined };
+    }
+  ) {
+    return createCaller({ user: testUser, userBearerFamily: 'uts' as const, ...extra });
+  }
+
+  test('organizationIds refuse a bearer signed for another organization', async () => {
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({
+        ...baseInput,
+        organizationIds: [orgB.id],
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('organizationIds refuse a personal bearer on an SSO-required organization', async () => {
+    await db.insert(organization_sso_domains).values({
+      organization_id: orgA.id,
+      domain: `analytics-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: undefined } }).getSummary({
+          ...baseInput,
+          organizationIds: [orgA.id, orgB.id],
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      // An SSO sign-in record covers the policy, so the batch reads as before.
+      await expect(
+        utsCallerFor(user, { utsInteractiveSso: { amr: ['sso'] } }).getSummary({
+          ...baseInput,
+          organizationIds: [orgA.id, orgB.id],
+        })
+      ).resolves.toMatchObject({ requestCount: 14 });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, orgA.id));
+    }
   });
 
   test('organizationIds take precedence over organizationId and honor user filters', async () => {

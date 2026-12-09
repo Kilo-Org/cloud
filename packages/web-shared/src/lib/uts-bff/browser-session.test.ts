@@ -1172,6 +1172,65 @@ describe('readBrowserSessionForRequest', () => {
     expect(countedIssuerRefusalWarningsForTest() - counted).toBe(1);
   });
 
+  test('a slow positive read is dated at its request start, not its answer', async () => {
+    const { sessionCookie } = await signIn();
+    const startedAt = clock;
+    const delayed = gatedSetup();
+    const pending = readBrowserSessionForRequest(delayed.setup, sessionCookie);
+    await delayed.reached;
+    // The issuer has answered, but the stale bound counts from when this call began.
+    clock = startedAt + BROWSER_SESSION_READ_STALE_MAX_AGE_MS - 1;
+    delayed.release();
+    expect(await pending).toMatchObject({ status: 'active', session: { subject: SUBJECT } });
+
+    // One second past the bound from the request start, a transient refusal must not answer from
+    // that read even though its answer arrived a moment ago.
+    clock = startedAt + BROWSER_SESSION_READ_STALE_MAX_AGE_MS + 1;
+    uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'unavailable',
+      reason: 'unavailable',
+      retryAfterSeconds: 7,
+      counted: true,
+    });
+  });
+
+  test('an account_held 503 outranks the cached session and recovers', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    const before = readCalls();
+    clock += BROWSER_SESSION_READ_REUSE_MS;
+    uts.failNext(READ_PATH, 503, { error: 'account_held' }, { 'Retry-After': '5' });
+
+    // The deliberate hold outranks a cached `active`: the refusal stands and the cookies stay.
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'unavailable',
+      reason: 'account_held',
+      retryAfterSeconds: 5,
+      counted: true,
+    });
+    expect(readCalls() - before).toBe(1);
+
+    // The cached answer was evicted: a later transient refusal cannot fall back to it, even
+    // though that answer is still inside the 60-second stale bound.
+    uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'unavailable',
+      reason: 'rate_limited',
+      retryAfterSeconds: 20,
+      counted: true,
+    });
+    expect(readCalls() - before).toBe(2);
+
+    // Once the hold clears, the same cookies read active again.
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
+      status: 'active',
+      handle: expect.any(String),
+      session: { subject: SUBJECT },
+    });
+    expect(readCalls() - before).toBe(3);
+  });
+
   test('a 503 or a 5xx serves the last good session only within the 60-second bound', async () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');

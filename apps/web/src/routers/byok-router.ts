@@ -747,9 +747,15 @@ export const byokRouter = createTRPCRouter({
       const { organizationId, provider_id, api_key } = input;
 
       // Storing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization and the organization's live SSO policy decide first.
       const organizationRole = organizationId
-        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
+        ? await ensureMemberOrganizationAccess(
+            ctx.user,
+            organizationId,
+            ORGANIZATION_BILLING_ROLES,
+            ctx
+          )
         : null;
 
       if (isByokPrivateProviderId(provider_id)) {
@@ -861,9 +867,15 @@ export const byokRouter = createTRPCRouter({
       const { organizationId, id, api_key } = input;
 
       // Replacing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization and the organization's live SSO policy decide first.
       const organizationRole = organizationId
-        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
+        ? await ensureMemberOrganizationAccess(
+            ctx.user,
+            organizationId,
+            ORGANIZATION_BILLING_ROLES,
+            ctx
+          )
         : null;
 
       // Verify key exists and belongs to the organization or user
@@ -1576,9 +1588,15 @@ export const byokRouter = createTRPCRouter({
       const { organizationId, id } = input;
 
       // Removing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization and the organization's live SSO policy decide first.
       if (organizationId) {
-        await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES);
+        await ensureMemberOrganizationAccess(
+          ctx.user,
+          organizationId,
+          ORGANIZATION_BILLING_ROLES,
+          ctx
+        );
       }
 
       // Verify key exists and belongs to the organization or user

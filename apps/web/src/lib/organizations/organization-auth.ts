@@ -209,7 +209,7 @@ export async function getAuthorizedOrgContext(
       : getUserFromAuth;
 
   let utsScope = options.uts;
-  let signedOrganizationId: string | undefined;
+  let presentedOrganizationId: string | undefined;
   if (options.uts !== undefined) {
     const headerList = options.requestHeaders ?? (await headers());
     const authorization = headerList.get('authorization');
@@ -217,7 +217,7 @@ export async function getAuthorizedOrgContext(
       const presented = presentedUtsScope(extractBearerToken(authorization ?? '') ?? '');
       if (presented === options.utsAlternate) utsScope = options.utsAlternate;
     }
-    signedOrganizationId = await utsSignedOrganizationId(authorization);
+    presentedOrganizationId = await utsSignedOrganizationId(authorization);
   }
   const auth = await getUserFromAuthFn({
     adminOnly: false,
@@ -229,7 +229,7 @@ export async function getAuthorizedOrgContext(
     ...(utsScope !== undefined && {
       uts: {
         scope: utsScope,
-        ...(signedOrganizationId !== undefined && { organizationId: id }),
+        ...(presentedOrganizationId !== undefined && { organizationId: id }),
       },
     }),
   });
@@ -251,6 +251,22 @@ export async function getAuthorizedOrgContext(
     };
   }
   const organizationId = data;
+
+  // A credential that signs an organization binds it, whichever bearer family signed it: a
+  // request that names another organization is refused before membership or any staff admission,
+  // so a path or a header never upgrades a signed credential to another payer.
+  if (
+    auth.signedOrganizationId !== undefined &&
+    auth.signedOrganizationId.toLowerCase() !== organizationId.toLowerCase()
+  ) {
+    return {
+      success: false,
+      nextResponse: NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      ),
+    };
+  }
 
   // A verified interactive UTS user bearer answers to the path organization's live SSO policy. A
   // personal bearer carries no organization, so this route, which resolves the target from its

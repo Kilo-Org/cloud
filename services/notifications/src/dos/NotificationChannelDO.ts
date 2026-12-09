@@ -82,6 +82,8 @@ const RETRY_AFTER_MS = 30_000;
 const STORAGE_BATCH_SIZE = 128;
 /** A retryable dispatch failure: UTS could not say whether a stamped token's grant is live. */
 const GRANTS_UNKNOWN_ERROR = 'Delivery grant liveness unavailable';
+/** A prepared hold masks the grant: retry, never a terminal marker, so push resumes after it. */
+const GRANTS_HELD_ERROR = 'Delivery grant masked by a prepared authority hold';
 
 /**
  * The one-time whole-object copy of the KV-backed channel into the SQLite
@@ -478,6 +480,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     // answer. A dispatch that then sends nothing stays retryable: no terminal
     // marker, so a replay after UTS recovers can still send it.
     let grantsUnknown = listed.unknown;
+    let grantsHeld = listed.held;
 
     // Preview mode + notification kind routing. Resolved before the sink
     // branch so the sink log can record them (both are non-content). Fail
@@ -511,6 +514,8 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
 
     if (tokens.length === 0) {
       if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
+      // A hold clears on its own: leave no terminal marker and retire no token.
+      if (grantsHeld) return { kind: 'failed', error: GRANTS_HELD_ERROR };
       const ts = Date.now();
       await this.ctx.storage.put<IdemRecord>(idemKey, { stage: 'no_tokens', ts });
       await this.ensureCleanupAlarm(ts);
@@ -684,6 +689,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
         liveness
       );
       if (checked.unknown) grantsUnknown = true;
+      if (checked.held) grantsHeld = true;
       admission.ran = true;
       if (checked.rows.length > 0) admission.admitted = true;
       return checked.rows.map(row => row.message);
@@ -757,8 +763,10 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     }
 
     // Nothing was accepted, so a replay cannot repeat a push; a token skipped
-    // only because UTS could not answer may still be sent by it.
+    // only because UTS could not answer may still be sent by it. A grant a
+    // prepared hold masks resumes after the abort the same way, with no marker.
     if (grantsUnknown) return { kind: 'failed', error: GRANTS_UNKNOWN_ERROR };
+    if (grantsHeld) return { kind: 'failed', error: GRANTS_HELD_ERROR };
 
     if (result.ticketErrors.length > 0) {
       const isTerminalFailure = result.ticketErrors.every(ticketError => !ticketError.retryable);

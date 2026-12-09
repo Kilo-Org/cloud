@@ -7,7 +7,7 @@ import {
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
-import { acceptClientAssertion, byteaParameter, liveWebSession } from '../bff/session-queries';
+import { acceptClientAssertion, byteaParameter, readWebSession } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations } from '../db/schema';
@@ -39,13 +39,20 @@ export async function mintBrowserToken(
   const { environment, scope, orgId, assertion, inheritedMembership } = input;
   const { rows } = await tx.execute(sql`select now()::text as mint_time, ${scope}::uts.scope`);
   const mintTime = new Date(ClockRow.parse(rows[0]).mint_time);
+  // One snapshot classifies the session before the assertion is spent: an ended, expired or
+  // revoked session is terminal, and a live session whose active account a prepared hold masks is
+  // a retryable 503, so the retry's proof still works and delivery resumes after the abort.
+  const hash = byteaParameter(input.handleHash);
+  const read = await readWebSession(tx, hash);
+  if (read.outcome === 'temporarily_unavailable') {
+    return { outcome: 'temporarily_unavailable' };
+  }
+  if (read.outcome === 'invalid_session') return { outcome: 'invalid_session' };
+  const live = read.session;
+  if (!live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
   if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt))) {
     return { outcome: 'assertion_replay' };
   }
-
-  const hash = byteaParameter(input.handleHash);
-  const live = await liveWebSession(tx, hash);
-  if (!live || !live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
   // A staff-only scope is minted only for an account on the staff list; the passkey step-up below
   // is a second gate, not a substitute.
   if (input.staff !== undefined && !input.staff.accountIds.has(live.accountId)) {

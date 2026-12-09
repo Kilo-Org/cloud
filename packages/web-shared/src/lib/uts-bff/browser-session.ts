@@ -785,6 +785,8 @@ type IssuerSessionRead =
   | {
       status: 'active';
       session: BrowserSession;
+      /** When this issuer call started; the stale bound counts from here, not from its answer. */
+      readAt: number;
       /** Served from the last good read after a rate-limited refusal, not freshly confirmed. */
       fromCache?: true;
     }
@@ -801,8 +803,11 @@ async function readIssuerSession(
   setup: BrowserSessionSetup,
   handle: string
 ): Promise<IssuerSessionRead> {
+  // The cache counts its revocation window from when UTS read the session, so the clock starts
+  // before the call: a slow answer must not extend how long its result is served.
+  const startedAt = Date.now();
   const read = await setup.client.readSession(handle);
-  if (read.kind === 'ok') return { status: 'active', session: read.value };
+  if (read.kind === 'ok') return { status: 'active', session: read.value, readAt: startedAt };
   if (read.kind === 'invalid_session') return { status: 'ended' };
   return {
     status: 'unavailable',
@@ -863,7 +868,7 @@ const MAX_CACHED_SESSION_READS = 10_000;
 
 type SessionReadCacheEntry = {
   session: BrowserSession;
-  /** When UTS last confirmed the session. */
+  /** When UTS began reading the session; the revocation bound counts from here. */
   readAt: number;
   /** When a read last used the entry, so a rate-limited entry is not retried on every request. */
   usedAt: number;
@@ -928,8 +933,10 @@ function rememberSessionRead(key: string, session: BrowserSession, now: number):
 /**
  * Whether an issuer refusal is transient enough to answer from the last good read: a spent
  * allowance (429) or any 5xx, which the client reports as `unavailable` (503) or `upstream_error`
- * (every other 5xx). A timeout, a network error or a missing client key says nothing about whether
- * the session is live yet, so it stays an outage.
+ * (every other 5xx). A deliberate prepared hold (`account_held`) is answered before this and is
+ * never transient: its cached session was proof from before the hold. A timeout, a network error
+ * or a missing client key says nothing about whether the session is live yet, so it stays an
+ * outage.
  */
 function isTransientIssuerRefusal(
   read: IssuerSessionRead
@@ -952,6 +959,14 @@ async function readIssuerSessionWithGrace(
   handle: string
 ): Promise<IssuerSessionRead> {
   const read = await readIssuerSession(setup, handle);
+  if (read.status === 'unavailable' && read.reason === 'account_held') {
+    // A prepared authority hold masks a live account. A cached `active` is proof from before the
+    // hold and must never answer it: drop it and any in-flight answer racing the hold.
+    invalidateSessionRead(key);
+    countedIssuerRefusalWarnings += 1;
+    warnExceptInTest('UTS browser session read held; served no cached session');
+    return { ...read, counted: true };
+  }
   if (!isTransientIssuerRefusal(read)) return read;
   // Bound from the last authoritative read, checked after the issuer answers: a slow refusal must
   // not serve a session that passed the stale bound or its own deadlines while the call was in
@@ -966,7 +981,12 @@ async function readIssuerSessionWithGrace(
     fallback.usedAt = after;
     countedIssuerRefusalWarnings += 1;
     warnExceptInTest('UTS browser session read unavailable; served the last good session');
-    return { status: 'active', session: fallback.session, fromCache: true };
+    return {
+      status: 'active',
+      session: fallback.session,
+      readAt: fallback.readAt,
+      fromCache: true,
+    };
   }
   if (fallback !== undefined && after - fallback.readAt > BROWSER_SESSION_READ_MAX_AGE_MS) {
     sessionReadCache.delete(key);
@@ -994,7 +1014,7 @@ async function sharedIssuerSessionRead(
   entry.promise = (async () => {
     const read = await readIssuerSessionWithGrace(setup, key, handle);
     if (read.status === 'active' && read.fromCache !== true && !entry.invalidated) {
-      rememberSessionRead(key, read.session, Date.now());
+      rememberSessionRead(key, read.session, read.readAt);
     }
     return read;
   })();

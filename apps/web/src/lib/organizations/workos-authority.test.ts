@@ -8,8 +8,15 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   resolveEffectiveOrganizationSsoPolicy: jest.fn(),
 }));
 
-const mockGetOrganizationByExternalId = jest.fn();
-const mockListConnections = jest.fn();
+const mockGetOrganizationByExternalId = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockListConnections =
+  jest.fn<
+    (input: {
+      organizationId: string;
+      limit: number;
+      after?: string;
+    }) => Promise<{ data: Connection[]; listMetadata: { after?: string } }>
+  >();
 const workos = {
   organizations: { getOrganizationByExternalId: mockGetOrganizationByExternalId },
   sso: { listConnections: mockListConnections },

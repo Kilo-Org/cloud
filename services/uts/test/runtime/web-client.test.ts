@@ -553,7 +553,37 @@ describe('browser-session API', () => {
     const retry = await call(formRequest(path('read'), await fields('read')), webDeps(held));
     expect(retry.status).toBe(503);
     expect(retry.headers.get('Retry-After')).toBe('2');
-    expect(await errorOf(retry)).toBe('temporarily_unavailable');
+    expect(await errorOf(retry)).toBe('account_held');
+    // Mint and ticket answer the same deliberate 503, so a caller never serves a cached
+    // `active` or treats the reading as a generic upstream outage.
+    const heldStore = fakeSessions({
+      mint: async () => ({ outcome: 'temporarily_unavailable' }),
+      issueTicket: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const heldToken = await call(
+      formRequest(
+        path('token'),
+        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+      ),
+      webDeps(heldStore)
+    );
+    expect(heldToken.status).toBe(503);
+    expect(heldToken.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(heldToken)).toBe('account_held');
+    const heldTicket = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(heldStore)
+    );
+    expect(heldTicket.status).toBe(503);
+    expect(heldTicket.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(heldTicket)).toBe('account_held');
     const noHandle = await call(
       formRequest(path('read'), await assertionFields(`${ISSUER}${path('read')}`)),
       webDeps(dead)

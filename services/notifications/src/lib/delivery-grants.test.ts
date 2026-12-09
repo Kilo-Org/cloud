@@ -30,14 +30,20 @@ function mintBinding(issued: boolean) {
 
 /** A UTS stand-in on the global fetch that answers `answer(pairs)` and records each request. */
 function utsAnswers(answer: (pairs: GrantPair[]) => Response) {
-  const requests: { url: string; authorization: string | null; pairs: GrantPair[] }[] = [];
+  const requests: {
+    url: string;
+    authorization: string | null;
+    pairs: GrantPair[];
+    held?: boolean;
+  }[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const request = new Request(input, init);
-    const body = (await request.json()) as { pairs: GrantPair[] };
+    const body = (await request.json()) as { pairs: GrantPair[]; held?: boolean };
     requests.push({
       url: request.url,
       authorization: request.headers.get('authorization'),
       pairs: body.pairs,
+      held: body.held,
     });
     return answer(body.pairs);
   });
@@ -67,6 +73,7 @@ describe('delivery grant liveness', () => {
     const requests = utsAnswers(pairs =>
       Response.json({
         live: pairs.filter(pair => pair.sid === LIVE_SID && pair.user_id === 'user-a'),
+        held: [],
       })
     );
     const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
@@ -76,9 +83,12 @@ describe('delivery grant liveness', () => {
     expect(kept.rows.map(row => row.token)).toEqual(['legacy', 'live']);
     // A complete answer is never unknown, even for the pairs it left out.
     expect(kept.unknown).toBe(false);
+    expect(kept.held).toBe(false);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.url).toBe(`${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`);
     expect(requests[0]?.authorization).toBe('Bearer minted.uts.token');
+    // The dispatch asks for the hold separation so a masked grant is never sent a wake.
+    expect(requests[0]?.held).toBe(true);
     expect(requests[0]?.pairs).toEqual([
       { user_id: 'user-a', sid: LIVE_SID },
       { user_id: 'user-a', sid: DEAD_SID },
@@ -95,6 +105,7 @@ describe('delivery grant liveness', () => {
     expect(kept).toEqual({
       rows: [{ token: 'legacy', userId: 'user-a', utsSid: null }],
       unknown: false,
+      held: false,
     });
     expect(requests).toEqual([]);
   });
@@ -128,12 +139,15 @@ describe('delivery grant liveness', () => {
     expect(kept.rows.map(row => row.token)).toEqual(['legacy']);
     // Staging can never answer; every other failure may pass, so a later attempt may send.
     expect(kept.unknown).toBe(setup.workerEnv !== 'staging');
+    expect(kept.held).toBe(false);
   });
 
   it('skips a malformed sid and the pairs past the bound without asking about them', async () => {
-    const ask = vi.fn<GrantLiveness>(
-      async pairs => new Set(pairs.map(p => pairKey(p.user_id, p.sid)))
-    );
+    const ask = vi.fn<GrantLiveness>(async pairs => ({
+      live: new Set(pairs.map(p => pairKey(p.user_id, p.sid))),
+      held: new Set<string>(),
+      heldReported: true,
+    }));
     const many = Array.from({ length: 201 }, (_, index) => ({
       token: `t${index}`,
       userId: `user-${index}`,
@@ -148,5 +162,34 @@ describe('delivery grant liveness', () => {
     expect(kept.rows.map(row => row.token)).not.toContain('bad');
     expect(kept.rows).toHaveLength(200);
     expect(kept.unknown).toBe(false);
+    expect(kept.held).toBe(false);
+  });
+
+  it('skips a held grant and reports it, and retries when a producer omits held', async () => {
+    let heldReported = true;
+    utsAnswers(pairs =>
+      Response.json({
+        live: pairs.filter(pair => pair.sid === LIVE_SID),
+        ...(heldReported ? { held: pairs.filter(pair => pair.sid === DEAD_SID) } : {}),
+      })
+    );
+    const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
+    const listed = [
+      { token: 'legacy', userId: 'user-a', utsSid: null },
+      { token: 'live', userId: 'user-a', utsSid: LIVE_SID },
+      { token: 'held', userId: 'user-a', utsSid: DEAD_SID },
+    ];
+    const kept = await deliverableRows(listed, liveness);
+    expect(kept.rows.map(row => row.token)).toEqual(['legacy', 'live']);
+    // The held row is skipped without being reported unknown, so nothing is retired.
+    expect(kept.held).toBe(true);
+    expect(kept.unknown).toBe(false);
+    // An earlier producer omits `held` even though this caller asked: a skipped stamped row
+    // cannot be told from an ended one, so the caller retries instead of recording it terminal.
+    heldReported = false;
+    const older = await deliverableRows(listed, liveness);
+    expect(older.rows.map(row => row.token)).toEqual(['legacy', 'live']);
+    expect(older.unknown).toBe(true);
+    expect(older.held).toBe(false);
   });
 });

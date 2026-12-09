@@ -11,6 +11,7 @@ import { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import {
   BrowserSessionModeContext,
+  SignOutUnfinishedError,
   type BrowserSessionMode,
   type BrowserSignOutOptions,
 } from '@/lib/auth/browser-sign-out';
@@ -99,7 +100,7 @@ describe('performStepUpReauth', () => {
     });
   });
 
-  it('does not use raw sign-out after a newly scoped browser refuses legacy revocation', async () => {
+  it('does not sign out after a newly scoped browser refuses legacy revocation', async () => {
     const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
     await expect(
       performStepUpReauth({
@@ -109,6 +110,38 @@ describe('performStepUpReauth', () => {
         signOut,
       })
     ).rejects.toThrow('The sign-out did not finish');
+    expect(signOut).not.toHaveBeenCalled();
+  });
+
+  it('does not sign out after a 500 revocation answer', async () => {
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    const error: unknown = await performStepUpReauth({
+      mode: 'nextauth',
+      pathname: '/admin',
+      revoke: () => Promise.resolve(new Response(null, { status: 500 })),
+      signOut,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    expect(signOut).not.toHaveBeenCalled();
+  });
+
+  it('does not sign out after a 503 revocation answer and reports its retry delay', async () => {
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    const error: unknown = await performStepUpReauth({
+      mode: 'nextauth',
+      pathname: '/admin',
+      revoke: () =>
+        Promise.resolve(new Response(null, { status: 503, headers: { 'retry-after': '7' } })),
+      signOut,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    expect((error as SignOutUnfinishedError).retryAfterSeconds).toBe(7);
     expect(signOut).not.toHaveBeenCalled();
   });
 });
@@ -274,13 +307,28 @@ describe('StepUpSignInAgainButton', () => {
     expect(button.disabled).toBe(false);
   });
 
-  it('under NextAuth a failed revocation still signs out through NextAuth, as before', async () => {
-    const button = await mount('nextauth', [503]);
+  it('under NextAuth an unconfirmed revocation keeps the session, and the control retries', async () => {
+    const button = await mount('nextauth', [503, 200]);
 
     await press(button);
     expect(posted()).toEqual([REVOKE]);
-    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
+    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+    expect(button.disabled).toBe(false);
+
+    // The same control retries the revocation, and only its confirmation signs out.
+    await press(button);
+    expect(posted()).toEqual([REVOKE, REVOKE]);
+    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
+  });
+
+  it('under NextAuth a 500 revocation also stays on the page', async () => {
+    const button = await mount('nextauth', [500]);
+
+    await press(button);
+    expect(posted()).toEqual([REVOKE]);
+    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
+    expect(button.disabled).toBe(false);
   });
 });

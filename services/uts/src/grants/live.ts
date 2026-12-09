@@ -1,12 +1,15 @@
 import {
+  GrantPairSchema,
   GrantsLiveAnswerSchema,
   GrantsLiveRequestSchema,
+  UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_GRANTS_LIVE_PATH,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
   type GrantPair,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { jsonResponse } from '../responses';
@@ -19,8 +22,28 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subject
  * asked; a store that cannot answer fails the route (503/500), never an empty answer.
  */
 
-/** The live subset of `pairs`. */
-export type GrantsLiveRead = (pairs: readonly GrantPair[]) => Promise<GrantPair[]>;
+/**
+ * The answer: the live subset of `pairs`, plus the grants a prepared hold masks for the length of
+ * a credential removal when the caller asked for `held`. A caller that does not ask keeps those
+ * grants in `live`, so registration ownership never changes hands during a hold that clears on its
+ * own; a caller that asks suppresses their delivery without retiring anything.
+ */
+export type GrantsLiveState = { live: GrantPair[]; held: GrantPair[] };
+
+/** The read of `pairs`; `held` separates the masks only when the caller asks for them. */
+export type GrantsLiveRead = (
+  pairs: readonly GrantPair[],
+  options?: { held?: boolean }
+) => Promise<GrantsLiveState>;
+
+/**
+ * The route's own request and answer: the contract's schemas plus the request-gated `held` field,
+ * so a caller of an earlier release, which parses strictly, never receives a field it rejects.
+ */
+const GrantsLiveRequest = GrantsLiveRequestSchema.extend({ held: z.boolean().optional() });
+const GrantsLiveAnswer = GrantsLiveAnswerSchema.extend({
+  held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
+});
 
 /** Seconds a caller waits after a retryable store failure or a read past its deadline. */
 const RETRY_AFTER_SECONDS = 2;
@@ -41,7 +64,7 @@ export function identityStoreGrantsLive(
   connectionString: string,
   context: WaitUntil
 ): GrantsLiveRead {
-  return pairs =>
+  return (pairs, options) =>
     withIdentityStore(
       connectionString,
       context,
@@ -49,8 +72,21 @@ export function identityStoreGrantsLive(
         store.drizzle(async db => {
           const accountIds = sql.param(pairs.map(pair => pair.user_id));
           const grantIds = sql.param(pairs.map(pair => pair.sid));
-          return db
-            .selectDistinct({ user_id: refreshGrants.accountId, sid: refreshGrants.id })
+          // A prepared authority hold masks an otherwise active account as blocked while a
+          // removal is in flight. The grant is still the user's: the hold clears on its own.
+          const accountHeld = sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
+            SELECT 1 FROM uts.authority_holds AS h
+            WHERE h.subject = ${accounts.id}
+              AND h.state = 'prepared'
+              AND h.saved_status = 'active'
+          ))`;
+          const rows = await db
+            .selectDistinct({
+              user_id: refreshGrants.accountId,
+              sid: refreshGrants.id,
+              accountActive: sql<boolean>`${accounts.status} = 'active'`,
+              accountHeld,
+            })
             .from(
               sql`unnest(${accountIds}::text[], ${grantIds}::uuid[]) AS pair (account_id, grant_id)`
             )
@@ -68,19 +104,22 @@ export function identityStoreGrantsLive(
                 eq(refreshGrants.clientId, 'kilo-mobile'),
                 eq(refreshGrants.status, 'active'),
                 eq(deviceSessions.status, 'active'),
-                // A prepared authority hold masks an otherwise active account as blocked while a
-                // removal is in flight. The grant is still the user's: the hold clears on its
-                // own, so delivery registration keeps it instead of treating it as ended.
-                sql`(${accounts.status} = 'active' OR EXISTS (
-                  SELECT 1 FROM uts.authority_holds AS h
-                  WHERE h.subject = ${accounts.id}
-                    AND h.state = 'prepared'
-                    AND h.saved_status = 'active'
-                ))`,
+                sql`(${accounts.status} = 'active' OR ${accountHeld})`,
                 gt(refreshGrants.idleExpiresAt, sql`now()`),
                 gt(refreshGrants.expiresAt, sql`now()`)
               )
             );
+          // One snapshot decides both answers: a masked grant the caller asked to separate is
+          // `held` instead of `live`; one it did not ask about stays `live`, so a registration
+          // owned by that account is never taken over during a hold.
+          const live: GrantPair[] = [];
+          const held: GrantPair[] = [];
+          for (const row of rows) {
+            const pair = { user_id: row.user_id, sid: row.sid };
+            if (row.accountActive) live.push(pair);
+            else if (row.accountHeld) (options?.held === true ? held : live).push(pair);
+          }
+          return { live, held };
         }),
       { connectionTimeoutMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS }
     );
@@ -139,20 +178,24 @@ export async function handleGrantsLiveRequest(
   }
   if (deps.read === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);
-  const parsed = GrantsLiveRequestSchema.safeParse(body);
+  const parsed = GrantsLiveRequest.safeParse(body);
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  let live: GrantPair[];
+  // A caller asks for `held` explicitly so a caller of an earlier release, which parses the
+  // answer strictly, keeps accepting one that omits it.
+  const withHeld = parsed.data.held === true;
+  let outcome: GrantsLiveState | Response;
   const deadline = Promise.withResolvers<typeof TIMED_OUT>();
   const timer = setTimeout(() => deadline.resolve(TIMED_OUT), GRANTS_LIVE_DEADLINE_MS);
   try {
-    const pending = deps.read(parsed.data.pairs);
-    const answer = await Promise.race([pending, deadline.promise]);
-    if (answer === TIMED_OUT) {
+    const pending = deps.read(parsed.data.pairs, withHeld ? { held: true } : undefined);
+    const settled = await Promise.race([pending, deadline.promise]);
+    if (settled === TIMED_OUT) {
       void pending.catch(() => undefined);
       console.error(JSON.stringify({ event: 'uts.grants_live.timed_out' }));
-      return unavailable(RETRY_AFTER_SECONDS);
+      outcome = unavailable(RETRY_AFTER_SECONDS);
+    } else {
+      outcome = settled;
     }
-    live = answer;
   } catch (error) {
     if (!(error instanceof IdentityStoreError)) throw error;
     // The log names the failure kind and the SQLSTATE, never an id.
@@ -163,11 +206,19 @@ export async function handleGrantsLiveRequest(
         sqlState: error.sqlState,
       })
     );
-    return error.failure === 'retryable'
-      ? unavailable(RETRY_AFTER_SECONDS)
-      : jsonResponse({ error: 'server_error' }, 500);
+    outcome =
+      error.failure === 'retryable'
+        ? unavailable(RETRY_AFTER_SECONDS)
+        : jsonResponse({ error: 'server_error' }, 500);
   } finally {
     clearTimeout(timer);
   }
-  return jsonResponse(GrantsLiveAnswerSchema.parse({ live }), 200);
+  if (outcome instanceof Response) return outcome;
+  return jsonResponse(
+    GrantsLiveAnswer.parse({
+      live: outcome.live,
+      ...(withHeld ? { held: outcome.held } : {}),
+    }),
+    200
+  );
 }

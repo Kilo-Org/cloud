@@ -215,6 +215,32 @@ test('a publication rollback restores the consumed claim so reloading finishes t
   expect(restoreBrowserContinuation).toHaveBeenCalledTimes(1);
 });
 
+test('a failed claim restore keeps the reservation instead of destroying both', async () => {
+  jest
+    .mocked(completeBrowserSignIn)
+    .mockImplementation(async (_setup, _request, _admit, reserve) => {
+      expect((await reserve?.(state, code))?.kind).toBe('ready');
+      return {
+        kind: 'signed_in' as const,
+        userId: 'synthetic-reload-subject',
+        location: 'https://app.example.test/profile',
+        expiresAt: '2099-01-01T00:00:00Z',
+        setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+      };
+    });
+  jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+  jest
+    .mocked(restoreBrowserContinuation)
+    .mockRejectedValueOnce(new Error('synthetic restore failure'));
+
+  const failed = await callback();
+  expect(failed.status).toBe(503);
+  expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
+  // The proof never came back, so the reservation must stay: releasing it would destroy the only
+  // remaining record of the operation.
+  expect(releaseBrowserAuthority).not.toHaveBeenCalled();
+});
+
 test('a late callback for a newer generation cannot exchange or release its reservation', async () => {
   authority = { ...initial, generation: 'newer' };
   const response = await callback();

@@ -1210,4 +1210,76 @@ describe('getAuthorizedOrgContext', () => {
       ]);
     });
   });
+
+  describe('legacy signed organization', () => {
+    /** An A-bound legacy bearer: the gate reports the signed organization in canonical spelling. */
+    function signedAuth(
+      user: User,
+      signedOrganizationId: string | undefined
+    ): typeof getUserFromAuth {
+      return async () => ({
+        user,
+        authFailedResponse: null,
+        credential: 'human_bearer',
+        ...(signedOrganizationId !== undefined && { signedOrganizationId }),
+      });
+    }
+
+    test('refuses a differently signed legacy credential before any admission', async () => {
+      const user = await insertTestUser({ is_admin: true });
+      // The caller could act as staff on the path organization; the signed credential still wins.
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'owner',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: signedAuth(user, '22222222-2222-4222-8222-222222222222'),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(403);
+        await expect(result.nextResponse.json()).resolves.toEqual({ error: 'org_mismatch' });
+      }
+      expect(mockCaptureEvent).not.toHaveBeenCalled();
+      expect(mockCaptureMessage).not.toHaveBeenCalled();
+    });
+
+    test('admits a credential whose signed organization differs only in case', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: signedAuth(user, testOrganizationId.toUpperCase()),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
+    });
+
+    test('keeps an unbound legacy credential on the membership check', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: signedAuth(user, undefined),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
+    });
+  });
 });

@@ -63,6 +63,8 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE } from '@kilocode/app-shared/byok-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { rootRouter } from '@/routers/root-router';
 import {
   ai_gateway_metadata_cache,
   byok_api_keys,
@@ -70,6 +72,7 @@ import {
   coding_plan_subscriptions,
   direct_byok_model_lists,
   organization_audit_logs,
+  organization_sso_domains,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
@@ -161,6 +164,20 @@ describe('BYOK Router', () => {
     await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, organizationB.id));
     await db.delete(byok_api_keys).where(eq(byok_api_keys.kilo_user_id, ownerUser.id));
   });
+
+  /** A verified UTS user bearer, with the tenant facts its token signed. */
+  function utsCaller(extra: {
+    signedOrganizationId?: string;
+    utsInteractiveSso?: { amr: readonly string[] | undefined };
+  }) {
+    return createCallerFactory(rootRouter)({
+      user: ownerUser,
+      authViaToken: true,
+      credential: 'human_bearer',
+      userBearerFamily: 'uts' as const,
+      ...extra,
+    });
+  }
 
   describe('listProviders', () => {
     test('offers every addable provider and not the deprecated codestral key', async () => {
@@ -713,6 +730,80 @@ describe('BYOK Router', () => {
         envelope_version: 1,
       });
       expect(JSON.stringify(dbKey.encrypted_api_key_envelope)).not.toContain('sk-ant-test-key-123');
+    });
+
+    test('refuses a create for an organization the UTS bearer does not sign', async () => {
+      // The bearer signs org A; naming org B is refused by the credential binding, before any
+      // membership read could admit the caller there.
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      await expect(
+        caller.byok.create({
+          organizationId: organizationB.id,
+          provider_id: 'anthropic',
+          api_key: 'sk-ant-test-key-123',
+        })
+      ).rejects.toThrow('Organization does not match the credential');
+      expect(
+        await db
+          .select()
+          .from(byok_api_keys)
+          .where(eq(byok_api_keys.organization_id, organizationB.id))
+      ).toHaveLength(0);
+    });
+
+    test('admits a signed organization spelled in another case', async () => {
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      const result = await caller.byok.create({
+        organizationId: organizationA.id.toUpperCase(),
+        provider_id: 'anthropic',
+        api_key: 'sk-ant-test-key-123',
+      });
+
+      expect(result.provider_id).toBe('anthropic');
+    });
+
+    test('refuses a personal bearer on an SSO-required organization', async () => {
+      await db.insert(organization_sso_domains).values({
+        organization_id: organizationA.id,
+        domain: `byok-sso-${crypto.randomUUID()}.example.test`,
+      });
+      try {
+        const caller = utsCaller({ utsInteractiveSso: { amr: undefined } });
+
+        await expect(
+          caller.byok.create({
+            organizationId: organizationA.id,
+            provider_id: 'anthropic',
+            api_key: 'sk-ant-test-key-123',
+          })
+        ).rejects.toThrow('This organization requires SSO sign-in');
+        expect(
+          await db
+            .select()
+            .from(byok_api_keys)
+            .where(eq(byok_api_keys.organization_id, organizationA.id))
+        ).toHaveLength(0);
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organizationA.id));
+      }
+    });
+
+    test('admits a personal bearer to an organization without an SSO policy', async () => {
+      // A personal PAT keeps working for a non-SSO organization: the policy admits it rather
+      // than demanding an SSO sign-in record.
+      const caller = utsCaller({ utsInteractiveSso: { amr: undefined } });
+
+      const result = await caller.byok.create({
+        organizationId: organizationA.id,
+        provider_id: 'anthropic',
+        api_key: 'sk-ant-test-key-123',
+      });
+
+      expect(result.provider_id).toBe('anthropic');
     });
 
     test('should create a Vertex BYOK credential', async () => {

@@ -238,8 +238,11 @@ describe('sendPushNotifications', () => {
             userId: 'user-1',
             utsSid: stamped.has(String(candidate.to)) ? grantSid : null,
           })),
-          async pairs =>
-            new Set(loggedOut ? [] : pairs.map(pair => pairKey(pair.user_id, pair.sid)))
+          async pairs => ({
+            live: new Set(loggedOut ? [] : pairs.map(pair => pairKey(pair.user_id, pair.sid))),
+            held: new Set(),
+            heldReported: true,
+          })
         )
       ).rows.map(row => row.candidate)
     );

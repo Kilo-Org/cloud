@@ -4,6 +4,7 @@ import React from 'react';
 import { useState } from 'react';
 import {
   SignOutUnfinishedError,
+  retryAfterSeconds,
   signOutBrowser,
   useBrowserSessionMode,
   type BrowserSessionMode,
@@ -39,9 +40,12 @@ export function scrubbedReauthUrl(pathname: string, search: string, hash: string
 /**
  * Revoke every web session, then sign out this browser into a fresh sign-in.
  *
- * `nextauth`: a failed revocation still signs this browser out, as before. `uts`: the sign-out
- * itself revokes and must have the revocation confirmed before it ends this browser's session or
- * leaves the page; an unconfirmed step throws with the page and every cookie in place.
+ * `nextauth`: a revocation that never answered still signs this browser out, as before. A
+ * revocation answer that is not a 2xx is unfinished: the server session was not confirmed gone,
+ * so neither this browser nor its cookies may be discarded before the operator retries.
+ * `uts`: the sign-out itself revokes and must have the revocation confirmed before it ends this
+ * browser's session or leaves the page; an unconfirmed step throws with the page and every cookie
+ * in place.
  */
 export async function performStepUpReauth(deps: {
   mode: BrowserSessionMode;
@@ -54,15 +58,21 @@ export async function performStepUpReauth(deps: {
     await deps.signOut({ callbackUrl, revokeAllBrowsers: true });
     return;
   }
-  let scoped = false;
+  let revoked: unknown;
   try {
-    const result = await deps.revoke();
-    scoped = result instanceof Response && result.status === 409;
+    revoked = await deps.revoke();
   } catch {
     // The sign-out below still clears this browser; the pepper rotation is
     // only needed to invalidate other sessions.
+    revoked = null;
   }
-  if (scoped) throw new SignOutUnfinishedError(null);
+  if (revoked instanceof Response) {
+    // A scoped browser (409) or any other unconfirmed withdrawal (500, 503, …) must not be
+    // followed by a raw sign-out: that would destroy this browser's proof while the account's
+    // sessions stay live. The page stays put with its button so the attempt can be repeated.
+    if (revoked.status === 409) throw new SignOutUnfinishedError(null);
+    if (!revoked.ok) throw new SignOutUnfinishedError(retryAfterSeconds(revoked));
+  }
   await deps.signOut({ callbackUrl });
 }
 

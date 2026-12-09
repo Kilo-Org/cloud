@@ -282,7 +282,11 @@ describe('glanceableDeliveryDeps widget targets', () => {
     vi.clearAllMocks();
     fakeDb.retired = [];
     vi.mocked(sendWidgetApns).mockResolvedValue(undefined);
-    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({ status: 'ok', revoked: [] });
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: [],
+      held: [],
+    });
   });
 
   it('delivers once per installation and never to a replaced grant row', async () => {
@@ -362,7 +366,11 @@ describe('glanceableDeliveryDeps widget targets', () => {
         updated_at: '2026-11-28T00:00:00.000Z',
       }),
     ];
-    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({ status: 'ok', revoked: ['new'] });
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: ['new'],
+      held: [],
+    });
     const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
@@ -409,6 +417,34 @@ describe('glanceableDeliveryDeps widget targets', () => {
     expect(fakeDb.retired).toEqual([]);
   });
 
+  it('suppresses a chunk whose answer omits held, without retiring anything', async () => {
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-old-producer',
+        token: 'old-producer-token',
+        grant_id: 'grant-old',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+    ];
+    // An earlier feed Worker omits `held` even though delivery asks for it: the grant could be
+    // masked, so the chunk is unavailable and no wake is sent during a hold.
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({ status: 'ok', revoked: [] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+      warn.mockRestore();
+    }
+
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([]);
+    expect(fakeDb.retired).toEqual([]);
+    expect(warn).toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
+  });
+
   it('asks about each grant once when several installations share it', async () => {
     fakeDb.rows = [
       widgetRow({
@@ -448,7 +484,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
     );
     vi.mocked(checkWidgetGrantRevocations).mockImplementation(async (_env, sids) =>
       sids.length === 200
-        ? { status: 'ok', revoked: [] }
+        ? { status: 'ok', revoked: [], held: [] }
         : { status: 'unavailable', retryAfterSeconds: 5 }
     );
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

@@ -87,7 +87,17 @@ export type KiloWebOutcome<T> =
   | { kind: 'invalid_session' }
   | {
       kind: 'retryable';
-      reason: 'unavailable' | 'rate_limited' | 'timeout' | 'network' | 'client_key_unavailable';
+      /**
+       * `account_held`: UTS masks a live session whose account a prepared authority hold saved;
+       * the call can succeed once the hold clears, but no cached session may answer it.
+       */
+      reason:
+        | 'unavailable'
+        | 'account_held'
+        | 'rate_limited'
+        | 'timeout'
+        | 'network'
+        | 'client_key_unavailable';
       retryAfterSeconds: number | null;
     }
   | {
@@ -395,12 +405,27 @@ export function createKiloWebClient(config: {
           return { kind: 'failed', reason: 'redirect', error: null, httpStatus: response.status };
         }
         if (response.status === 429 || response.status === 503) {
-          void response.body?.cancel().catch(() => undefined);
           const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+          const retryAfterSeconds = SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null;
+          if (response.status === 429) {
+            void response.body?.cancel().catch(() => undefined);
+            return { kind: 'retryable', reason: 'rate_limited', retryAfterSeconds };
+          }
+          // A prepared authority hold answers 503 with its own stable code. It is retryable like
+          // any other 503, but a caller must not answer it from a session cached before the hold.
+          const refusal = await readBounded(response, MAX_RESPONSE_BYTES)
+            .then(body => {
+              try {
+                return OAuthErrorBodySchema.safeParse(JSON.parse(body ?? '')).data?.error ?? null;
+              } catch {
+                return null;
+              }
+            })
+            .catch(() => null);
           return {
             kind: 'retryable',
-            reason: response.status === 429 ? 'rate_limited' : 'unavailable',
-            retryAfterSeconds: SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null,
+            reason: refusal === 'account_held' ? 'account_held' : 'unavailable',
+            retryAfterSeconds,
           };
         }
         if (response.status >= 500) {

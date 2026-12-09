@@ -41,11 +41,19 @@ export type GatewayBearer =
       subject: string;
       /**
        * The organization the credential binds: a UUID pins that payer, `null` pins the personal
-       * payer (a personal PAT or a personal runtime delegation, which refuses any organization
-       * header), and absence admits the header a first-party personal token selects.
+       * payer (a personal runtime delegation, which refuses any organization header), and absence
+       * admits the header a first-party personal token selects.
        */
       boundOrganizationId?: string | null;
-      /** Present on an interactive user token: the organization's live SSO policy decides it. */
+      /**
+       * Set on an organization-bound renewable runtime delegation: the request must repeat the
+       * signed organization in the header instead of billing it silently.
+       */
+      requireOrganizationHeader?: boolean;
+      /**
+       * Present on an interactive user token and on a personal PAT: the organization's live SSO
+       * policy decides it. `tokenOrganizationId` is passed only when the credential binds one.
+       */
       interactiveSso?: { amr: readonly string[] | undefined };
     }
   | { kind: 'uts-org-bot'; organizationId: string }
@@ -71,6 +79,12 @@ export type GatewayBearer =
 
 const LEGACY = { kind: 'legacy' } as const;
 const ORGANIZATION_ID = z.uuid();
+
+/** The organization a request names, trimmed: a blank or whitespace header names none. */
+function requestedOrganizationId(headers: Headers): string | null {
+  const value = headers.get(ORGANIZATION_ID_HEADER)?.trim();
+  return value === undefined || value === '' ? null : value;
+}
 
 function refuse({
   status,
@@ -126,7 +140,7 @@ export function resolveGatewayBearer(
     token,
     headers,
     route && {
-      requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
+      requestedOrganizationId: requestedOrganizationId(headers),
       allowBot: route === 'bot-chat',
       allowBotRuntime: true,
       allowCi: route === 'ci-chat' || route === 'bot-chat',
@@ -162,7 +176,7 @@ async function getGatewayUtsAccount(
   organizationId: string | undefined,
   botRefusal?: { error: string; reason: string },
   organizationService = false,
-  interactiveSso?: { amr: readonly string[] | undefined; tokenOrganizationId: string | null }
+  interactiveSso?: { amr: readonly string[] | undefined; tokenOrganizationId?: string | null }
 ) {
   try {
     const user = await findUserById(subject, readDb);
@@ -196,9 +210,10 @@ async function getGatewayUtsAccount(
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
       // An interactive user token answers to the organization's live SSO policy: its `amr` must
-      // record SSO for the organization the token itself binds. A personal token binds none, so an
-      // SSO sign-in for another organization cannot stand as this payer's proof. A workload or bot
-      // token carries no `interactiveSso` and keeps its grant-based admission.
+      // record an SSO sign-in. A token that binds an organization also proves it signed for that
+      // payer (or, under an inherited policy, for the parent the policy comes from). A personal
+      // token binds none, so only its own sign-in method stands as proof. A workload or bot token
+      // carries no `interactiveSso` and keeps its grant-based admission.
       if (
         interactiveSso !== undefined &&
         !(await admitsInteractiveOrganizationCredential(readDb, {
@@ -347,7 +362,7 @@ async function authorizePresentedBearer(
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId, BENCHMARK_BOT_REFUSAL);
   }
   if (bearer.kind === 'uts-cimd') {
-    const requested = headers.get(ORGANIZATION_ID_HEADER);
+    const requested = requestedOrganizationId(headers);
     const organizationId = bearer.organizationId?.toLowerCase();
     if (requested !== null && requested.toLowerCase() !== organizationId) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
@@ -363,14 +378,14 @@ async function authorizePresentedBearer(
     );
   }
   if (bearer.kind === 'uts-org-bot') {
-    const requested = headers.get(ORGANIZATION_ID_HEADER);
+    const requested = requestedOrganizationId(headers);
     if (requested !== null && requested.toLowerCase() !== bearer.organizationId) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'bot_key_org' });
     }
     return getGatewayUtsOrganizationBot(bearer.organizationId);
   }
   if (bearer.kind === 'uts') {
-    const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+    const requested = requestedOrganizationId(headers) ?? undefined;
     const pinned = bearer.boundOrganizationId;
     // A pinned credential names its only payer: a personal PAT or personal runtime delegation
     // (`null`) refuses every organization header, and a signed organization admits only its own.
@@ -381,6 +396,11 @@ async function authorizePresentedBearer(
       return getGatewayUtsAccount(bearer.subject, undefined);
     }
     const bound = pinned?.toLowerCase();
+    // An organization-bound runtime delegation must repeat its signed payer: a missing header is
+    // refused rather than billed silently.
+    if (bearer.requireOrganizationHeader === true && requested === undefined) {
+      return refuse({ status: 403, error: 'org_mismatch', reason: 'org_header_required' });
+    }
     // The signed organization is the payer whether or not the request repeats it; a different
     // header is refused rather than billed.
     if (bound !== undefined && requested !== undefined && requested.toLowerCase() !== bound) {
@@ -393,7 +413,12 @@ async function authorizePresentedBearer(
       false,
       bearer.interactiveSso === undefined
         ? undefined
-        : { ...bearer.interactiveSso, tokenOrganizationId: bound ?? null }
+        : {
+            ...bearer.interactiveSso,
+            // A token that binds no organization proves only its own SSO sign-in; naming one here
+            // would refuse every personal session before the organization's policy is read.
+            ...(bound !== undefined ? { tokenOrganizationId: bound } : {}),
+          }
     );
   }
   const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });

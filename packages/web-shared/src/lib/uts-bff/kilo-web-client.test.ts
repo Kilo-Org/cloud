@@ -531,3 +531,31 @@ describe('mintAccountTicket', () => {
     });
   });
 });
+
+describe('readSession refusals', () => {
+  it('distinguishes a prepared authority hold from any other 503', async () => {
+    const hold = jest.fn(async () =>
+      Response.json(
+        { error: 'account_held' },
+        { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '5' } }
+      )
+    );
+    await expect(clientWith('production', hold).readSession(HANDLE)).resolves.toEqual({
+      kind: 'retryable',
+      reason: 'account_held',
+      retryAfterSeconds: 5,
+    });
+
+    const outage = jest.fn(async () =>
+      Response.json(
+        { error: 'temporarily_unavailable' },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } }
+      )
+    );
+    await expect(clientWith('production', outage).readSession(HANDLE)).resolves.toEqual({
+      kind: 'retryable',
+      reason: 'unavailable',
+      retryAfterSeconds: null,
+    });
+  });
+});

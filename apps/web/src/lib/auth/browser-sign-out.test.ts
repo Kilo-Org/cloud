@@ -133,11 +133,29 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(mockSignOut).not.toHaveBeenCalled();
   });
 
-  test('a 503 revocation answer offers a retry that revokes before signing out', async () => {
+  test('an unbound 503 revocation answer offers no automatic retry', async () => {
     fetchSpy.mockResolvedValueOnce(answer(503, { 'retry-after': '7' }));
     const error = await signOutBrowser('nextauth', {
       callbackUrl: '/',
       revokeAllBrowsers: true,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    if (!(error instanceof SignOutUnfinishedError)) throw new Error('Expected a stop');
+    expect(error.retryAfterSeconds).toBe(7);
+    // Another tab may have signed in as someone else since: only a fresh action may retry.
+    expect(error.resume).toBeUndefined();
+    expect(mockSignOut).not.toHaveBeenCalled();
+  });
+
+  test('a bound 503 revocation retries only the same account', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(503, { 'retry-after': '7' }));
+    const error = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+      expectedUserId: 'user-a',
     }).then(
       () => null,
       (thrown: unknown) => thrown
@@ -150,6 +168,8 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     fetchSpy.mockResolvedValueOnce(answer(200));
     await error.resume?.();
     expect(postedPaths()).toEqual([REVOKE, REVOKE]);
+    // The retry carries the account it was bound to, so a newer sign-in is refused, not revoked.
+    expect(signOutBodies()).toEqual([{ expectedUserId: 'user-a' }, { expectedUserId: 'user-a' }]);
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
   });
 });

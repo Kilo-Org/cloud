@@ -8,6 +8,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
+import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
 
 /** The Bitbucket workspace a code-review grant or token-service call is bound to. */
@@ -189,4 +190,74 @@ export async function revokeBitbucketCodeReviewGrants(
         grants.map(({ id }) => id)
       )
     );
+}
+
+export type BitbucketCodeReviewGrantEnrollment = 'enrolled' | 'skipped';
+
+/**
+ * Binds a grant to an enabled Code Reviewer config whose live workspace integration never carried
+ * a grant row. Unlike {@link enrollBitbucketCodeReviewGrant} it never revokes a previous binding:
+ * any existing row, a revoked one included, is a final binding and refuses the write. The caller
+ * mints outside this transaction; `skipped` means the caller must end the minted grant, because a
+ * concurrent enrollment, a disable, a disconnect or a workspace replacement owns the config now.
+ */
+export async function enrollUnenrolledBitbucketCodeReviewGrant(input: {
+  organizationId: string;
+  configId: string;
+  integrationId: string;
+  workspaceUuid: string;
+  userId: string;
+  grantId: string;
+}): Promise<BitbucketCodeReviewGrantEnrollment> {
+  return db.transaction(async tx => {
+    // The exact lifecycle lock a disable takes, so a disable serializes with this commit.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(input.integrationId)}, 0))`
+    );
+    const [config] = await tx
+      .select({ id: agent_configs.id })
+      .from(agent_configs)
+      .where(
+        and(
+          eq(agent_configs.id, input.configId),
+          eq(agent_configs.owned_by_organization_id, input.organizationId),
+          eq(agent_configs.platform, 'bitbucket'),
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.is_enabled, true)
+        )
+      )
+      .for('update');
+    if (!config) return 'skipped';
+    const [integration] = await tx
+      .select({ workspaceUuid: platform_integrations.platform_account_id })
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.id, input.integrationId),
+          eq(platform_integrations.owned_by_organization_id, input.organizationId),
+          eq(platform_integrations.integration_status, 'active'),
+          isNull(platform_integrations.auth_invalid_at)
+        )
+      )
+      .for('update');
+    if (integration?.workspaceUuid !== input.workspaceUuid) return 'skipped';
+    const [existing] = await tx
+      .select({ id: bitbucket_code_review_grants.id })
+      .from(bitbucket_code_review_grants)
+      .where(eq(bitbucket_code_review_grants.platform_integration_id, input.integrationId))
+      .limit(1);
+    if (existing) return 'skipped';
+    const [inserted] = await tx
+      .insert(bitbucket_code_review_grants)
+      .values({
+        grant_id: input.grantId,
+        organization_id: input.organizationId,
+        platform_integration_id: input.integrationId,
+        workspace_uuid: input.workspaceUuid,
+        kilo_user_id: input.userId,
+      })
+      .onConflictDoNothing()
+      .returning({ id: bitbucket_code_review_grants.id });
+    return inserted ? 'enrolled' : 'skipped';
+  });
 }

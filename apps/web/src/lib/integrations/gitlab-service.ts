@@ -36,7 +36,7 @@ import {
   type GitLabForgeGrantEnrollment,
   type GitLabForgeGrantEnrollmentOptions,
 } from '@/lib/integrations/platforms/gitlab/forge-grant';
-import { hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
+import { createGitForgeGrant, hasForgeGrantMetadataKey } from '@/lib/integrations/platforms/git-forge-grants';
 import {
   fetchGitLabProjects,
   fetchGitLabBranches,
@@ -1133,19 +1133,28 @@ export async function enrollSelectedGitLabProjects(
  * the reconnect or save that called this can never fail on enrolment: a connection with no
  * enabled config or project selection, or a request without a UTS browser session, stays as it
  * was, and the next save with a browser session tries again.
+ *
+ * A deferred caller passes the `headers` it captured at the request boundary: `next/headers` no
+ * longer names that request, so the consent comes from an explicit mint closure. The answer names
+ * what happened, for a caller that reports per-connection counts; a connection that needed no
+ * attempt answers null.
  */
 export async function repairGitLabForgeGrantEnrollment(
   owner: AgentConfigOwner,
-  userId: string
-): Promise<void> {
+  userId: string,
+  options?: { headers?: Headers; signal?: AbortSignal }
+): Promise<GitLabForgeGrantEnrollment | null> {
   try {
     const integration = await getGitLabIntegration(owner);
-    if (!integration || readGitLabForgeGrantBinding(integration.metadata) !== null) return;
+    if (!integration || readGitLabForgeGrantBinding(integration.metadata) !== null) return null;
     // The interactive repair is the one path allowed to replace a `null` tombstone, and it must
     // still refuse when the connection's primary credential moved while it read.
     const primary = await gitlabPrimaryCredential(integration.id, integration.integration_type);
-    if (primary === null) return;
-    await enrollSelectedGitLabProjects(owner, userId, undefined, undefined, undefined, {
+    if (primary === null) return null;
+    const headers = options?.headers;
+    const createGrant: GitLabForgeGrantCreate | undefined =
+      headers === undefined ? undefined : request => createGitForgeGrant(headers, userId, request);
+    return await enrollSelectedGitLabProjects(owner, userId, undefined, undefined, createGrant, {
       expectedConnection: {
         integrationId: integration.id,
         credentialTable: primary.credentialTable,
@@ -1153,6 +1162,9 @@ export async function repairGitLabForgeGrantEnrollment(
         credentialVersion: primary.credentialVersion,
         allowTombstone: true,
       },
+      // The caller reads the outcome itself; a browser save never saw this answer.
+      throwOnEnrollmentFailure: false,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
     });
   } catch (error) {
     logExceptInTest('[gitlab] Forge grant enrolment skipped', {
@@ -1160,6 +1172,7 @@ export async function repairGitLabForgeGrantEnrollment(
       reason:
         error instanceof TRPCError ? error.code : error instanceof Error ? error.name : 'unknown',
     });
+    return null;
   }
 }
 

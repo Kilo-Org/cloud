@@ -21,8 +21,9 @@ import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
 } from '@kilocode/db/unattended-work-grants';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { hasForgeGrantMetadataKey } from '../git-forge-grants';
 import {
   validateBitbucketWorkspaceAccessToken,
   type BitbucketWorkspaceAccessTokenRepository,
@@ -680,4 +681,76 @@ export async function connectBitbucketWorkspaceAccessToken(
     }
     throw error;
   }
+}
+
+/** The two metadata keys a bound workspace grant writes; either key means the row enrolled. */
+export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';
+export const BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY = 'workflowGrantSubjectId';
+
+export type BitbucketWorkspaceAccessTokenGrantEnrollment = 'enrolled' | 'skipped';
+
+/**
+ * Binds a workspace grant to an existing live connection that never enrolled. The caller mints
+ * outside this transaction: the organization's credential lock serializes this write against a
+ * concurrent connect, rotate or disconnect, and the update itself re-proves both binding keys
+ * are still absent. `skipped` means the caller must retire the minted grant, because another
+ * writer owns the connection now and its consent is not this one.
+ */
+export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: {
+  organizationId: string;
+  integrationId: string;
+  userId: string;
+  grantId: string;
+}): Promise<BitbucketWorkspaceAccessTokenGrantEnrollment> {
+  const organizationId = canonicalizeOrganizationId(input.organizationId);
+  return db.transaction(async tx => {
+    await acquireOrganizationCredentialLock(tx, organizationId);
+    const [current] = await tx
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.id, input.integrationId),
+          eq(platform_integrations.owned_by_organization_id, organizationId),
+          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+          eq(
+            platform_integrations.integration_type,
+            BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+          ),
+          eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
+          isNull(platform_integrations.auth_invalid_at)
+        )
+      )
+      .for('update');
+    if (!current) return 'skipped';
+    if (
+      hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_GRANT_ID_KEY) ||
+      hasForgeGrantMetadataKey(current.metadata, BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY)
+    ) {
+      return 'skipped';
+    }
+    const [updated] = await tx
+      .update(platform_integrations)
+      .set({
+        metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || jsonb_build_object(${BITBUCKET_WORKSPACE_GRANT_ID_KEY}, ${input.grantId}::text, ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY}, ${input.userId}::text)`,
+        updated_at: sql`now()`,
+      })
+      .where(
+        and(
+          eq(platform_integrations.id, input.integrationId),
+          eq(platform_integrations.owned_by_organization_id, organizationId),
+          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+          eq(
+            platform_integrations.integration_type,
+            BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+          ),
+          eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
+          isNull(platform_integrations.auth_invalid_at),
+          sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_ID_KEY})`,
+          sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY})`
+        )
+      )
+      .returning({ id: platform_integrations.id });
+    return updated ? 'enrolled' : 'skipped';
+  });
 }

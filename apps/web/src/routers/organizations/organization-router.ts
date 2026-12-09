@@ -100,6 +100,10 @@ import { organizationGuardrailsRouter } from '@/routers/organizations/organizati
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { runAfterResponse } from '@/lib/after-response';
+import {
+  isGitForgeAutoEnrollCandidate,
+  scheduleGitForgeAutoEnroll,
+} from '@/lib/integrations/platforms/git-forge-auto-enroll';
 import { renameAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 
@@ -222,6 +226,13 @@ export const organizationsRouter = createTRPCRouter({
         role,
       });
       childrenByParentId.set(child.parentOrganizationId, children);
+    }
+
+    // The listed organizations arrive before this deferred pass: the page never waits on it, and
+    // the cloned headers keep the browser consent alive after the request scope ends.
+    if (isGitForgeAutoEnrollCandidate(opts.ctx)) {
+      const headersList = new Headers(opts.ctx.headersList);
+      await runAfterResponse(() => scheduleGitForgeAutoEnroll({ user, headersList }));
     }
 
     return directOrganizations.map((organization): UserOrganizationWithInheritedChildren => ({

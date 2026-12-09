@@ -48,6 +48,7 @@ import {
   directByokCatalogOnlyResponse,
   efficientPoolBlockedResponse,
   inferenceProvidersNotAllowedResponse,
+  kiloCreditsFallbackHint,
   unknownModelResponse,
   modelNotAllowedResponse,
   organizationAutoConfigurationResponse,
@@ -213,11 +214,7 @@ export async function resolveProviderAndPolicy(
     ? false
     : resolveByokKiloCreditsFallback(
         input.organizationId
-          ? {
-              kind: 'organization',
-              organizationId: input.organizationId,
-              settings: organizationAccount?.settings,
-            }
+          ? { kind: 'organization', settings: organizationAccount?.settings }
           : { kind: 'user', user }
       );
   const organizationGatewaySettings = await resolveOrganizationGatewaySettings({
@@ -255,10 +252,18 @@ export async function resolveProviderAndPolicy(
     return reject(chatGptReconnectResponse(getProviderResult.message, input.organizationId));
   }
   if (getProviderResult.kind === 'chatgpt-connection-unreadable') {
-    return reject(credentialUnreadableResponse('chatgpt', input.organizationId));
+    return reject(
+      credentialUnreadableResponse('chatgpt', kiloCreditsFallbackHint(input.organizationId))
+    );
   }
   if (getProviderResult.kind === 'byok-key-unreadable') {
-    return reject(credentialUnreadableResponse('byok', input.organizationId));
+    return reject(
+      credentialUnreadableResponse(
+        'byok',
+        // A provider's own model id has no other route, whatever the setting.
+        getProviderResult.providerModelId ? null : kiloCreditsFallbackHint(input.organizationId)
+      )
+    );
   }
   if (getProviderResult.kind === 'byok-kilo-credits-fallback-refused') {
     // A configured BYOK route could not serve, and the owner does not allow Kilo credits instead.
@@ -268,7 +273,7 @@ export async function resolveProviderAndPolicy(
   }
   if (getProviderResult.kind === 'custom-llm-credential-unreadable') {
     // Only a caller who may use the custom LLM gets here, so the response reveals nothing new.
-    return reject(credentialUnreadableResponse('custom-llm'));
+    return reject(credentialUnreadableResponse('custom-llm', null));
   }
   if (getProviderResult.kind === 'claude-billing-reconnect') {
     // The organization's Claude link was connected by a person who is gone.
@@ -281,7 +286,7 @@ export async function resolveProviderAndPolicy(
     return reject(
       claudeBillingUnavailableResponse(
         getProviderResult.message,
-        getProviderResult.retryable,
+        getProviderResult.retryable === true,
         input.organizationId
       )
     );

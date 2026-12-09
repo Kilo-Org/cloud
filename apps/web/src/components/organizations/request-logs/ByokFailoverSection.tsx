@@ -8,6 +8,7 @@ import {
   isKiloCreditsFallbackAttempt,
   isPartnerFailover,
   kiloCreditsFallbackBecause,
+  kiloCreditsFallbackScope,
   partnerName,
   type StepTone,
 } from './routing-labels';
@@ -47,6 +48,8 @@ function partnerAttemptName(
 
 function keyName(attempt: RequestLogByokFailoverAttempt): string {
   if (isKiloCreditsFallbackAttempt(attempt)) return 'Kilo credits fallback';
+  if (attempt.provider_type === 'openai-chatgpt') return 'ChatGPT subscription';
+  if (attempt.provider_type === 'claude-billing') return 'Claude organization';
   return attempt.byok_provider_ids.length > 0
     ? attempt.byok_provider_ids.map(getByokProviderDisplayName).join(', ')
     : 'BYOK key';
@@ -63,24 +66,43 @@ function isThroughVercel(attempt: RequestLogByokFailoverAttempt): boolean {
 const BYOK_DESCRIPTION =
   'The upstream provider returned an error, so Kilo retried with the next BYOK key in route order.';
 
+const ROUTE_DESCRIPTION =
+  'The upstream provider returned an error, so Kilo retried with the next route in order.';
+
 function byokFailoverDescription(
   attempts: RequestLogByokFailoverAttempt[],
   kiloCreditsFallback: boolean | undefined,
-  fallbackSource: string | undefined
+  fallbackSource: string | undefined,
+  ownerType: string | null | undefined
 ): string {
+  const scope = kiloCreditsFallbackScope(ownerType);
   if (attempts.some(isKiloCreditsFallbackAttempt)) {
-    return `${BYOK_DESCRIPTION} Every BYOK route failed, so Kilo then fell back to Kilo credits because ${kiloCreditsFallbackBecause(fallbackSource)}. Only the attempt that served is charged.`;
+    const outcome =
+      attempts.at(-1)?.outcome === 'served'
+        ? 'Only the attempt that served is charged.'
+        : 'The Kilo credits fallback failed too, so nothing was served.';
+    return `${ROUTE_DESCRIPTION} Every configured route failed, so Kilo then fell back to Kilo credits because ${kiloCreditsFallbackBecause(fallbackSource, ownerType)}. ${outcome}`;
   }
   if (kiloCreditsFallback === false) {
-    return `${BYOK_DESCRIPTION} Failover never uses Kilo credits, because falling back to Kilo credits is off for this organization.`;
+    return `${BYOK_DESCRIPTION} Failover never uses Kilo credits, because falling back to Kilo credits is off ${scope}.`;
   }
   if (kiloCreditsFallback === true) {
     if (fallbackSource === 'auto-model') {
       return `${BYOK_DESCRIPTION} Auto models always fall back to Kilo credits, but this request did not use it.`;
     }
-    return `${BYOK_DESCRIPTION} Falling back to Kilo credits is on for this organization, but this request did not use it.`;
+    return `${BYOK_DESCRIPTION} Falling back to Kilo credits is on ${scope}, but this request did not use it.`;
   }
   return `${BYOK_DESCRIPTION} Failover never uses Kilo credits.`;
+}
+
+function partnerFallbackDescription(
+  attempts: RequestLogByokFailoverAttempt[],
+  partnerInferenceProvider: string | undefined
+): string {
+  const intro = `${capitalize(partnerName(partnerInferenceProvider))} returned an error, so Kilo sent the request through its own gateway instead. Both are paid with Kilo credits;`;
+  return attempts.at(-1)?.outcome === 'served'
+    ? `${intro} only the attempt that served is charged.`
+    : `${intro} the gateway failed too, so nothing was served.`;
 }
 
 export function ByokFailoverSection({
@@ -88,14 +110,17 @@ export function ByokFailoverSection({
   partnerInferenceProvider,
   kiloCreditsFallback,
   kiloCreditsFallbackSource,
+  ownerType,
 }: {
   attempts: RequestLogByokFailoverAttempt[];
   /** The partner a partner-first Kilo route tried first, when the routing record names it. */
   partnerInferenceProvider?: string;
-  /** The organization's fall-back-to-Kilo-credits setting as the request applied it. */
+  /** The owner's fall-back-to-Kilo-credits setting as the request applied it. */
   kiloCreditsFallback?: boolean;
-  /** Why falling back was allowed: the organization's setting, or an auto model request. */
+  /** Why falling back was allowed: the owner's setting, or an auto model request. */
   kiloCreditsFallbackSource?: string;
+  /** The record's `owner_type`, which decides whose setting the descriptions name. */
+  ownerType?: string | null;
 }) {
   const partner = isPartnerFailover(attempts);
   return (
@@ -103,8 +128,13 @@ export function ByokFailoverSection({
       title={partner ? 'Provider fallback' : 'BYOK failover'}
       description={
         partner
-          ? `${capitalize(partnerName(partnerInferenceProvider))} returned an error, so Kilo sent the request through its own gateway instead. Both are paid with Kilo credits; only the attempt that served is charged.`
-          : byokFailoverDescription(attempts, kiloCreditsFallback, kiloCreditsFallbackSource)
+          ? partnerFallbackDescription(attempts, partnerInferenceProvider)
+          : byokFailoverDescription(
+              attempts,
+              kiloCreditsFallback,
+              kiloCreditsFallbackSource,
+              ownerType
+            )
       }
     >
       <ol

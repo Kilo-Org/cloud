@@ -44,6 +44,7 @@ import {
   modelDoesNotExistResponse,
   credentialUnreadableResponse,
   byokKiloCreditsFallbackRefusedResponse,
+  kiloCreditsFallbackHint,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   freeModelRateLimitRejection,
@@ -286,13 +287,13 @@ export async function handleUsageEndpointRequest<Body>(
       caller.kind === 'signed-in' &&
       resolveByokKiloCreditsFallback(
         organizationId
-          ? { kind: 'organization', organizationId, settings: account?.settings }
+          ? { kind: 'organization', settings: account?.settings }
           : { kind: 'user', user: caller.user }
       ),
   });
   if ('kind' in resolved) {
     return resolved.kind === 'unreadable'
-      ? credentialUnreadableResponse('byok', organizationId)
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
       : byokKiloCreditsFallbackRefusedResponse(resolved.reasons, organizationId);
   }
   const { provider, userByok, isFree } = resolved;

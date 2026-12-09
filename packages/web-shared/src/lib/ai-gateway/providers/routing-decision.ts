@@ -86,12 +86,6 @@ export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
       'unusable-credential',
     ]),
   }),
-  /** The key of a provider model id such as `synthetic/...`. */
-  z.object({
-    route: z.literal('direct-byok-model'),
-    provider_id: z.string(),
-    reason: z.literal('unreadable-credential'),
-  }),
   z.object({
     route: z.literal('chatgpt'),
     /**
@@ -145,15 +139,12 @@ const RoutingDecisionStepSchema = z.union([
     outcome: z.literal('skipped'),
     reason: z.literal('no-match'),
   }),
-  /**
-   * `disabled`: the key exists but is disabled. `unreadable-credential`: the KMS service did not
-   * open it and the owner's setting allows falling back to Kilo credits.
-   */
+  /** `disabled`: the key exists but is disabled. */
   z.object({
     step: z.literal('direct-byok-model'),
     outcome: z.literal('skipped'),
     provider_id: z.string(),
-    reason: z.enum(['no-key', 'disabled', 'unreadable-credential']),
+    reason: z.enum(['no-key', 'disabled']),
   }),
   z.object({
     step: z.literal('direct-byok-model'),

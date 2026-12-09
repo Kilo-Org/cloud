@@ -21,8 +21,11 @@ import {
   type StepTone,
   capitalize,
   isKiloCreditsFallbackAttempt,
+  failedRoutesBeforeFallback,
+  firstRouteFailureOf,
   isPartnerFailover,
   kiloCreditsFallbackBecause,
+  kiloCreditsFallbackScope,
   partnerInferenceProviderOf,
   partnerName,
   resultOfFinalAttempt,
@@ -178,10 +181,12 @@ function FailoverNote({
   attempts,
   partnerInferenceProvider,
   fallbackSource,
+  ownerType,
 }: {
   attempts: RequestLogByokFailoverAttempt[];
   partnerInferenceProvider: string | undefined;
   fallbackSource: string | undefined;
+  ownerType: string | null;
 }) {
   if (isPartnerFailover(attempts)) {
     return (
@@ -191,20 +196,17 @@ function FailoverNote({
       </p>
     );
   }
-  const failed = attempts.filter(attempt => attempt.outcome !== 'served').length;
   if (isKiloCreditsFallbackAttempt(attempts.at(-1))) {
     return (
       <p className="text-muted-foreground text-xs">
-        {failed === 1 ? 'The BYOK route failed' : `${failed} BYOK routes failed`} before this
-        attempt, so the request fell back to Kilo credits because{' '}
-        {kiloCreditsFallbackBecause(fallbackSource)}. See BYOK failover.
+        {failedRoutesBeforeFallback(attempts)} before this attempt, so the request fell back to Kilo
+        credits because {kiloCreditsFallbackBecause(fallbackSource, ownerType)}. See BYOK failover.
       </p>
     );
   }
   return (
     <p className="text-muted-foreground text-xs">
-      {failed === 1 ? '1 BYOK key failed' : `${failed} BYOK keys failed`} before this attempt. See
-      BYOK failover.
+      {failedRoutesBeforeFallback(attempts)} before this attempt. See BYOK failover.
     </p>
   );
 }
@@ -243,12 +245,15 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
       return (
         <FlowNode tone="rejected" icon={Flag} isLast>
           <span className="text-sm font-medium">
-            Every BYOK route and the Kilo credits fallback failed
+            Every configured route and the Kilo credits fallback failed
           </span>
           <p className="text-muted-foreground text-xs">
             The last error was returned. The request fell back to Kilo credits because{' '}
-            {kiloCreditsFallbackBecause(routing.byok_kilo_credits_fallback_source)}. See BYOK
-            failover.
+            {kiloCreditsFallbackBecause(
+              routing.byok_kilo_credits_fallback_source,
+              routing.owner_type
+            )}
+            . See BYOK failover.
           </p>
         </FlowNode>
       );
@@ -266,7 +271,7 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
         <p className="text-muted-foreground text-xs">
           {partnerFailed
             ? "The gateway's error was returned. See Provider fallback."
-            : `${stopped.detail} Kilo credits were not used.${fallbackOff ? ' Falling back to Kilo credits is off.' : ''} See BYOK failover.`}
+            : `${stopped.detail} Kilo credits were not used.${fallbackOff ? ` Falling back to Kilo credits is off ${kiloCreditsFallbackScope(routing.owner_type)}.` : ''} See BYOK failover.`}
         </p>
       </FlowNode>
     );
@@ -288,6 +293,7 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
           attempts={attempts}
           partnerInferenceProvider={partnerInferenceProvider}
           fallbackSource={routing.byok_kilo_credits_fallback_source}
+          ownerType={routing.owner_type}
         />
       )}
     </FlowNode>
@@ -314,12 +320,16 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
       ? 'kilo-credits'
       : failedOver;
 
+  const firstRouteFailure = firstRouteFailureOf(attempts);
+
   return (
     <ol className="flex flex-col" aria-label="Provider selection steps">
       {steps.map((step, index) => {
         const described = describeStep(step, {
           failedOver: failedOverTo,
           fallbackSource: routing.byok_kilo_credits_fallback_source,
+          ownerType: routing.owner_type,
+          firstRouteFailure,
         });
         return (
           <FlowNode

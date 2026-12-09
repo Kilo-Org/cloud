@@ -4490,6 +4490,57 @@ describe('POST /api/v1/chat/completions request handling', () => {
     }
   );
 
+  it.each([
+    { organizationId: undefined, hint: 'Falling back to Kilo credits is off; you can turn it on' },
+    { organizationId: 'org-1', hint: 'Falling back to Kilo credits is off for this organization' },
+  ])(
+    'names the Kilo-credits fallback setting for an unreadable key of a catalog model in $organizationId',
+    async ({ organizationId, hint }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: 'user-123', google_user_email: 'test@example.com' } as User,
+        authFailedResponse: null,
+        organizationId,
+      });
+      mockedGetProvider.mockResolvedValue({ kind: 'byok-key-unreadable' });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      const body = (await response.json()) as { message: string };
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      expect(body.message).toContain('Your BYOK API key');
+      expect(body.message).toContain(hint);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([undefined, 'org-1'])(
+    'leaves the fallback setting out of an unreadable key of a provider model id, which no setting can reroute (%s)',
+    async organizationId => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: 'user-123', google_user_email: 'test@example.com' } as User,
+        authFailedResponse: null,
+        organizationId,
+      });
+      mockedGetProvider.mockResolvedValue({ kind: 'byok-key-unreadable', providerModelId: true });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('synthetic/hf:moonshotai/kimi-k2.6')) as never
+      );
+      const body = (await response.json()) as { error_type: string; message: string };
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      expect(body.error_type).toBe('temporarily_unavailable');
+      expect(body.message).toContain('Your BYOK API key');
+      expect(body.message).not.toContain('Falling back to Kilo credits');
+      expect(body.message).not.toContain('/byok');
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
   it('answers an inaccessible custom LLM like an unknown model instead of falling back', async () => {
     mockedGetProvider.mockResolvedValue({ kind: 'custom-llm-unavailable' });
 
@@ -12409,8 +12460,6 @@ describe('BYOK failover', () => {
   });
 
   describe('with the owner’s Kilo-credits fallback setting', () => {
-    const KILO_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-
     function kiloFallbackRoute(): ProviderRoute {
       return {
         provider: byokProvider('kilo-key'),
@@ -12478,17 +12527,6 @@ describe('BYOK failover', () => {
       expect(passedSetting()).toBe(expected);
     });
 
-    it('defaults to on for the Kilo organization, and lets its explicit value win', async () => {
-      setOwner({ organizationId: KILO_ORG, settings: {} });
-      await handleLlmProxyRequest(makeRequest(makeBody()));
-      expect(passedSetting()).toBe(true);
-
-      mockedGetProvider.mockClear();
-      setOwner({ organizationId: KILO_ORG, settings: { byok_kilo_credits_fallback: false } });
-      await handleLlmProxyRequest(makeRequest(makeBody()));
-      expect(passedSetting()).toBe(false);
-    });
-
     it('retries a 429 from the BYOK key on Kilo’s route and bills Kilo for it', async () => {
       setOwner({ userSetting: true });
       const primary = byokRoute('openai', byokProvider('primary-byok-key'));
@@ -12513,6 +12551,74 @@ describe('BYOK failover', () => {
         expect.anything(),
         kilo.provider
       );
+    });
+
+    it.each([429, 500])(
+      'serves a ChatGPT %s with the owner’s key, billed to the key, before Kilo’s route',
+      async status => {
+        setOwner({ userSetting: true });
+        const chatGpt: ProviderRoute = {
+          provider: byokProvider('chatgpt-token', { type: 'openai-chatgpt' }),
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+          skipBalanceCheck: true,
+        };
+        const key = byokRoute('openai', byokProvider('owner-byok-key'));
+        const kiloResolver = jest.fn(async () => kiloFallbackRoute());
+        mockedGetProvider.mockResolvedValue({
+          kind: 'provider',
+          routes: [async () => chatGpt, async () => key, kiloResolver],
+        });
+        mockedUpstreamRequest
+          .mockReset()
+          .mockResolvedValueOnce(upstreamWithStatus(status))
+          .mockResolvedValueOnce(upstreamWithStatus(200));
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+        expect(response.status).toBe(200);
+        expect(sentApiKeys()).toEqual(['chatgpt-token', 'owner-byok-key']);
+        expect(kiloResolver).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          user_byok: true,
+          status_code: 200,
+        });
+      }
+    );
+
+    it('reaches Kilo’s route only after the ChatGPT connection and the owner’s key both fail', async () => {
+      setOwner({ userSetting: true });
+      const chatGpt: ProviderRoute = {
+        provider: byokProvider('chatgpt-token', { type: 'openai-chatgpt' }),
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      };
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [
+          async () => chatGpt,
+          async () => byokRoute('openai', byokProvider('owner-byok-key')),
+          async () => kiloFallbackRoute(),
+        ],
+      });
+      mockedUpstreamRequest
+        .mockReset()
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(401))
+        .mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(sentApiKeys()).toEqual(['chatgpt-token', 'owner-byok-key', 'kilo-key']);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: false,
+        status_code: 200,
+      });
     });
 
     it('bills the BYOK key, not Kilo, when the key serves', async () => {

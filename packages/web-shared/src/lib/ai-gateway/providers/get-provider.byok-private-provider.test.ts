@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import {
   getProvider,
@@ -151,6 +152,8 @@ type KeyRow = {
   isEnabled?: boolean;
   priority?: number;
   secret?: string;
+  /** The KMS service cannot open the key's envelope. */
+  undecryptable?: boolean;
 };
 
 async function organizationWithKeys(user: User, keys: KeyRow[]): Promise<string> {
@@ -163,7 +166,9 @@ async function organizationWithKeys(user: User, keys: KeyRow[]): Promise<string>
     keys.map(key => ({
       organization_id: organization.id,
       provider_id: key.providerId,
-      encrypted_api_key_envelope: testByokEnvelope(key.secret ?? CREDENTIALS),
+      encrypted_api_key_envelope: key.undecryptable
+        ? testByokEnvelope(key.secret ?? CREDENTIALS, randomBytes(32).toString('base64'))
+        : testByokEnvelope(key.secret ?? CREDENTIALS),
       created_by: user.id,
       is_enabled: key.isEnabled ?? true,
       settings: {
@@ -180,7 +185,12 @@ async function route(
   user: User,
   organizationId: string | undefined,
   model: string,
-  options: { apiKind?: GatewayChatApiKind; privateModelAllowed?: boolean } = {}
+  options: {
+    apiKind?: GatewayChatApiKind;
+    privateModelAllowed?: boolean;
+    byokKiloCreditsFallback?: boolean;
+    autoModel?: boolean;
+  } = {}
 ) {
   let decision: ProviderRoutingDecision | undefined;
   const result = await getProvider(
@@ -189,6 +199,8 @@ async function route(
       request: request(model, options.apiKind),
       user,
       organizationId,
+      byokKiloCreditsFallback: options.byokKiloCreditsFallback ?? false,
+      ...(options.autoModel !== undefined && { autoModel: options.autoModel }),
       isDirectByokProviderAllowed: async target =>
         target.kind !== 'private-provider' || (options.privateModelAllowed ?? true),
       onDecision: recorded => {
@@ -254,6 +266,67 @@ describe('getProvider for a private provider model id', () => {
       payer: 'owner-byok-key',
     });
   });
+
+  describe.each([
+    { setting: false, autoModel: false },
+    { setting: true, autoModel: false },
+    { setting: false, autoModel: true },
+    { setting: true, autoModel: true },
+  ])(
+    'with a key the KMS service cannot open (setting $setting, auto model $autoModel)',
+    ({ setting, autoModel }) => {
+      const options = { byokKiloCreditsFallback: setting, autoModel };
+
+      test('refuses the private provider model id as unreadable, never falling back to Kilo', async () => {
+        const user = await insertTestUser();
+        const organizationId = await organizationWithKeys(user, [
+          {
+            providerId: PRIVATE_PROVIDER_ID,
+            privateProvider: privateProvider(),
+            undecryptable: true,
+          },
+        ]);
+
+        const { result, decision } = await route(
+          user,
+          organizationId,
+          `${PRIVATE_PROVIDER_ID}/acme/coder`,
+          options
+        );
+
+        expect(result).toEqual({ kind: 'byok-key-unreadable', providerModelId: true });
+        expect(privateProviderSteps(decision)).toEqual([
+          {
+            step: 'direct-byok-model',
+            outcome: 'rejected',
+            provider_id: PRIVATE_PROVIDER_ID,
+            reason: 'unreadable-credential',
+          },
+        ]);
+        expect(decision.steps.filter(step => step.step === 'kilo-credits-fallback')).toEqual([]);
+        expect(decision.steps.filter(step => step.step === 'kilo')).toEqual([]);
+        expect(decision.result).toEqual({ kind: 'byok-key-unreadable' });
+      });
+
+      test('still serves the private provider model id with a readable key', async () => {
+        const user = await insertTestUser();
+        const organizationId = await organizationWithKeys(user, [
+          { providerId: PRIVATE_PROVIDER_ID, privateProvider: privateProvider() },
+        ]);
+
+        const { result } = await route(
+          user,
+          organizationId,
+          `${PRIVATE_PROVIDER_ID}/acme/coder`,
+          options
+        );
+
+        const routes = await onlyRoute(result);
+        expect(routes.userByok?.[0]?.providerId).toBe(PRIVATE_PROVIDER_ID);
+        expect(routes.kiloCreditsFallback).toBeUndefined();
+      });
+    }
+  );
 
   test('never reports a request the private provider pays for as free, whatever the model id', async () => {
     const user = await insertTestUser();

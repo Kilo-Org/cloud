@@ -262,7 +262,7 @@ export const BYOKKeyTestResultSchema = z.discriminatedUnion('outcome', [
 ]);
 export type BYOKKeyTestResult = z.infer<typeof BYOKKeyTestResultSchema>;
 
-export const KiloCreditsFallbackSchema = z.object({ enabled: z.boolean(), isDefault: z.boolean() });
+export const KiloCreditsFallbackSchema = z.object({ enabled: z.boolean() });
 
 export const SetKiloCreditsFallbackInputSchema = OptionalOrganizationIdSchema.extend({
   enabled: z.boolean(),

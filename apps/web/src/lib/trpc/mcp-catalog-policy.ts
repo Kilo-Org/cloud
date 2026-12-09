@@ -48,6 +48,9 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // Disabling a gateway or pinning a data region changes routing for every member, so org admins
   // set it in the app only.
   'organizations.settings.updateGatewaySettings': true,
+  // Falling back to Kilo credits decides who pays when BYOK cannot serve, so an MCP caller must not
+  // turn it on; the owner sets it in the app only.
+  'byok.setKiloCreditsFallback': true,
   // Browser control decides whether agents get browser tools at all and which origins they act on
   // without asking. An MCP caller must not widen its own authorization, so org admins set it in
   // the app only; clients read the policy from /api/organizations/[id]/browser-policy.

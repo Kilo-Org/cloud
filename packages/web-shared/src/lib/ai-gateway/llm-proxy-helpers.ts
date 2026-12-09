@@ -724,7 +724,7 @@ export function modelDoesNotExistResponse() {
  * and disabled, so this is never a retryable condition and must not be served
  * by another billing path. The person is told what happened and what to do.
  */
-export function chatGptReconnectResponse(message: string, organizationId?: string) {
+export function chatGptReconnectResponse(message: string, organizationId: string | undefined) {
   const error = `${message} Reconnect your ChatGPT connection at ${byokSettingsUrl(organizationId)}, or choose a different model. ${kiloCreditsFallbackHint(organizationId)}`;
   return NextResponse.json(
     { error, error_type: ProxyErrorType.byok_error, message: error },
@@ -751,8 +751,7 @@ function describeByokUnservableReason(reason: ByokUnservableReason): {
   retryable: boolean;
 } {
   switch (reason.route) {
-    case 'byok-key':
-    case 'direct-byok-model': {
+    case 'byok-key': {
       const key = `The BYOK key for ${reason.provider_id}`;
       switch (reason.reason) {
         case 'provider-settings':
@@ -873,16 +872,18 @@ export function byokKiloCreditsFallbackRefusedResponse(
  */
 export function credentialUnreadableResponse(
   credential: 'byok' | 'chatgpt' | 'custom-llm',
-  organizationId?: string
+  /**
+   * `kiloCreditsFallbackHint` of the request's owner, or null when no setting lets another route
+   * serve the request: a custom LLM or a provider's own model id owns its id.
+   */
+  fallbackHint: string | null
 ) {
   const subject = {
     byok: 'Your BYOK API key',
     chatgpt: 'Your ChatGPT connection',
     'custom-llm': "This model's credentials",
   }[credential];
-  // A custom LLM owns its id, so no setting lets another route serve it.
-  const hint = credential === 'custom-llm' ? '' : ` ${kiloCreditsFallbackHint(organizationId)}`;
-  const error = `${subject} could not be accessed because Kilo's credential encryption service is unavailable. Please try again in a few minutes, and contact support if this persists.${hint}`;
+  const error = `${subject} could not be accessed because Kilo's credential encryption service is unavailable. Please try again in a few minutes, and contact support if this persists.${fallbackHint ? ` ${fallbackHint}` : ''}`;
   return NextResponse.json(
     { error, error_type: ProxyErrorType.temporarily_unavailable, message: error },
     { status: 503, headers: { 'Retry-After': '30' } }
@@ -897,8 +898,8 @@ export function credentialUnreadableResponse(
  */
 export function claudeBillingUnavailableResponse(
   message: string,
-  retryable = false,
-  organizationId?: string
+  retryable: boolean,
+  organizationId: string | undefined
 ) {
   const error = `${message} ${kiloCreditsFallbackHint(organizationId)}`;
   return NextResponse.json(

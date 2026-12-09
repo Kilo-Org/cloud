@@ -7,7 +7,6 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import type {
   MicrodollarUsageContext,
@@ -816,43 +815,6 @@ describe('POST /api/fim/completions', () => {
           expect(mockedLogMicrodollarUsage.mock.calls[0][1].user_byok).toBe(true);
         });
       });
-    });
-
-    it('defaults to on for the Kilo organization', async () => {
-      setOrganizationAuth({ settings: {} });
-      mockedGetUserFromAuth.mockResolvedValue({
-        user: {
-          id: 'user-123',
-          google_user_email: 'test@example.com',
-          microdollars_used: 0,
-          byok_kilo_credits_fallback: false,
-        } as User,
-        authFailedResponse: null,
-        organizationId: KILO_ORGANIZATION_ID,
-      });
-      storeKeys({ providerId: 'mistral', unreadable: true });
-      mockedFetch.mockResolvedValue(makeUpstreamResponse());
-
-      expect((await fim()).status).toBe(200);
-      usedKiloMistralKey();
-    });
-
-    it('lets the Kilo organization turn it off', async () => {
-      setOrganizationAuth({ settings: { byok_kilo_credits_fallback: false } });
-      mockedGetUserFromAuth.mockResolvedValue({
-        user: {
-          id: 'user-123',
-          google_user_email: 'test@example.com',
-          microdollars_used: 0,
-          byok_kilo_credits_fallback: false,
-        } as User,
-        authFailedResponse: null,
-        organizationId: KILO_ORGANIZATION_ID,
-      });
-      storeKeys({ providerId: 'mistral', unreadable: true });
-
-      expect((await fim()).status).toBe(503);
-      expect(mockedFetch).not.toHaveBeenCalled();
     });
 
     it('refuses an organization request with an unreadable key when the setting was never changed', async () => {

@@ -1,17 +1,11 @@
-import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
+import { beforeAll, describe, expect, test } from '@jest/globals';
 import { and, desc, eq } from 'drizzle-orm';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  kilocode_users,
-  organization_audit_logs,
-  organization_memberships,
-  organizations,
-} from '@kilocode/db/schema';
+import { kilocode_users, organization_audit_logs, organizations } from '@kilocode/db/schema';
 import type { Organization, User } from '@kilocode/db/schema';
 
 async function auditMessages(organizationId: string) {
@@ -45,28 +39,18 @@ describe('BYOK Kilo credits fallback setting', () => {
     await addUserToOrganization(organization.id, memberUser.id, 'member');
   });
 
-  afterAll(async () => {
-    await db
-      .delete(organization_memberships)
-      .where(eq(organization_memberships.organization_id, KILO_ORGANIZATION_ID));
-    await db.delete(organizations).where(eq(organizations.id, KILO_ORGANIZATION_ID));
-  });
-
   describe('personal', () => {
-    test('is off until the user turns it on, and is never a default', async () => {
+    test('is off until the user turns it on', async () => {
       const caller = await createCallerForUser(memberUser.id);
       expect(await caller.byok.getKiloCreditsFallback({})).toEqual({
         enabled: false,
-        isDefault: false,
       });
 
       expect(await caller.byok.setKiloCreditsFallback({ enabled: true })).toEqual({
         enabled: true,
-        isDefault: false,
       });
       expect(await caller.byok.getKiloCreditsFallback({})).toEqual({
         enabled: true,
-        isDefault: false,
       });
       const [row] = await db
         .select({ value: kilocode_users.byok_kilo_credits_fallback })
@@ -95,7 +79,7 @@ describe('BYOK Kilo credits fallback setting', () => {
     test('is off by default and reports that the value is the default', async () => {
       const caller = await createCallerForUser(memberUser.id);
       expect(await caller.byok.getKiloCreditsFallback({ organizationId: organization.id })).toEqual(
-        { enabled: false, isDefault: true }
+        { enabled: false }
       );
     });
 
@@ -105,9 +89,9 @@ describe('BYOK Kilo credits fallback setting', () => {
 
       expect(
         await caller.byok.setKiloCreditsFallback({ organizationId: organization.id, enabled: true })
-      ).toEqual({ enabled: true, isDefault: false });
+      ).toEqual({ enabled: true });
       expect(await caller.byok.getKiloCreditsFallback({ organizationId: organization.id })).toEqual(
-        { enabled: true, isDefault: false }
+        { enabled: true }
       );
       const [row] = await db
         .select({ settings: organizations.settings })
@@ -117,7 +101,7 @@ describe('BYOK Kilo credits fallback setting', () => {
 
       await caller.byok.setKiloCreditsFallback({ organizationId: organization.id, enabled: false });
       expect(await caller.byok.getKiloCreditsFallback({ organizationId: organization.id })).toEqual(
-        { enabled: false, isDefault: false }
+        { enabled: false }
       );
     });
 
@@ -214,45 +198,6 @@ describe('BYOK Kilo credits fallback setting', () => {
         action: 'organization.settings.change',
         actor_id: ownerUser.id,
       });
-    });
-
-    test('defaults to on for the Kilo organization, and an explicit value wins', async () => {
-      await db
-        .delete(organization_memberships)
-        .where(eq(organization_memberships.organization_id, KILO_ORGANIZATION_ID));
-      await db.delete(organizations).where(eq(organizations.id, KILO_ORGANIZATION_ID));
-      await db.insert(organizations).values({
-        id: KILO_ORGANIZATION_ID,
-        name: 'Kilo Fallback Default Organization',
-        created_by_kilo_user_id: ownerUser.id,
-        plan: 'enterprise',
-        require_seats: false,
-        settings: {},
-      });
-      await addUserToOrganization(KILO_ORGANIZATION_ID, ownerUser.id, 'owner');
-      await addUserToOrganization(KILO_ORGANIZATION_ID, memberUser.id, 'member');
-      const owner = await createCallerForUser(ownerUser.id);
-      const member = await createCallerForUser(memberUser.id);
-
-      expect(
-        await member.byok.getKiloCreditsFallback({ organizationId: KILO_ORGANIZATION_ID })
-      ).toEqual({ enabled: true, isDefault: true });
-
-      await owner.byok.setKiloCreditsFallback({
-        organizationId: KILO_ORGANIZATION_ID,
-        enabled: false,
-      });
-      expect(
-        await member.byok.getKiloCreditsFallback({ organizationId: KILO_ORGANIZATION_ID })
-      ).toEqual({ enabled: false, isDefault: false });
-
-      await owner.byok.setKiloCreditsFallback({
-        organizationId: KILO_ORGANIZATION_ID,
-        enabled: true,
-      });
-      expect(
-        await member.byok.getKiloCreditsFallback({ organizationId: KILO_ORGANIZATION_ID })
-      ).toEqual({ enabled: true, isDefault: false });
     });
   });
 });

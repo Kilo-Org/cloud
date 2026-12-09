@@ -134,7 +134,6 @@ function SeededQueries({
     );
     queryClient.setQueryData(trpc.byok.getKiloCreditsFallback.queryKey(scope), {
       enabled: fallbackEnabled,
-      isDefault: fallbackEnabled,
     });
     queryClient.setQueryData(trpc.claudeBilling.status.queryKey(scope), claudeStatus);
     queryClient.setQueryData(

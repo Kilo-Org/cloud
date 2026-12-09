@@ -162,9 +162,10 @@ export type GetProviderProviderResult = {
   /**
    * The routes that can serve the request, in order. The first takes it; a later route is tried
    * only when the upstream of every route before it failed. Only the owner's BYOK keys follow a
-   * BYOK key, never another payer's route. Kilo's own route follows a BYOK route last only when
-   * the owner's setting allows falling back to Kilo credits (`ProviderRoute.kiloCreditsFallback`).
-   * Kilo's own route follows a partner route, which Kilo also pays for.
+   * BYOK key, never another payer's route. When the owner's setting allows falling back to Kilo
+   * credits, the owner's serving keys also follow a ChatGPT or Claude billing route, and Kilo's own
+   * route comes last (`ProviderRoute.kiloCreditsFallback`). Kilo's own route follows a partner
+   * route, which Kilo also pays for.
    */
   routes: readonly [ResolveProviderRoute, ...ResolveFailoverProviderRoute[]];
 };
@@ -197,9 +198,10 @@ export type GetProviderResult =
   | { kind: 'chatgpt-connection-unreadable' }
   /**
    * The KMS service opened none of the caller's BYOK keys that would serve the request, such as
-   * during an outage. BYOK requests are never billed to Kilo, so the request fails.
+   * during an outage, and the owner's setting does not allow Kilo credits instead. `providerModelId`:
+   * the request named a provider's own model id, which no other route serves whatever the setting.
    */
-  | { kind: 'byok-key-unreadable' }
+  | { kind: 'byok-key-unreadable'; providerModelId?: true }
   /**
    * The owner's Claude billing connection cannot bill. Serving the request any
    * other way would spend a different payer's allowance without telling them.
@@ -259,8 +261,6 @@ function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRe
     },
   };
 }
-
-type KiloCreditsFallback = ReturnType<typeof createKiloCreditsFallback>;
 
 /**
  * No key serves the catalog id over the request's API, but a catalog-mode direct BYOK key serves it
@@ -334,8 +334,7 @@ async function resolveDirectByokModel(
   request: GatewayRequest,
   /** The owner's keys, from the read that classified the id, or null when the caller cannot own keys. */
   storedKeys: StoredByokKeys | null,
-  decision: RoutingDecisionRecorder,
-  fallback: KiloCreditsFallback
+  decision: RoutingDecisionRecorder
 ): Promise<GetProviderResult | null> {
   const providerId = directByok.id;
   // The key comes from the read that produced `directByok`, so a private provider's URL and
@@ -368,27 +367,15 @@ async function resolveDirectByokModel(
   }
   const decryption = await storedKeys.decrypt(providerId);
   if (decryption.kind === 'unreadable') {
-    fallback.note({
-      route: 'direct-byok-model',
-      provider_id: providerId,
-      reason: 'unreadable-credential',
-    });
-    if (fallback.enabled) {
-      decision.step({
-        step: 'direct-byok-model',
-        outcome: 'skipped',
-        provider_id: providerId,
-        reason: 'unreadable-credential',
-      });
-      return null;
-    }
+    // The id names its provider, so no other route serves it and the Kilo-credits fallback does
+    // not apply: Kilo's gateways do not list a provider's own model ids or a private provider's.
     decision.step({
       step: 'direct-byok-model',
       outcome: 'rejected',
       provider_id: providerId,
       reason: 'unreadable-credential',
     });
-    return fallback.refuse({ kind: 'byok-key-unreadable' });
+    return { kind: 'byok-key-unreadable', providerModelId: true };
   }
   let route: ProviderRoute;
   try {
@@ -872,8 +859,7 @@ async function selectProvider(
       model.model,
       request,
       isAnonymousContext(user) ? null : await loadStoredKeys(),
-      decision,
-      fallback
+      decision
     );
     if (result) return result;
   } else {
@@ -939,16 +925,19 @@ async function selectProvider(
             }
       );
     }
-  } else if (claudeBilling) {
+  }
+  let claudeRoute: ProviderRoute | undefined;
+  if (claudeBilling?.kind === 'provider') {
     decision.step({ step: 'claude-billing', outcome: 'selected' });
-    const claudeRoute: ProviderRoute = {
+    claudeRoute = {
       provider: claudeBilling.provider,
       userByok: null,
       isFree,
       bypassAccessCheck: false,
       skipBalanceCheck: true,
     };
-    return withKiloCreditsFallback([async () => claudeRoute]);
+    // Without the fallback, nothing follows the link, so the owner's keys need not be planned.
+    if (!fallback.enabled) return servedBy(claudeRoute);
   }
 
   const planInputs = {
@@ -997,6 +986,24 @@ async function selectProvider(
       if (step.route === 'ignored-key-fallback') return [step.step];
       return isKeyPlanStep(step) && !reasonToPass(step) ? [step] : [];
     });
+
+  /**
+   * The routes after a delegated route (Claude billing, ChatGPT) at `planIndex` that fails upstream:
+   * with the fallback on, the owner's serving keys, so Kilo credits are spent only when none of them
+   * serves either. With it off, nothing follows a delegated route, as before the setting existed.
+   */
+  const delegatedRouteFailover = (
+    route: ProviderRoute,
+    planIndex: number
+  ): GetProviderProviderResult =>
+    withKiloCreditsFallback([
+      async () => route,
+      ...(fallback.enabled
+        ? failoverStepsAfter(planIndex).map(step => () => resolveKey(step))
+        : []),
+    ]);
+
+  if (claudeRoute) return delegatedRouteFailover(claudeRoute, -1);
 
   /**
    * Serves the request with the key of `step`. Like a failover route, a key whose route cannot be
@@ -1069,7 +1076,7 @@ async function selectProvider(
    * A connection whose credential is terminally dead or unreadable fails readably instead of
    * resolving to another billing path, unless the owner's setting allows Kilo credits.
    */
-  const checkChatGpt = async (): Promise<GetProviderResult | null> => {
+  const checkChatGpt = async (planIndex: number): Promise<GetProviderResult | null> => {
     const openAiChatGptByok = await checkOpenAiChatGptByok({
       request,
       requestedModel,
@@ -1113,7 +1120,7 @@ async function selectProvider(
           skipBalanceCheck,
           isFree,
         };
-        return withKiloCreditsFallback([async () => chatGptRoute]);
+        return delegatedRouteFailover(chatGptRoute, planIndex);
       }
     }
   };
@@ -1176,7 +1183,7 @@ async function selectProvider(
         break;
       }
       case 'chatgpt': {
-        const chatGpt = await checkChatGpt();
+        const chatGpt = await checkChatGpt(planIndex);
         if (chatGpt) return chatGpt;
         break;
       }

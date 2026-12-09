@@ -5,6 +5,8 @@ import {
   describeResult,
   describeStep,
   describeUnsentResult,
+  failedRoutesBeforeFallback,
+  firstRouteFailureOf,
   gatewayName,
   kiloCreditsFallbackBecause,
   rejectedResultLabel,
@@ -282,11 +284,32 @@ describe('describeStep for the Kilo credits fallback', () => {
     'BYOK could not serve this request: The OpenAI API key could not be decrypted; The ChatGPT connection could not be refreshed.';
 
   test('says the request continued on Kilo credits when falling back is on', () => {
-    expect(describeStep({ step: 'kilo-credits-fallback', outcome: 'fell-back', reasons })).toEqual({
+    expect(
+      describeStep(
+        { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
+        { ownerType: 'organization' }
+      )
+    ).toEqual({
       title: 'Kilo credits fallback',
       detail: `${cause} The organization allows falling back to Kilo credits, so it continued on Kilo's route.`,
       tone: 'info',
     });
+  });
+
+  test.each([
+    ['user', 'Your account allows', 'is off for your account'],
+    ['organization', 'The organization allows', 'is off for this organization'],
+    [null, "The owner's setting allows", "is off in the owner's settings"],
+    [undefined, "The owner's setting allows", "is off in the owner's settings"],
+    ['anonymous', "The owner's setting allows", "is off in the owner's settings"],
+  ])('names the setting of owner type %s', (ownerType, allows, off) => {
+    const step = { step: 'kilo-credits-fallback', reasons };
+    expect(describeStep({ ...step, outcome: 'fell-back' }, { ownerType }).detail).toContain(
+      `${allows} falling back to Kilo credits, so it continued`
+    );
+    expect(describeStep({ ...step, outcome: 'refused' }, { ownerType }).detail).toContain(
+      `Falling back to Kilo credits ${off}, so the request failed`
+    );
   });
 
   test('says an auto model always falls back to Kilo credits', () => {
@@ -306,13 +329,18 @@ describe('describeStep for the Kilo credits fallback', () => {
     expect(
       describeStep(
         { step: 'kilo-credits-fallback', outcome: 'fell-back', reasons },
-        { fallbackSource: 'setting' }
+        { fallbackSource: 'setting', ownerType: 'organization' }
       ).detail
     ).toContain('The organization allows falling back to Kilo credits');
   });
 
   test('says the request failed without Kilo credits when falling back is off', () => {
-    expect(describeStep({ step: 'kilo-credits-fallback', outcome: 'refused', reasons })).toEqual({
+    expect(
+      describeStep(
+        { step: 'kilo-credits-fallback', outcome: 'refused', reasons },
+        { ownerType: 'organization' }
+      )
+    ).toEqual({
       title: 'Kilo credits fallback',
       detail: `${cause} Falling back to Kilo credits is off for this organization, so the request failed and Kilo credits were not used.`,
       tone: 'rejected',
@@ -370,9 +398,10 @@ describe('describeStep for the Kilo credits fallback', () => {
   });
 
   test('omits the reasons when the record has none', () => {
-    expect(describeStep({ step: 'kilo-credits-fallback', outcome: 'fell-back' }).detail).toMatch(
-      /^BYOK could not serve this request\. The organization allows/
-    );
+    expect(
+      describeStep({ step: 'kilo-credits-fallback', outcome: 'fell-back' }, { ownerType: 'user' })
+        .detail
+    ).toMatch(/^BYOK could not serve this request\. Your account allows/);
   });
 
   test('says the only BYOK key failed and the request fell back to Kilo credits', () => {
@@ -395,11 +424,150 @@ describe('rejectedResultLabel for the Kilo credits fallback', () => {
 
 describe('kiloCreditsFallbackBecause', () => {
   test.each([
-    ['auto-model', 'auto models always fall back to Kilo credits'],
-    ['setting', 'falling back is on for this organization'],
-    [undefined, 'falling back is on for this organization'],
-  ])('explains source %s', (source, because) => {
-    expect(kiloCreditsFallbackBecause(source)).toBe(because);
+    ['auto-model', 'organization', 'auto models always fall back to Kilo credits'],
+    ['auto-model', 'user', 'auto models always fall back to Kilo credits'],
+    ['setting', 'organization', 'falling back is on for this organization'],
+    ['setting', 'user', 'falling back is on for your account'],
+    [undefined, 'organization', 'falling back is on for this organization'],
+    [undefined, null, "falling back is on in the owner's settings"],
+    ['setting', undefined, "falling back is on in the owner's settings"],
+  ])('explains source %s for owner type %s', (source, ownerType, because) => {
+    expect(kiloCreditsFallbackBecause(source, ownerType)).toBe(because);
+  });
+});
+
+describe('failedRoutesBeforeFallback', () => {
+  const failed = { byok_provider_ids: [], outcome: 'failed-over' };
+
+  test.each([
+    [[{ ...failed, provider_type: 'vercel' }], 'The BYOK key failed'],
+    [[{ ...failed, provider_type: 'openai-chatgpt' }], 'The ChatGPT connection failed'],
+    [[{ ...failed, provider_type: 'claude-billing' }], 'The Claude organization link failed'],
+    [
+      [
+        { ...failed, provider_type: 'vercel' },
+        { ...failed, provider_type: 'openrouter' },
+      ],
+      '2 BYOK keys failed',
+    ],
+    [
+      [
+        { ...failed, provider_type: 'openai-chatgpt' },
+        { ...failed, provider_type: 'vercel' },
+      ],
+      '2 routes failed',
+    ],
+  ])('names the routes that failed before the Kilo credits fallback', (before, label) => {
+    expect(
+      failedRoutesBeforeFallback([
+        ...before,
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: [],
+          outcome: 'served',
+          kilo_credits_fallback: true,
+        },
+      ])
+    ).toBe(label);
+  });
+});
+
+describe('describeStep for a first route that failed upstream', () => {
+  test.each([
+    [
+      'chatgpt',
+      'openai-chatgpt',
+      'kilo-credits',
+      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to Kilo credits.',
+    ],
+    [
+      'chatgpt',
+      'openai-chatgpt',
+      'byok-key',
+      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to the next BYOK key.',
+    ],
+    [
+      'claude-billing',
+      'claude-billing',
+      'kilo-credits',
+      'Tried the linked Claude organization first. It failed, so the request moved on to Kilo credits.',
+    ],
+    [
+      'claude-billing',
+      'claude-billing',
+      'none',
+      'Tried the linked Claude organization first. It failed, and no other route took the request.',
+    ],
+  ] as const)('describes the selected %s step', (step, providerType, next, detail) => {
+    expect(
+      describeStep({ step, outcome: 'selected' }, { firstRouteFailure: { providerType, next } })
+        .detail
+    ).toBe(detail);
+  });
+
+  test('ignores a failure of the other subscription route', () => {
+    expect(
+      describeStep(
+        { step: 'chatgpt', outcome: 'selected' },
+        { firstRouteFailure: { providerType: 'claude-billing', next: 'kilo-credits' } }
+      ).detail
+    ).toBe('Served by the connected ChatGPT subscription.');
+  });
+});
+
+describe('firstRouteFailureOf', () => {
+  const attempt = (providerType: string, outcome: string, extra = {}) => ({
+    provider_type: providerType,
+    byok_provider_ids: [],
+    outcome,
+    ...extra,
+  });
+
+  test.each([
+    [
+      [
+        attempt('openai-chatgpt', 'failed-over'),
+        attempt('openrouter', 'served', { kilo_credits_fallback: true }),
+      ],
+      { providerType: 'openai-chatgpt', next: 'kilo-credits' },
+    ],
+    [
+      [
+        attempt('claude-billing', 'failed-over'),
+        attempt('openrouter', 'served', { byok_provider_ids: ['openrouter'] }),
+      ],
+      { providerType: 'claude-billing', next: 'byok-key' },
+    ],
+    [[attempt('openai-chatgpt', 'failed')], { providerType: 'openai-chatgpt', next: 'none' }],
+    [[attempt('openai-chatgpt', 'served')], null],
+    [[attempt('vercel', 'failed-over', { byok_provider_ids: ['openai'] })], null],
+    [[], null],
+  ])('reads %j', (attempts, expected) => {
+    expect(firstRouteFailureOf(attempts)).toEqual(expected);
+  });
+});
+
+describe('resultOfFinalAttempt after a failed subscription route', () => {
+  test('bills the owner key that took over from a failed ChatGPT connection', () => {
+    expect(
+      describeResult(
+        resultOfFinalAttempt(
+          {
+            kind: 'provider',
+            route: 'chatgpt',
+            provider_type: 'openai-chatgpt',
+            byok_provider_ids: [],
+            payer: 'chatgpt-subscription',
+            is_free: false,
+          },
+          {
+            provider_type: 'openrouter',
+            byok_provider_ids: ['openrouter'],
+            outcome: 'served',
+          }
+        )
+      )
+    ).toEqual({ title: 'Sent to OpenRouter', paidBy: 'OpenRouter key' });
   });
 });
 

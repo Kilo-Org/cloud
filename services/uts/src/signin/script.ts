@@ -166,6 +166,9 @@ const SCRIPT = `'use strict';
   // same-origin relative path is navigated to: another origin, a scheme, a backslash or a control
   // character a browser folds into one reloads the page instead.
   const SAFE_RETURN = /^\\/(?![\\/\\\\])[^\\x00-\\x20\\\\]*$/;
+  // The passkey step-up page returns to the absolute admin URL its server validated; only that
+  // shape is navigated to, so a rewritten attribute cannot leave for another origin.
+  const SAFE_ADMIN_RETURN = /^https?:\\/\\/[^/?#@\\\\]+\\/admin(?:[/?#]|$)/;
   const finishSignIn = () => {
     const returnTo = passkeyTile === null ? null : passkeyTile.dataset.returnTo;
     if (typeof returnTo === 'string' && SAFE_RETURN.test(returnTo)) {
@@ -665,6 +668,19 @@ const SCRIPT = `'use strict';
       const finished = await post(CONFIRM_FINISH, { ...binding, response: assertionJson(credential) });
       if (!finished.ok) throw failure(finished.data);
       window.location.assign(finished.data.redirect_to);
+    });
+  }
+  if (PAGE === 'passkey-step-up') {
+    on('passkey-step-up-button', async () => {
+      const box = document.getElementById('passkey-step-up');
+      status('Verify with your passkey.');
+      await assertion('step_up');
+      const returnTo = box === null ? undefined : box.dataset.returnTo;
+      if (typeof returnTo === 'string' && SAFE_ADMIN_RETURN.test(returnTo)) {
+        window.location.assign(returnTo);
+        return;
+      }
+      window.location.reload();
     });
   }
   if (PAGE === 'device-approval' || PAGE === 'device-retry' || PAGE === 'device-message') {

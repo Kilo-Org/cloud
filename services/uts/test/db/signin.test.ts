@@ -119,6 +119,20 @@ async function browserSession(accountId: string, authMinutesAgo = 0) {
   return { value, hash: sha256(value), id: result.rows[0].id };
 }
 
+/** An SSO browser session that carries a BFF handle, as the Web exchange leaves it. */
+async function handleBrowserSession(accountId: string) {
+  const value = token();
+  const result = await owner.query<{ id: string }>(
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
+     VALUES ($1, $2, now(), '{sso}', now() + interval '14 days', now() + interval '29 days',
+             $3, now(), now(), '{sso}')
+     RETURNING id`,
+    [accountId, sha256(value), sha256(`handle:${value}`)]
+  );
+  return { value, hash: sha256(value), id: result.rows[0].id };
+}
+
 /**
  * A stored passkey of `accountId` with signature counter `count`, added under a pass of
  * `sessionId` when given.
@@ -683,6 +697,68 @@ describe('passkey step-up', () => {
     );
     expect(stored.rows).toEqual([{ lifetime: 600, purpose: 'gate' }]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.step_up.completed']);
+  });
+
+  it('folds the completed step-up into an SSO session handle as a fresh passkey proof', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await handleBrowserSession(accountId);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const stepUp = await signIn.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+    });
+    expect(stepUp.outcome).toBe('completed');
+    const stored = await owner.query<{ age: number; handle_amr: string; amr: string }>(
+      `SELECT extract(epoch FROM now() - handle_auth_time)::int AS age,
+              handle_amr::text AS handle_amr, amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(stored.rows).toEqual([
+      { age: expect.any(Number), handle_amr: '{sso,passkey}', amr: '{sso}' },
+    ]);
+    expect(stored.rows[0].age).toBeLessThan(5);
+    // The mint's own predicate: only this combination makes `fresh_passkey` true.
+    const fresh = await owner.query<{ fresh_passkey: boolean }>(
+      `SELECT handle_amr @> ARRAY['passkey']::uts.auth_method[]
+              AND handle_auth_time > now() - interval '10 minutes' AS fresh_passkey
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(fresh.rows).toEqual([{ fresh_passkey: true }]);
+  });
+
+  it('leaves a handle-less session untouched by a completed step-up', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId, 30);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const stepUp = await signIn.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+    });
+    expect(stepUp.outcome).toBe('completed');
+    const stored = await owner.query<{
+      handle_hash: Buffer | null;
+      handle_auth_time: Date | null;
+      handle_amr: string[] | null;
+    }>(
+      `SELECT handle_hash, handle_auth_time, handle_amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(stored.rows).toEqual([{ handle_hash: null, handle_auth_time: null, handle_amr: null }]);
   });
 });
 

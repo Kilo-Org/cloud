@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import {
@@ -284,6 +284,19 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     returning ${s.id}, ${s.expiresAt}
   `);
   const stepUpId = rows[0].id;
+  // Fold the completed ceremony into the session's BFF handle, exactly as the secret-CRUD
+  // confirmation does: the mint's freshness check then sees the passkey proof this ceremony
+  // just made, even when the session signed in another way (`sso`) first. A UTS-only session
+  // has no handle columns, and `browser_sessions_handle_shape` allows either none or all.
+  await tx
+    .update(browserSessions)
+    .set({
+      handleAuthTime: sql`now()`,
+      handleAmr: sql`case when coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) @> ARRAY['passkey']::uts.auth_method[]
+        then ${browserSessions.handleAmr}
+        else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
+    })
+    .where(and(eq(browserSessions.id, live.id), isNotNull(browserSessions.handleHash)));
   await writeSignInAudit(
     tx,
     input.environment,

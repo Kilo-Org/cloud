@@ -191,6 +191,31 @@ export function secretCrudConfirmPage(body: string, rpId: string): Response {
   );
 }
 
+/**
+ * The passkey step-up page: a handle-backed session proves a fresh passkey so a
+ * step-up-gated mint (a staff token) succeeds. It runs the same ceremony as the other
+ * passkey pages, so it renders with the relying-party id and the unavailable notice.
+ * `returnTo` is already validated and absolute on the Web app origin.
+ */
+export function passkeyStepUpPage(returnTo: string, rpId: string): Response {
+  return render(
+    'Verify your identity',
+    'passkey-step-up',
+    `<p>Confirm with your passkey to continue to the admin page.</p>
+<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}"></div>
+<button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
+    200,
+    {
+      rpId,
+      unavailable:
+        'This browser cannot use a Kilo passkey on this page. Update the browser or use another one to continue.',
+    },
+    false,
+    null,
+    'Verifying with a passkey needs JavaScript.'
+  );
+}
+
 /** One provider tile of the sign-in page. */
 export type ProviderTile = { provider: UtsOAuthProvider; name: string };
 

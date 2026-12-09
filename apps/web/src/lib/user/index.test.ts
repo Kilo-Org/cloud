@@ -245,6 +245,7 @@ import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
 import type * as PostHogModule from '@kilocode/web-shared/lib/posthog';
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as EmailModule from '@kilocode/web-shared/lib/email';
+import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 
 const mockUtsEmailExists = jest.fn<Promise<boolean | null>, [string]>();
 /** The mirror delivery the account operator would send; a test that steers the copy overrides it. */
@@ -255,6 +256,13 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
     emailExists: mockUtsEmailExists,
     deliverAccountImport: mockDeliverAccountImport,
   }),
+}));
+
+/** The mirror read the unlink copy performs; a test that needs a specific shape overrides it. */
+const mockLoadWebAccountMirror = jest.fn();
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-snapshot', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-snapshot'),
+  loadWebAccountMirror: (kiloUserId: string) => mockLoadWebAccountMirror(kiloUserId),
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -369,6 +377,15 @@ const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 beforeEach(() => {
   process.env.INTERNAL_API_SECRET = 'test-internal-secret';
   mockDeliverAccountImport.mockReset().mockResolvedValue({ result: { outcome: 'imported' } });
+  mockLoadWebAccountMirror
+    .mockReset()
+    .mockImplementation((kiloUserId: string) =>
+      jest
+        .requireActual<typeof AccountSnapshotModule>(
+          '@kilocode/web-shared/lib/uts-bff/account-snapshot'
+        )
+        .loadWebAccountMirror(kiloUserId)
+    );
   // Both apps install the Bouncer auth in `instrumentation.ts`; tests do the same, so a signup
   // call carries its route's token instead of failing locally with `sts_token_unavailable`.
   globalThis.__kilocodeBouncerAuth = {
@@ -10111,6 +10128,83 @@ describe('User', () => {
 
         expect(mockDeliverAccountImport).not.toHaveBeenCalled();
         expect(await providersOf(user.id)).toEqual(['linkedin']);
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([user.id]);
+      }
+    });
+
+    test('skips the delivery when an SSO-required snapshot keeps no WorkOS method', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: `copy-sso-${randomUUID()}@gmail.com`,
+      });
+      try {
+        await db.insert(user_auth_provider).values([
+          {
+            kilo_user_id: user.id,
+            provider: 'github',
+            provider_account_id: `github-${user.id}`,
+            email: user.google_user_email,
+            avatar_url: '',
+            hosted_domain: null,
+          },
+          {
+            kilo_user_id: user.id,
+            provider: 'workos',
+            provider_account_id: `workos-${user.id}`,
+            email: user.google_user_email,
+            avatar_url: '',
+            hosted_domain: null,
+          },
+        ]);
+        await enqueueUtsAccountImport(user.id);
+        const linkedAt = new Date().toISOString();
+        mockLoadWebAccountMirror.mockResolvedValue({
+          outcome: 'snapshot',
+          snapshot: {
+            mode: 'web_mirror',
+            app_user_id: user.id,
+            status: 'active',
+            primary_email: user.google_user_email,
+            verified_identities: [
+              {
+                provider: 'workos',
+                provider_subject: `workos-${user.id}`,
+                verified_email: null,
+                workos_connection_id: 'connection',
+                linked_at: linkedAt,
+              },
+              {
+                provider: 'github',
+                provider_subject: `github-${user.id}`,
+                verified_email: null,
+                workos_connection_id: null,
+                linked_at: linkedAt,
+              },
+            ],
+            sso_authority: {
+              app_organization_id: randomUUID(),
+              workos_organization_id: 'organization',
+              workos_connection_id: 'connection',
+              role: 'owner',
+            },
+            passkeys: [],
+            rp_id: 'localhost',
+            source_version: Date.parse(user.updated_at),
+          },
+        });
+
+        await expect(unlinkAuthProviderFromUser(user.id, 'workos')).resolves.toMatchObject({
+          success: true,
+        });
+
+        // The only survivor is a non-WorkOS method, which an SSO-required domain cannot use.
+        expect(mockDeliverAccountImport).not.toHaveBeenCalled();
+        expect(await providersOf(user.id)).toEqual(['github', 'google']);
       } finally {
         env.restore();
         await clearUtsCopyFixtures([user.id]);

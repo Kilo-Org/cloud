@@ -12,7 +12,6 @@ import {
   captureDeletedUserAuthority,
   enqueueUserAuthority,
   providerRemovalEvent,
-  readUserAuthorityVersion,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -165,6 +164,7 @@ import {
   pending_auth_links,
   uts_auth_import_handoffs,
   uts_account_import_outbox,
+  uts_web_authority_versions,
   model_eval_ingestions,
   stripe_dispute_actions,
   stripe_dispute_cases,
@@ -3129,13 +3129,17 @@ export async function prepareUnlinkAccountCopy(
     return failureResult(accountCopyPendingFailure());
   if (source.outcome !== 'snapshot' || source.snapshot.status === 'deleted') return successResult();
   // Importing a snapshot whose only methods are the one being removed would create or refresh a
-  // UTS account with no surviving sign-in method.
+  // UTS account with no surviving sign-in method. An SSO-required domain is only satisfied by a
+  // WorkOS method, as UTS's own usable-method rule decides.
   const removedIdentity = provider === 'claude' ? 'anthropic' : provider;
-  if (
-    source.snapshot.passkeys.length === 0 &&
-    !source.snapshot.verified_identities.some(row => row.provider !== removedIdentity)
-  )
-    return successResult();
+  const surviving = source.snapshot.verified_identities.filter(
+    row => row.provider !== removedIdentity
+  );
+  const keepsMethod =
+    source.snapshot.sso_authority === null
+      ? source.snapshot.passkeys.length > 0 || surviving.length > 0
+      : surviving.some(row => row.provider === 'workos');
+  if (!keepsMethod) return successResult();
   const delivered = await deliverSnapshot(kiloUserId, source.snapshot);
   if (delivered.outcome === 'retry') return failureResult(accountCopyPendingFailure());
   return delivered.outcome === 'ready'
@@ -3143,19 +3147,33 @@ export async function prepareUnlinkAccountCopy(
     : successResult();
 }
 
-/** Whether the account still holds the mirror version the delivery settled. */
+/**
+ * Whether the account still holds the mirror version the delivery settled. Both rows are locked
+ * for the rest of the delete transaction, so a concurrent authority writer serializes with the
+ * check and the removal instead of moving the version between them.
+ */
 async function mirrorIsCurrent(
   tx: DrizzleTransaction,
   kiloUserId: string,
   mirroredVersion: number
 ): Promise<boolean> {
-  const user = await tx.query.kilocode_users.findFirst({
-    where: eq(kilocode_users.id, kiloUserId),
-    columns: { updated_at: true },
-  });
-  const version = await readUserAuthorityVersion(tx, kiloUserId);
+  const [version] = await tx
+    .select({ version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, kiloUserId)
+      )
+    )
+    .for('update');
+  const [user] = await tx
+    .select({ updatedAt: kilocode_users.updated_at })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, kiloUserId))
+    .for('update');
   // The same fallback the delivery compares against, so both judge the snapshot's own version.
-  return (version?.version ?? Date.parse(user?.updated_at ?? '')) === mirroredVersion;
+  return (version?.version ?? Date.parse(user?.updatedAt ?? '')) === mirroredVersion;
 }
 
 /** Whether the provider can be unlinked: it is linked and is not the last method. */

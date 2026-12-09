@@ -386,7 +386,9 @@ export class SandboxFiles {
   constructor(private readonly options: SandboxFilesOptions) {}
 
   private get flags(): PlatformFlags {
-    return process.platform === 'darwin' ? DARWIN_FLAGS : LINUX_FLAGS;
+    // Every file operation uses the same architecture-correct table as the cwd
+    // pin; the x86-64 values are wrong on Linux arm64.
+    return flagsForArch();
   }
 
   private get maxBytes(): number {
@@ -456,7 +458,14 @@ export class SandboxFiles {
         throw new SandboxFileError('EACCES', 'The file mode could not be set');
       }
       const owner = this.options.owner;
-      if (owner !== undefined && owner !== null) this.libc().fchown(fd, owner.uid, owner.gid);
+      if (
+        owner !== undefined &&
+        owner !== null &&
+        this.libc().fchown(fd, owner.uid, owner.gid) !== 0
+      ) {
+        fs.closeSync(fd);
+        throw new SandboxFileError('EACCES', 'The file owner could not be set');
+      }
     }
     return fd;
   }
@@ -499,6 +508,18 @@ export class SandboxFiles {
    * cannot redirect either call.
    */
   private entryTypeAt(dirfd: number, name: string): SandboxFileEntry['type'] | null {
+    return this.inspectEntryAt(dirfd, name)?.type ?? null;
+  }
+
+  /**
+   * Metadata of one entry in a pinned directory, from one nonblocking open and
+   * one `fstat`. A listing must not reopen the leaf to read its size: the second
+   * open could be redirected and would not be the inode that was classified.
+   */
+  private inspectEntryAt(
+    dirfd: number,
+    name: string
+  ): { type: SandboxFileEntry['type']; size: number | null; mtimeMs: number | null } | null {
     const direct = this.libc().openat(
       dirfd,
       cstring(name),
@@ -508,7 +529,12 @@ export class SandboxFiles {
     if (direct >= 0) {
       try {
         const stat = fs.fstatSync(direct);
-        return stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : 'other';
+        const type = stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : 'other';
+        return {
+          type,
+          size: type === 'file' ? stat.size : null,
+          mtimeMs: type === 'file' && Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : null,
+        };
       } finally {
         fs.closeSync(direct);
       }
@@ -522,12 +548,13 @@ export class SandboxFiles {
     );
     if (probe >= 0) {
       try {
-        if (fs.fstatSync(probe).isSymbolicLink()) return 'symlink';
+        if (fs.fstatSync(probe).isSymbolicLink())
+          return { type: 'symlink', size: null, mtimeMs: null };
       } finally {
         fs.closeSync(probe);
       }
     }
-    return 'other';
+    return { type: 'other', size: null, mtimeMs: null };
   }
 
   /** Flags that open a symlink itself rather than its target. */
@@ -701,26 +728,14 @@ export class SandboxFiles {
       const limit = Math.min(Math.max(frame.limit ?? 200, 1), MAX_LIST_LIMIT);
       const entries: SandboxFileEntry[] = [];
       for (const name of names.slice(offset, offset + limit)) {
-        const type = this.entryTypeAt(listFd, name);
-        if (type === null) continue;
-        let mtimeMs: number | null = null;
-        let size: number | null = null;
-        if (type === 'file') {
-          const fd = this.openLeafAt(listFd, name, O_RDONLY | this.flags.O_NOFOLLOW);
-          try {
-            const stat = fs.fstatSync(fd);
-            size = stat.size;
-            mtimeMs = Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : null;
-          } finally {
-            fs.closeSync(fd);
-          }
-        }
+        const inspected = this.inspectEntryAt(listFd, name);
+        if (inspected === null) continue;
         entries.push({
           name,
           path: [resolved.relative, name].filter(part => part !== '').join('/'),
-          type,
-          size,
-          mtimeMs,
+          type: inspected.type,
+          size: inspected.size,
+          mtimeMs: inspected.mtimeMs,
         });
       }
       const next = offset + entries.length;
@@ -752,8 +767,17 @@ export class SandboxFiles {
       if (this.libc().mkdirat(pin.parentFd, cstring(leaf), 0o755) !== 0)
         throw new SandboxFileError(existed ? 'EEXIST' : 'EACCES', 'The directory was not created');
       const owner = this.options.owner;
-      if (owner !== undefined && owner !== null)
-        this.libc().fchownat(pin.parentFd, cstring(leaf), owner.uid, owner.gid, 0);
+      if (owner !== undefined && owner !== null) {
+        // Set ownership through the created directory's own descriptor. A
+        // path-based follow here could change an entry the workload swapped in.
+        const createdFd = this.openDirAt(pin.parentFd, leaf);
+        try {
+          if (this.libc().fchown(createdFd, owner.uid, owner.gid) !== 0)
+            throw new SandboxFileError('EACCES', 'The directory owner could not be set');
+        } finally {
+          fs.closeSync(createdFd);
+        }
+      }
       return ok(requestId, null);
     } catch (error) {
       return refuse(requestId, sandboxFileError(error));

@@ -521,8 +521,8 @@ export async function captureIdleWorkspaceSnapshot(input: {
    */
   stopCapture?: boolean;
   stored(): Promise<void>;
-}): Promise<void> {
-  if (!input.provider.capture) return;
+}): Promise<'stored' | 'skipped' | 'failed'> {
+  if (!input.provider.capture) return 'skipped';
   const logCapture = (
     phase: string,
     fields: Record<string, string | number | boolean | null | undefined>
@@ -554,7 +554,7 @@ export async function captureIdleWorkspaceSnapshot(input: {
     if (state.kind !== 'connected') return reject('not_connected');
     if (state.providerRef === null) return reject('no_provider_ref');
     if (state.connectionId === null) return reject('no_connection');
-    if (state.lastActivityAt === null) return reject('no_activity');
+    if (state.lastActivityAt === null && input.stopCapture !== true) return reject('no_activity');
     if (disk === undefined) return reject('untracked');
     if (disk.allocationId !== state.allocationId) return reject('allocation_mismatch');
     if (input.stopCapture !== true && disk.idleConnectionId !== state.connectionId)
@@ -584,7 +584,8 @@ export async function captureIdleWorkspaceSnapshot(input: {
     const current = await candidate();
     const reason = !current.ok
       ? current.reason
-      : current.disk.attemptedIdleAt === workspaceSnapshotIdleAt(current.state, current.disk)
+      : input.stopCapture !== true &&
+          current.disk.attemptedIdleAt === workspaceSnapshotIdleAt(current.state, current.disk)
         ? 'already_attempted'
         : undefined;
     if (!current.ok || reason !== undefined) {
@@ -602,7 +603,7 @@ export async function captureIdleWorkspaceSnapshot(input: {
     });
     return current;
   });
-  if (fence === null) return;
+  if (fence === null) return 'skipped';
   logCapture('started', {
     allocationId: fence.state.allocationId,
     connectionId: fence.state.connectionId,
@@ -645,8 +646,8 @@ export async function captureIdleWorkspaceSnapshot(input: {
     allocationId: fence.state.allocationId,
     workspaceId: fence.disk.owner.workspaceId,
   });
-  if (result.status !== 'stored') return;
-  await input.enqueue(async () => {
+  if (result.status !== 'stored') return 'failed';
+  return input.enqueue(async () => {
     const current = await candidate();
     const reason = changed(current);
     if (reason !== undefined) {
@@ -664,7 +665,7 @@ export async function captureIdleWorkspaceSnapshot(input: {
         expectedGeneration: fence.disk.invalidationGeneration,
         currentGeneration: current.disk?.invalidationGeneration,
       });
-      return;
+      return 'failed' as const;
     }
     const data = {
       ...fence.disk.owner,
@@ -689,5 +690,6 @@ export async function captureIdleWorkspaceSnapshot(input: {
       capturedAt: data.capturedAt,
       sessionId: fence.live[0]?.sessionId,
     });
+    return 'stored' as const;
   });
 }

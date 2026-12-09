@@ -30,6 +30,8 @@ export type SandboxRuntimeOptions = {
   preparation: { current?: PreparationManager };
   /** The unprivileged workload identity; null refuses exec and spawn. */
   workload: WorkloadIdentity | null;
+  /** Test-only: allow the current uid as a workload stand-in. */
+  allowUnseparatedIdentityForTest?: boolean;
   send: (frame: ControlPlaneWrapperFrame) => void;
   log?: (message: string) => void;
   /** Largest decoded diff the changes call returns. */
@@ -52,10 +54,6 @@ function result(requestId: string, ok: boolean, value: unknown): ControlPlaneSan
       };
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /**
  * The workspace-first runtime: preparation without a chat, durable processes
  * and workspace files. It is created lazily from the first `sandbox.prepare`
@@ -74,6 +72,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         workspaceRoot: directoryValue,
         workload: options.workload,
         ...(options.workload === null ? {} : { home: options.workload.home }),
+        ...(options.allowUnseparatedIdentityForTest
+          ? { allowUnseparatedIdentityForTest: true }
+          : {}),
         resolveCwd: input => pinWorkspaceDirectory(directoryValue, input),
         send: frame => {
           options.send(frame);
@@ -87,6 +88,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             ...(exit.signal === null ? {} : { signal: exit.signal }),
             ...(exit.timedOut ? { timedOut: true } : {}),
             ...(exit.error === undefined ? {} : { error: exit.error }),
+            ...(exit.droppedBytes === undefined ? {} : { droppedBytes: exit.droppedBytes }),
+            ...(exit.withheldBytes === undefined ? {} : { withheldBytes: exit.withheldBytes }),
+            ...(exit.outputGaps === undefined ? {} : { outputGaps: exit.outputGaps }),
           });
         },
         log: options.log,
@@ -129,10 +133,13 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         throw error;
       }
     }
-    options.log?.(
-      `sandbox prepare finished directory=${spec.directory} outcome=${outcome.outcome}`
-    );
-    return result('', true, outcome);
+    options.log?.(`sandbox_prepare_finished:${outcome.outcome}`);
+    // `home` is wrapper-private; the wire result carries only the public fields.
+    return result('', true, {
+      outcome: outcome.outcome,
+      setupExecuted: outcome.setupExecuted,
+      commandFailures: outcome.commandFailures,
+    });
   }
 
   return {
@@ -154,11 +161,11 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           });
           void preparing.then(
             reply => options.send({ ...reply, requestId: frame.requestId }),
-            error =>
+            () =>
               options.send(
                 result(frame.requestId, false, {
                   code: 'workspace_setup_failed',
-                  message: messageOf(error),
+                  message: 'The workspace could not be prepared',
                   retryable: true,
                 })
               )
@@ -177,13 +184,17 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             );
             return true;
           }
-          void workspaceChanges(root, options.maxDiffBytes ?? MAX_DIFF_BYTES).then(
+          void workspaceChanges(
+            root,
+            options.maxDiffBytes ?? MAX_DIFF_BYTES,
+            options.workload
+          ).then(
             reply => options.send(result(frame.requestId, true, reply)),
-            error =>
+            () =>
               options.send(
                 result(frame.requestId, false, {
                   code: 'unavailable',
-                  message: messageOf(error),
+                  message: 'The workspace changes could not be read',
                   retryable: true,
                 })
               )
@@ -264,11 +275,11 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
                 options.send(reply.result);
               } else options.send(reply);
             })
-            .catch(error =>
+            .catch(() =>
               options.send(
                 result(frame.requestId, false, {
                   code: 'unavailable',
-                  message: messageOf(error),
+                  message: 'The file operation failed',
                   retryable: true,
                 })
               )
@@ -318,6 +329,15 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           ...(terminal.exit.signal === null ? {} : { signal: terminal.exit.signal }),
           ...(terminal.exit.timedOut ? { timedOut: true } : {}),
           ...(terminal.exit.error === undefined ? {} : { error: terminal.exit.error }),
+          ...(terminal.exit.droppedBytes === undefined
+            ? {}
+            : { droppedBytes: terminal.exit.droppedBytes }),
+          ...(terminal.exit.withheldBytes === undefined
+            ? {}
+            : { withheldBytes: terminal.exit.withheldBytes }),
+          ...(terminal.exit.outputGaps === undefined
+            ? {}
+            : { outputGaps: terminal.exit.outputGaps }),
         });
       }
     },
@@ -338,21 +358,29 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
  */
 async function workspaceChanges(
   root: string,
-  maxBytes: number
+  maxBytes: number,
+  workload: WorkloadIdentity | null
 ): Promise<{ diff: string; files: number; truncated: boolean }> {
+  // The workspace belongs to the workload after prepare; Git runs under that
+  // identity with its own HOME and no wrapper environment, so a trusted
+  // checkout's repository configuration never enters a privileged command.
   const env = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-    HOME: process.env.HOME ?? '/',
+    HOME: workload?.home ?? process.env.HOME ?? '/',
+    GIT_CONFIG_NOSYSTEM: '1',
   };
+  const identity = workload === null ? {} : { uid: workload.uid, gid: workload.gid };
   const diff = Bun.spawn({
     cmd: ['git', '-C', root, 'diff', '--no-color', '--no-ext-diff', '--no-textconv'],
     env,
+    ...identity,
     stdout: 'pipe',
     stderr: 'ignore',
   });
   const status = Bun.spawn({
     cmd: ['git', '-C', root, 'status', '--porcelain', '-z', '--untracked-files=all'],
     env,
+    ...identity,
     stdout: 'pipe',
     stderr: 'ignore',
   });

@@ -8,6 +8,7 @@ import {
   recordSandboxProcessStart,
 } from '../../src/control-plane/sandbox/sandbox-processes.js';
 import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
+import { writeWorkspaceSnapshotAllocation } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import type { ProviderAdapter, ProviderCreateIntent } from '../../src/sandbox-control/provider.js';
 import {
   networkSecretSnapshots as networkSecretSnapshotsTable,
@@ -39,7 +40,7 @@ function spec(overrides: Partial<WorkspaceSpecPayload> = {}): WorkspaceSpecPaylo
     owner: { userId: USER_ID, orgId: null },
     provider: 'kilo-managed',
     providerBinding: { kind: 'cloudflare-containers' },
-    allocation: 'containers-standard-3',
+    allocation: 'cloudflare-containers-standard-3',
     payer: { type: 'user', id: USER_ID },
     repositories: [],
     environmentId: null,
@@ -217,6 +218,79 @@ describe('sandbox v1 workspace spec', () => {
       .catch(caught => caught as Error);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain('already serves another workspace');
+  });
+
+  it('sends provider-confirmed restore provenance with a later preparation', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const allocation = await runInDurableObject(stub, async instance => {
+      return instance.getAllocationState();
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      writeWorkspaceSnapshotAllocation(db, {
+        allocationId: allocation.allocationId,
+        runtimeIdentity: 'runtime-identity-test',
+        owner: {
+          sandboxId: SANDBOX_ID,
+          workspaceId: WORKSPACE_ID,
+          directory: DIRECTORY,
+          userId: USER_ID,
+        },
+        restore: { sourceAllocationId: 'alloc-previous', confirmed: true },
+      });
+    });
+
+    await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });
+    const frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (frame?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
+    expect(frame.spec.workspaceSnapshot).toEqual({
+      sourceAllocationId: 'alloc-previous',
+      workspaceId: WORKSPACE_ID,
+      directory: DIRECTORY,
+    });
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: frame.requestId,
+      ok: true,
+      result: { outcome: 'same', setupExecuted: false },
+    });
+    await waitFor(async () => {
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready');
+    });
+  });
+
+  it('refuses a chat selection that would re-place the workspace', async () => {
+    const { stub } = await adoptedStub();
+    const placement = await runInDurableObject(stub, async instance => {
+      const doInstance = instance as unknown as {
+        mergeWorkspaceEnsure(input: unknown): {
+          provider?: string;
+          allocationName?: string;
+          configuration?: { provider: string; instance?: string };
+          egressMode?: string;
+        };
+      };
+      const stored = doInstance.mergeWorkspaceEnsure(undefined);
+      expect(stored.provider).toBe('cloudflare-containers');
+      expect(stored.allocationName).toBeUndefined();
+      expect(stored.configuration).toEqual({
+        provider: 'cloudflare-containers',
+        instance: 'standard-3',
+      });
+      const conflicts = [
+        { provider: 'vercel' },
+        { provider: 'cloudflare-containers', sandboxKind: 'isolated' },
+        { provider: 'cloudflare-containers', egressMode: 'allowlist', egressAllowlist: ['a'] },
+      ];
+      for (const selection of conflicts) {
+        expect(() => doInstance.mergeWorkspaceEnsure(selection)).toThrow(
+          'The sandbox placement conflicts with the workspace record'
+        );
+      }
+      return stored;
+    });
+    expect(placement.provider).toBe('cloudflare-containers');
   });
 
   it('refuses a wrapper without the workspace-first runtime', async () => {
@@ -413,9 +487,9 @@ async function step<T>(name: string, promise: Promise<T>, timeoutMs = 5_000): Pr
 }
 
 describe('sandbox v1 lifecycle and eviction', () => {
-  it('keeps file data and process output on the bound socket after eviction', async () => {
+  it('keeps file data and process output on the preserved socket after eviction', async () => {
     const { stub, provider } = await adoptedStub();
-    const { wrapper, allocationId } = await step('prepare-ready', prepareToReady(stub, provider));
+    const { wrapper } = await step('prepare-ready', prepareToReady(stub, provider));
 
     const started = stub.startWorkspaceProcess({
       processId: 'p-evicted',
@@ -436,32 +510,32 @@ describe('sandbox v1 lifecycle and eviction', () => {
     await expect(step('start-process', started)).resolves.toMatchObject({ ok: true });
 
     await step('evict', evictDurableObject(stub));
-    const reconnect = await FakeWrapper.connect({
-      sandboxId: SANDBOX_ID,
-      credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
-    });
-    await reconnect.hello({
-      wrapperId: 'wr_evicted',
-      allocationId,
-      sandboxV1: true,
-      processes: [{ processId: 'p-evicted', status: 'running' }],
-    });
-    // The rehydrated DO resolves the socket from the durable attachment, so a
-    // file write still sends chunks and a process exit still settles.
+    // A hibernating DO keeps the accepted socket. The same peer sends and
+    // receives after eviction: no second hello and no new connection, so the
+    // frames prove the preserved attachment rather than a fresh handshake.
     const write = stub.writeWorkspaceFile('after-eviction.txt', Buffer.from('still here'));
-    const begin = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    const begin = await step(
+      'write-begin',
+      wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
+    );
     if (begin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
-    reconnect.send({
+    wrapper.send({
       type: 'sandbox.result',
       requestId: begin.requestId,
       ok: true,
       result: { size: 0 },
     });
-    const chunk = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    const chunk = await step(
+      'write-chunk',
+      wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
+    );
     expect(chunk?.type).toBe('sandbox.file.write.chunk');
-    const end = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    const end = await step(
+      'write-end',
+      wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
+    );
     if (end?.type !== 'sandbox.file.write.end') throw new Error('expected write end');
-    reconnect.send({
+    wrapper.send({
       type: 'sandbox.result',
       requestId: end.requestId,
       ok: true,
@@ -469,14 +543,14 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     await expect(write).resolves.toEqual({ ok: true, value: { size: 10 } });
 
-    reconnect.send({
+    wrapper.send({
       type: 'sandbox.process.output',
       processId: 'p-evicted',
       seq: 0,
       stream: 'stdout',
       data: Buffer.from('late\n').toString('base64'),
     });
-    reconnect.send({ type: 'sandbox.process.exit', processId: 'p-evicted', exitCode: 0 });
+    wrapper.send({ type: 'sandbox.process.exit', processId: 'p-evicted', exitCode: 0 });
     await waitFor(async () => {
       const processes = await stub.getWorkspaceProcesses();
       expect(processes.find(process => process.pid === 'p-evicted')?.status).toBe('exited');
@@ -529,6 +603,23 @@ describe('sandbox v1 lifecycle and eviction', () => {
       expect(record?.status).toBe('exited');
       expect(record?.pendingSignal).toBeNull();
     });
+  });
+
+  it('rejects a delete from another owner before disabling the workspace', async () => {
+    const { stub } = await adoptedStub();
+    const error = await stub
+      .deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: 'user-other' })
+      .catch(caught => caught as Error);
+    expect(error).toBeInstanceOf(Error);
+    expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).not.toBe('deleted');
+    // The correct owner can still delete, and a repeat is accepted so an
+    // interrupted cleanup is retryable rather than rejected by the tombstone.
+    await expect(
+      stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+    ).resolves.toMatchObject({ deleted: true });
+    await expect(
+      stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+    ).resolves.toMatchObject({ deleted: true });
   });
 
   it('stops, wakes and deletes a zero-chat workspace', async () => {

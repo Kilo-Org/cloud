@@ -2144,6 +2144,16 @@ export type SandboxPrepareSpec = z.infer<typeof sandboxPrepareSpecSchema>;
 export const sandboxPrepareOutcomeSchema = z.enum(['cloned', 'same', 'adopted', 'blank']);
 export type SandboxPrepareOutcome = z.infer<typeof sandboxPrepareOutcomeSchema>;
 
+/** The wire result of one `sandbox.prepare`. Internal fields stay in the wrapper. */
+export const sandboxPrepareResultSchema = z
+  .object({
+    outcome: sandboxPrepareOutcomeSchema,
+    setupExecuted: z.boolean(),
+    commandFailures: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type SandboxPrepareResult = z.infer<typeof sandboxPrepareResultSchema>;
+
 /**
  * Git and network-secret material for one workspace preparation. A sandbox
  * preparation never carries model inference authority: there is no `kilo` token
@@ -2266,6 +2276,15 @@ const controlPlaneSandboxProcessOutputFrameSchema = z
   })
   .strict();
 
+export const sandboxOutputGapSchema = z
+  .object({
+    fromSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    toSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    reason: z.literal('ring_trim'),
+  })
+  .strict();
+export type SandboxOutputGap = z.infer<typeof sandboxOutputGapSchema>;
+
 const controlPlaneSandboxProcessExitFrameSchema = z
   .object({
     type: z.literal('sandbox.process.exit'),
@@ -2274,6 +2293,11 @@ const controlPlaneSandboxProcessExitFrameSchema = z
     signal: z.string().min(1).max(32).optional(),
     timedOut: z.boolean().optional(),
     error: z.string().min(1).max(1024).optional(),
+    /** Ring bytes dropped under pressure; the output is incomplete by this much. */
+    droppedBytes: z.number().int().nonnegative().optional(),
+    /** Bytes left in the ring because the peer granted no credit. */
+    withheldBytes: z.number().int().nonnegative().optional(),
+    outputGaps: z.array(sandboxOutputGapSchema).max(16).optional(),
   })
   .strict();
 

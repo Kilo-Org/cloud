@@ -35,6 +35,24 @@ export function networkSecretSnapshot(
   return secrets;
 }
 
+/** The grants minted for a workspace that has no chat route yet. */
+export function readWorkspaceNetworkSecretGrants(
+  db: Pick<ReturnType<typeof drizzle>, 'select'>,
+  scopeId: string
+): NetworkSecretGrant[] {
+  const saved = db
+    .select()
+    .from(networkSecretSnapshots)
+    .where(eq(networkSecretSnapshots.scope_id, scopeId))
+    .get();
+  if (saved === undefined) return [];
+  try {
+    return networkSecretGrantsSchema.parse(JSON.parse(saved.secrets));
+  } catch {
+    return [];
+  }
+}
+
 export function deleteNetworkSecretSnapshot(
   db: Pick<ReturnType<typeof drizzle>, 'delete'>,
   scopeId: string

@@ -15,6 +15,7 @@ import { describe, expect, it } from 'bun:test';
 import { z } from 'zod';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
+  controlPlaneWrapperFrameSchema,
   type ControlPlaneHelloFrame,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
@@ -1020,6 +1021,7 @@ async function connect(
     onConnected?: () => void;
     onDisconnected?: (reason: string) => void;
     outboxMaxFrames?: number;
+    getProcesses?: () => Array<{ processId: string; status: 'running' | 'exited' }>;
   } = {}
 ): Promise<ControlPlaneConnection> {
   const connection = createControlPlaneConnection({
@@ -1041,6 +1043,7 @@ async function connect(
     ...(overrides.onConnected ? { onConnected: overrides.onConnected } : {}),
     ...(overrides.onDisconnected ? { onDisconnected: overrides.onDisconnected } : {}),
     ...(overrides.outboxMaxFrames ? { outboxMaxFrames: overrides.outboxMaxFrames } : {}),
+    ...(overrides.getProcesses ? { getProcesses: overrides.getProcesses } : {}),
   });
   connection.start();
   return connection;
@@ -1161,6 +1164,31 @@ describe('createControlPlaneConnection', () => {
       sandbox.send({ type: 'shutdown', reason: 'hello_rejected' });
       await waitFor(() => shutdowns.length === 1);
       expect(shutdowns[0]).toBe('hello_rejected');
+    } finally {
+      connection.close();
+      sandbox.stop();
+    }
+  });
+
+  it('reports the live process inventory in the first hello', async () => {
+    const sandbox = createFakeSandbox();
+    const connection = await connect(sandbox, {
+      getProcesses: () => [
+        { processId: 'p-running', status: 'running' },
+        { processId: 'p-exited', status: 'exited' },
+      ],
+    });
+    try {
+      await waitFor(() => sandbox.helloFrames.length === 1);
+      expect(sandbox.helloFrames[0]).toMatchObject({
+        type: 'hello',
+        sandboxV1: true,
+        processes: [
+          { processId: 'p-running', status: 'running' },
+          { processId: 'p-exited', status: 'exited' },
+        ],
+      });
+      expect(controlPlaneWrapperFrameSchema.safeParse(sandbox.helloFrames[0]).success).toBe(true);
     } finally {
       connection.close();
       sandbox.stop();

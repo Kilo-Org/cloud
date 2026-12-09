@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  ControlPlaneWrapperFrame,
-  SandboxPrepareSpec,
+import {
+  sandboxPrepareResultSchema,
+  type ControlPlaneWrapperFrame,
+  type SandboxPrepareSpec,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { PreparationManager } from './prepare.js';
 import { createSandboxRuntime } from './sandbox-runtime.js';
@@ -61,6 +62,9 @@ describe('sandbox runtime process inventory', () => {
         user: 'test-workload',
         home: path.join(root, 'workload-home'),
       },
+      // The local test runtime cannot switch to another uid; production never
+      // sets this and resolves a real identity instead.
+      allowUnseparatedIdentityForTest: true,
       send: frame => frames.push(frame),
     });
     try {
@@ -72,6 +76,14 @@ describe('sandbox runtime process inventory', () => {
         } as ControlPlaneWrapperFrame)
       ).toBe(true);
       await waitFor(() => frames.some(frame => frame.type === 'sandbox.result'));
+      const prepareResult = frames.find(frame => frame.type === 'sandbox.result');
+      if (prepareResult?.type !== 'sandbox.result' || !prepareResult.ok)
+        throw new Error('expected prepare result');
+      // The real wire result must satisfy the strict DO contract and must not
+      // carry the internal HOME.
+      const parsed = sandboxPrepareResultSchema.safeParse(prepareResult.result);
+      expect(parsed.success).toBe(true);
+      expect(JSON.stringify(prepareResult)).not.toContain('wrapper-home');
 
       expect(
         runtime.handle({
@@ -89,6 +101,101 @@ describe('sandbox runtime process inventory', () => {
       runtime.resume();
       expect(frames.filter(frame => frame.type === 'sandbox.process.exit')).toHaveLength(exits + 1);
       expect(runtime.inventory()).toEqual([]);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+});
+
+describe('sandbox runtime error redaction', () => {
+  it('does not send raw prepare errors or private paths', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => {
+        throw new Error('/workspace/private/secret-checkout failed');
+      },
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: path.join(root, 'workload-home'),
+      },
+      allowUnseparatedIdentityForTest: true,
+      send: frame => frames.push(frame),
+    });
+    try {
+      runtime.handle({
+        type: 'sandbox.prepare',
+        requestId: 'prepare-error',
+        spec: spec(),
+      } as ControlPlaneWrapperFrame);
+      await waitFor(() => frames.some(frame => frame.type === 'sandbox.result'));
+      const reply = frames.find(frame => frame.type === 'sandbox.result');
+      if (reply?.type !== 'sandbox.result' || reply.ok) throw new Error('expected a refusal');
+      expect(reply.error).toMatchObject({
+        code: 'workspace_setup_failed',
+        message: 'The workspace could not be prepared',
+      });
+      expect(JSON.stringify(frames)).not.toContain('/workspace/private/secret-checkout');
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+});
+
+describe('sandbox runtime file and change redaction', () => {
+  it('returns fixed messages for refused paths and unprepared changes', async () => {
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const preparation = {
+      prepareSandbox: async () => ({
+        outcome: 'blank' as const,
+        setupExecuted: false,
+        commandFailures: 0,
+        home: path.join(root, 'wrapper-home'),
+      }),
+    } as unknown as PreparationManager;
+    const runtime = createSandboxRuntime({
+      preparation: { current: preparation },
+      workload: {
+        uid: process.getuid?.() ?? 0,
+        gid: process.getgid?.() ?? 0,
+        user: 'test-workload',
+        home: path.join(root, 'workload-home'),
+      },
+      allowUnseparatedIdentityForTest: true,
+      send: frame => frames.push(frame),
+    });
+    try {
+      expect(
+        runtime.handle({
+          type: 'sandbox.prepare',
+          requestId: 'prepare-redact',
+          spec: spec(),
+        } as ControlPlaneWrapperFrame)
+      ).toBe(true);
+      await waitFor(() => frames.some(frame => frame.type === 'sandbox.result'));
+      frames.length = 0;
+
+      expect(
+        runtime.handle({
+          type: 'sandbox.file.op',
+          requestId: 'file-redact',
+          op: 'read',
+          path: '../../private/secret-file',
+        } as unknown as ControlPlaneWrapperFrame)
+      ).toBe(true);
+      await waitFor(() =>
+        frames.some(frame => frame.type === 'sandbox.result' && frame.requestId === 'file-redact')
+      );
+      const refused = frames.find(
+        frame => frame.type === 'sandbox.result' && frame.requestId === 'file-redact'
+      );
+      if (refused?.type !== 'sandbox.result' || refused.ok) throw new Error('expected a refusal');
+      expect(refused.error.message).not.toContain('secret-file');
+      expect(JSON.stringify(frames)).not.toContain('secret-file');
     } finally {
       await runtime.shutdown();
     }

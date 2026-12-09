@@ -100,12 +100,13 @@ export function resolveWorkloadIdentity(
   const explicitUid = parseId(env.KILO_WORKLOAD_UID);
   const explicitGid = parseId(env.KILO_WORKLOAD_GID);
   if (explicitUid !== null) {
-    return {
+    const identity = {
       uid: explicitUid,
       gid: explicitGid ?? explicitUid,
       user: env.KILO_WORKLOAD_USER || DEFAULT_USER,
       home,
     };
+    return separatesFromWrapper(identity) ? identity : null;
   }
   let found = lookupUser(env.KILO_WORKLOAD_USER || DEFAULT_USER);
   if (found === null) {
@@ -113,7 +114,21 @@ export function resolveWorkloadIdentity(
     found = lookupUser(env.KILO_WORKLOAD_USER || DEFAULT_USER);
   }
   if (found === null) return null;
-  return { uid: found.uid, gid: found.gid, user: env.KILO_WORKLOAD_USER || DEFAULT_USER, home };
+  const identity = {
+    uid: found.uid,
+    gid: found.gid,
+    user: env.KILO_WORKLOAD_USER || DEFAULT_USER,
+    home,
+  };
+  return separatesFromWrapper(identity) ? identity : null;
+}
+
+/**
+ * A workload identity that is root, or the wrapper's own identity, cannot be
+ * separated from the wrapper's private state by file permissions.
+ */
+export function separatesFromWrapper(identity: { uid: number }): boolean {
+  return identity.uid !== 0 && identity.uid !== process.getuid?.();
 }
 
 /** Creates the workload HOME and gives it to the workload identity. */
@@ -157,8 +172,15 @@ export async function protectWrapperState(paths: readonly string[]): Promise<voi
       const stat = await fsp.stat(target);
       if (!stat.isDirectory()) continue;
       if ((stat.mode & 0o077) !== 0) await fsp.chmod(target, 0o700);
-    } catch {
-      // A path that does not exist has nothing to protect.
+      const protectedStat = await fsp.stat(target);
+      // Fail closed: a workload that can still read this directory can read the
+      // wrapper's credential records.
+      if ((protectedStat.mode & 0o077) !== 0)
+        throw new Error('The wrapper state could not be protected');
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT')
+        continue;
+      throw error;
     }
   }
 }

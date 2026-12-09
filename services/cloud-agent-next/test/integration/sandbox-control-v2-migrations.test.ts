@@ -84,6 +84,8 @@ const WORKSPACE_ARTIFACTS_MIGRATION_AT = 1794406959569;
 const NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT = 1794934771584;
 const COMMIT_READ_SUBTYPE_MIGRATION_AT = 1796209881345;
 const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
+const SANDBOX_PROCESSES_MIGRATION_AT = 1796776474014;
+const WORKSPACE_PREPARE_GRANT_MIGRATION_AT = 1796781611850;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -134,6 +136,9 @@ function newSandboxStub(): DurableObjectStub<SandboxControlV2> {
 }
 
 function clearSchema(db: MigrationDb): void {
+  db.run(sql`DROP TABLE IF EXISTS workspace_prepare_grant`);
+  db.run(sql`DROP TABLE IF EXISTS sandbox_processes`);
+  db.run(sql`DROP TABLE IF EXISTS workspace_spec`);
   db.run(sql`DROP TABLE IF EXISTS network_secret_snapshots`);
   db.run(sql`DROP TABLE IF EXISTS workspace_artifact_orphans`);
   db.run(sql`DROP TABLE IF EXISTS workspace_artifacts`);
@@ -198,11 +203,14 @@ describe('sandbox control V2 consolidated migrations', () => {
         'allocation',
         'network_secret_snapshots',
         'routes',
+        'sandbox_processes',
         'scope_grants',
         'workspace_artifact_orphans',
         'workspace_artifacts',
         'workspace_disk_allocation',
         'workspace_disk_snapshots',
+        'workspace_prepare_grant',
+        'workspace_spec',
       ]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);
       expect(columnSignatures(db, 'routes')).toEqual(EXPECTED_ROUTES_COLUMNS);
@@ -232,6 +240,45 @@ describe('sandbox control V2 consolidated migrations', () => {
       ]);
       expect(db.select().from(workspaceDiskAllocation).all()).toEqual([]);
       expect(db.select().from(workspaceDiskSnapshots).all()).toEqual([]);
+      expect(columnSignatures(db, 'sandbox_processes').map(column => column.name)).toEqual([
+        'allocation_generation',
+        'argv_json',
+        'cwd',
+        'ended_at',
+        'exit_code',
+        'idempotency_key',
+        'last_seq',
+        'pending_signal',
+        'pending_signal_expires_at',
+        'pid',
+        'request_sha256',
+        'signal',
+        'started_at',
+        'status',
+        'updated_at',
+      ]);
+      expect(columnSignatures(db, 'workspace_prepare_grant')).toEqual([
+        { name: 'expires_at', type: 'integer', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'git_host', type: 'text', notnull: 0, dflt_value: null, pk: 0 },
+        { name: 'id', type: 'text', notnull: 1, dflt_value: null, pk: 1 },
+        { name: 'issued_at', type: 'integer', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'network_secret_names', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'workspace_id', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
+      ]);
+      expect(columnSignatures(db, 'workspace_spec')).toContainEqual({
+        name: 'prepare_spec_json',
+        type: 'text',
+        notnull: 0,
+        dflt_value: null,
+        pk: 0,
+      });
+      expect(columnSignatures(db, 'workspace_spec')).toContainEqual({
+        name: 'desired_state',
+        type: 'text',
+        notnull: 1,
+        dflt_value: "'stopped'",
+        pk: 0,
+      });
 
       expect(columnSignatures(db, 'scope_grants')).toEqual([
         { name: 'grant', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
@@ -249,6 +296,8 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
+        { hash: '', created_at: SANDBOX_PROCESSES_MIGRATION_AT },
+        { hash: '', created_at: WORKSPACE_PREPARE_GRANT_MIGRATION_AT },
       ]);
       const applied = appliedMigrations(db);
       await migrate(db, migrations);
@@ -294,6 +343,8 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: NETWORK_SECRET_SNAPSHOTS_MIGRATION_AT },
         { hash: '', created_at: COMMIT_READ_SUBTYPE_MIGRATION_AT },
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
+        { hash: '', created_at: SANDBOX_PROCESSES_MIGRATION_AT },
+        { hash: '', created_at: WORKSPACE_PREPARE_GRANT_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

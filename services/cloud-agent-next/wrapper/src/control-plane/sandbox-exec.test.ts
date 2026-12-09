@@ -48,6 +48,7 @@ function harness(options: { initialCreditBytes?: number } = {}): Harness {
       user: 'test-workload',
       home: path.join(root, 'workload-home'),
     },
+    allowUnseparatedIdentityForTest: true,
     initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
     send: frame => {
       output.push(frame);
@@ -61,6 +62,42 @@ function harness(options: { initialCreditBytes?: number } = {}): Harness {
     exec,
     output,
     exits,
+    text: () =>
+      Buffer.concat(output.map(frame => Buffer.from(frame.data, 'base64'))).toString('utf8'),
+  };
+}
+
+function loggedHarness(home: string): Harness & { logs: string[] } {
+  const output: ControlPlaneSandboxProcessOutputFrame[] = [];
+  const exits: Array<{ processId: string; exit: SandboxProcessExit }> = [];
+  const logs: string[] = [];
+  const exec = new SandboxExec({
+    workspaceRoot: workspace,
+    workload: {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'test-workload',
+      home: path.join(root, 'workload-home'),
+    },
+    allowUnseparatedIdentityForTest: true,
+    home,
+    initialCreditBytes: 1024 * 1024,
+    log: message => {
+      logs.push(message);
+    },
+    send: frame => {
+      output.push(frame);
+      return true;
+    },
+    sendExit: (processId, exit) => {
+      exits.push({ processId, exit });
+    },
+  });
+  return {
+    exec,
+    output,
+    exits,
+    logs,
     text: () =>
       Buffer.concat(output.map(frame => Buffer.from(frame.data, 'base64'))).toString('utf8'),
   };
@@ -342,4 +379,39 @@ describe('process capacity and inventory', () => {
     expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
     await test.exec.abortAll();
   }, 30_000);
+});
+
+describe('aggregate ring pressure', () => {
+  it('bounds many zero-credit rings and tolerates an exited peer with a closed ring', async () => {
+    const test = harness({ initialCreditBytes: 0 });
+    const write = 'dd if=/dev/zero bs=1024 count=3500 2>/dev/null | tr "\\0" a';
+    for (let index = 0; index < 5; index += 1) {
+      start(test, ['sh', '-c', write], { processId: `p-${index}` });
+    }
+    start(test, ['sh', '-c', 'true'], { processId: 'p-done' });
+    await waitFor(() => test.exits.some(exit => exit.processId === 'p-done'));
+    // The exited peer keeps its ring on disk with a closed descriptor. A new
+    // writer forces aggregate trimming, which must not close or reopen it.
+    start(test, ['sh', '-c', write], { processId: 'p-late' });
+    await waitFor(() => test.exec.ringBytes > 0);
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    expect(test.exec.ringBytes).toBeLessThanOrEqual(SANDBOX_EXEC_AGGREGATE_RING_BYTES);
+    await test.exec.abortAll();
+  });
+});
+
+describe('sandbox exec error redaction', () => {
+  it('logs a fixed reason and never the private home path', async () => {
+    const blocker = path.join(root, 'not-a-directory');
+    await fs.writeFile(blocker, 'x');
+    const test = loggedHarness(path.join(blocker, 'workload-home'));
+    const outcome = start(test, ['sh', '-c', 'true']);
+    expect(outcome).toEqual({
+      ok: false,
+      code: 'unavailable',
+      message: 'The workload home is unavailable',
+    });
+    expect(test.logs).toEqual(['sandbox_exec_home_unavailable']);
+    expect(JSON.stringify(test.logs)).not.toContain(blocker);
+  });
 });

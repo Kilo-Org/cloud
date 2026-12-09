@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { WorkloadIdentity } from './workload-identity.js';
+import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 import { SANDBOX_PROCESS_INVENTORY_MAX } from '../../../src/shared/control-plane-protocol.js';
 import type {
   SandboxProcessInventoryEntry,
@@ -46,11 +46,19 @@ export type SandboxExecPorts = {
   sendExit(processId: string, result: SandboxProcessExit): void;
 };
 
+export type SandboxOutputGap = { fromSeq: number; toSeq: number; reason: 'ring_trim' };
+
 export type SandboxProcessExit = {
   exitCode: number | null;
   signal: string | null;
   timedOut: boolean;
   error?: string;
+  /** Bytes dropped from the bounded ring under pressure. */
+  droppedBytes?: number;
+  /** Bytes that never left the ring because the peer granted no credit. */
+  withheldBytes?: number;
+  /** The sequence ranges the ring dropped, bounded for the wire. */
+  outputGaps?: SandboxOutputGap[];
 };
 
 export type SandboxExecOptions = {
@@ -59,6 +67,8 @@ export type SandboxExecOptions = {
   workload: WorkloadIdentity | null;
   /** HOME the workload processes see. Defaults to the identity's home. */
   home?: string;
+  /** Test-only: allow the current uid as a workload stand-in. */
+  allowUnseparatedIdentityForTest?: boolean;
   /** Byte-credit default granted when the DO has not granted any. */
   initialCreditBytes?: number;
   perProcessRingBytes?: number;
@@ -90,13 +100,12 @@ type ProcessState = {
   killTimer: ReturnType<typeof setTimeout> | null;
   detached: boolean;
   pumps: Promise<void>[];
+  /** Ring bytes dropped to keep the per-process and aggregate budgets. */
+  droppedBytes: number;
+  outputGaps: SandboxOutputGap[];
 };
 
 const BASE_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TZ'] as const;
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** True when one workload name is platform-owned and must never be passed through. */
 export function isReservedWorkloadEnvVar(name: string): boolean {
@@ -234,7 +243,10 @@ export class SandboxExec {
       };
     }
     const identity = this.options.workload;
-    if (identity === null) {
+    if (
+      identity === null ||
+      (!this.options.allowUnseparatedIdentityForTest && !separatesFromWrapper(identity))
+    ) {
       this.options.log?.('sandbox_exec_isolation_unavailable');
       return {
         ok: false,
@@ -256,9 +268,9 @@ export class SandboxExec {
     const home = this.options.home ?? identity.home;
     try {
       fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    } catch (error) {
+    } catch {
       resolved.close();
-      this.options.log?.(`sandbox_exec_home_unavailable: ${messageOf(error)}`);
+      this.options.log?.('sandbox_exec_home_unavailable');
       return { ok: false, code: 'unavailable', message: 'The workload home is unavailable' };
     }
     const timeoutMs =
@@ -273,9 +285,9 @@ export class SandboxExec {
     let ringFd: number;
     try {
       ringFd = fs.openSync(ringPath, 'w+', 0o600);
-    } catch (error) {
+    } catch {
       resolved.close();
-      this.options.log?.(`sandbox_exec_ring_unavailable: ${messageOf(error)}`);
+      this.options.log?.('sandbox_exec_ring_unavailable');
       return { ok: false, code: 'unavailable', message: 'The output ring is unavailable' };
     }
     let child: ReturnType<typeof Bun.spawn>;
@@ -290,10 +302,10 @@ export class SandboxExec {
         uid: identity.uid,
         gid: identity.gid,
       });
-    } catch (error) {
+    } catch {
       fs.closeSync(ringFd);
       fs.rmSync(ringPath, { force: true });
-      this.options.log?.(`sandbox_exec_spawn_failed: ${messageOf(error)}`);
+      this.options.log?.('sandbox_exec_spawn_failed');
       return { ok: false, code: 'unavailable', message: 'The process could not start' };
     } finally {
       resolved.close();
@@ -314,6 +326,8 @@ export class SandboxExec {
       killTimer: null,
       detached: frame.detached === true,
       pumps: [],
+      droppedBytes: 0,
+      outputGaps: [],
     };
     this.processes.set(frame.processId, state);
     if (timeoutMs > 0) {
@@ -382,7 +396,8 @@ export class SandboxExec {
       .sort((left, right) => right.ringBytes - left.ringBytes);
     for (const peer of peers) {
       if (this.ringBytes <= this.aggregateCap()) return;
-      this.trimRing(peer);
+      // Aggregate pressure may drop unsent output; the exit frame reports it.
+      this.trimRing(peer, Math.max(1024, this.perProcessCap() / 4), true);
     }
   }
 
@@ -406,7 +421,11 @@ export class SandboxExec {
    * is not trimmed just because its sequence numbers are large. Unsent records
    * are kept while the ring is under its cap.
    */
-  private trimRing(state: ProcessState): void {
+  private trimRing(
+    state: ProcessState,
+    targetBytes = this.perProcessCap() / 2,
+    dropUnsent = false
+  ): void {
     const cap = this.perProcessCap();
     const records = this.readRing(state);
     const keep: RingRecord[] = [];
@@ -416,10 +435,22 @@ export class SandboxExec {
       if (record === undefined) continue;
       const size = Buffer.byteLength(`${JSON.stringify(record)}\n`);
       const unsent = record.seq >= state.sentSeq;
-      if (!unsent && bytes + size > cap / 2) break;
-      if (bytes + size > cap) break;
+      // Under aggregate pressure `dropUnsent` shrinks every peer to the target;
+      // otherwise sent output is pruned first and unsent output may use the cap.
+      const bound = dropUnsent ? targetBytes : unsent ? cap : Math.min(targetBytes, cap);
+      if (bytes + size > bound) break;
       keep.unshift(record);
       bytes += size;
+    }
+    const kept = new Set(keep.map(record => record.seq));
+    const dropped = records.filter(record => !kept.has(record.seq));
+    for (const record of dropped) {
+      const size = Buffer.byteLength(`${JSON.stringify(record)}\n`);
+      state.droppedBytes += size;
+      const last = state.outputGaps.at(-1);
+      if (last !== undefined && record.seq === last.toSeq + 1) last.toSeq = record.seq;
+      else if (state.outputGaps.length < 16)
+        state.outputGaps.push({ fromSeq: record.seq, toSeq: record.seq, reason: 'ring_trim' });
     }
     const temporary = `${state.ringPath}.tmp`;
     const fd = fs.openSync(temporary, 'w+', 0o600);
@@ -428,9 +459,11 @@ export class SandboxExec {
     } finally {
       fs.closeSync(fd);
     }
-    fs.closeSync(state.ringFd);
+    if (!state.exited) fs.closeSync(state.ringFd);
     fs.renameSync(temporary, state.ringPath);
-    state.ringFd = fs.openSync(state.ringPath, 'a', 0o600);
+    // A finished process keeps its descriptor closed; the ring path is enough
+    // for a later replay or aggregate trim.
+    if (!state.exited) state.ringFd = fs.openSync(state.ringPath, 'a', 0o600);
     state.ringBytes = bytes;
   }
 
@@ -544,12 +577,26 @@ export class SandboxExec {
       signal: signaled === null ? null : typeof signaled === 'string' ? signaled : String(signaled),
       timedOut: false,
     };
+    if (state.droppedBytes > 0) {
+      exit.droppedBytes = state.droppedBytes;
+      exit.outputGaps = [...state.outputGaps];
+    }
     state.exit = exit;
     this.flush(state);
+    const withheldBytes = this.unsentBytes(state);
+    if (withheldBytes > 0) exit.withheldBytes = withheldBytes;
     this.options.sendExit(state.processId, exit);
     this.closeRing(state);
     const cleanup = setTimeout(() => this.forget(state.processId), 5 * 60_000);
     cleanup.unref?.();
+  }
+
+  /** Ring bytes the peer never received because no credit covered them. */
+  private unsentBytes(state: ProcessState): number {
+    let bytes = 0;
+    for (const record of this.readRing(state))
+      if (record.seq >= state.sentSeq) bytes += Buffer.byteLength(`${JSON.stringify(record)}\n`);
+    return bytes;
   }
 
   private closeRing(state: ProcessState): void {

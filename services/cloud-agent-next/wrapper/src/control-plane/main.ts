@@ -658,6 +658,7 @@ async function main(
     timers,
     log: logToFile,
     onNativeDiagnostic: projector,
+    getProcesses: () => sandboxRef.current?.inventory() ?? [],
     getHeartbeat: () => {
       const heartbeat = host.getHeartbeat();
       return {

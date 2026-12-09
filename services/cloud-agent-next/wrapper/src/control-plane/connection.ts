@@ -131,6 +131,8 @@ export type ControlPlaneConnectionOptions = {
   runtimeVersions?: { kiloCliVersion: string | null; wrapperVersion: string };
   log?: (message: string) => void;
   getHeartbeat?: () => ControlPlaneHeartbeat;
+  /** The live-process inventory sent once in the first hello. */
+  getProcesses?: () => Array<{ processId: string; status: 'running' | 'exited' }>;
   onFrame?: (frame: ControlPlaneWrapperFrame) => void;
   onShutdown?: (reason: string | undefined) => void;
   onConnected?: () => void;
@@ -539,6 +541,7 @@ export function createControlPlaneConnection(
       if (socket !== target || phase !== 'connecting') return;
       phase = 'awaiting_welcome';
       helloTransferGrants = true;
+      const processes = options.getProcesses?.() ?? [];
       if (
         !writeRaw(target, {
           type: 'hello',
@@ -556,6 +559,7 @@ export function createControlPlaneConnection(
           previewTunnel: true,
           supportsGitSigning: true,
           sandboxV1: true,
+          ...(processes.length === 0 ? {} : { processes }),
         })
       )
         return;

@@ -18,7 +18,7 @@ export async function fixtureRuntime(
     cliExecutable?: string;
   } = {}
 ) {
-  const cliExecutable = options.cliExecutable ?? 'package/bin/kilo';
+  const cliExecutable = options.cliExecutable ?? 'package/bin/kilo2';
   const version = cliId === 'A' ? '1.0.0' : '2.0.0';
   const cli = `#!/usr/local/bin/node
 import fs from 'node:fs';

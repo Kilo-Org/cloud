@@ -26,7 +26,10 @@ import {
   getSandboxAllocationRequest,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { parseSessionMetadata } from '../persistence/session-metadata.js';
+import {
+  KILO_V1_RUNTIME_RETIRED_MESSAGE,
+  parseSessionMetadata,
+} from '../persistence/session-metadata.js';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
 
 import type { Env } from '../types.js';
@@ -77,6 +80,7 @@ const {
   getPgDbMock,
   createCliSessionMock,
   deleteCliSessionMock,
+  readCloneSourceRuntimeMock,
   generateSessionIdMock,
   generateKiloSessionIdMock,
   createSessionReportMock,
@@ -95,6 +99,7 @@ const {
   getPgDbMock: vi.fn(),
   createCliSessionMock: vi.fn().mockResolvedValue(undefined),
   deleteCliSessionMock: vi.fn().mockResolvedValue(undefined),
+  readCloneSourceRuntimeMock: vi.fn().mockResolvedValue({ status: 'allowed' }),
   generateSessionIdMock: vi.fn(),
   generateKiloSessionIdMock: vi.fn(),
   createSessionReportMock: vi.fn().mockResolvedValue(undefined),
@@ -400,6 +405,7 @@ function makeEnv(doStub: ReturnType<typeof makeDoStub>): Env {
     SESSION_INGEST: {
       createSessionForCloudAgent: createCliSessionMock,
       deleteSessionForCloudAgent: deleteCliSessionMock,
+      readCloneSourceRuntime: readCloneSourceRuntimeMock,
     } as unknown as Env['SESSION_INGEST'],
   } as unknown as Env;
 }
@@ -8149,6 +8155,67 @@ describe('createSessionWithLedger clone allocation outcomes', () => {
       cloudAgentSessionId: SANDBOX_SESSION_ID,
       kiloSessionId: KILO_SESSION_ID,
     });
+  });
+
+  it('refuses a Kilo v1 clone source before the ledger, destination report or sandbox allocation, including on retry', async () => {
+    // The source is still Kilo v1 for the same-key retry, so the second attempt
+    // must reach the same refusal instead of an in-flight creation conflict.
+    readCloneSourceRuntimeMock.mockResolvedValueOnce({ status: 'retired' });
+    readCloneSourceRuntimeMock.mockResolvedValueOnce({ status: 'retired' });
+    const doStub = makeDoStub();
+    const ctx = makeContext(doStub);
+    const refusal = {
+      code: 'PRECONDITION_FAILED',
+      message: KILO_V1_RUNTIME_RETIRED_MESSAGE,
+    };
+
+    await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject(refusal);
+    await expect(runCreate(ctx, cloneRequest())).rejects.toMatchObject(refusal);
+
+    expect(readCloneSourceRuntimeMock).toHaveBeenCalledWith({
+      kiloUserId: USER_ID,
+      kiloSessionId: SOURCE_KILO_SESSION_ID,
+    });
+    expect(admitOperationMock).not.toHaveBeenCalled();
+    expect(createSessionReportMock).not.toHaveBeenCalled();
+    expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
+    expect(createCliSessionMock).not.toHaveBeenCalled();
+    expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+  });
+
+  it('replays a completed create instead of refusing on the source read again', async () => {
+    const request = cloneRequest();
+    const row = makeLedgerRow({
+      status: 'completed',
+      canonical_result: {
+        cloudAgentSessionId: SANDBOX_SESSION_ID,
+        kiloSessionId: KILO_SESSION_ID,
+        [SESSION_CREATE_INTENT_FINGERPRINT_KEY]: await sessionCreateIntentFingerprint(request),
+      },
+    });
+    const doStub = makeDoStub();
+    const ctx = makeContext(doStub);
+    // The first attempt has no ledger row: the refused fork reaches the same
+    // refusal. The retry finds the completed row and replays it.
+    getPgDbMock.mockReturnValue(makeDb([[], [row]]));
+    readCloneSourceRuntimeMock.mockResolvedValueOnce({ status: 'retired' });
+    readCloneSourceRuntimeMock.mockResolvedValueOnce({ status: 'retired' });
+    admitOperationMock.mockResolvedValue({ admission: 'duplicate_settled', row });
+
+    await expect(runCreate(ctx, request)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: KILO_V1_RUNTIME_RETIRED_MESSAGE,
+    });
+    expect(admitOperationMock).not.toHaveBeenCalled();
+
+    await expect(runCreate(ctx, request)).resolves.toEqual({
+      cloudAgentSessionId: SANDBOX_SESSION_ID,
+      kiloSessionId: KILO_SESSION_ID,
+      replayed: true,
+    });
+    expect(createCliSessionMock).not.toHaveBeenCalled();
+    expect(createSessionReportMock).not.toHaveBeenCalled();
   });
 
   it('forwards the clone cut into the ingest call and the stored metadata', async () => {

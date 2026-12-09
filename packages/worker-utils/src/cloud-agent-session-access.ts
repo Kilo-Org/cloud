@@ -24,6 +24,11 @@ export type AccessibleSession = {
 
 export type AccessibleKiloSession = AccessibleSession & {
   cloudAgentSessionScopeId: string | null;
+  /**
+   * `cli_sessions_v2.version`: 1 when the source ran the Kilo v1 harness, 2
+   * when it ran Kilo v2, 0 when no delivery recorded a harness yet.
+   */
+  version: number;
 };
 
 /** Established name used by Cloud Agent consumers. */
@@ -75,6 +80,7 @@ async function queryAccessibleSession(
       kiloSessionId: cli_sessions_v2.session_id,
       organizationId: cli_sessions_v2.organization_id,
       cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
+      version: cli_sessions_v2.version,
     })
     .from(cli_sessions_v2)
     .leftJoin(organization_memberships, membershipJoin)
@@ -241,10 +247,14 @@ export async function checkWorkspaceChatTarget(
 export async function queryAccessibleKiloSession(
   db: SessionAccessDb,
   query: AccessibleKiloSessionQuery
-): Promise<AccessibleSession | null> {
+): Promise<(AccessibleSession & { version: number }) | null> {
   const session = await queryAccessibleSession(db, query);
   return session
-    ? { kiloSessionId: session.kiloSessionId, organizationId: session.organizationId }
+    ? {
+        kiloSessionId: session.kiloSessionId,
+        organizationId: session.organizationId,
+        version: session.version,
+      }
     : null;
 }
 

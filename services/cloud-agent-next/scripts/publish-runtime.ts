@@ -5,12 +5,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { zstdCompressSync, zstdDecompressSync, gunzipSync } from 'node:zlib';
 import { spawnSync } from 'node:child_process';
-import { KILO_CLI_VERSION } from '../src/shared/kilo-cli-version.js';
 import { CONTROL_PLANE_PROTOCOL_VERSION } from '../src/shared/control-plane-protocol.js';
 import { localR2ArtifactStore, remoteArtifactStore } from './runtime-publish-store.js';
 import { verifyRuntimeSourceCheckout } from './runtime-source.js';
 import { PINNED_CLIS, downloadVerified } from './runtime-cli-artifact.js';
-import type { RuntimeHarness } from '../src/shared/control-plane-runtime-contract.js';
 import { fileURLToPath } from 'node:url';
 import {
   CONTROL_PLANE_SUPERVISOR,
@@ -113,6 +111,29 @@ export function inventoryFromCliTarball(
     entry.bytes.byteLength,
     sha256(entry.bytes),
   ]);
+}
+
+const cliManifestSchema = z.object({ version: z.string().min(1) });
+
+/** The npm package version inside an exact CLI tarball. */
+export function packageVersionFromCliTarball(tarball: Uint8Array): string {
+  const manifest = scanTar(gunzipCapped(tarball, RUNTIME_HARD_MAX_EXPANDED_BYTES)).files.find(
+    entry => entry.path === 'package/package.json'
+  );
+  if (manifest === undefined) throw new Error('CLI archive is missing package/package.json');
+  const parsed = cliManifestSchema.safeParse(JSON.parse(new TextDecoder().decode(manifest.bytes)));
+  if (!parsed.success) throw new Error('CLI archive has an invalid package version');
+  return parsed.data.version;
+}
+
+/**
+ * The startup probe compares the CLI's `--version` output, not the npm package
+ * version that names the tarball. An explicit release keeps both values apart as
+ * the pinned default already does.
+ */
+export function reportedCliVersion(packageVersion: string): string {
+  const pinned = Object.values(PINNED_CLIS).find(cli => cli.version === packageVersion);
+  return pinned?.reportedVersion ?? `kilo2 v${packageVersion}`;
 }
 
 function writeOctal(value: number, length: number): string {
@@ -352,27 +373,37 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (!store) throw new Error('Runtime publisher target is invalid');
   try {
     const cache = out === undefined ? store : undefined;
-    // An explicit CLI publishes one release; otherwise each harness publishes its pinned CLI.
+    // An explicit CLI publishes one release; otherwise the publisher packages the pinned Kilo v2 CLI.
     const file = argValue(argv, '--cli');
     const customVersion = argValue(argv, '--cli-version');
-    const clis =
-      file !== undefined || customVersion !== undefined
-        ? [
-            {
-              tarball: file
-                ? new Uint8Array(await fs.readFile(file))
-                : await downloadVerified(customVersion ?? KILO_CLI_VERSION, { cache }),
-              version: customVersion ?? KILO_CLI_VERSION,
-              executable: argValue(argv, '--cli-executable') ?? PINNED_CLIS.kilo.executable,
-            },
-          ]
-        : await Promise.all(
-            Object.values(PINNED_CLIS).map(async pinned => ({
-              tarball: await downloadVerified(pinned.version, { cache }),
-              version: pinned.reportedVersion,
-              executable: pinned.executable,
-            }))
-          );
+    const explicit = file !== undefined || customVersion !== undefined;
+    const executable = argValue(argv, '--cli-executable') ?? PINNED_CLIS.kilo2.executable;
+    const cliSources = explicit
+      ? [
+          {
+            tarball: file
+              ? new Uint8Array(await fs.readFile(file))
+              : await downloadVerified(customVersion ?? PINNED_CLIS.kilo2.version, { cache }),
+            // The tarball keeps its npm package version; the descriptor carries the version the
+            // CLI prints, which the startup probe compares.
+            packageVersion: customVersion,
+            executable,
+          },
+        ]
+      : [
+          {
+            tarball: await downloadVerified(PINNED_CLIS.kilo2.version, { cache }),
+            packageVersion: PINNED_CLIS.kilo2.version,
+            executable,
+          },
+        ];
+    const clis = cliSources.map(source => ({
+      tarball: source.tarball,
+      executable: source.executable,
+      version: reportedCliVersion(
+        source.packageVersion ?? packageVersionFromCliTarball(source.tarball)
+      ),
+    }));
     const wrapperManifest = z
       .object({ dependencies: z.object({ '@kilocode/sdk': z.string().min(1) }) })
       .parse(JSON.parse(await fs.readFile(path.join(packageRoot, 'wrapper/package.json'), 'utf8')));
@@ -396,15 +427,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         })
       )
     );
-    const releaseFor = (harness: RuntimeHarness) =>
-      releases.find(release => runtimeReleaseHarness(release.descriptor) === harness);
-    const packaged = releaseFor('kilo');
-    if (!packaged) throw new Error('Runtime publication requires a Kilo v1 release');
-    const kilo2 = releaseFor('kilo2');
-    const published = {
-      kilo: await publishRuntimeRelease(store, packaged),
-      ...(kilo2 ? { kilo2: await publishRuntimeRelease(store, kilo2) } : {}),
-    };
+    // Cloud Agent runs Kilo v2 only; a release that does not name the v2 CLI is not publishable.
+    const packaged = releases.find(
+      release => runtimeReleaseHarness(release.descriptor) === 'kilo2'
+    );
+    if (!packaged) throw new Error('Runtime publication requires a Kilo v2 release');
+    const published = { kilo2: await publishRuntimeRelease(store, packaged) };
     if (local) {
       await fs.mkdir(path.join(packageRoot, '.wrangler'), { recursive: true });
       await fs.writeFile(
@@ -412,10 +440,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         JSON.stringify({
           RUNTIME_STARTUP_MODE: 'downloaded',
           NATIVE_RUNTIME_IMAGE: 'runtime-free',
-          RUNTIME_RELEASE_DESCRIPTOR: published.kilo.descriptor.sha256,
-          ...(published.kilo2
-            ? { RUNTIME_RELEASE_DESCRIPTOR_KILO2: published.kilo2.descriptor.sha256 }
-            : {}),
+          RUNTIME_RELEASE_DESCRIPTOR: published.kilo2.descriptor.sha256,
         })
       );
     }
@@ -437,7 +462,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           sourceSha,
           base,
           descriptor: packaged.descriptor,
-          ...(kilo2 ? { kilo2Descriptor: kilo2.descriptor } : {}),
         });
         console.log(JSON.stringify({ published, handoff }));
       });

@@ -18,7 +18,7 @@ async function launch(publicationStatus = 0, args = ['--env', 'dev']) {
   temporary.push(directory);
   for (const [name, script] of Object.entries({
     pnpm: `printf 'publish:%s\\n' "$*"; exit ${publicationStatus}`,
-    node: `case "$*" in *KILO2*) printf '${'b'.repeat(64)}' ;; *) printf '${'a'.repeat(64)}' ;; esac`,
+    node: `printf '${'a'.repeat(64)}'`,
     wrangler: 'printf "wrangler:%s\\n" "$@"',
   })) {
     await writeFile(path.join(directory, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
@@ -49,7 +49,6 @@ it('publishes locally before starting Wrangler with downloaded descriptors and s
   expect(result.stdout).toContain('wrangler:RUNTIME_STARTUP_MODE:downloaded');
   expect(result.stdout).toContain('wrangler:NATIVE_RUNTIME_IMAGE:runtime-free');
   expect(result.stdout).toContain(`wrangler:RUNTIME_RELEASE_DESCRIPTOR:${'a'.repeat(64)}`);
-  expect(result.stdout).toContain(`wrangler:RUNTIME_RELEASE_DESCRIPTOR_KILO2:${'b'.repeat(64)}`);
   expect(result.stdout.indexOf('publish:')).toBeLessThan(result.stdout.indexOf('wrangler:'));
 });
 

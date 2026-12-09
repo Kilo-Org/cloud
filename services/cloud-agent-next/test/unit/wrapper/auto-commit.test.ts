@@ -6,13 +6,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
-import { createKiloClient } from '@kilocode/sdk';
+import { createKiloClient } from '@kilocode/sdk/v2';
 import {
   MAX_AUTO_COMMIT_MESSAGE_BYTES,
   autoCommitRecordSchema,
 } from '@kilocode/worker-utils/cloud-agent-commits';
 import { runAutoCommit, type AutoCommitOptions } from '../../../wrapper/src/auto-commit.js';
-import { createWrapperKiloClient, type WrapperKiloClient } from '../../../wrapper/src/kilo-api.js';
+import type { WrapperKiloClient } from '../../../wrapper/src/kilo-api.js';
 import type * as Utils from '../../../wrapper/src/utils.js';
 
 vi.mock('../../../wrapper/src/utils.js', async () => {
@@ -77,6 +77,22 @@ function createOpts(overrides: Partial<AutoCommitOptions> = {}): {
   return { opts, events };
 }
 
+/** The one read auto-commit performs, through the same v2 SDK boundary the runtime uses. */
+function commitMessageClient(baseUrl: string): WrapperKiloClient {
+  const client = createKiloClient({ baseUrl });
+  return {
+    generateCommitMessage: async opts => {
+      const result = await client.commitMessage.generate(
+        { path: opts.path, directory: '/workspace' },
+        { signal: opts.signal }
+      );
+      if (result.error !== undefined || result.data === undefined)
+        throw new Error('Commit message generation failed');
+      return result.data;
+    },
+  } as unknown as WrapperKiloClient;
+}
+
 function blockCommitMessageRequest() {
   const received = Promise.withResolvers<Request>();
   const response = Promise.withResolvers<Response>();
@@ -95,11 +111,7 @@ function blockCommitMessageRequest() {
   return {
     received: received.promise,
     response,
-    kiloClient: createWrapperKiloClient(
-      createKiloClient({ baseUrl: serverUrl }),
-      { url: serverUrl },
-      '/workspace'
-    ),
+    kiloClient: commitMessageClient(serverUrl),
   };
 }
 

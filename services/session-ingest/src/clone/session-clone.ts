@@ -60,6 +60,18 @@ export type CloneSessionParams = {
   upToMessageId?: string;
 };
 
+/**
+ * A clone may only stay inside the source session's own organization. This is
+ * an authorization property, so callers decide it before reading the source
+ * runtime or history and before any destination write.
+ */
+export function cloneSourceOrganizationMatches(
+  sourceOrganizationId: string | null,
+  destinationOrganizationId: string | null
+): boolean {
+  return sourceOrganizationId === destinationOrganizationId;
+}
+
 /** The row as the stage stores it. An R2-backed row stores `{}` and its key. */
 type RewrittenCloneRow = {
   itemId: string;
@@ -447,7 +459,7 @@ export async function cloneSessionIntoDestination(
     upToMessageId,
   } = params;
 
-  if (sourceOrganizationId !== destinationOrganizationId) {
+  if (!cloneSourceOrganizationMatches(sourceOrganizationId, destinationOrganizationId)) {
     return { status: 'rejected', code: 'organization_mismatch' };
   }
 

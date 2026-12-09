@@ -15,8 +15,7 @@ suite('real Kilo v2 drain completion', () => {
   it.each(['success', 'retry', 'exhaust'] as const)(
     'holds the Cloud outcome for a background child and its resumed parent: %s',
     async fault => {
-      if (!binary || process.env.KILO_RUNTIME_HARNESS !== 'kilo2')
-        throw new Error('KILO2_BINARY and KILO_RUNTIME_HARNESS=kilo2 are required');
+      if (!binary) throw new Error('KILO2_BINARY is required');
       const root = await fs.mkdtemp('/tmp/kilo2/cloud-drain-');
       const directory = path.join(root, 'workspace');
       await fs.mkdir(directory);
@@ -172,7 +171,7 @@ suite('real Kilo v2 drain completion', () => {
             });
           return result;
         };
-        await harness.open({ sessionId, directory, env, restoreFiles: false, onRestore() {} });
+        await harness.open({ sessionId, directory, env, onRestore() {} });
         manager.registerRoute({
           sessionId: 'workspace_drain',
           kiloSessionId: sessionId,

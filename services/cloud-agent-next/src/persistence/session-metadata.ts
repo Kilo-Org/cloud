@@ -632,6 +632,14 @@ export const CLOUDFLARE_RUNTIME_RETIRED_MESSAGE =
   'The Cloudflare Sandbox runtime has been retired. This session cannot be started or resumed. Create a new session using the default sandbox.';
 
 /**
+ * The reason a session with only Kilo v1 transcript rows cannot continue. Its
+ * Cloud transcript stays readable through the v1 reader; a v2 runtime cannot
+ * import it, so a continued turn would hide the earlier messages. The value is
+ * shared with the web fork flow.
+ */
+export { KILO_V1_RUNTIME_RETIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+
+/**
  * The reason a stored session can no longer start compute, or null when its
  * runtime is still active. A missing workspace is not evidence of a retired
  * runtime; a workspace without an explicit provider keeps the historical

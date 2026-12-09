@@ -4,7 +4,6 @@ import { boundSlashCommandCatalog } from '../../../src/shared/slash-commands.js'
 import { createMessageId } from '../../../src/shared/message-id.js';
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
-import { logToFile } from '../utils.js';
 import type { Harness, HarnessSession } from './harness.js';
 import { readSessionSnapshot } from './session-snapshot.js';
 import { createKilo2Api, Kilo2HttpError, kilo2FormSchema, kilo2SessionPath } from './kilo2-api.js';
@@ -26,14 +25,18 @@ const mcpServerSchema = z.object({
   status: z.object({ status: z.string() }),
 });
 
-export function createKilo2Harness(options: {
+export type Kilo2HarnessOptions = {
   server: KiloServer;
   directory: string;
   lifecycle: Kilo2Lifecycle;
   log?: (message: string) => void;
   onTerminalDiagnostic?: ControlDiagnosticReporter;
   wait?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
-}): Harness {
+  /** One bounded observation; tests inject a fake one. */
+  readSnapshot?: Harness['observe'];
+};
+
+export function createKilo2Harness(options: Kilo2HarnessOptions): Harness {
   const api = createKilo2Api(options.server);
   const { reads, session, list } = createKilo2Reads(api, options.directory);
   const wait = options.wait ?? ((ms, signal) => sleep(ms, undefined, { signal }));
@@ -219,9 +222,7 @@ export function createKilo2Harness(options: {
       } catch (error) {
         if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
         if (await restoreKilo2History(api, input)) {
-          // Cloud history carries no workspace patches for v2, so only messages restore.
-          if (input.restoreFiles)
-            logToFile(`kilo2 restore sessionId=${input.sessionId} phase=files_unsupported`);
+          // Cloud history carries no workspace patches, so only messages restore.
         } else
           await post(
             '/api/session',
@@ -377,7 +378,8 @@ export function createKilo2Harness(options: {
         );
       }
     },
-    observe: input => readSessionSnapshot({ ...input, client: reads }),
+    observe: input =>
+      (options.readSnapshot ?? (value => readSessionSnapshot({ ...value, client: reads })))(input),
     async release(input) {
       const start = Date.now();
       const signal = AbortSignal.any([input.signal, AbortSignal.timeout(input.deadlineMs)]);

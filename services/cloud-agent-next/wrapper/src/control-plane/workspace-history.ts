@@ -86,7 +86,6 @@ export function createWorkspaceHistoryPreloader(deps: {
                   directory: spec.directory,
                   env,
                   signal: budget,
-                  restoreFiles: false,
                   readHistoryPage: cursor =>
                     readPage({
                       ...session,

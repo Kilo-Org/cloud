@@ -29,6 +29,15 @@ export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 
 /**
+ * The reason a session that ran the retired Kilo v1 harness cannot continue or
+ * be forked. Its Cloud transcript stays readable; a new session can continue
+ * the work. Shared with the web so the fork flow shows this explanation
+ * instead of a generic retry message.
+ */
+export const KILO_V1_RUNTIME_RETIRED_MESSAGE =
+  'This session ran the retired Kilo v1 runtime. Its existing transcript stays available, but the session cannot continue. Create a new session to continue.';
+
+/**
  * The Worker's answer for a Cloud Agent session it could not authorize because the
  * secret that seals the runtime authorization could not be read from the secret store.
  * The read is retryable, so the Worker answers SERVICE_UNAVAILABLE and the caller may

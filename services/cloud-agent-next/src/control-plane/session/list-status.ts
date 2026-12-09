@@ -16,7 +16,7 @@ import type { PendingInteractions } from '../../sandbox-session/sandbox-control-
 const LIST_STATUS_KEY = 'session_list_status';
 export const LIST_STATUS_RETRY_MS = 30_000;
 export const LIST_STATUS_REFRESH_MS = 60_000;
-/** The Kilo v1 session card summary write window; a changed Kilo v2 summary refreshes at this pace. */
+/** A Kilo v1 session card summary write window; a changed Kilo v2 summary refreshes at this pace. */
 export const LIST_STATUS_SUMMARY_REFRESH_MS = 10_000;
 const PUBLISH_TIMEOUT_MS = 5_000;
 

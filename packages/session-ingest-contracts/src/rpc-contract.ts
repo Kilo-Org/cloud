@@ -358,7 +358,36 @@ export type SessionCloneRejectionCode =
   | 'destination_conflict'
   | 'clone_setup_failed'
   | 'clone_cut_not_found'
+  | 'source_runtime_retired'
+  | 'source_history_unavailable'
   | 'session_retired';
+
+/**
+ * Whether a transcript-copy fork may use this source. The answer is produced
+ * after source authorization and before any destination write:
+ *
+ * - `allowed`: a confirmed Kilo v2 source, or one with no Kilo v1 transcript.
+ * - `retired`: the source ran Kilo v1. Copying its rows would create a
+ *   destination that the read-only guard refuses on its first turn.
+ * - `unavailable`: the source history could not be read, so v1 cannot be ruled
+ *   out. The caller retries instead of forking silently.
+ * - `organization_mismatch`: the destination organization differs from the
+ *   source's, which the clone authorization refuses before any runtime read.
+ * - `denied`: the source is missing or not accessible to this user.
+ */
+export const readCloneSourceRuntimeSchema = z.object({
+  kiloUserId: z.string().min(1),
+  kiloSessionId: sessionIdSchema,
+  /** The destination organization; a clone must stay inside the source's own. */
+  organizationId: z.uuid().optional(),
+});
+export type ReadCloneSourceRuntimeParams = z.input<typeof readCloneSourceRuntimeSchema>;
+export type ReadCloneSourceRuntimeResult =
+  | { status: 'allowed' }
+  | { status: 'retired' }
+  | { status: 'unavailable' }
+  | { status: 'organization_mismatch' }
+  | { status: 'denied' };
 
 /**
  * Clone acknowledgement carried by the `ready` result. `sessionId` is the
@@ -1684,4 +1713,7 @@ export type SessionIngestRpcMethods = {
     params: GetCloudAgentRootSessionMessagesParams
   ) => Promise<GetCloudAgentRootSessionMessagesResult>;
   getSessionMessages: (params: GetSessionMessagesParams) => Promise<GetSessionMessagesResult>;
+  readCloneSourceRuntime: (
+    params: ReadCloneSourceRuntimeParams
+  ) => Promise<ReadCloneSourceRuntimeResult>;
 };

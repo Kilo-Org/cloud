@@ -83,10 +83,8 @@ describe('environment builder startup selection', () => {
     }
   );
 
-  it('uses the downloaded builder independently of the interactive session cohort', async () => {
-    const { provider, launchBuilder } = harness({
-      RUNTIME_INTERACTIVE_ORG_IDS: '22222222-2222-4222-8222-222222222222',
-    });
+  it('uses the downloaded builder for every session origin', async () => {
+    const { provider, launchBuilder } = harness();
     expect(builderRuntimeUnsupportedReason(runtimeEnv as Env)).toBeNull();
     await provider.bind(allocation).launch({ runner, deadlineAt: 100 }, lifecycle);
     expect(downloadedStartup).toHaveBeenCalledWith(

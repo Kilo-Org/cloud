@@ -46,7 +46,6 @@ function input(pages: Record<string, unknown>) {
       sessionId: SESSION_ID,
       directory: '/workspace/app',
       env: {},
-      restoreFiles: false,
       onRestore: () => restored.push(true),
       readHistoryPage: async (cursor: string | undefined) => {
         reads.push(cursor);

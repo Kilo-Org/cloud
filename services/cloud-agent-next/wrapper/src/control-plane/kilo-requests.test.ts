@@ -12,7 +12,7 @@ import {
   type ControlPlaneKiloRequestsDeps,
 } from './kilo-requests.js';
 import type { WrapperKiloClient } from '../kilo-api.js';
-import { createKiloHarness } from './kilo-harness.js';
+import { createTestHarness } from './test-harness.js';
 import type { WorktreeSnapshotCapture } from '../../../src/shared/worktree-changes-wire.js';
 import {
   fenceDirectoryOperations,
@@ -56,13 +56,7 @@ function harness(
     emit: emittedFrame => emitted.push(emittedFrame),
     preparedRoute: () => (route ? { runtimeKey: 'runtime_1', directory } : null),
     clientFor: () =>
-      nativeClient === null
-        ? null
-        : createKiloHarness({
-            client: nativeClient,
-            server: { url: 'http://127.0.0.1:1' },
-            directory,
-          }).reads,
+      nativeClient === null ? null : createTestHarness({ client: nativeClient }).reads,
     ...overrides,
   });
   return { emitted, handler };
@@ -524,16 +518,12 @@ describe('control-plane native reads', () => {
     expect(emitted[0]).toMatchObject({ type: 'kilo.result', ok: false });
   });
 
-  it('bounds a message window to the requested limit', async () => {
-    const messages = Array.from({ length: 5 }, (_, index) => ({ info: { id: `m${index}` } }));
-    const nativeClient = client({
-      getRecentSessionMessages: mock(async () => messages) as never,
-    });
-    const { emitted, handler } = harness(nativeClient);
+  it('serves message rows from Cloud history, not the native runtime', async () => {
+    const { emitted, handler } = harness(client());
     await handler.handle(frame({ name: 'session.messages', limit: 2 }));
     expect(emitted[0]).toMatchObject({
-      ok: true,
-      result: [{ info: { id: 'm3' } }, { info: { id: 'm4' } }],
+      ok: false,
+      error: { code: 'unsupported' },
     });
   });
 });

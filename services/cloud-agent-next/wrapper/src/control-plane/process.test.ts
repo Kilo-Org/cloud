@@ -168,7 +168,7 @@ function nativeLogsEnv(url: string, uploadPort: number): Record<string, string> 
 describe('control-plane wrapper process', () => {
   it('reports the installed CLI and bundled wrapper versions from the real entrypoint', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wrapper-versions-'));
-    const cli = join(directory, 'kilo');
+    const cli = join(directory, 'kilo2');
     await writeFile(
       cli,
       "#!/bin/sh\n[ \"$1\" = '--version' ] || exit 1\nprintf '7.9.0-canary.123\\n'\n"
@@ -178,7 +178,6 @@ describe('control-plane wrapper process', () => {
     const child = Bun.spawn([process.execPath, 'run', MAIN_PATH], {
       env: childEnv(`ws://127.0.0.1:${server.port}/sandbox-control-v2/fake`, {
         PATH: `${directory}:${process.env.PATH ?? ''}`,
-        KILO_RUNTIME_HARNESS: 'kilo',
       }),
       stdout: 'ignore',
       stderr: 'ignore',

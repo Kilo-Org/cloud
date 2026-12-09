@@ -33,12 +33,10 @@ import {
   type HarnessActivity,
   type HarnessActivityEvent,
 } from './harness-activity.js';
-import { kiloActivity } from './kilo-message-activity.js';
 import type { Harness } from './harness.js';
 import { createTurnCompletion, type TurnCompletion } from './turn-completion.js';
 import { materializeMessageAttachments } from '../session-bootstrap.js';
 import { isUnresponsiveRestart, type KiloRestartInfo } from './kilo-runtime.js';
-import { runtimeHarnessKind } from './runtime-harness.js';
 import type {
   SessionSupervisor,
   ExecutionIdentity,
@@ -60,35 +58,6 @@ import { isInteractiveSessionOrigin } from '../../../src/shared/control-plane-pe
 
 const PROMPT_DELIVERY_TIMEOUT_MS = 120_000;
 const SYNTHETIC_KILO_EVENTS = new Set(['server.connected', 'server.heartbeat']);
-
-/**
- * Whether a runtime completes turns through native drain. A restarting runtime
- * has no client and reading `.client` throws; the harness kind is process-wide,
- * so a prompt accepted during the restart still gets the v2 completion owner.
- */
-function hasNativeDrain(runtime: TurnKiloRuntime | undefined): boolean {
-  if (runtime === undefined) return false;
-  try {
-    return runtime.client.drainSession !== undefined;
-  } catch {
-    return runtimeHarnessKind() === 'kilo2';
-  }
-}
-
-/** The runtime's client, or the reason its getter gave (`kilo-runtime.ts`). */
-function runtimeClient(runtime: TurnKiloRuntime | undefined): {
-  client: Harness | undefined;
-  unavailable: string | undefined;
-} {
-  try {
-    return { client: runtime?.client, unavailable: undefined };
-  } catch (error) {
-    return {
-      client: undefined,
-      unavailable: error instanceof Error ? error.message : String(error),
-    };
-  }
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -178,9 +147,7 @@ export type Turn = {
   inbox: PendingPrompt[];
   /** Prompts received in this batch, kept (with their materialized message) until the outcome. */
   prompts: PendingPrompt[];
-  completion?: TurnCompletion;
-  /** Harnesses without a native drain retain their completed-close reconciliation. */
-  deferredCompletion?: { nativeRuntimeId: string; execution: number; lastMessageId: string };
+  completion: TurnCompletion;
   /** Latched from the native supervisor for the one-time restart resubmission rule. */
   progressed: boolean;
   resubmitted: boolean;
@@ -294,10 +261,6 @@ function isCancelledBy(error: unknown, signal: AbortSignal): boolean {
     current = current.cause;
   }
   return false;
-}
-
-function hasUndispatchedPrompt(turn: Pick<Turn, 'prompts'>): boolean {
-  return turn.prompts.some(entry => entry.dispatched !== true);
 }
 
 function markDispatched(turn: Turn, pending: PendingPrompt): void {
@@ -451,7 +414,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
     for (const entry of turn.prompts) {
       const followerWait = !entry.nativeObserved && blockedBySerializedCommand(turn, entry);
       if (
-        turn.completion &&
         entry.nativeObserved &&
         !entry.acknowledged &&
         entry.nativeClose?.respondedAt === undefined
@@ -471,7 +433,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
    */
   function deliveryExpired(turn: Turn, entry: PendingPrompt): boolean {
     if (
-      (turn.completion && entry.acknowledged && entry.nativeObserved) ||
+      (entry.acknowledged && entry.nativeObserved) ||
       memoryHeldRuntimes.has(turn.route.runtimeKey) ||
       supervisedCloseWait(turn, entry)
     )
@@ -479,7 +441,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
     const respondedAt = entry.nativeClose?.respondedAt;
     if (
       respondedAt === undefined &&
-      ((entry.nativeObserved && (!turn.completion || liveNativeState(turn) !== undefined)) ||
+      ((entry.nativeObserved && liveNativeState(turn) !== undefined) ||
         blockedBySerializedCommand(turn, entry))
     )
       return false;
@@ -601,6 +563,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
       idleWhileFinalizing: false,
       inbox: [],
       prompts: [],
+      // The completion owner is created below, once its callbacks can read `turn`.
+      completion: undefined as unknown as TurnCompletion,
       progressed: false,
       resubmitted: false,
       submitting: Promise.resolve(),
@@ -621,35 +585,34 @@ export function createTurnManager(deps: TurnManagerDeps) {
         signal,
       });
     };
-    if (hasNativeDrain(deps.runtimes.get(route.runtimeKey)))
-      turn.completion = createTurnCompletion({
-        route,
-        prompts: () => turn.prompts,
-        submission: () => turn.submitting,
-        publication: () => turn.publication,
-        runtime: () => deps.runtimes.get(route.runtimeKey),
-        isActive: () => turns.get(route.sessionId) === turn,
-        scheduler,
-        quietDrainMs: deps.timers.wrapper.noProgressMs,
-        reserveDelivery: barrier => {
-          turn.submitting = turn.submitting.then(() => barrier);
-        },
-        submitPublication,
-        interruptAndFinalize: (client, nativeRuntimeId) => {
-          route.interruptedRuntimeId = nativeRuntimeId;
-          void finalizeInterruptedTurn(turn, abortKilo(route, client));
-        },
-        autoCommit: (client, signal) => runAutoCommitStep(turn, client, signal),
-        condense: (client, signal) => runCondenseStep(turn, client, signal),
-        finalizing: () =>
-          emitEvents(route.sessionId, [
-            { type: CONTROL_PLANE_WRAPPER_FINALIZING_EVENT, properties: {} },
-          ]),
-        warn: message => emitWarning(route.sessionId, message),
-        log,
-        outcome: (status, reason) => sendOutcome(turn, status, reason),
-        nativeFailure: error => onKiloError(turn, { error }),
-      });
+    turn.completion = createTurnCompletion({
+      route,
+      prompts: () => turn.prompts,
+      submission: () => turn.submitting,
+      publication: () => turn.publication,
+      runtime: () => deps.runtimes.get(route.runtimeKey),
+      isActive: () => turns.get(route.sessionId) === turn,
+      scheduler,
+      quietDrainMs: deps.timers.wrapper.noProgressMs,
+      reserveDelivery: barrier => {
+        turn.submitting = turn.submitting.then(() => barrier);
+      },
+      submitPublication,
+      interruptAndFinalize: (client, nativeRuntimeId) => {
+        route.interruptedRuntimeId = nativeRuntimeId;
+        void finalizeInterruptedTurn(turn, abortKilo(route, client));
+      },
+      autoCommit: (client, signal) => runAutoCommitStep(turn, client, signal),
+      condense: (client, signal) => runCondenseStep(turn, client, signal),
+      finalizing: () =>
+        emitEvents(route.sessionId, [
+          { type: CONTROL_PLANE_WRAPPER_FINALIZING_EVENT, properties: {} },
+        ]),
+      warn: message => emitWarning(route.sessionId, message),
+      log,
+      outcome: (status, reason) => sendOutcome(turn, status, reason),
+      nativeFailure: error => onKiloError(turn, { error }),
+    });
     turns.set(route.sessionId, turn);
     if (memoryHeldRuntimes.has(route.runtimeKey)) emitWarning(route.sessionId, MEMORY_HOLD_WARNING);
     if (route.createdOnPlatform === 'code-review') {
@@ -658,29 +621,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
         ...(route.reviewPublicationTarget === undefined
           ? {}
           : { reviewPublicationTarget: route.reviewPublicationTarget }),
-        awaitSubmissionResponse: turn.completion !== undefined,
+        awaitSubmissionResponse: true,
         scheduler,
-        submit: async signal => {
-          if (turn.completion) return turn.completion.submitPublication(signal);
-          const runtime = deps.runtimes.get(route.runtimeKey);
-          if (!runtime) throw new Error('Kilo runtime unavailable');
-          turn.submittedSinceIdle = true;
-          turn.deferredCompletion = undefined;
-          await submitPublication(runtime.client, signal);
-        },
+        submit: async signal => turn.completion.submitPublication(signal),
         abortAndResume: () => {
           if (turns.get(route.sessionId) !== turn) return;
-          if (turn.completion) {
-            turn.completion.cleanupPublication();
-            return;
-          }
-          turn.phase = 'finalizing';
-          turn.submittedSinceIdle = false;
-          void abortKilo(route).then(() => {
-            if (turns.get(route.sessionId) !== turn) return;
-            turn.phase = 'busy';
-            void finalize(turn);
-          });
+          turn.completion.cleanupPublication();
         },
         warn: (message, reason) => emitWarning(route.sessionId, message, reason),
         report: result => emitReviewPublicationResult(route.sessionId, result),
@@ -701,22 +647,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
           if (pending.dispatched && (pending.acknowledged || state.startedAt >= pending.receivedAt))
             pending.nativeObserved = true;
         }
-      }
-      if (!turn.completion) {
-        const deferred = turn.deferredCompletion;
-        if (deferred === undefined) continue;
-        if (state !== undefined) {
-          if (
-            state.nativeRuntimeId !== deferred.nativeRuntimeId ||
-            state.execution !== deferred.execution
-          )
-            turn.deferredCompletion = undefined;
-          continue;
-        }
-        turn.deferredCompletion = undefined;
-        for (const pending of turn.prompts) pending.nativeClose?.resolve();
-        if (lastReceivedMessageId(turn) === deferred.lastMessageId) void finalize(turn);
-        continue;
       }
       for (const pending of turn.prompts) {
         const close = pending.nativeClose;
@@ -845,7 +775,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
             // The retired runtime feed is fenced; replay produces no new execution close.
             pending.acknowledged = true;
             pending.nativeObserved = true;
-            void finalize(turn);
+            const runtime = deps.runtimes.get(route.runtimeKey);
+            if (runtime) turn.completion.request(runtime.nativeRuntimeId);
             return;
           }
           // The response can overtake the feed. Keep follow-ups undispatched until
@@ -901,7 +832,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
     if (turn.prompts.some(entry => entry.payload.messageId === payload.messageId)) return;
     // The session drain is level-triggered and would wait for this new work.
     // Stop the old finalization instead, so the new prompt drives its own turn.
-    turn.completion?.invalidate();
+    turn.completion.invalidate();
     const pending: PendingPrompt = { payload, receivedAt: now(), abort: new AbortController() };
     turn.prompts.push(pending);
     const state = queueState(route);
@@ -986,69 +917,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
     await runtime.refreshActivity();
   }
 
-  /** Kilo v1 retains main's completed-close finalization; only v2 uses TurnCompletion. */
-  async function finalize(turn: Turn): Promise<void> {
-    if (turn.phase === 'finalizing') return;
-    if (hasUndispatchedPrompt(turn)) return;
-    const publicationFailure = turn.publication?.failure();
-    if (publicationFailure !== undefined) {
-      onKiloError(turn, { error: publicationFailure });
-      return;
-    }
-    if (turn.publication?.recover()) return;
-    turn.phase = 'finalizing';
-    const sessionId = turn.route.sessionId;
-    for (;;) {
-      if (hasUndispatchedPrompt(turn)) {
-        turn.phase = 'busy';
-        return;
-      }
-      turn.submittedSinceIdle = false;
-      turn.idleWhileFinalizing = false;
-      const controller = new AbortController();
-      turn.stepAbort = controller;
-      const timer = scheduler.setTimeout(() => {
-        controller.abort(new Error('finalization timed out'));
-      }, DEFAULT_CONDENSE_TIMEOUT_MS);
-      emitEvents(sessionId, [{ type: CONTROL_PLANE_WRAPPER_FINALIZING_EVENT, properties: {} }]);
-      const runtime = deps.runtimes.get(turn.route.runtimeKey);
-      const { client, unavailable } = runtimeClient(runtime);
-      let skipped: string | undefined = runtime === undefined ? 'no runtime' : unavailable;
-      try {
-        if (client) {
-          await runAutoCommitStep(turn, client, controller.signal);
-          await runCondenseStep(turn, client, controller.signal);
-        }
-      } catch (error) {
-        skipped = error instanceof Error ? error.message : String(error);
-      } finally {
-        scheduler.clearTimeout(timer);
-        turn.stepAbort = undefined;
-      }
-      if (turns.get(sessionId) !== turn) return;
-      if (
-        skipped !== undefined &&
-        turn.prompts.some(
-          entry =>
-            entry.payload.finalization?.autoCommit === true ||
-            entry.payload.finalization?.condenseOnComplete === true
-        )
-      )
-        emitWarning(sessionId, `Finalization steps skipped: ${skipped}`);
-      if (hasUndispatchedPrompt(turn)) {
-        turn.phase = 'busy';
-        return;
-      }
-      if (turn.submittedSinceIdle) {
-        if (turn.idleWhileFinalizing) continue;
-        turn.phase = 'busy';
-        return;
-      }
-      sendOutcome(turn, 'completed');
-      return;
-    }
-  }
-
   async function finalizeInterruptedTurn(turn: Turn, stopped: Promise<boolean>): Promise<void> {
     const autoCommit = turn.prompts.some(entry => entry.payload.finalization?.autoCommit);
     const { sessionId, runtimeKey: key, kiloSessionId } = turn.route;
@@ -1119,7 +987,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       roots: turn.route.roots,
       autoCommit,
       options: {
-        kiloClient: turn.completion ? client : runtime.client,
+        kiloClient: client,
         messageId: turn.assistantMessageId ?? lastReceivedMessageId(turn),
         userMessageId: lastReceivedMessageId(turn),
         env: runtime.env,
@@ -1129,7 +997,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
         signal,
         onEvent: event => {
           if (
-            turn.completion &&
             turns.get(sessionId) !== turn &&
             interruptedFinalizations.get(sessionId)?.abort.signal !== signal
           )
@@ -1162,21 +1029,19 @@ export function createTurnManager(deps: TurnManagerDeps) {
       return;
     }
     if (queueState(turn.route) === 'queue') return;
-    const runtime = deps.runtimes.get(turn.route.runtimeKey);
-    if (runtime === undefined) return;
     try {
       const result = await condense({
-        kiloClient: turn.completion ? client : runtime.client,
+        kiloClient: client,
         kiloSessionId: turn.route.kiloSessionId,
         directory: turn.route.directory,
         model,
         signal,
       });
-      if (!result.success && (!turn.completion || turns.get(turn.route.sessionId) === turn)) {
+      if (!result.success && turns.get(turn.route.sessionId) === turn) {
         emitWarning(turn.route.sessionId, `Condense failed: ${result.error ?? 'unknown error'}`);
       }
     } catch (error) {
-      if (turn.completion && turns.get(turn.route.sessionId) !== turn) return;
+      if (turns.get(turn.route.sessionId) !== turn) return;
       emitWarning(
         turn.route.sessionId,
         `Condense failed: ${error instanceof Error ? error.message : String(error)}`
@@ -1274,21 +1139,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
 
   function observeRootEvent(turn: Turn, event: KiloFeedEvent): void {
     const { type, properties } = event;
-    if (!turn.completion) {
-      if (
-        turn.phase === 'finalizing' &&
-        !turn.submittedSinceIdle &&
-        (type === 'session.error' ||
-          (type === 'session.turn.close' && properties.reason !== 'completed'))
-      )
-        return;
-      if (type === 'session.turn.close' && properties.reason === 'completed') {
-        if (turn.phase === 'finalizing') turn.idleWhileFinalizing = true;
-        else void finalize(turn);
-        return;
-      }
-    }
-    if (turn.completion?.ownsOptionalFailure(event)) return;
+    if (turn.completion.ownsOptionalFailure(event)) return;
     if (type === 'session.turn.close') {
       if (properties.reason === 'interrupted') {
         sendOutcome(turn, 'cancelled');
@@ -1340,20 +1191,19 @@ export function createTurnManager(deps: TurnManagerDeps) {
       event !== undefined &&
       event.type !== 'session.drained' &&
       eventSessionId === root &&
-      turns.get(sessionId)?.completion?.observe(event)
+      turns.get(sessionId)?.completion.observe(event)
     )
       return;
     if (event !== undefined && !forwardControlEvent(route, sessionId, root, eventSessionId, event))
       return;
-    if (event?.type === 'session.drained' && turns.get(sessionId)?.completion) {
-      if (eventSessionId === root) turns.get(sessionId)?.completion?.observe(event);
+    if (event?.type === 'session.drained') {
+      if (eventSessionId === root) turns.get(sessionId)?.completion.observe(event);
       return;
     }
-    if (event?.type === 'session.drain.interrupted' && turns.get(sessionId)?.completion) return;
+    if (event?.type === 'session.drain.interrupted') return;
     const turn = turns.get(sessionId);
     if (turn === undefined) return;
     if (event?.type === 'session.turn.open' && eventSessionId === root) {
-      turn.deferredCompletion = undefined;
       for (const pending of turn.prompts)
         if (pending.nativeClose) pending.nativeClose.completedExecution = undefined;
     }
@@ -1393,7 +1243,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
         ? deps.runtimes.get(turn.route.runtimeKey)?.sessionState(root)
         : undefined;
     if (
-      turn.completion &&
       event?.type === 'session.turn.close' &&
       event.properties.reason !== 'completed' &&
       nativeState !== undefined
@@ -1405,21 +1254,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
       if (item.type === 'message' && item.message.role === 'assistant')
         turn.assistantMessageId = item.message.id;
     if (event === undefined) return;
-    if (!turn.completion && event.type === 'session.turn.close') {
-      if (nativeState !== undefined) {
-        if (event.properties.reason === 'completed')
-          turn.deferredCompletion = {
-            nativeRuntimeId: nativeState.nativeRuntimeId,
-            execution: nativeState.execution,
-            lastMessageId: lastReceivedMessageId(turn),
-          };
-        return;
-      }
-      if (event.properties.reason === 'completed')
-        for (const pending of turn.prompts) pending.nativeClose?.resolve();
-      observeRootEvent(turn, event);
-      return;
-    }
     if (event.type === 'session.turn.close') {
       if (event.properties.reason === 'completed') {
         for (const pending of turn.prompts) {
@@ -1513,7 +1347,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         for (const pending of turn.prompts) pending.deliveryResumedAt = now();
       }
       const pending = turn.prompts.find(entry => deliveryExpired(turn, entry));
-      if (pending && (turn.completion || turn.phase !== 'finalizing')) {
+      if (pending) {
         pending.abort.abort(new Error('Prompt delivery timed out'));
         sendOutcome(turn, 'failed', 'prompt_failed');
       }
@@ -1853,12 +1687,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         void publishCommandsForRuntimeKey(event.runtimeKey);
         return;
       }
-      observeFeed(
-        event,
-        eventKiloSessionId(event.properties),
-        event,
-        kiloActivity(event.type, event.properties)
-      );
+      observeFeed(event, eventKiloSessionId(event.properties), event, []);
     },
 
     observeActivity(event: HarnessActivityEvent): void {
@@ -1870,7 +1699,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         // A hidden publish call cannot be ruled out after the feed gap; the
         // recovery decision still uses only the signal it actually observed.
         turn.publication?.observeIncompleteObservation();
-        turn.completion?.onFeedInterrupted(nativeRuntimeId);
+        turn.completion.onFeedInterrupted(nativeRuntimeId);
       }
     },
 
@@ -1880,15 +1709,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       const failure = isUnresponsiveRestart(info) ? 'agent_unresponsive' : 'agent_restarted';
       const outcomeReason = info.outcomeReason ?? failure;
       for (const turn of turnsForRuntimeKey(info.key)) {
-        turn.deferredCompletion = undefined;
-        if (!turn.completion && turn.phase === 'finalizing') {
-          if (turn.submittedSinceIdle || hasUndispatchedPrompt(turn)) {
-            turn.stepAbort?.abort(new Error('agent restarted'));
-            sendOutcome(turn, 'failed', outcomeReason);
-          }
-          continue;
-        }
-        if (turn.completion?.onRestart(outcomeReason)) continue;
+        if (turn.completion.onRestart(outcomeReason)) continue;
         if (!turn.progressed && !turn.resubmitted) {
           // A repeated prompt_async with the same messageID appends a second
           // copy of the text parts (Kilo 7.8.1). The duplicate is accepted: it
@@ -2029,13 +1850,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
         interruptedFinalizations.size > 0 ||
         [...turns.values()].some(
           turn =>
-            (!turn.completion && turn.phase === 'finalizing') ||
-            turn.completion?.hasPendingWork() === true ||
+            turn.completion.hasPendingWork() ||
             turn.prompts.some(
               entry =>
                 (!entry.nativeObserved ||
-                  (turn.completion &&
-                    !entry.acknowledged &&
+                  (!entry.acknowledged &&
                     entry.nativeClose?.respondedAt === undefined &&
                     liveNativeState(turn) === undefined)) &&
                 // The live native execution running the serialized command owns compute,
@@ -2055,7 +1874,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       for (const entry of interruptedFinalizations.values()) {
         entry.abort.abort(new Error('wrapper shutting down'));
       }
-      for (const [sessionId, turn] of turns) if (turn.completion) resetTurn(sessionId);
+      for (const sessionId of turns.keys()) resetTurn(sessionId);
       if (tickHandle === undefined) return;
       scheduler.clearInterval(tickHandle);
       tickHandle = undefined;

@@ -16,10 +16,10 @@ const NATIVE_LIVE_SUMMARY_KEY = 'native_live_summary';
 
 /**
  * The session card summary of a Kilo v2 root, folded from its stored native messages. Kilo v2 has
- * no session-ingest client, so the Session DO derives what that client derives for Kilo v1 and
- * publishes it with the list status. `turn` is the root user message that opened the current
- * turn: a new one clears the step, plan and failure of the turn before it. Kilo v2 reports no
- * session diff, so `changes` stays null.
+ * no session-ingest client, so the Session DO derives and publishes it with the list status.
+ * Historical Kilo v1 rows keep the summary their own ingest client wrote. `turn` is the root user
+ * message that opened the current turn: a new one clears the step, plan and failure of the turn
+ * before it. Kilo v2 reports no session diff, so `changes` stays null.
  */
 const nativeLiveSummaryStateSchema = z.object({
   turn: z.string().nullable(),

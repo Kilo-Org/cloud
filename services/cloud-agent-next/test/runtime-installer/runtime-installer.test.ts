@@ -442,7 +442,7 @@ void test('archive traversal and link entries cannot change a user sentinel', as
     };
     runtime.descriptor.inventory[0] = [
       'cli',
-      'package/bin/kilo',
+      runtime.descriptor.cliExecutable,
       0o755,
       5,
       sha256(Buffer.from('wrong')),

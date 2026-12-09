@@ -1,16 +1,19 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { zstdDecompressSync } from 'node:zlib';
+import { gzipSync, zstdDecompressSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { fixtureRuntime } from '../test/runtime-installer/fixtures.js';
 import {
   localDirectoryArtifactStore,
+  packageVersionFromCliTarball,
   publishRuntimeRelease,
+  reportedCliVersion,
   scanTar,
   sha256,
   writeTarEntries,
 } from './publish-runtime.js';
+import { PINNED_CLIS } from './runtime-cli-artifact.js';
 import {
   runtimeArtifactObjectKey,
   runtimeArtifactReleaseKey,
@@ -115,6 +118,22 @@ describe('runtime packaging and publication', () => {
       await fs.rm(directory, { recursive: true, force: true });
     }
   });
+});
+
+it('keeps the npm package version apart from the reported CLI version', () => {
+  const tarball = gzipSync(
+    writeTarEntries([
+      {
+        path: 'package/package.json',
+        mode: 0o644,
+        bytes: Buffer.from(JSON.stringify({ version: '9.9.9' })),
+      },
+      { path: 'package/bin/kilo2', mode: 0o755, bytes: Buffer.from('cli') },
+    ])
+  );
+  expect(packageVersionFromCliTarball(tarball)).toBe('9.9.9');
+  expect(reportedCliVersion('9.9.9')).toBe('kilo2 v9.9.9');
+  expect(reportedCliVersion(PINNED_CLIS.kilo2.version)).toBe(PINNED_CLIS.kilo2.reportedVersion);
 });
 
 it('reads byte-counted PAX records after non-ASCII metadata', () => {

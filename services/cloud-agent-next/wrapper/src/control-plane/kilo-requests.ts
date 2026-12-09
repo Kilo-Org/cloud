@@ -91,8 +91,8 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
       case 'session.get':
         return client.getSessionDetails(kiloSessionId, directory, signal);
       case 'session.messages':
-        if (!client.getRecentSessionMessages) throw new UnsupportedOperationError();
-        return client.getRecentSessionMessages(kiloSessionId, directory, signal);
+        // Kilo v2 keeps conversation rows in Cloud history; the facade reads them there.
+        throw new UnsupportedOperationError();
       case 'session.status': {
         const statuses = await client.getSessionStatuses(directory, signal);
         const status = statuses[kiloSessionId];

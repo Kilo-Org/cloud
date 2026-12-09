@@ -32,11 +32,10 @@ const API_URL = 'https://github.com/acme/api.git';
 const WEB_URL = 'https://github.com/acme/web.git';
 const FOREIGN: WorkspaceStamp = { allocationId: 'alloc-builder', commit: 'built' };
 
-function openHarness(record?: (input: { restoreFiles: boolean; roots?: unknown }) => void): never {
+function openHarness(record?: (input: { roots?: unknown }) => void): never {
   return {
-    open: async (input: { restoreFiles: boolean; roots?: unknown }) => {
+    open: async (input: { roots?: unknown }) => {
       record?.({
-        restoreFiles: input.restoreFiles,
         ...(input.roots === undefined ? {} : { roots: input.roots }),
       });
       return true;
@@ -335,7 +334,6 @@ describe('preparing a route with several git roots', () => {
       ]);
       // Only the root whose changes were restored is kept from older ingest diffs.
       expect(harness.restoreOptions[0]).toMatchObject({
-        restoreFiles: true,
         roots: { directories: [API, WEB], recovered: [WEB] },
       });
     });
@@ -348,7 +346,6 @@ describe('preparing a route with several git roots', () => {
       await harness.manager.prepare(rootSpec({ worktreeRecovery: saved }));
 
       expect(harness.restoreOptions[0]).toMatchObject({
-        restoreFiles: false,
         roots: { directories: [API, WEB], recovered: [API, WEB] },
       });
       expect(harness.frames.at(-1)).toMatchObject({ type: 'session.ready' });
@@ -365,7 +362,6 @@ describe('preparing a route with several git roots', () => {
       await harness.manager.prepare(rootSpec({ worktreeRecovery: saved }));
 
       expect(harness.restoreOptions[0]).toMatchObject({
-        restoreFiles: true,
         roots: { directories: [API, WEB], recovered: [API] },
       });
       expect(harness.frames.at(-1)).toMatchObject({ type: 'session.ready' });
@@ -385,7 +381,6 @@ describe('preparing a route with several git roots', () => {
 
       expect(calls).toEqual([API, WEB]);
       expect(harness.restoreOptions[0]).toMatchObject({
-        restoreFiles: true,
         roots: { directories: [API, WEB], recovered: [WEB] },
       });
     });

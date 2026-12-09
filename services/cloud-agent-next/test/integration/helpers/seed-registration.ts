@@ -20,3 +20,18 @@ export async function seedRegistration(
     Object.assign(instance, { registration });
   });
 }
+
+/**
+ * Seeds a stored registration whose root history was never hydrated: the local
+ * state of a session that ran before this control plane recorded its harness,
+ * so its transcript still lives only in session-ingest.
+ */
+export async function seedRegistrationBeforeHydration(
+  stub: DurableObjectStub<SandboxSessionV2>,
+  registration: ControlPlaneSessionRegistration
+): Promise<void> {
+  await runInDurableObject(stub, async (instance, state) => {
+    await state.storage.put('control_plane_session', registration);
+    Object.assign(instance, { registration });
+  });
+}

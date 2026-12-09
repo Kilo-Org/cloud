@@ -153,14 +153,13 @@ try {
   const docker = async (...args: string[]) =>
     (await execute('docker', args, { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 })).stdout.trim();
   const executeDocker = async (args: string[]) => ({ stdout: await docker(...args) });
-  // `buildWorktreeKiloEnvironment` strips KILO_RUNTIME_HARNESS from the Kilo
-  // process, so only the wrapper's inherited environment carries it.
   const wrapper = await captureControlPlaneWrapperProcess(native.container.id, executeDocker);
-  assert.equal(
-    (await containerProcessEnvironment(native.container.id, wrapper.processId, executeDocker))
-      .KILO_RUNTIME_HARNESS,
-    'kilo2'
+  const wrapperEnvironment = await containerProcessEnvironment(
+    native.container.id,
+    wrapper.processId,
+    executeDocker
   );
+  assert.match(wrapperEnvironment.KILO_RUNTIME_CLI_PATH ?? '', /package\/bin\/kilo2$/);
   const version = await docker(
     'exec',
     native.container.id,

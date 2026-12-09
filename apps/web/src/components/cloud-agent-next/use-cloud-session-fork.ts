@@ -9,6 +9,7 @@ import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import {
   runCloudForkFlow,
   buildCloudChatSessionPath,
+  cloudForkFailureMessage,
   type CloudSessionForkCreateInput,
 } from './cloud-session-fork';
 import { invalidateSessionQueries } from './session-deletion';
@@ -109,15 +110,12 @@ export function useCloudSessionFork(organizationId?: string) {
         // reusing the key there is harmless.
         console.error('Failed to fork session into a new Cloud Agent session:', error);
         const code = readForkErrorCode(error);
-        if (code === 'NOT_FOUND') {
-          toast.error('This session no longer exists, so it cannot be forked.');
-        } else if (code === 'FORBIDDEN') {
-          toast.error('You do not have access to fork this session.');
-        } else {
-          toast.error(
-            'Failed to fork the session into a new Cloud Agent session. Please try again.'
-          );
-        }
+        toast.error(
+          cloudForkFailureMessage({
+            ...(code === undefined ? {} : { code }),
+            ...(error instanceof Error ? { message: error.message } : {}),
+          })
+        );
         return false;
       } finally {
         setForkingSessionId(null);

@@ -33,11 +33,11 @@ function harness(nativeDrain = false) {
     now: () => now,
     client: {
       ...(nativeDrain ? { drainSession: async () => true } : {}),
-      interrupt: async input => {
+      interrupt: async (input: { sessionId: string; directory: string }) => {
         aborts.push(input);
         return abort(input);
       },
-    } as Harness,
+    } as unknown as Harness,
     readSnapshot: input => {
       snapshots.push(input);
       return read(input);

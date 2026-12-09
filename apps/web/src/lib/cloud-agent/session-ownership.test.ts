@@ -244,6 +244,7 @@ describe('Cloud Agent session ownership', () => {
     ).resolves.toEqual({
       kiloSessionId: ORGANIZATION_SESSION_ID,
       organizationId: organization.id,
+      version: 0,
     });
   });
 

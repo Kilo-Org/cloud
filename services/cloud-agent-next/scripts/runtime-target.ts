@@ -1,17 +1,35 @@
 import { z } from 'zod';
-import {
-  runtimeStartupConfigSchema,
-  type RuntimeStartupConfig,
-} from '../src/shared/runtime-startup-config.js';
 
 const targetName = z.string().regex(/^[a-z][a-z0-9-]*$/);
-export const runtimeTargetsSchema = z
+const orgScopeSchema = z.union([z.literal('*'), z.array(z.uuid()).min(1)]);
+
+/**
+ * The catalog shape of a source revision that selected a runtime harness itself.
+ * Current revisions name only the downloaded runtime; an older revision also
+ * carried the Kilo v2 cohort, which its renderer wrote as rollout variables.
+ */
+export const runtimeTargetStartupSchema = z
   .object({
-    default: runtimeStartupConfigSchema,
-    targets: z.record(targetName, runtimeStartupConfigSchema),
+    mode: z.literal('downloaded'),
+    image: z.literal('runtime-free'),
+    kilo2: z
+      .object({
+        orgIds: orgScopeSchema,
+        allSessionOrgIds: orgScopeSchema.optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
-export function selectRuntimeTarget(raw: unknown, environment: string): RuntimeStartupConfig {
+export type RuntimeTargetStartup = z.infer<typeof runtimeTargetStartupSchema>;
+
+export const runtimeTargetsSchema = z
+  .object({
+    default: runtimeTargetStartupSchema,
+    targets: z.record(targetName, runtimeTargetStartupSchema),
+  })
+  .strict();
+export function selectRuntimeTarget(raw: unknown, environment: string): RuntimeTargetStartup {
   targetName.parse(environment);
   const targets = runtimeTargetsSchema.parse(raw);
   return Object.hasOwn(targets.targets, environment)
@@ -95,8 +113,6 @@ export function runtimeBucketBindings(
 
 export type RuntimeTargetRelease = {
   descriptorSha256: string;
-  /** The same source's Kilo v2 release, when its publisher packaged one. */
-  kilo2DescriptorSha256?: string;
   baseImage: string;
   bucket: string;
 };
@@ -104,10 +120,10 @@ export type RuntimeTargetRelease = {
 export function renderRuntimeTarget(input: {
   config: unknown;
   environment: string;
-  startup: RuntimeStartupConfig;
+  startup: RuntimeTargetStartup;
   release?: RuntimeTargetRelease;
 }) {
-  const startup = runtimeStartupConfigSchema.parse(input.startup);
+  const startup = runtimeTargetStartupSchema.parse(input.startup);
   const { root, target, vars, native } = validateRuntimeTarget(input.config, input.environment);
   target.vars = {
     ...vars,
@@ -116,19 +132,6 @@ export function renderRuntimeTarget(input: {
   };
   const release = input.release;
   if (!release) throw new Error('Downloaded target requires a verified runtime handoff');
-  if (startup.kilo2 !== undefined) {
-    if (release.kilo2DescriptorSha256 === undefined)
-      throw new Error('Kilo v2 target requires a verified Kilo v2 runtime handoff');
-    target.vars.RUNTIME_KILO2_ORG_IDS =
-      startup.kilo2.orgIds === '*' ? '*' : startup.kilo2.orgIds.join(',');
-    if (startup.kilo2.allSessionOrgIds !== undefined)
-      target.vars.RUNTIME_KILO2_ALL_SESSION_ORG_IDS =
-        startup.kilo2.allSessionOrgIds === '*' ? '*' : startup.kilo2.allSessionOrgIds.join(',');
-    target.vars.RUNTIME_RELEASE_DESCRIPTOR_KILO2 = z
-      .string()
-      .regex(/^[a-f0-9]{64}$/)
-      .parse(release.kilo2DescriptorSha256);
-  }
   target.r2_buckets = runtimeBucketBindings(target.r2_buckets, release.bucket);
   target.vars.RUNTIME_RELEASE_DESCRIPTOR = z
     .string()
@@ -138,6 +141,56 @@ export function renderRuntimeTarget(input: {
     .string()
     .regex(/^registry\.cloudflare\.com\/[a-f0-9]{32}\/kilo-runtime-base@sha256:[a-f0-9]{64}$/)
     .parse(release.baseImage);
+  native.images = { 'runtime-free': { image: digest } };
+  if (input.environment !== 'production') root.env = { ...root.env, [input.environment]: target };
+  return root;
+}
+
+export type LegacyRuntimeTargetRelease = RuntimeTargetRelease & {
+  /** The same source's Kilo v2 release, when its publisher packaged one. */
+  kilo2DescriptorSha256?: string;
+};
+
+/**
+ * Render the contract of a source revision that selected a runtime harness in
+ * its catalog. Its Worker reads the primary descriptor for Kilo v1 and, when the
+ * catalog enabled the v2 cohort, the v2 descriptor from its own variable.
+ */
+export function renderLegacyRuntimeTarget(input: {
+  config: unknown;
+  environment: string;
+  startup: RuntimeTargetStartup;
+  release: LegacyRuntimeTargetRelease;
+}) {
+  const startup = runtimeTargetStartupSchema.parse(input.startup);
+  const { root, target, vars, native } = validateRuntimeTarget(input.config, input.environment);
+  target.vars = {
+    ...vars,
+    RUNTIME_STARTUP_MODE: startup.mode,
+    NATIVE_RUNTIME_IMAGE: startup.image,
+  };
+  if (startup.kilo2 !== undefined) {
+    if (input.release.kilo2DescriptorSha256 === undefined)
+      throw new Error('Kilo v2 target requires a verified Kilo v2 runtime handoff');
+    target.vars.RUNTIME_KILO2_ORG_IDS =
+      startup.kilo2.orgIds === '*' ? '*' : startup.kilo2.orgIds.join(',');
+    if (startup.kilo2.allSessionOrgIds !== undefined)
+      target.vars.RUNTIME_KILO2_ALL_SESSION_ORG_IDS =
+        startup.kilo2.allSessionOrgIds === '*' ? '*' : startup.kilo2.allSessionOrgIds.join(',');
+    target.vars.RUNTIME_RELEASE_DESCRIPTOR_KILO2 = z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .parse(input.release.kilo2DescriptorSha256);
+  }
+  target.r2_buckets = runtimeBucketBindings(target.r2_buckets, input.release.bucket);
+  target.vars.RUNTIME_RELEASE_DESCRIPTOR = z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .parse(input.release.descriptorSha256);
+  const digest = z
+    .string()
+    .regex(/^registry\.cloudflare\.com\/[a-f0-9]{32}\/kilo-runtime-base@sha256:[a-f0-9]{64}$/)
+    .parse(input.release.baseImage);
   native.images = { 'runtime-free': { image: digest } };
   if (input.environment !== 'production') root.env = { ...root.env, [input.environment]: target };
   return root;

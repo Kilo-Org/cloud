@@ -33,27 +33,18 @@ function isolatedScript(tempDir: string): string {
 
 describe('dev.sh', () => {
   it.each([
-    { endpoint: 'socket', localConfig: false, explicitConfig: undefined },
-    { endpoint: 'socket-url', localConfig: false, explicitConfig: undefined },
-    { endpoint: 'host', localConfig: false, explicitConfig: undefined },
-    { endpoint: 'context', localConfig: false, explicitConfig: undefined },
-    { endpoint: 'socket', localConfig: true, explicitConfig: undefined },
-    { endpoint: 'socket', localConfig: true, explicitConfig: '-c' },
-    { endpoint: 'socket', localConfig: true, explicitConfig: '--config' },
+    { endpoint: 'socket', explicitConfig: undefined },
+    { endpoint: 'socket-url', explicitConfig: undefined },
+    { endpoint: 'host', explicitConfig: undefined },
+    { endpoint: 'context', explicitConfig: undefined },
   ])(
-    'preserves Docker routing and ARM support: $endpoint/v2=$localConfig/config=$explicitConfig',
-    ({ endpoint, localConfig, explicitConfig }) => {
+    'preserves Docker routing and ARM support: $endpoint/config=$explicitConfig',
+    ({ endpoint, explicitConfig }) => {
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-agent-dev-script-test-'));
       tempDirs.push(tempDir);
       const binDir = path.join(tempDir, 'bin');
       fs.mkdirSync(binDir);
       const script = isolatedScript(tempDir);
-      const configPath = path.join(tempDir, 'wrangler.kilo2-local.json');
-      if (localConfig)
-        fs.writeFileSync(
-          configPath,
-          JSON.stringify({ env: { dev: { vars: { RUNTIME_KILO2_ORG_IDS: 'org-test' } } } })
-        );
       const dockerSocket = path.join(tempDir, 'upstream.sock');
       const wranglerEnvLog = path.join(tempDir, 'wrangler-env.log');
       const dockerProbeLog = path.join(tempDir, 'docker-probe.log');
@@ -75,7 +66,7 @@ fi
         path.join(binDir, 'node'),
         `#!/bin/sh
 if [ "$1" = "-e" ]; then exec "${process.execPath}" "$@"; fi
-case "$*" in *KILO2*) printf '${'b'.repeat(64)}' ;; *) printf '${'a'.repeat(64)}' ;; esac
+printf '${'a'.repeat(64)}'
 `
       );
       writeExecutable(
@@ -117,7 +108,6 @@ printf '%s\\n' "MINIFLARE_CONTAINER_EGRESS_IMAGE=$MINIFLARE_CONTAINER_EGRESS_IMA
         'dev',
         ...explicitArgs,
         ...wranglerArgs,
-        ...(localConfig && explicitConfig === undefined ? ['--config', configPath] : []),
         '--persist-to',
         path.join(tempDir, '.wrangler/state'),
         '--var',
@@ -126,8 +116,6 @@ printf '%s\\n' "MINIFLARE_CONTAINER_EGRESS_IMAGE=$MINIFLARE_CONTAINER_EGRESS_IMA
         'NATIVE_RUNTIME_IMAGE:runtime-free',
         '--var',
         `RUNTIME_RELEASE_DESCRIPTOR:${'a'.repeat(64)}`,
-        '--var',
-        `RUNTIME_RELEASE_DESCRIPTOR_KILO2:${'b'.repeat(64)}`,
       ]);
     }
   );

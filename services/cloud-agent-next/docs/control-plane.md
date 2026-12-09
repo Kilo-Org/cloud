@@ -1085,8 +1085,8 @@ A workspace can contain several sibling sessions with one shared runtime and HOM
   The discovery authorization covers its exact chat IDs for at most ten seconds on that wrapper
   socket and route attempt; later reads recheck the ledger, so revocation can lag by at most that window.
   Preloading has a ten-second best-effort budget; an import gets one retry, and a failed or timed-out
-  preload does not fail the requested chat. Other chats still restore on demand. Kilo v1 chats
-  always restore on demand, so history-only warmup cannot suppress their saved file patches.
+  preload does not fail the requested chat. Other chats still restore on demand. A historical
+  Kilo v1 chat opens without earlier native messages because its runtime has no native transcript.
   Cancelling a caller stops its wait immediately, but its import lock remains until the underlying
   harness open settles. A queued requested open keeps its own inputs and cancellation deadline.
 
@@ -1363,7 +1363,7 @@ the legacy profile restrictions.
   It first awaits those submissions. An observed prompt whose HTTP response remains pending gets a
   continuous 2-minute delivery allowance after root execution ends. Live execution and memory holds
   pause that allowance; duplicate closes do not reset it. This finite HTTP wait adds compute activity.
-- For the Kilo v2 harness, native completion requires both `output: true` from
+- Native completion requires both `output: true` from
   `POST /api/rpc/kilocode.session-drain/drain` and the processed
   `rpc.kilocode.session-drain.drained` event (adapted to `session.drained`)
   with the same session, token, runtime key, and process identity. Each retry registers a fresh token
@@ -1371,9 +1371,6 @@ the legacy profile restrictions.
   settle a turn only after the supervisor reports no live root execution. `session.drain.interrupted`
   has no drain token and cannot settle a Cloud turn; the captured drain request owns its HTTP result.
   A retired client's response cannot complete work through a replacement process.
-- The Kilo v1 harness does not expose drain. It retains main's completed-close
-  reconciliation: the same execution must become idle before optional finalization starts, and
-  that close cannot complete a newer received prompt.
 - One 10-second transport grace bounds a missing half of the v2 pair once either half arrives.
   Before that, foreground-idle snapshots cannot establish full-tree idle: background jobs and
   completion notice delivery can still be running. Native drain, not the snapshot, owns that wait.
@@ -2802,8 +2799,8 @@ under the row lock, applies the existing `status_transition_id` ordering, and
 broadcasts `session.status.updated` through the existing UserConnectionDO. A browser
 still uses one user-level WebSocket for the whole sidebar, not one per session.
 
-Kilo v2 has no session-ingest client, so the same publication also carries what that
-client writes for Kilo v1. `lastActivityAt` is the receipt time of the latest event
+New runs are Kilo v2, which has no session-ingest client, so the same publication also
+carries what that client wrote for historical Kilo v1 rows. `lastActivityAt` is the receipt time of the latest event
 that wrote the transcript (`TRANSCRIPT_EVENT_TYPES` in `list-status.ts`); ingest
 moves `cli_sessions_v2.last_activity_at` forward only, which keeps a working chat in
 the active-session list and dates its row. It rides status changes and refreshes,
@@ -2842,9 +2839,9 @@ as the Kilo v1 busy transition does, so the working snapshot does not show the p
 turn's failure while the session works; the failure otherwise stays until such a busy
 status or a new root user message starts a turn. The cost is the root's assistant-only cost
 total (`cost-total.ts`), the same value an open chat shows. Both ride every snapshot of
-a root with a native transcript and are absent for Kilo v1, whose ingest client keeps
-writing them. The first summary forces a snapshot; a changed one refreshes at most once
-per 10 seconds, the Kilo v1 summary write window, and status changes carry the final
+a root with a native transcript and are absent for a historical Kilo v1 row, whose ingest
+client wrote them. The first summary forces a snapshot; a changed one refreshes at most once
+per 10 seconds, the historical Kilo v1 summary write window, and status changes carry the final
 value of a turn. Ingest writes the summary in the status transaction only when the
 publication's status is not stale and the summary changed, so a late publication cannot
 replace a newer summary; a change under an unchanged status refreshes a session card

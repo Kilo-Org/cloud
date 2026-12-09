@@ -1278,9 +1278,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     env: Record<string, string>,
     client: Harness,
     signal: AbortSignal,
-    restoreFiles: boolean,
-    restoreRoots: RestoreRoots | undefined,
-    snapshotRestore: NonNullable<Parameters<Harness['open']>[0]['snapshotRestore']>
+    restoreRoots: RestoreRoots | undefined
   ): Promise<void> {
     const readHistoryPage = deps.readHistoryPage;
     await workspaceHistory.open(client, {
@@ -1299,8 +1297,6 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       directory,
       env,
       signal,
-      restoreFiles,
-      snapshotRestore,
       ...(restoreRoots === undefined ? {} : { roots: restoreRoots }),
       onRestore: () => emitProgress(spec.sessionId, 'kilo_session', 'Loading session history'),
     });
@@ -1564,23 +1560,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       // The roots whose saved changes are back. A root whose changes were not
       // restored keeps ingest restoration; one that was must not get older diffs.
       const recoveredRoots = new Set<string>();
-      // Older ingest restoration must not overwrite newer local recovery. That is
-      // proven for a replacement workspace whose recovery applied, and for a
-      // surviving workspace this allocation already stamped (a wrapper restart
-      // after the stamp but before import). An unstamped repository is a partial
-      // preparation, not proof of recovery, so it keeps ingest restoration.
-      // A continued session clones the source transcript but must not let
-      // historical ingest files overwrite the pushed branch, which is the source
-      // of truth. `spec.continuation` is the server-only marker for that case;
-      // transcript import still runs for the message history.
-      const restoreFilesFor = (): boolean =>
-        spec.workspaceSnapshot === undefined &&
-        spec.continuation !== true &&
-        !(replacementWorkspace && localRecoveryApplied) &&
-        !(recovery !== undefined && workspace === 'same');
       // One owner for runtime profile, runtime start and session resolution, shared
       // by the normal path after the lock and the deferred path inside it.
-      const ensureRuntimeAndSession = async (restoreFiles: boolean): Promise<void> => {
+      const ensureRuntimeAndSession = async (): Promise<void> => {
         const installsSkills = spec.runtimeSkills?.some(skill => skill.source !== undefined);
         currentStep = installsSkills ? 'setup' : 'kilo_runtime';
         signal.throwIfAborted();
@@ -1621,62 +1603,26 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         });
         signal.throwIfAborted();
         await withOneRetry(
-          async attempt => {
-            const snapshotRestore: NonNullable<Parameters<Harness['open']>[0]['snapshotRestore']> =
-              { timings: {} };
-            let failed = false;
-            let final = false;
-            try {
-              await withinStep('kilo_session', timers.kiloSessionMs, signal, async stepSignal => {
-                await Promise.all([
-                  resolveKiloSession(
-                    spec,
-                    directory,
-                    builtEnv,
-                    client,
-                    stepSignal,
-                    restoreFiles,
-                    // A V2 route sends each restored diff to the root that contains it.
-                    hasEnvironmentRoots(roots)
-                      ? {
-                          directories: roots.map(root => root.directory),
-                          recovered: [...recoveredRoots],
-                        }
-                      : undefined,
-                    snapshotRestore
-                  ),
-                  workspaceHistory.preload(client, spec, builtEnv, stepSignal),
-                ]);
-              });
-            } catch (error) {
-              failed = true;
-              final = isPermanentRulesetFailure(error);
-              throw error;
-            } finally {
-              if (snapshotRestore.startedAt !== undefined) {
-                try {
-                  const result =
-                    snapshotRestore.result ??
-                    ({
-                      outcome: signal.aborted ? 'cancelled' : 'failed',
-                      reason: 'restore_error',
-                    } as const);
-                  deps.emit({
-                    type: 'session.restore_attempt',
-                    sessionId,
-                    attempt,
-                    ...snapshotRestore.timings,
-                    durationMs:
-                      snapshotRestore.durationMs ??
-                      Math.round(performance.now() - snapshotRestore.startedAt),
-                    ...result,
-                    willRetry: failed && !final && !signal.aborted && attempt < STEP_RETRY_ATTEMPTS,
-                  });
-                } catch {
-                  // Diagnostic delivery must not change preparation's result.
-                }
-              }
-            }
+          async () => {
+            await withinStep('kilo_session', timers.kiloSessionMs, signal, async stepSignal => {
+              await Promise.all([
+                resolveKiloSession(
+                  spec,
+                  directory,
+                  builtEnv,
+                  client,
+                  stepSignal,
+                  // A V2 route sends each restored diff to the root that contains it.
+                  hasEnvironmentRoots(roots)
+                    ? {
+                        directories: roots.map(root => root.directory),
+                        recovered: [...recoveredRoots],
+                      }
+                    : undefined
+                ),
+                workspaceHistory.preload(client, spec, builtEnv, stepSignal),
+              ]);
+            });
           },
           () => !signal.aborted
         );
@@ -1764,7 +1710,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         if (preparedWorkspace.deferredStamps === null || signal.aborted) return;
         // Recovery import completes under the workspace lock before stamping.
         deferredRuntimeStarted = true;
-        await ensureRuntimeAndSession(restoreFilesFor());
+        await ensureRuntimeAndSession();
         if (!signal.aborted) {
           for (const stamp of preparedWorkspace.deferredStamps) {
             await writeStamp(stamp.directory, {
@@ -1782,7 +1728,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         log(`local worktree recovery session=${sessionId} skipped reason=surviving_workspace`);
       }
       if (!deferredRuntimeStarted) {
-        await ensureRuntimeAndSession(restoreFilesFor());
+        await ensureRuntimeAndSession();
       }
       if (signal.aborted) return;
       if (!needsWorkspace) {

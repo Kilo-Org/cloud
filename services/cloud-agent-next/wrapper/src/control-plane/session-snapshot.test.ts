@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'bun:test';
 import type { WrapperKiloClient } from '../kilo-api.js';
 import { readSessionSnapshot } from './session-snapshot.js';
-import { kiloActivityReads } from './kilo-message-activity.js';
-import type { ActivitySnapshotMessage } from './harness-activity.js';
+import type { ActivityReads, ActivitySnapshotMessage } from './harness-activity.js';
 
 function fixture() {
   const readDirectories: string[] = [];
   const messageReads: string[] = [];
+  const recent: ActivitySnapshotMessage[] = [
+    { sessionId: 'child', id: 'msg', role: 'assistant', time: { created: 1 }, parts: [] },
+  ];
   const client = {
     listSessionMetadata: async () => [
       { id: 'root', directory: '/one' },
@@ -19,32 +21,35 @@ function fixture() {
     getQuestions: async () => [],
     getPermissions: async () => [],
     getSuggestions: async () => [],
-    getRecentSessionMessages: async () => [
-      {
-        info: { id: 'msg', sessionID: 'child', role: 'assistant', time: { created: 1 } },
-        parts: [],
-      },
-    ],
-    getSessionMessage: async (_sessionId: string, _directory: string, messageId: string) => {
+  } as unknown as WrapperKiloClient;
+  const reads: ActivityReads = {
+    getRecentActivity: async () => recent,
+    getMessageActivity: async (
+      _sessionId,
+      _directory,
+      messageId,
+      _signal
+    ): Promise<ActivitySnapshotMessage> => {
       messageReads.push(messageId);
       return {
-        info: { id: messageId, sessionID: 'child', role: 'assistant', time: { created: 1 } },
+        sessionId: 'child',
+        id: messageId,
+        role: 'assistant',
+        time: { created: 1 },
         parts: [
           {
+            sessionId: 'child',
+            messageId,
             id: 'tool',
-            messageID: messageId,
-            sessionID: 'child',
-            type: 'tool',
-            callID: 'call',
-            tool: 'bash',
-            state: { status: 'running' },
+            kind: 'tool',
+            tool: { callId: 'call', name: 'bash', status: 'running', interactive: false },
           },
         ],
       };
     },
-  } as unknown as WrapperKiloClient;
+  };
   return {
-    client: { ...client, ...kiloActivityReads(client) },
+    client: { ...client, ...reads },
     readDirectories,
     messageReads,
   };

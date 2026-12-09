@@ -13,7 +13,6 @@ import { randomUUID } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createKiloClient as createKiloEventClient } from '@kilocode/sdk/v2/client';
 import type {
   ControlDiagnosticReporter,
   KiloRestartFaultReason,
@@ -52,11 +51,7 @@ import type { readSessionSnapshot } from './session-snapshot.js';
 import type { ExecutionIdentity, ExecutionFailure, ExecutionRetry } from './session-supervisor.js';
 import { writeCloudAgentRulesFile } from '../cloud-agent-rules-file.js';
 import type { AgentSandboxProvider } from '../../../src/shared/sandbox-provider.js';
-import {
-  createKiloServerCredential,
-  kiloClientConfig,
-  type KiloServer,
-} from '../kilo-server-auth.js';
+import { createKiloServerCredential, type KiloServer } from '../kilo-server-auth.js';
 
 const PIDFILE_SUFFIX = '.pid.json';
 const KILO_STARTUP_OUTPUT_LIMIT = 65_536;
@@ -248,8 +243,7 @@ export type KiloProcessSpawner = (input: KiloProcessSpawnInput) => Promise<KiloP
 
 async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<KiloProcess> {
   const backend = runtimeHarness();
-  const env =
-    backend.kind === 'kilo2' ? await prepareKilo2RuntimeEnvironment(input.env) : input.env;
+  const env = await prepareKilo2RuntimeEnvironment(input.env);
   input.signal?.throwIfAborted();
   const placement = admitControlWorkload(input.workload);
   const processes = createOwnedProcessScope(placement);
@@ -423,23 +417,6 @@ export function liveRuntimeClient(runtime: KiloRuntime | undefined): Harness | u
   }
 }
 
-type HealthProbeObservation = {
-  startedAt: number;
-  finishedAt?: number;
-  signal: AbortSignal;
-  outcome:
-    | 'pending'
-    | 'healthy'
-    | 'unhealthy'
-    | 'http_error'
-    | 'parse_error'
-    | 'invalid_payload'
-    | 'request_error'
-    | 'aborted'
-    | 'unknown';
-  httpStatus?: number;
-};
-
 export type HealthRestartTrigger =
   | 'health_probe_false'
   | 'sse_reconnect_budget'
@@ -448,73 +425,8 @@ export type HealthRestartTrigger =
   | ActivityFault;
 type HealthDecisionResolution = 'fulfilled_false' | 'rejected' | 'not_applicable';
 
-function createHealthProbe(
-  server: KiloServer,
-  directory: string,
-  timeoutMs: number,
-  observe: (observation: HealthProbeObservation) => void
-): (signal: AbortSignal) => Promise<boolean> {
-  if (runtimeHarness().kind === 'kilo2') return signal => probeKilo2Health(server, signal);
-  const client = createKiloEventClient(kiloClientConfig(server, directory));
-  return async (): Promise<boolean> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const observation: HealthProbeObservation = {
-      startedAt: Date.now(),
-      signal: controller.signal,
-      outcome: 'pending',
-    };
-    observe(observation);
-    try {
-      const result = await client.global.health({ signal: controller.signal });
-      const answered = result.data?.healthy === true;
-      observation.finishedAt = Date.now();
-      try {
-        const status = result.response?.status;
-        if (
-          typeof status === 'number' &&
-          Number.isInteger(status) &&
-          status >= 100 &&
-          status <= 599
-        ) {
-          observation.httpStatus = status;
-        }
-        const healthy: unknown = result.data?.healthy;
-        observation.outcome = controller.signal.aborted
-          ? 'aborted'
-          : result.response && !result.response.ok
-            ? 'http_error'
-            : result.error instanceof SyntaxError
-              ? 'parse_error'
-              : answered
-                ? 'healthy'
-                : healthy === false
-                  ? 'unhealthy'
-                  : !result.response
-                    ? 'request_error'
-                    : result.error !== undefined
-                      ? 'unknown'
-                      : 'invalid_payload';
-      } catch {
-        observation.outcome = 'unknown';
-      }
-      return answered;
-    } catch (error) {
-      observation.finishedAt = Date.now();
-      try {
-        observation.outcome = controller.signal.aborted
-          ? 'aborted'
-          : error instanceof SyntaxError
-            ? 'parse_error'
-            : 'request_error';
-      } catch {
-        observation.outcome = 'unknown';
-      }
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
+function createHealthProbe(server: KiloServer): (signal: AbortSignal) => Promise<boolean> {
+  return signal => probeKilo2Health(server, signal);
 }
 
 function exitsWithin(kilo: KiloProcess, ms: number): Promise<boolean> {
@@ -631,7 +543,6 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
   let nativeRuntimeId = '';
   let feedAttempt = 0;
   let probeHealth: ((signal: AbortSignal) => Promise<boolean>) | undefined;
-  let healthObservation: HealthProbeObservation | undefined;
   let starting: Promise<Harness> | undefined;
   let startAbort: AbortController | undefined;
   let phase: KiloRuntimePhase = 'running';
@@ -1091,12 +1002,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
     kiloProcess = spawned;
     pidfilePath = file;
     client = kilo;
-    healthObservation = undefined;
-    probeHealth =
-      options.probeHealth ??
-      createHealthProbe(server, options.directory, timers.healthRequestMs, observation => {
-        healthObservation = observation;
-      });
+    probeHealth = options.probeHealth ?? createHealthProbe(server);
     pendingCredentials = options.env !== env;
     void spawned.exited.then(() => {
       if (spawned !== kiloProcess || (phase !== 'running' && phase !== 'suspected')) return;
@@ -1162,22 +1068,16 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
     const restartWorkload = trigger === 'health_probe_false' ? latestWorkloadSnapshot() : undefined;
     let diagnostic = '';
     if (reason !== 'credentials') {
-      const observation = trigger === 'health_probe_false' ? healthObservation : undefined;
-      const duration = observation
-        ? (observation.finishedAt ?? Date.now()) - observation.startedAt
-        : 0;
       const silence = now - lastActivityAt;
       const bound = (value: number) =>
         Number.isFinite(value) ? Math.min(600_000, Math.max(0, Math.floor(value))) : 0;
       diagnostic = ` diagnostic=${JSON.stringify({
         trigger,
-        probeOutcome:
-          observation?.outcome ?? (trigger === 'health_probe_false' ? 'unknown' : 'not_applicable'),
+        probeOutcome: trigger === 'health_probe_false' ? 'unknown' : 'not_applicable',
         decisionResolution,
-        innerAbortObserved: observation?.signal.aborted ?? false,
-        ...(observation?.httpStatus !== undefined ? { httpStatus: observation.httpStatus } : {}),
-        probeDurationMs: bound(duration),
-        probeDurationClamped: bound(duration) !== duration,
+        innerAbortObserved: false,
+        probeDurationMs: 0,
+        probeDurationClamped: false,
         sseSilenceMs: bound(silence),
         sseSilenceClamped: bound(silence) !== silence,
         reconnectCount: Math.min(6, reconnects.length),

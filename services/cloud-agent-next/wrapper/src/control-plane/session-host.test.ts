@@ -13,6 +13,7 @@ import { createControlPlaneTerminals } from './terminals.js';
 import { git } from '../utils.js';
 import { createKilo2Harness } from './kilo2-harness.js';
 import { createKilo2Lifecycle } from './kilo2-lifecycle.js';
+import { fixtureActivity } from './fixture-activity.js';
 import { createPreviewForwarder } from './preview-forwarder.js';
 import { createPreviewTunnelClient } from './preview-tunnel.js';
 import { startFakeTunnelWorker } from './preview-tunnel-fixture.js';
@@ -208,6 +209,70 @@ async function hostFixture(
       await host.runtimes.ensure({ key, directory, env });
       const runtime = host.runtimes.get(key);
       const source = feeds.at(-1)?.source;
+      if (runtime) {
+        // The fixture drives the turn manager with synthetic native calls; the
+        // real v2 drain transport is exercised below.
+        runtime.client.submit = async input => {
+          prompts.push(`/session/${input.sessionId}/prompt_async`);
+          promptRequested.resolve();
+        };
+        runtime.client.compact = async input => {
+          summaries.push(`/session/${input.sessionId}/summarize`);
+          summaryRequested.resolve();
+          if (!(await summaryReply())) throw new Error('Session summarization failed');
+          return 'executed';
+        };
+        runtime.client.condense = async () => {
+          summaries.push('/session/ses_root/summarize');
+          summaryRequested.resolve();
+          return (await summaryReply())
+            ? { success: true, wasAborted: false }
+            : { success: false, wasAborted: false, error: 'Session summarization failed' };
+        };
+        runtime.client.interrupt = async input => {
+          aborts.push({ path: `/session/${input.sessionId}/abort`, scope: 'tree' });
+          abortRequested.resolve();
+          return abortReply();
+        };
+        runtime.client.terminals = {
+          createPty: async input => ({
+            id: 'pty_terminal',
+            title: 'Terminal',
+            command: '/bin/sh',
+            args: [],
+            cwd: input.cwd,
+            status: 'running',
+            pid: 73,
+          }),
+          resizePty: async (id, _size, directory) => ({
+            id,
+            title: 'Terminal',
+            command: '/bin/sh',
+            args: [],
+            cwd: directory ?? '/workspace',
+            status: 'running',
+            pid: 73,
+          }),
+          deletePty: async () => true,
+          connectPty: async (id, directory) => {
+            const url = new URL(
+              `/pty/${encodeURIComponent(id)}/connect`,
+              source?.server.url ?? 'http://127.0.0.1:1'
+            );
+            url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+            url.searchParams.set('directory', directory);
+            const Socket = WebSocket as typeof WebSocket & {
+              new (url: string, options: { headers: Record<string, string> }): WebSocket;
+            };
+            return {
+              socket: new Socket(url.toString(), {
+                headers: { Authorization: source?.server.authorization ?? '' },
+              }),
+            };
+          },
+          isIdle: async () => true,
+        };
+      }
       if (runtime && source) {
         // Exercise v2's real drain transport while keeping unrelated fixture APIs synthetic.
         runtime.client.drainSession = createKilo2Harness({
@@ -227,6 +292,13 @@ async function hostFixture(
         directory: source.directory,
         nativeRuntimeId: source.nativeRuntimeId,
       });
+      const activity = fixtureActivity(type, properties);
+      if (activity)
+        callbacks.onHarnessActivity({
+          activity,
+          directory: source.directory,
+          nativeRuntimeId: source.nativeRuntimeId,
+        });
     },
     async advance(ms: number) {
       now += ms;

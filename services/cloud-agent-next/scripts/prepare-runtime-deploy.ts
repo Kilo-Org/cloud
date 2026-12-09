@@ -4,10 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
-import {
-  runtimeStartupConfigSchema,
-  type RuntimeStartupConfig,
-} from '../src/shared/runtime-startup-config.js';
+import { runtimeReleaseHarness } from '../src/sandbox-control/runtime-release.js';
 import { verifyRuntimeSourceCheckout } from './runtime-source.js';
 import { remoteArtifactStore } from './runtime-publish-store.js';
 import { loadRuntimeHandoff, runtimeHandoffKey } from './runtime-handoff.js';
@@ -19,17 +16,20 @@ import {
   type RuntimeBase,
 } from './runtime-base.js';
 import {
+  runtimeTargetStartupSchema,
   selectRuntimeTarget,
   renderRuntimeTarget,
+  renderLegacyRuntimeTarget,
   validateRuntimeTarget,
   runtimeBucketBindings,
+  type RuntimeTargetStartup,
 } from './runtime-target.js';
 
 /** Validate references and render JSON. */
 export async function prepareRuntimeDeployment(input: {
   config: unknown;
   environment: string;
-  startup: RuntimeStartupConfig;
+  startup: RuntimeTargetStartup;
   sourceSha: string;
   bucket: string;
   accountId: string;
@@ -37,25 +37,45 @@ export async function prepareRuntimeDeployment(input: {
   store: ArtifactObjectStore;
   verifyBase: (base: RuntimeBase) => void | Promise<void>;
 }) {
-  const startup = runtimeStartupConfigSchema.parse(input.startup);
+  const startup = runtimeTargetStartupSchema.parse(input.startup);
   const { target } = validateRuntimeTarget(input.config, input.environment);
   runtimeBucketBindings(target.r2_buckets, input.bucket);
-  const { handoff } = await loadRuntimeHandoff(input.store, input.sourceSha, input.baseInputId);
+  const { handoff, descriptor, kilo2Descriptor } = await loadRuntimeHandoff(
+    input.store,
+    input.sourceSha,
+    input.baseInputId
+  );
   if (!handoff.base.image.startsWith('registry.cloudflare.com/' + input.accountId + '/'))
     throw new Error('Runtime handoff belongs to another account');
-  const config = renderRuntimeTarget({
-    config: input.config,
-    environment: input.environment,
-    startup,
-    release: {
-      descriptorSha256: handoff.descriptorSha256,
-      ...(handoff.kilo2DescriptorSha256 === undefined
-        ? {}
-        : { kilo2DescriptorSha256: handoff.kilo2DescriptorSha256 }),
-      baseImage: handoff.base.image,
-      bucket: input.bucket,
-    },
-  });
+  const release = {
+    descriptorSha256: handoff.descriptorSha256,
+    baseImage: handoff.base.image,
+    bucket: input.bucket,
+  };
+  // The handoff's primary release names the contract the selected source revision
+  // reads. A v2 primary is the v2-only renderer; a historical v1 primary keeps its
+  // rollout variables and its separate v2 descriptor, also during rollback.
+  const primaryIsV2 = runtimeReleaseHarness(descriptor) === 'kilo2';
+  if (primaryIsV2 && kilo2Descriptor !== undefined)
+    throw new Error('Runtime handoff names two primary releases');
+  const config = primaryIsV2
+    ? renderRuntimeTarget({
+        config: input.config,
+        environment: input.environment,
+        startup,
+        release,
+      })
+    : renderLegacyRuntimeTarget({
+        config: input.config,
+        environment: input.environment,
+        startup,
+        release: {
+          ...release,
+          ...(handoff.kilo2DescriptorSha256 === undefined
+            ? {}
+            : { kilo2DescriptorSha256: handoff.kilo2DescriptorSha256 }),
+        },
+      });
   await input.verifyBase(handoff.base);
   return config;
 }

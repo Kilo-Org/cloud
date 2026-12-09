@@ -8,7 +8,6 @@ import {
   type ActivitySnapshotMessage,
   type HarnessActivityEvent,
 } from './harness-activity.js';
-import { kiloActivity } from './kilo-message-activity.js';
 import {
   beginPause,
   endPause,
@@ -360,11 +359,6 @@ export function createSessionSupervisor(options: SessionSupervisorOptions) {
 
   function observe(event: KiloFeedEvent): void {
     if (disposed || event.nativeRuntimeId !== options.nativeRuntimeId) return;
-    const activity = kiloActivity(event.type, event.properties);
-    if (activity.length > 0) {
-      for (const item of activity) observeActivity({ ...event, activity: item });
-      return;
-    }
     const id = kiloEventSessionId(event.properties);
     if (!id) return;
     const properties = event.properties;

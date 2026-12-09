@@ -87,6 +87,7 @@ import {
   DEVCONTAINER_RETIRED_MESSAGE,
   CurrentSessionMetadataSchema,
   hasCredentialContainment,
+  KILO_V1_RUNTIME_RETIRED_MESSAGE,
   type CredentialContainment,
   type SessionMetadata,
 } from '../persistence/session-metadata.js';
@@ -635,12 +636,16 @@ function sessionCreateSettledOutboxEvent(params: {
  * that is still being written to does. `clone_setup_failed` is the copy's own
  * staging failing, including the destination stage being reset underneath it;
  * a source row too large to stage is the one permanent reason it carries, and
- * a second attempt reports that just as clearly. Every other code is a
- * permanent answer about the caller's input, the source, or the destination.
+ * a second attempt reports that just as clearly. `source_history_unavailable`
+ * is the admission pre-check failing to read the source transcript, which an
+ * unreadable source must answer rather than admitting a silent fork. Every
+ * other code is a permanent answer about the caller's input, the source, or
+ * the destination.
  */
 const RETRYABLE_CLONE_REJECTION_CODES: Partial<Record<SessionCloneRejectionCode, true>> = {
   source_digest_changed: true,
   clone_setup_failed: true,
+  source_history_unavailable: true,
 };
 
 /** True when a clone rejection may succeed if the same create runs again. */
@@ -711,10 +716,58 @@ export function ingestRejectionError(code: SessionCloneRejectionCode): TRPCError
       message: 'You do not have access to this organization',
     });
   }
+  if (code === 'source_runtime_retired') {
+    // The source ran the retired Kilo v1 harness. Its transcript stays readable;
+    // a copy would create a destination the read-only guard refuses.
+    return new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: KILO_V1_RUNTIME_RETIRED_MESSAGE,
+    });
+  }
   if (isRetryableCloneRejection(code)) {
     return new TRPCError({ code: 'CONFLICT', message: code });
   }
   return new TRPCError({ code: 'BAD_REQUEST', message: code });
+}
+
+/**
+ * Refuses a transcript-copy fork of a source that ran Kilo v1 before this
+ * create writes a destination report, ownership row or registration, and
+ * before any sandbox allocation. The clone admission repeats the decision at
+ * the copy boundary for every caller; this pre-check keeps the public create
+ * from allocating a destination for a fork that cannot run. A source that
+ * cannot be read fails closed with the retryable clone path, and an
+ * inaccessible source keeps the clone admission's own denial.
+ */
+async function assertCloneSourceAllowed(
+  input: SessionRegistrationInput,
+  ctx: SessionRegistrationContext
+): Promise<void> {
+  const sourceKiloSessionId = input.clone?.cloneFromKiloSessionId;
+  if (sourceKiloSessionId === undefined) return;
+  const organizationId = input.options?.kilocodeOrganizationId;
+  let result: Awaited<ReturnType<Env['SESSION_INGEST']['readCloneSourceRuntime']>>;
+  try {
+    result = await ctx.env.SESSION_INGEST.readCloneSourceRuntime({
+      kiloUserId: ctx.userId,
+      kiloSessionId: sourceKiloSessionId,
+      ...(organizationId === undefined ? {} : { organizationId }),
+    });
+  } catch (error) {
+    logger
+      .withFields({
+        kiloSessionId: sourceKiloSessionId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      .warn('Clone source runtime check failed; the create can be retried');
+    throw ingestRejectionError('source_history_unavailable');
+  }
+  if (result.status === 'allowed') return;
+  if (result.status === 'denied') throw ingestRejectionError('source_access_denied');
+  if (result.status === 'organization_mismatch')
+    throw ingestRejectionError('organization_mismatch');
+  if (result.status === 'retired') throw ingestRejectionError('source_runtime_retired');
+  throw ingestRejectionError('source_history_unavailable');
 }
 
 async function recordPostSetupFailure(record: () => Promise<void>): Promise<void> {
@@ -2067,6 +2120,7 @@ export async function registerNewSession(
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
+  await assertCloneSourceAllowed(rawInput, ctx);
   const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
     env: ctx.env,
     userId: ctx.userId,
@@ -2408,6 +2462,7 @@ export async function startNewSession(
   ledger?: SessionCreationLedgerHooks
 ): Promise<StartedSessionResult> {
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
+  await assertCloneSourceAllowed(rawInput, ctx);
   // A ledger create has resolved the saved allocation already; this is a no-op then.
   const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
   const input = await withTrustedCodeReviewAllocationFallback(resolved, {
@@ -2827,8 +2882,24 @@ export async function createSessionWithLedger(
     { billingOrigin: options.billingOrigin },
     trustedCodeReviewAllocation(ctx)
   );
-  await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
+  // A refused fork must not admit an operation row: a same-key retry then
+  // reaches the same refusal instead of an in-flight creation conflict. A row
+  // that already completed replays its recorded session, so a source that is
+  // now unreadable (or retired) must not replace that result.
+  try {
+    await assertCloneSourceAllowed(rawInput, ctx);
+  } catch (error) {
+    const recorded = await findOperationLedgerRow(db, ctx.userId, options.operationKey).catch(
+      () => undefined
+    );
+    const replayable =
+      recorded !== undefined &&
+      recorded.status === 'completed' &&
+      new Date(recorded.expires_at).getTime() > Date.now();
+    if (!replayable) throw error;
+  }
+  await assertSandboxAllocationMembership(rawInput, ctx);
   let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;

@@ -7,6 +7,8 @@ import {
   type ControlPlaneTimers,
 } from '../../../src/shared/control-plane-timers.js';
 import type { KiloFeedEvent, KiloEventFeedSource } from './kilo-event-feed.js';
+import type { HarnessActivity } from './harness-activity.js';
+import { fixtureActivity } from './fixture-activity.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
 import { createTurnManager } from './turn.js';
 import { SESSION_SNAPSHOT_INTERVAL_MS } from './runtime-activity.js';
@@ -212,6 +214,7 @@ function createRuntime(options: {
   timers?: ControlPlaneTimers;
   onRestart?: KiloRuntimeOptions['onRestart'];
   onEvent?: KiloRuntimeOptions['onEvent'];
+  onHarnessActivity?: KiloRuntimeOptions['onHarnessActivity'];
   onFeedInterrupted?: KiloRuntimeOptions['onFeedInterrupted'];
   sampleMemory?: KiloRuntimeOptions['sampleMemory'];
   memoryHolds?: boolean[];
@@ -237,6 +240,7 @@ function createRuntime(options: {
     log: message => logs.push(message),
     onNativeDiagnostic: (event, fields) => nativeDiagnostics.push({ event, fields }),
     onEvent: options.onEvent,
+    onHarnessActivity: options.onHarnessActivity,
     onFeedInterrupted: options.onFeedInterrupted,
     ...(options.isIdle
       ? {
@@ -300,7 +304,7 @@ describe('prepareKiloFilesystem', () => {
       expect(rules).toContain('gh pr create --base <parent-branch>');
       expect(rules).toContain('Do not rewrite or push parent or sibling branches.');
       expect(
-        await fsp.readFile(path.join(home, '.local', 'share', 'kilo', 'auth.json'), 'utf8')
+        await fsp.readFile(path.join(home, '.local', 'share', 'kilo2', 'auth.json'), 'utf8')
       ).toBe('{"kilo":{}}');
       expect((await fsp.stat(directory)).isDirectory()).toBe(true);
     } finally {
@@ -1197,6 +1201,7 @@ describe('createKiloRuntime', () => {
       onFeedInterrupted: id => gaps.push(id),
     });
     expect(await runtime.ensure().catch(error => error)).toBeInstanceOf(Error);
+    // No established feed existed, so there is no history gap to report.
     expect(gaps).toEqual([]);
     await runtime.shutdown();
   });
@@ -1293,8 +1298,8 @@ describe('createKiloRuntime', () => {
     expect(feed.feeds[0]!.closed).toBe(1);
     expect(spawner.spawnCount()).toBe(1);
     expect(restarts).toEqual([]);
-    // V1 retains main's reconnect behavior without drain-completion notifications.
-    expect(gaps).toEqual([]);
+    // A reconnect is a feed gap; the v2 completion owner reconciles it.
+    expect(gaps).toHaveLength(1);
     await runtime.shutdown();
   });
 
@@ -1846,7 +1851,7 @@ describe('createKiloRuntime', () => {
 
       await runtime.ensure();
 
-      const authDirectory = path.join(dataHome, 'kilo');
+      const authDirectory = path.join(dataHome, 'kilo2');
       expect(await fsp.readFile(path.join(authDirectory, 'auth.json'), 'utf8')).toBe(
         '{"token":"x"}'
       );
@@ -1877,6 +1882,7 @@ describe('Kilo observation recovery', () => {
       probe,
       timers: timers({ healthRequestMs }),
       onEvent: event => turns.observeKiloEvent(event),
+      onHarnessActivity: event => turns.observeActivity(event),
       onRestart: info => turns.onRuntimeRestart({ ...info, key: info.directory }),
       readSnapshot: async () => {
         snapshots.reads++;
@@ -1923,20 +1929,37 @@ describe('Kilo observation recovery', () => {
         nativeRuntimeId: current.nativeRuntimeId,
         directory: created.runtime.directory,
       });
+      const activity = fixtureActivity(type, properties);
+      if (activity)
+        current.callbacks.onHarnessActivity?.({
+          activity,
+          nativeRuntimeId: current.nativeRuntimeId,
+          directory: created.runtime.directory,
+        });
+    }
+    function activity(value: HarnessActivity) {
+      const current = feed.feeds.at(-1)!;
+      current.callbacks.onHarnessActivity?.({
+        activity: value,
+        nativeRuntimeId: current.nativeRuntimeId,
+        directory: created.runtime.directory,
+      });
     }
     event('session.turn.open', { sessionID: 'ses_observation' });
-    event('message.updated', {
-      info: { id: 'assistant', sessionID: 'ses_observation', role: 'assistant' },
+    activity({
+      type: 'message',
+      message: { sessionId: 'ses_observation', id: 'assistant', role: 'assistant' },
     });
     let text = '';
     function progress() {
       text += 'output';
-      event('message.part.updated', {
+      activity({
+        type: 'part',
         part: {
+          sessionId: 'ses_observation',
           id: 'part',
-          sessionID: 'ses_observation',
-          messageID: 'assistant',
-          type: 'text',
+          messageId: 'assistant',
+          kind: 'text',
           text,
         },
       });
@@ -1954,6 +1977,7 @@ describe('Kilo observation recovery', () => {
       submissions,
       aborts,
       event,
+      activity,
       progress,
       outcomes: () => frames.filter(frame => frame.type === 'session.outcome'),
       async tick(ms = 5_000, progressing = true) {

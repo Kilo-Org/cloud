@@ -1,11 +1,7 @@
 {
   "default": {
     "mode": "downloaded",
-    "image": "runtime-free",
-    "kilo2": {
-      "orgIds": "*",
-      "allSessionOrgIds": "*"
-    }
+    "image": "runtime-free"
   },
   "targets": {}
 }

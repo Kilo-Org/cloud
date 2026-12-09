@@ -2,7 +2,6 @@ import {
   KILO_CLI_VERSION_HEADER,
   WRAPPER_VERSION_HEADER,
   RUNTIME_HARNESS_HEADER,
-  type RuntimeHarness,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
@@ -92,8 +91,6 @@ export type ControlPlaneConnectionOptions = {
   timers: ControlPlaneTimers;
   snapshotRestoreConfirmed?: true;
   wrapperId?: string;
-  /** Sent as an upgrade header so the Worker can attribute runs to Kilo v1 or v2. */
-  runtimeHarness?: RuntimeHarness;
   runtimeVersions?: { kiloCliVersion: string | null; wrapperVersion: string };
   log?: (message: string) => void;
   getHeartbeat?: () => ControlPlaneHeartbeat;
@@ -453,10 +450,8 @@ export function createControlPlaneConnection(
           [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
           [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
           [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
-          ...(options.runtimeHarness === 'kilo2'
-            ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY }
-            : {}),
-          ...(options.runtimeHarness ? { [RUNTIME_HARNESS_HEADER]: options.runtimeHarness } : {}),
+          [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY,
+          [RUNTIME_HARNESS_HEADER]: 'kilo2',
           ...(options.runtimeVersions?.kiloCliVersion
             ? { [KILO_CLI_VERSION_HEADER]: options.runtimeVersions.kiloCliVersion }
             : {}),

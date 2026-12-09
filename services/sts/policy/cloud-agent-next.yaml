@@ -41,6 +41,7 @@ audiences:
   - security-auto-analysis
   - uts
   - github-egress-rest
+  - session-sync
 scopes:
   - web:byoc-credentials.read
   - web:byoc-credentials.write
@@ -54,6 +55,8 @@ scopes:
   - webhook-agent-ingest:execution.callback
   - security-auto-analysis:analysis.callback
   - security-auto-analysis:remediation.callback
+  - session-sync:hosted-lifecycle.write
+  - session-sync:summaries.read
   - github-egress-rest:cloud-agent-next
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify

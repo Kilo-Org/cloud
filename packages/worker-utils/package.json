@@ -65,6 +65,8 @@
     "./cloud-agent-next-client": "./src/cloud-agent-next-client.ts",
     "./cloud-agent-session-access": "./src/cloud-agent-session-access.ts",
     "./cloud-agent-session-sync": "./src/cloud-agent-session-sync.ts",
+    "./session-sync-internal-contract": "./src/session-sync-internal-contract.ts",
+    "./session-sync-internal-client": "./src/session-sync-internal-client.ts",
     "./cloud-agent-worktree-changes": "./src/cloud-agent-worktree-changes.ts",
     "./cloud-agent-worktree-operations": "./src/cloud-agent-worktree-operations.ts",
     "./cloud-agent-workspace-artifacts": "./src/cloud-agent-workspace-artifacts.ts",

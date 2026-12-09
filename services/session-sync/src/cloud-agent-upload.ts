@@ -6,6 +6,7 @@ import {
   RUNTIME_PROXY_ORIGIN_HEADER,
   type CloudAgentSyncAuthorizationBinding,
   type CloudAgentRunnerAuthorization,
+  type HostedProducer,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
@@ -73,6 +74,24 @@ function principal(authorization: { userID: string; organizationID?: string }): 
   };
 }
 
+/**
+ * The authenticated runtime allocation. Both fields stay optional so an older binding keeps working
+ * on local idle sessions; a hosted write requires both, because a same-allocation wrapper restart
+ * changes only the epoch.
+ */
+function hostedProducer(authorization: HostedProducer): HostedProducer {
+  return {
+    ...(authorization.allocationID === undefined
+      ? {}
+      : { allocationID: authorization.allocationID }),
+    ...(authorization.producerEpoch === undefined
+      ? {}
+      : { producerEpoch: authorization.producerEpoch }),
+  };
+}
+
+export type CloudAgentUpload = { principal: Principal; hostedProducer: HostedProducer };
+
 export async function exchangeCloudAgentUpload(
   token: string,
   organizationID: string | undefined,
@@ -103,7 +122,7 @@ export async function exchangeCloudAgentUpload(
 export async function authorizeCloudAgentUpload(
   request: Request,
   env: CloudAgentUploadEnv
-): Promise<Principal | Response | undefined> {
+): Promise<CloudAgentUpload | Response | undefined> {
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token || !isCloudAgentSyncHandle(token)) return undefined;
   const url = new URL(request.url);
@@ -115,7 +134,11 @@ export async function authorizeCloudAgentUpload(
     sessionID,
     originProof: request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER) ?? undefined,
   });
-  return authorization instanceof Response ? authorization : principal(authorization);
+  if (authorization instanceof Response) return authorization;
+  return {
+    principal: principal(authorization),
+    hostedProducer: hostedProducer(authorization),
+  };
 }
 
 export async function authorizeCloudAgentPresenceRunner(

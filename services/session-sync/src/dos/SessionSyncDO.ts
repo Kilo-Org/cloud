@@ -1,3 +1,16 @@
+import {
+  hostedDeleteRequestSchema,
+  hostedLeaseAdvanceRequestSchema,
+  hostedMetadataRequestSchema,
+  hostedPrecreateRequestSchema,
+  type HostedLeaseAdvanceResponse,
+  type HostedPrecreateResponse,
+  type HostedSessionResponse,
+} from '@kilocode/worker-utils/session-sync-internal-contract';
+import {
+  hostedProducerSchema,
+  type HostedProducer,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { sha256Hex } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { getTableName, sql } from 'drizzle-orm';
@@ -28,6 +41,7 @@ import {
   utf8Bytes,
   type BlobAck,
   type ErrorCode,
+  type Principal,
   type Receipt,
   type Result,
   type SessionState,
@@ -40,8 +54,10 @@ import { getTenantStub } from './SessionSyncTenantDO';
 import { getRelayStub } from './SessionRelayDO';
 import * as blob from './session-sync/blob';
 import * as erase from './session-sync/erase';
+import * as hosted from './session-sync/hosted';
 import * as page from './session-sync/page';
 import * as session from './session-sync/session';
+import type { SessionSummaryFields } from './session-sync/summary';
 import { leaseBytes } from './session-sync/lease';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase, type DiagnosticOperation } from '../metrics';
@@ -50,6 +66,10 @@ import { publishNotification } from '../notifications/publish';
 import type { SessionNotification } from '../notifications/protocol';
 
 const PURGE_RETRY_MS = 60_000;
+/** At most one activity summary per session object within this window. */
+export const SUMMARY_ACTIVITY_MS = 30_000;
+/** A failed or deferred summary delivery retries through the alarm after this delay. */
+export const SUMMARY_RETRY_MS = 60_000;
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 export const RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 class LeaseRequired extends Error {
@@ -72,6 +92,34 @@ const pageInput = z.strictObject({
 const blobInput = z.strictObject({ ...target, blob: blobRefSchema });
 const attemptInput = z.strictObject({ ...target, blob: blobRefSchema, attempt: z.uuid() });
 const locateInput = z.strictObject({ ...target, hash: hashSchema });
+const precreateInput = z.strictObject({
+  sessionID: sessionIDSchema,
+  request: hostedPrecreateRequestSchema,
+});
+const advanceLeaseInput = z.strictObject({
+  sessionID: sessionIDSchema,
+  request: hostedLeaseAdvanceRequestSchema,
+});
+const metadataInput = z.strictObject({
+  sessionID: sessionIDSchema,
+  request: hostedMetadataRequestSchema,
+});
+const deleteHostedInput = z.strictObject({
+  sessionID: sessionIDSchema,
+  request: hostedDeleteRequestSchema,
+});
+
+/**
+ * The producer identity the Worker authenticated before this call. It is never part of the client
+ * body; a malformed value fails closed instead of falling back to the logged-in principal.
+ */
+function parseProducer(input: unknown): Result<HostedProducer | undefined> {
+  if (input === undefined) return ok(undefined);
+  const parsed = hostedProducerSchema.safeParse(input);
+  return parsed.success
+    ? ok(parsed.data)
+    : fail('invalid_request', 'Invalid hosted producer identity');
+}
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): Result<T> {
   const parsed = schema.safeParse(input);
@@ -147,6 +195,12 @@ export class SessionSyncDO extends DurableObject<Env> {
   private initialized: Promise<void> | undefined;
   private schemaReady = false;
   private pendingNotifications = 0;
+  /** Coalesces summary activity writes: at most one per 30 seconds of wall time. */
+  private summaryActivityAt = 0;
+  /** When the alarm must deliver a coalesced or failed summary, persisted across hibernation. */
+  private summaryDueAt: number | undefined;
+  /** Counts recorded intents, so an in-flight delivery clears only the intent it covers. */
+  private summaryIntent = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -185,6 +239,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       this.leaseReconcilePending =
         (await this.ctx.storage.get<boolean>('leaseReconcilePending')) ?? false;
       this.pendingRegistration = await this.ctx.storage.get('pendingRegistration');
+      this.summaryDueAt = (await this.ctx.storage.get<number>('summaryDueAt')) ?? undefined;
       await this.scheduleSweep();
     }).catch((error: unknown) => {
       this.initialized = undefined;
@@ -376,14 +431,16 @@ export class SessionSyncDO extends DurableObject<Env> {
       const tenant = { type: meta.tenant_type, id: meta.tenant_id };
       const input = { tenant, sessionID: meta.session_id, bytes: 0 };
       if (meta.deleted_at !== null && (meta.tenant_lease >= 0 || this.leaseReconcilePending)) {
+        // The creator index must hide the session before its admission is released, so the
+        // title-free tombstone is a required step rather than a best-effort push. The SQLite
+        // tombstone is already committed, so a crash before this write is repaired here by the
+        // next delete retry or alarm; a failed write keeps the lease for that retry.
+        const indexed = await this.tombstoneCreatorIndex(meta);
+        if (!indexed.ok) return indexed;
         const released = await this.tenantCall(() =>
           getTenantStub(this.env, tenant).release(input)
         );
         if (!released.ok) return released;
-        const forgotten = await this.tenantCall(() =>
-          getTenantStub(this.env, { type: 'user', id: meta.creator_id }).forgetCreatedSession(input)
-        );
-        if (!forgotten.ok) return forgotten;
         session.update(this.db, { tenant_lease: -1 });
         await this.clearLeaseReconcile();
       } else if (
@@ -431,18 +488,24 @@ export class SessionSyncDO extends DurableObject<Env> {
     await this.scheduleSweep();
   }
 
-  async register(input: unknown): Promise<Result<{ created: boolean; state: SessionState }>> {
+  async register(
+    input: unknown,
+    producerInput?: unknown
+  ): Promise<Result<{ created: boolean; state: SessionState }>> {
     const parsed = parse(registerInput, input);
     if (!parsed.ok) return parsed;
+    const producer = parseProducer(producerInput);
+    if (!producer.ok) return producer;
     const { principal, sessionID, request } = parsed.value;
     // `initialize()` is single-flight (`this.initialized`), so concurrent registers share one
     // migration promise; no request-path `blockConcurrencyWhile` is needed.
     await this.initialize();
     return this.serial(async () => {
+      const now = Date.now();
       const existing = session.load(this.db);
       const prior = existing
         ? this.tx(() =>
-            session.register(this.db, principal, sessionID, request.sourceID, Date.now())
+            session.register(this.db, principal, sessionID, request.sourceID, now, producer.value)
           )
         : null;
       if (prior && !prior.ok) return prior;
@@ -452,10 +515,22 @@ export class SessionSyncDO extends DurableObject<Env> {
         this.pendingRegistration = pending;
         await this.scheduleSweep();
       }
+      const initialSummary: SessionSummaryFields | undefined = existing
+        ? undefined
+        : {
+            title: null,
+            status: null,
+            statusUpdatedAt: null,
+            updatedAt: now,
+            lastActivityAt: now,
+            cloudAgentSessionId: null,
+            createdOnPlatform: null,
+          };
       const indexed = await this.tenantCall(() =>
         getTenantStub(this.env, { type: 'user', id: principal.userID }).trackCreatedSession({
           principal,
           sessionID,
+          ...(initialSummary === undefined ? {} : { summary: initialSummary }),
         })
       );
       if (!indexed.ok) return indexed;
@@ -494,14 +569,11 @@ export class SessionSyncDO extends DurableObject<Env> {
         return admitted;
       }
       const registered = this.tx(() =>
-        session.register(this.db, principal, sessionID, request.sourceID, Date.now())
+        session.register(this.db, principal, sessionID, request.sourceID, now, producer.value)
       );
       if (registered.ok) {
         if (registered.value.created)
-          this.notify(
-            principal.userID,
-            notifications.snapshot(this.db, 'session.created', Date.now())
-          );
+          this.notify(principal.userID, notifications.snapshot(this.db, 'session.created', now));
         await this.ctx.storage.delete('pendingRegistration');
         this.pendingRegistration = undefined;
         await this.scheduleSweep();
@@ -554,27 +626,34 @@ export class SessionSyncDO extends DurableObject<Env> {
     );
   }
 
-  async setStatus(input: unknown): Promise<Result<SessionStatus>> {
+  async setStatus(input: unknown, producerInput?: unknown): Promise<Result<SessionStatus>> {
     const parsed = parse(statusInput, input);
     if (!parsed.ok) return parsed;
+    const producer = parseProducer(producerInput);
+    if (!producer.ok) return producer;
     const { principal, sessionID, request } = parsed.value;
     const missing = this.missingSession();
     if (missing) return missing;
     return this.serial(async () => {
+      const now = Date.now();
       const result = this.tx(() =>
-        notifications.setStatus(this.db, principal, sessionID, request, Date.now())
+        notifications.setStatus(this.db, principal, sessionID, request, now, producer.value)
       );
       if (!result.ok) return result;
       this.notify(principal.userID, result.value.notification);
+      const meta = session.load(this.db);
+      if (meta) await this.pushSummary(meta, result.value.status);
       await this.scheduleSweep();
       return ok(result.value.status);
     });
   }
 
   /** Applies the batch in `body`, the exact UTF-8 request text. */
-  async applyBatch(input: unknown): Promise<Result<Receipt>> {
+  async applyBatch(input: unknown, producerInput?: unknown): Promise<Result<Receipt>> {
     const parsed = parse(batchInput, input);
     if (!parsed.ok) return parsed;
+    const producer = parseProducer(producerInput);
+    if (!producer.ok) return producer;
     const { principal, sessionID, body } = parsed.value;
     if (body.length > LIMITS.batchBytes || utf8Bytes(body) > LIMITS.batchBytes) {
       return fail('request_too_large', `The body exceeds ${LIMITS.batchBytes} bytes`);
@@ -647,10 +726,15 @@ export class SessionSyncDO extends DurableObject<Env> {
           batch.value,
           digest,
           Date.now(),
-          work
+          work,
+          producer.value
         );
         return {
           receipt,
+          meta,
+          // A native session entity carries the title, so its change must publish immediately
+          // even when the activity coalescing window would suppress the summary.
+          touchesSession: batch.value.changes.some(change => change.kind === 'session'),
           notification: meta
             ? notifications.snapshot(this.db, 'session.updated', receipt.committedAt, meta)
             : undefined,
@@ -658,6 +742,13 @@ export class SessionSyncDO extends DurableObject<Env> {
       });
       if (!applied.ok) return applied;
       this.notify(principal.userID, applied.value.notification);
+      if (applied.value.meta) {
+        await this.throttleActivitySummary(
+          applied.value.meta,
+          applied.value.notification?.session.status ?? null,
+          applied.value.touchesSession
+        );
+      }
       await phase(
         this.env,
         'applyBatch',
@@ -714,14 +805,16 @@ export class SessionSyncDO extends DurableObject<Env> {
     );
   }
 
-  async beginBlob(input: unknown): Promise<Result<blob.Begin>> {
+  async beginBlob(input: unknown, producerInput?: unknown): Promise<Result<blob.Begin>> {
     const parsed = parse(blobInput, input);
     if (!parsed.ok) return parsed;
+    const producer = parseProducer(producerInput);
+    if (!producer.ok) return producer;
     const { principal, sessionID, blob: ref } = parsed.value;
     const missing = this.missingSession();
     if (missing) return missing;
     const begun = await this.leased(principal, sessionID, 'beginBlob', () =>
-      blob.begin(this.db, principal, sessionID, ref, Date.now())
+      blob.begin(this.db, principal, sessionID, ref, Date.now(), producer.value)
     );
     if (
       !begun.ok &&
@@ -736,14 +829,16 @@ export class SessionSyncDO extends DurableObject<Env> {
     return begun;
   }
 
-  async abortBlob(input: unknown): Promise<Result<null>> {
+  async abortBlob(input: unknown, producerInput?: unknown): Promise<Result<null>> {
     const parsed = parse(attemptInput, input);
     if (!parsed.ok) return parsed;
+    const producer = parseProducer(producerInput);
+    if (!producer.ok) return producer;
     const { principal, sessionID, blob: ref, attempt } = parsed.value;
     const missing = this.missingSession();
     if (missing) return missing;
     const aborted = this.tx(() => {
-      blob.abort(this.db, principal, sessionID, ref.hash, attempt);
+      blob.abort(this.db, principal, sessionID, ref.hash, attempt, producer.value);
       return null;
     });
     if (aborted.ok) await this.scheduleSweep();
@@ -751,13 +846,15 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   /**
-   * Verifies this attempt's object before acknowledging it. The reservation is
-   * checked again after R2 I/O, so cleanup or deletion can fence the commit.
-   * A rejected old attempt can delete only its own generation-specific object.
+   * Verifies this attempt's object before acknowledging it. The producer lease and
+   * its epoch are checked again after R2 I/O, so a replacement transition fences
+   * the commit and only this attempt's object is deleted.
    */
-  async commitBlob(input: unknown): Promise<Result<BlobAck>> {
+  async commitBlob(input: unknown, producerInput?: unknown): Promise<Result<BlobAck>> {
     const parsed = parse(attemptInput, input);
     if (!parsed.ok) return parsed;
+    const producer = parseProducer(producerInput);
+    if (!producer.ok) return producer;
     const { principal, sessionID, blob: ref, attempt } = parsed.value;
     const missing = this.missingSession();
     if (missing) return missing;
@@ -780,7 +877,9 @@ export class SessionSyncDO extends DurableObject<Env> {
     r2Ms += performance.now() - started;
     const checksum = object?.checksums.sha256;
     if (!object || object.size !== ref.bytes || (checksum && toHex(checksum) !== ref.hash)) {
-      const aborted = this.tx(() => blob.abort(this.db, principal, sessionID, ref.hash, attempt));
+      const aborted = this.tx(() =>
+        blob.abort(this.db, principal, sessionID, ref.hash, attempt, producer.value)
+      );
       if (aborted.ok) await this.scheduleSweep();
       return {
         ...fail('blob_missing', 'The uploaded object is missing or does not match its hash', {
@@ -790,12 +889,14 @@ export class SessionSyncDO extends DurableObject<Env> {
       };
     }
     const committed = this.tx(() =>
-      blob.commit(this.db, principal, sessionID, ref, attempt, Date.now())
+      blob.commit(this.db, principal, sessionID, ref, attempt, Date.now(), producer.value)
     );
     if (committed.ok) await this.scheduleSweep();
     if (
       !committed.ok &&
-      (committed.error.code === 'session_deleted' || committed.error.code === 'upload_timeout')
+      (committed.error.code === 'session_deleted' ||
+        committed.error.code === 'upload_timeout' ||
+        committed.error.code === 'producer_fenced')
     ) {
       const started = performance.now();
       await bucket.delete(key);
@@ -828,22 +929,12 @@ export class SessionSyncDO extends DurableObject<Env> {
     const { principal, sessionID } = parsed.value;
     const missing = this.missingSession();
     if (missing) return missing;
-    const erased = await this.serial(async () =>
-      this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now()))
-    );
+    const erased = await this.tombstone(principal, sessionID, 'local');
     if (!erased.ok) return erased;
-    this.notify(principal.userID, erased.value.notification);
-    let r2Ms = 0;
-    try {
-      await this.scheduleSweep();
-      const purged = await this.purgeRelay();
-      if (!purged.ok) return purged;
-      const reconciled = await this.reconcileLease();
-      if (!reconciled.ok) return reconciled;
-    } finally {
-      r2Ms = await this.cleanup();
-    }
-    return { ...ok(erased.value.state), r2Ms };
+    if (erased.value.created) await this.pushSummaryNow(erased.value.meta);
+    const finished = await this.finishDeletion();
+    if (!finished.ok) return finished;
+    return { ...ok(erased.value.state), r2Ms: finished.value };
   }
 
   /** Internal erasure must never delete another member's session in a shared tenant. */
@@ -853,6 +944,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     const { principal, sessionID } = parsed.value;
     // A session this object does not hold has nothing to erase.
     if (!this.hasStoredSchema()) return ok(null);
+    let tombstoned: session.Meta | undefined;
     const erased = await this.serial(async () => {
       const meta = session.load(this.db);
       if (!meta) {
@@ -865,21 +957,194 @@ export class SessionSyncDO extends DurableObject<Env> {
         );
       }
       if (meta.creator_id !== principal.userID) return ok(null);
+      if (meta.deleted_at === null) {
+        // A new tombstone needs the wakeup before it commits, so a stop in between still finishes
+        // the deletion. Prove the same ownership the tombstone applies first.
+        const authorized = this.tx(() => {
+          session.visible(this.db, principal, sessionID);
+          return true;
+        });
+        if (!authorized.ok) return authorized;
+        await this.armDeletionRecovery();
+      }
       const result = this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now()));
-      if (result.ok) this.notify(principal.userID, result.value.notification);
+      if (result.ok) {
+        tombstoned = result.value.meta;
+        this.notify(principal.userID, result.value.notification);
+      }
       return result.ok ? ok(null) : result;
     });
     if (!erased.ok) return erased;
-    await this.scheduleSweep();
-    try {
-      const purged = await this.purgeRelay();
-      if (!purged.ok) return purged;
-      const reconciled = await this.reconcileLease();
-      if (!reconciled.ok) return reconciled;
-    } finally {
-      await this.cleanup();
-    }
+    // The creator index must hide the session before its admission is released. A personal
+    // tenant that is already erasing refuses the write, which needs no retry.
+    if (tombstoned !== undefined) await this.pushSummaryNow(tombstoned);
+    const finished = await this.finishDeletion();
+    if (!finished.ok) return finished;
     return ok(null);
+  }
+
+  /**
+   * Creates the hosted session before any sandbox exists. Quota admission and the creator index
+   * happen before the row, so a session that boots later is always accounted for. An identical
+   * binding replays as a no-op; anything else fails closed.
+   */
+  async precreateHostedSession(input: unknown): Promise<Result<HostedPrecreateResponse>> {
+    const parsed = parse(precreateInput, input);
+    if (!parsed.ok) return parsed;
+    const { sessionID, request } = parsed.value;
+    const principal = request.principal;
+    await this.initialize();
+    return this.serial(async () => {
+      const now = Date.now();
+      const existing = session.load(this.db);
+      if (existing) {
+        const verified = this.tx(() => {
+          const meta = session.visible(this.db, principal, sessionID);
+          if (meta.deleted_at !== null) {
+            session.raise('session_deleted', 'A deleted session cannot be created again');
+          }
+          if (hosted.samePrecreate(meta, principal, request)) {
+            return { meta, adopted: false };
+          }
+          if (request.adoptExisting === true && hosted.adoptable(meta, principal)) {
+            return { meta: hosted.adopt(this.db, meta, request, now), adopted: true };
+          }
+          session.logHostedRefusal('precreate', 'binding_conflict');
+          session.raise('source_conflict', 'The session is bound to another hosted binding');
+        });
+        if (!verified.ok) return verified;
+        await this.pushSummary(verified.value.meta, session.readStatus(this.db));
+        return ok({
+          created: false,
+          adopted: verified.value.adopted,
+          session: session.binding(this.db, verified.value.meta),
+        });
+      }
+
+      const pending = { tenant: principal.tenant, sessionID, creatorID: principal.userID };
+      await this.ctx.storage.put('pendingRegistration', pending);
+      this.pendingRegistration = pending;
+      await this.scheduleSweep();
+
+      const initialSummary: SessionSummaryFields = {
+        title: request.title === undefined ? null : hosted.boundedTitle(request.title),
+        status: null,
+        statusUpdatedAt: null,
+        updatedAt: now,
+        lastActivityAt: now,
+        cloudAgentSessionId: request.cloudAgentSessionId ?? null,
+        createdOnPlatform: request.createdOnPlatform ?? null,
+      };
+      const indexed = await this.tenantCall(() =>
+        getTenantStub(this.env, { type: 'user', id: principal.userID }).trackCreatedSession({
+          principal,
+          sessionID,
+          summary: initialSummary,
+        })
+      );
+      if (!indexed.ok) return indexed;
+      const admitted = await this.tenantCall(() =>
+        getTenantStub(this.env, principal.tenant).reserve({
+          tenant: principal.tenant,
+          sessionID,
+          bytes: 0,
+        })
+      );
+      if (!admitted.ok) {
+        if (admitted.error.code === 'tenant_budget_exceeded') {
+          await this.discardRegistration(principal, sessionID);
+        }
+        return admitted;
+      }
+      const created = this.tx(() => hosted.precreate(this.db, principal, sessionID, request, now));
+      if (!created.ok) return created;
+      this.notify(principal.userID, notifications.snapshot(this.db, 'session.created', now));
+      await this.ctx.storage.delete('pendingRegistration');
+      this.pendingRegistration = undefined;
+      await this.scheduleSweep();
+      return ok({
+        created: true,
+        adopted: false,
+        session: session.binding(this.db, created.value),
+      });
+    });
+  }
+
+  /**
+   * Compare-and-set producer replacement. The returned epoch authorizes the next allocation; the
+   * persisted transition id makes a lost reply replayable without a second increment.
+   */
+  async advanceProducerLease(input: unknown): Promise<Result<HostedLeaseAdvanceResponse>> {
+    const parsed = parse(advanceLeaseInput, input);
+    if (!parsed.ok) return parsed;
+    const { sessionID, request } = parsed.value;
+    const missing = this.missingSession();
+    if (missing) return missing;
+    return this.serial(async () => {
+      const advanced = this.tx(() =>
+        hosted.advanceLease(this.db, request.principal, sessionID, request, Date.now())
+      );
+      if (!advanced.ok) return advanced;
+      if (advanced.value.changed) await this.scheduleSweep();
+      return ok({
+        producerEpoch: advanced.value.epoch,
+        allocationID: advanced.value.allocationID,
+      });
+    });
+  }
+
+  /** Hosted rename, status and activity authority; each change is the caller's decision. */
+  async updateHostedMetadata(input: unknown): Promise<Result<HostedSessionResponse>> {
+    const parsed = parse(metadataInput, input);
+    if (!parsed.ok) return parsed;
+    const { sessionID, request } = parsed.value;
+    const missing = this.missingSession();
+    if (missing) return missing;
+    return this.serial(async () => {
+      const updated = this.tx(() =>
+        hosted.updateMetadata(this.db, request.principal, sessionID, request, Date.now())
+      );
+      if (!updated.ok) return updated;
+      if (updated.value.notification !== undefined) {
+        this.notify(request.principal.userID, updated.value.notification);
+      }
+      if (updated.value.titleChanged || updated.value.statusChanged) {
+        await this.pushSummary(
+          updated.value.meta,
+          updated.value.notification?.session.status ?? session.readStatus(this.db)
+        );
+      } else if (updated.value.activityChanged) {
+        await this.throttleActivitySummary(
+          updated.value.meta,
+          updated.value.notification?.session.status ?? session.readStatus(this.db)
+        );
+      }
+      if (updated.value.changed) await this.scheduleSweep();
+      return ok({ session: session.binding(this.db, updated.value.meta) });
+    });
+  }
+
+  /**
+   * Brokered hosted deletion. It tombstones and fences the lease, emits the deletion, then releases
+   * the relay, tenant admission and R2 content. A repeated call reports the existing tombstone.
+   * An authorized journal entry must still match the session's exact Cloud Agent binding.
+   */
+  async deleteHostedSession(input: unknown): Promise<Result<HostedSessionResponse>> {
+    const parsed = parse(deleteHostedInput, input);
+    if (!parsed.ok) return parsed;
+    const { sessionID, request } = parsed.value;
+    const principal = request.principal;
+    const missing = this.missingSession();
+    if (missing) return missing;
+    const journal = request.cleanup?.mode === 'authorized_journal' ? request.cleanup : undefined;
+    const erased = await this.tombstone(principal, sessionID, 'hosted', journal);
+    if (!erased.ok) return erased;
+    if (erased.value.created) await this.pushSummaryNow(erased.value.meta);
+    const finished = await this.finishDeletion();
+    if (!finished.ok) return finished;
+    const meta = session.load(this.db);
+    if (!meta) return fail('session_not_found', 'The session is not registered');
+    return { ...ok({ session: session.binding(this.db, meta) }), r2Ms: finished.value };
   }
 
   override async alarm(): Promise<void> {
@@ -887,7 +1152,8 @@ export class SessionSyncDO extends DurableObject<Env> {
     try {
       await this.serial(async () => {
         const meta = session.load(this.db);
-        if (meta && meta.deleted_at === null && Date.now() >= this.retentionDeadline(meta)) {
+        const deadline = meta && meta.deleted_at === null ? this.retentionDeadline(meta) : null;
+        if (meta && deadline !== null && Date.now() >= deadline) {
           const tenant = { type: meta.tenant_type, id: meta.tenant_id };
           const erased = this.tx(() =>
             erase.tombstone(
@@ -899,7 +1165,9 @@ export class SessionSyncDO extends DurableObject<Env> {
           );
           if (!erased.ok) throw new Error(erased.error.message);
           this.notify(meta.creator_id, erased.value.notification);
+          await this.pushSummaryNow(erased.value.meta);
         }
+        await this.deliverPendingSummary();
       });
       const purged = await this.purgeRelay();
       await this.cleanup();
@@ -910,6 +1178,239 @@ export class SessionSyncDO extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + PURGE_RETRY_MS);
       throw error;
     }
+  }
+
+  /**
+   * Arms the alarm that finishes a deletion whose tombstone is about to commit. A quiet
+   * hosted_explicit session has no retention deadline, so without this alarm a stop between the
+   * tombstone commit and the first sweep would leave its creator-index row and tenant admission
+   * behind. An earlier alarm is never delayed.
+   */
+  private async armDeletionRecovery(): Promise<void> {
+    const now = Date.now();
+    const due = now + PURGE_RETRY_MS;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current <= now || current > due) {
+      await this.ctx.storage.setAlarm(due);
+    }
+  }
+
+  /** Records the tombstone and announces it once; a repeated call reports the same state. */
+  private async tombstone(
+    principal: Principal,
+    sessionID: string,
+    kind: erase.TombstoneKind,
+    journal?: { cloudAgentSessionId: string }
+  ): Promise<Result<erase.Tombstone>> {
+    const erased = await this.serial(async () => {
+      // Every call, including a replay after the tombstone, must prove the same authority; only
+      // the recovery alarm depends on a new tombstone. A refused replay never reaches cleanup.
+      const authorized = this.tx(() => {
+        const meta = session.load(this.db);
+        if (meta !== undefined) {
+          session.visible(this.db, principal, sessionID);
+          if (kind === 'local') session.requireLocal(meta);
+          else session.requireHosted(meta);
+          if (journal !== undefined)
+            hosted.requireJournalBinding(meta, journal.cloudAgentSessionId);
+        }
+        return meta !== undefined && meta.deleted_at === null;
+      });
+      if (!authorized.ok) return authorized;
+      if (authorized.value) await this.armDeletionRecovery();
+      return this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now(), kind));
+    });
+    if (erased.ok) this.notify(principal.userID, erased.value.notification);
+    return erased;
+  }
+
+  /** Relay purge, tenant release and the bounded R2 sweep shared by every deletion path. */
+  private async finishDeletion(): Promise<Result<number>> {
+    let r2Ms = 0;
+    try {
+      await this.scheduleSweep();
+      const purged = await this.purgeRelay();
+      if (!purged.ok) return purged;
+      const reconciled = await this.reconcileLease();
+      if (!reconciled.ok) return reconciled;
+    } finally {
+      r2Ms = await this.cleanup();
+    }
+    return ok(r2Ms);
+  }
+
+  /** The compact summary of one session; only these values ever reach the tenant index. */
+  private summaryFields(meta: session.Meta, status: SessionStatus | null): SessionSummaryFields {
+    return {
+      title: session.effectiveTitle(this.db, meta),
+      status: status?.value ?? null,
+      statusUpdatedAt: status?.updatedAt ?? null,
+      updatedAt: meta.updated_at,
+      lastActivityAt: meta.last_activity_at ?? meta.updated_at,
+      cloudAgentSessionId: meta.cloud_agent_session_id,
+      createdOnPlatform: meta.created_on_platform,
+    };
+  }
+
+  private summaryPayload(
+    meta: session.Meta,
+    status: SessionStatus | null,
+    deletedAt: number | null
+  ) {
+    return {
+      principal: {
+        userID: meta.creator_id,
+        tenant: { type: meta.tenant_type, id: meta.tenant_id },
+      },
+      sessionID: meta.session_id,
+      summary: { ...this.summaryFields(meta, status), deletedAt },
+    };
+  }
+
+  private logSummaryFailure(reason: string): void {
+    console.warn(
+      JSON.stringify({
+        event: 'session_sync_summary_upsert_failed',
+        reason: reason.slice(0, 32),
+      })
+    );
+  }
+
+  /** Records that the index is behind, with the earliest time a retry may run. */
+  private async deferSummary(at: number): Promise<void> {
+    // Every recorded intent counts, even when an earlier due time already covers it: a delivery
+    // that is already waiting on the tenant cannot clear a mutation that arrived after it.
+    this.summaryIntent++;
+    if (this.summaryDueAt !== undefined && this.summaryDueAt <= at) return;
+    this.summaryDueAt = at;
+    await this.ctx.storage.put('summaryDueAt', at);
+    await this.scheduleSweep();
+  }
+
+  /**
+   * Moves the wakeup to a future retry. A failed alarm delivery must never keep its expired
+   * deadline, or the sweep schedules the next alarm almost immediately.
+   */
+  private async retrySummary(at: number): Promise<void> {
+    this.summaryIntent++;
+    this.summaryDueAt = at;
+    await this.ctx.storage.put('summaryDueAt', at);
+    await this.scheduleSweep();
+  }
+
+  /** Clears the due time only when no newer intent was recorded during the delivery. */
+  private async clearSummaryDue(intent: number): Promise<void> {
+    if (this.summaryDueAt === undefined || this.summaryIntent !== intent) return;
+    this.summaryDueAt = undefined;
+    await this.ctx.storage.delete('summaryDueAt');
+  }
+
+  /**
+   * Delivers one summary and never throws: a tenant outage cannot reject a committed session
+   * write. The caller awaits it so a later summary cannot overtake an earlier one. A refused
+   * write for an erased account is final: the index no longer exists, so nothing retries it.
+   */
+  private async deliverSummary(
+    meta: session.Meta,
+    status: SessionStatus | null,
+    deletedAt: number | null
+  ): Promise<boolean> {
+    try {
+      const result = await getTenantStub(this.env, {
+        type: 'user',
+        id: meta.creator_id,
+      }).upsertSessionSummary(this.summaryPayload(meta, status, deletedAt));
+      if (result.ok) return true;
+      if (result.error.code === 'session_deleted') return true;
+      this.logSummaryFailure(result.error.code);
+      return false;
+    } catch {
+      this.logSummaryFailure('unavailable');
+      return false;
+    }
+  }
+
+  /**
+   * Writes the title-free creator-index tombstone a deletion must acknowledge before it releases
+   * admission. `session_deleted` is settled: the personal tenant already erased the account and
+   * keeps no index. Any other failure is retryable and keeps the lease, so the next delete retry
+   * or alarm repeats this step.
+   */
+  private async tombstoneCreatorIndex(meta: session.Meta): Promise<Result<null>> {
+    if (meta.deleted_at === null) return ok(null);
+    const result = await this.tenantCall(() =>
+      getTenantStub(this.env, { type: 'user', id: meta.creator_id }).upsertSessionSummary(
+        this.summaryPayload(meta, null, meta.deleted_at)
+      )
+    );
+    if (result.ok || result.error.code === 'session_deleted') return ok(null);
+    this.logSummaryFailure(result.error.code);
+    return result;
+  }
+
+  /**
+   * Publishes the compact summary. A forced publish covers a title or status change and is never
+   * throttled; an activity-only publish is coalesced, and the persisted due time makes the alarm
+   * deliver the final state without another mutation. A failed delivery is retried by the alarm.
+   */
+  private async publishSummary(
+    meta: session.Meta,
+    status: SessionStatus | null,
+    options: { force?: boolean; deletedAt?: number | null } = {}
+  ): Promise<void> {
+    const now = Date.now();
+    if (options.force !== true && now - this.summaryActivityAt < SUMMARY_ACTIVITY_MS) {
+      await this.deferSummary(now + SUMMARY_ACTIVITY_MS);
+      return;
+    }
+    this.summaryActivityAt = now;
+    // Only an intent recorded before this delivery started is covered by its snapshot.
+    const intent = this.summaryIntent;
+    const delivered = await this.deliverSummary(meta, status, options.deletedAt ?? null);
+    if (delivered) await this.clearSummaryDue(intent);
+    else await this.retrySummary(now + SUMMARY_RETRY_MS);
+  }
+
+  private async pushSummary(meta: session.Meta, status: SessionStatus | null): Promise<void> {
+    await this.publishSummary(meta, status, { force: true });
+  }
+
+  /**
+   * Deletion writes its summary before the index row is released, so a concurrent list sees a
+   * deleted session rather than an active one, and a failed release leaves no active-looking row.
+   */
+  private async pushSummaryNow(meta: session.Meta): Promise<void> {
+    await this.publishSummary(meta, null, {
+      force: true,
+      deletedAt: meta.deleted_at ?? Date.now(),
+    });
+  }
+
+  /** Streamed batches update activity; the summary follows at most once per coalescing window. */
+  private async throttleActivitySummary(
+    meta: session.Meta,
+    status: SessionStatus | null,
+    force = false
+  ): Promise<void> {
+    await this.publishSummary(meta, status, { force });
+  }
+
+  /** Delivers a summary the throttle or a failed call deferred, without a new mutation. */
+  private async deliverPendingSummary(): Promise<void> {
+    if (this.summaryDueAt === undefined || Date.now() < this.summaryDueAt) return;
+    const intent = this.summaryIntent;
+    const meta = session.load(this.db);
+    if (!meta) {
+      await this.clearSummaryDue(intent);
+      return;
+    }
+    const delivered = await this.deliverSummary(
+      meta,
+      meta.deleted_at === null ? session.readStatus(this.db) : null,
+      meta.deleted_at
+    );
+    if (delivered) await this.clearSummaryDue(intent);
+    else await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
   }
 
   /** A used relay's sync tombstone is its purge intent; persist acknowledgement after cleanup. */
@@ -977,7 +1478,12 @@ export class SessionSyncDO extends DurableObject<Env> {
     return r2Ms;
   }
 
-  private retentionDeadline(meta: session.Meta): number {
+  /**
+   * A hosted session has no automatic idle expiry: it waits for explicit hosted deletion or account
+   * erasure. A local idle session keeps the exact 90-day deadline.
+   */
+  private retentionDeadline(meta: session.Meta): number | null {
+    if (meta.retention_policy === 'hosted_explicit') return null;
     return (meta.last_write_at || meta.updated_at) + RETENTION_MS;
   }
 
@@ -998,7 +1504,11 @@ export class SessionSyncDO extends DurableObject<Env> {
         ? Math.max(Date.now() + 1, this.relayPurgeRetryAt)
         : null;
     const retentionDue = meta && meta.deleted_at === null ? this.retentionDeadline(meta) : null;
-    const deadlines = [blobDue, leaseDue, retentionDue, relayDue].filter(value => value !== null);
+    const summaryDue =
+      this.summaryDueAt === undefined ? null : Math.max(Date.now() + 1, this.summaryDueAt);
+    const deadlines = [blobDue, leaseDue, retentionDue, relayDue, summaryDue].filter(
+      value => value !== null
+    );
     if (deadlines.length === 0) return;
     const due = Math.min(...deadlines);
     const current = await this.ctx.storage.getAlarm();

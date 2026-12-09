@@ -17,9 +17,16 @@ const BYOKKeyIdSchema = z.string().uuid();
 /** The pasted credential of a key that is created or replaced. */
 const BYOKApiKeySchema = z.string().min(1);
 
-// Optional organization ID schema - when not provided, uses the authenticated user's ID
+// Optional organization ID schema - when not provided, uses the authenticated user's ID.
+// The id is canonical lowercase: it reaches the KMS as the key's `owner_id` and is compared
+// against the row's PostgreSQL-canonical spelling, so another case would bind or look up a
+// different owner.
 const OptionalOrganizationIdSchema = z.object({
-  organizationId: z.string().uuid().optional(),
+  organizationId: z
+    .string()
+    .uuid()
+    .overwrite(id => id.toLowerCase())
+    .optional(),
 });
 
 // API response schema (never includes decrypted key)
@@ -92,7 +99,12 @@ export const TestBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend({
   modelId: z.string().min(1).max(200).optional(),
 });
 
-const OrganizationIdSchema = z.object({ organizationId: z.string().uuid() });
+const OrganizationIdSchema = z.object({
+  organizationId: z
+    .string()
+    .uuid()
+    .overwrite(id => id.toLowerCase()),
+});
 
 export const CreateByokPrivateProviderInputSchema = OrganizationIdSchema.extend({
   definition: ByokPrivateProviderDefinitionSchema,

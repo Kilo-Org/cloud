@@ -1,4 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
+import { randomUUID } from 'expo-crypto';
 import { type Href, useRouter } from 'expo-router';
 import {
   Ban,
@@ -72,11 +73,12 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
 
   const signOutWeb = useMutation(
     trpc.user.signOutBrowserSessions.mutationOptions({
-      onSuccess: () => announcingToast.success(t('profile.signOutWeb.signedOut')),
+      onSuccess: () => {
+        announcingToast.success(t('profile.signOutWeb.signedOut'));
+      },
       onError: error => toast.error(error.message),
     })
   );
-
   let body: ReactNode = null;
   if (isLoading) {
     body = (
@@ -214,7 +216,9 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
                 message: t('profile.signOutWeb.confirmMessage'),
                 confirmLabel: t('common.signOut'),
                 onConfirm: () => {
-                  signOutWeb.mutate(undefined);
+                  // Every fresh confirmation allocates its own attempt id so a new sign-out never
+                  // replays a prior failed-publication batch over sessions created in between.
+                  signOutWeb.mutate({ attemptId: randomUUID() });
                 },
               });
             }}

@@ -1,7 +1,8 @@
-import { and, eq, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { browserSessions, refreshGrants, revocations, workflowGrants } from '../db/schema';
 import { endGrant } from '../grants/end';
+import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
@@ -233,6 +234,41 @@ export async function endBrowserSessionsOf(tx: UtsDb, subject: string, reason: R
     .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id });
   return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true));
+}
+
+/**
+ * Still-live revocation-feed entries of this subject's revoked browser sessions and `kilo-web`
+ * grants, read in one constant-bind query starting from unexpired `uts.revocations` rows. Merged
+ * into a subject-wide `end-browser-sessions` batch so a fresh confirmation after a failed feed
+ * publish never reports success while the feed is still unavailable or missing the earlier entries.
+ */
+export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) {
+  const rows = await tx
+    .select({
+      kind: revocations.kind,
+      id: revocations.subjectId,
+      revoked_before: sql`floor(extract(epoch FROM ${revocations.revokedBefore}) * 1000)::float8`,
+      revoked_at: sql`floor(extract(epoch FROM ${revocations.revokedAt}) * 1000)::float8`,
+      expires_at: sql`floor(extract(epoch FROM ${revocations.feedExpiresAt}) * 1000)::float8`,
+    })
+    .from(revocations)
+    .where(
+      and(
+        gt(revocations.feedExpiresAt, sql`now()`),
+        or(
+          and(
+            eq(revocations.kind, 'session'),
+            sql`EXISTS (SELECT 1 FROM ${browserSessions} bs WHERE bs.id::text = ${revocations.subjectId} AND bs.account_id = ${subject} AND bs.status = 'revoked')`
+          ),
+          and(
+            eq(revocations.kind, 'grant'),
+            sql`EXISTS (SELECT 1 FROM ${refreshGrants} rg WHERE rg.id::text = ${revocations.subjectId} AND rg.account_id = ${subject} AND rg.client_id = 'kilo-web' AND rg.status = 'revoked')`
+          )
+        )
+      )
+    )
+    .orderBy(revocations.id);
+  return rows.map(row => StoredFeedEntrySchema.parse(row));
 }
 
 export async function endDeviceGrantsOf(tx: UtsDb, subject: string, reason: RevokeReason) {

@@ -589,7 +589,9 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       })
     );
     if (result.outcome !== 'issued')
-      return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
+      return result.outcome === 'temporarily_unavailable'
+        ? temporarilyUnavailable()
+        : refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
     return await completeMint(deps, client, grantId, result, null, 'refresh_token');
   }
 

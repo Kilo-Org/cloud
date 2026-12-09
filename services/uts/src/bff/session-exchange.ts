@@ -2,7 +2,7 @@ import { audienceOfScope, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { authorizationCodes, browserSessions, stepUps } from '../db/schema';
+import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
@@ -13,12 +13,7 @@ import {
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
-import {
-  acceptClientAssertion,
-  byteaParameter,
-  subjectIsActive,
-  subjectNotRevoked,
-} from './session-queries';
+import { acceptClientAssertion, byteaParameter, subjectNotRevoked } from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
 
 const clock = z.object({ at: z.string() });
@@ -76,6 +71,32 @@ async function tokenDetails(tx: UtsDb, row: typeof browserSessions.$inferSelect,
       scopes,
     },
   };
+}
+
+/**
+ * The exchange's account: active, or masked by a prepared authority hold that saved an active
+ * account. One statement answers both from one snapshot, so a hold that began on an account
+ * blocked already stays `blocked`. An unknown account is terminal.
+ */
+async function accountStanding(
+  tx: UtsDb,
+  accountId: string
+): Promise<'active' | 'held' | 'blocked'> {
+  const [state] = await tx
+    .select({
+      active: sql<boolean>`${accounts.status} = 'active'`,
+      held: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
+        SELECT 1 FROM uts.authority_holds AS h
+        WHERE h.subject = ${accounts.id}
+          AND h.state = 'prepared'
+          AND h.saved_status = 'active'
+      ))`,
+    })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
+  if (state === undefined) return 'blocked';
+  if (state.active) return 'active';
+  return state.held ? 'held' : 'blocked';
 }
 
 export async function exchangeWebCode(
@@ -172,14 +193,20 @@ export async function exchangeWebCode(
     .from(browserSessions)
     .where(eq(browserSessions.id, session.id));
   if (proof?.handleNewerThanCode === true) return { outcome: 'invalid_grant' };
-  if (
-    !(await subjectIsActive(tx, code.accountId)) ||
-    !browserSessionSatisfiesOrgSso(authority, session)
-  ) {
+  // The code, its session and its proof are valid here, so a prepared hold that masks an
+  // otherwise active account answers its own retryable refusal and the code stays unconsumed: the
+  // same callback completes once the hold aborts. Every invalid, expired, spent or revoked input
+  // returned `invalid_grant` above, so a hold never revives one, and a permanent block stays
+  // terminal below.
+  if (!browserSessionSatisfiesOrgSso(authority, session)) {
     return { outcome: 'invalid_grant' };
   }
-  if (!roleAllowsScopes(chosen.scopes, orgAuthorityRole(authority)))
+  if (!roleAllowsScopes(chosen.scopes, orgAuthorityRole(authority))) {
     return { outcome: 'invalid_scope' };
+  }
+  const standing = await accountStanding(tx, code.accountId);
+  if (standing === 'held') return { outcome: 'account_held' };
+  if (standing !== 'active') return { outcome: 'invalid_grant' };
   if (input.inspect) return { outcome: 'inspected', subject: session.accountId };
   let live = session;
   if (!retry) {

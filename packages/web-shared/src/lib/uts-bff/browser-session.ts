@@ -785,6 +785,8 @@ type IssuerSessionRead =
   | {
       status: 'active';
       session: BrowserSession;
+      /** When this issuer call started; the stale bound counts from here, not from its answer. */
+      readAt: number;
       /** Served from the last good read after a rate-limited refusal, not freshly confirmed. */
       fromCache?: true;
     }
@@ -801,12 +803,19 @@ async function readIssuerSession(
   setup: BrowserSessionSetup,
   handle: string
 ): Promise<IssuerSessionRead> {
+  // The cache counts its revocation window from when UTS read the session, so the clock starts
+  // before the call: a slow answer must not extend how long its result is served.
+  const startedAt = Date.now();
   const read = await setup.client.readSession(handle);
-  if (read.kind === 'ok') return { status: 'active', session: read.value };
+  if (read.kind === 'ok') return { status: 'active', session: read.value, readAt: startedAt };
   if (read.kind === 'invalid_session') return { status: 'ended' };
+  const reason = failureCode(read);
+  // A prepared hold is authoritative on every read path, cached or not: drop what this isolate
+  // cached so no later request serves it until UTS confirms recovery.
+  if (reason === 'account_held') forgetHeldSessionRead(setup, handle);
   return {
     status: 'unavailable',
-    reason: failureCode(read),
+    reason,
     retryAfterSeconds: read.kind === 'retryable' ? read.retryAfterSeconds : null,
   };
 }
@@ -847,22 +856,23 @@ export async function readBrowserSession(
 export const BROWSER_SESSION_READ_REUSE_MS = 30_000;
 
 /**
- * A rate-limited read (the handle's own allowance is spent) serves the last good session for a
- * further grace period, so a burst does not fail every procedure. A 503 or any other failure never
- * serves it: a genuine issuer outage stays an outage.
+ * The longest a transient issuer refusal (429, or a 5xx) serves the last good session, so a burst
+ * or a short outage does not fail every procedure. It is measured from the last authoritative read
+ * and never exceeds the 60-second revocation SLA: a session ended elsewhere is accepted here for at
+ * most that long. Every other failure (a timeout, a network error, a missing client key) stays an
+ * outage and is answered as one.
  */
-export const BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS = 60_000;
+export const BROWSER_SESSION_READ_STALE_MAX_AGE_MS = 60_000;
 
 /** The longest a cached read may answer after UTS last confirmed it. */
-const BROWSER_SESSION_READ_MAX_AGE_MS =
-  BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS;
+const BROWSER_SESSION_READ_MAX_AGE_MS = BROWSER_SESSION_READ_STALE_MAX_AGE_MS;
 
 /** Every cached read in this isolate; past this bound, the oldest entry is dropped. */
 const MAX_CACHED_SESSION_READS = 10_000;
 
 type SessionReadCacheEntry = {
   session: BrowserSession;
-  /** When UTS last confirmed the session. */
+  /** When UTS began reading the session; the revocation bound counts from here. */
   readAt: number;
   /** When a read last used the entry, so a rate-limited entry is not retried on every request. */
   usedAt: number;
@@ -909,6 +919,15 @@ function sessionReadKey(setup: BrowserSessionSetup, handle: string): string {
   return `${setup.environment}\n${setup.issuer}\n${handle}`;
 }
 
+/**
+ * Every observation of a prepared authority hold drops the cached read for that handle: a cached
+ * `active` is proof from before the hold and must never answer it. The cached read, the uncached
+ * read and the touch all call this, from the one place each learns the hold.
+ */
+function forgetHeldSessionRead(setup: BrowserSessionSetup, handle: string): void {
+  invalidateSessionRead(sessionReadKey(setup, handle));
+}
+
 /** A session the issuer confirmed is only served while its own two deadlines hold. */
 function sessionIsLive(session: BrowserSession, now: number): boolean {
   const seconds = Math.floor(now / 1000);
@@ -925,7 +944,26 @@ function rememberSessionRead(key: string, session: BrowserSession, now: number):
 }
 
 /**
- * The issuer's answer for one handle, plus the rate-limit grace. It runs once per issuer call,
+ * Whether an issuer refusal is transient enough to answer from the last good read: a spent
+ * allowance (429) or any 5xx, which the client reports as `unavailable` (503) or `upstream_error`
+ * (every other 5xx). A deliberate prepared hold (`account_held`) is answered before this and is
+ * never transient: its cached session was proof from before the hold. A timeout, a network error
+ * or a missing client key says nothing about whether the session is live yet, so it stays an
+ * outage.
+ */
+function isTransientIssuerRefusal(
+  read: IssuerSessionRead
+): read is Extract<IssuerSessionRead, { status: 'unavailable' }> {
+  return (
+    read.status === 'unavailable' &&
+    (read.reason === 'rate_limited' ||
+      read.reason === 'unavailable' ||
+      read.reason === 'upstream_error')
+  );
+}
+
+/**
+ * The issuer's answer for one handle, plus the stale-serve grace. It runs once per issuer call,
  * even when several requests share it, so one refusal writes one counted warning.
  */
 async function readIssuerSessionWithGrace(
@@ -934,9 +972,16 @@ async function readIssuerSessionWithGrace(
   handle: string
 ): Promise<IssuerSessionRead> {
   const read = await readIssuerSession(setup, handle);
-  if (read.status !== 'unavailable' || read.reason !== 'rate_limited') return read;
-  // Both bounds are checked after the issuer answers: a slow refusal must not serve a session
-  // that passed its maximum age or its own deadlines while the call was in flight.
+  if (read.status === 'unavailable' && read.reason === 'account_held') {
+    // The read itself already dropped the cached entry and any in-flight answer racing the hold.
+    countedIssuerRefusalWarnings += 1;
+    warnExceptInTest('UTS browser session read held; served no cached session');
+    return { ...read, counted: true };
+  }
+  if (!isTransientIssuerRefusal(read)) return read;
+  // Bound from the last authoritative read, checked after the issuer answers: a slow refusal must
+  // not serve a session that passed the stale bound or its own deadlines while the call was in
+  // flight. Past the bound the refusal stands, and the browser keeps its cookies.
   const after = Date.now();
   const fallback = sessionReadCache.get(key);
   if (
@@ -946,14 +991,19 @@ async function readIssuerSessionWithGrace(
   ) {
     fallback.usedAt = after;
     countedIssuerRefusalWarnings += 1;
-    warnExceptInTest('UTS browser session read rate limited; served the last good session');
-    return { status: 'active', session: fallback.session, fromCache: true };
+    warnExceptInTest('UTS browser session read unavailable; served the last good session');
+    return {
+      status: 'active',
+      session: fallback.session,
+      readAt: fallback.readAt,
+      fromCache: true,
+    };
   }
   if (fallback !== undefined && after - fallback.readAt > BROWSER_SESSION_READ_MAX_AGE_MS) {
     sessionReadCache.delete(key);
   }
   countedIssuerRefusalWarnings += 1;
-  warnExceptInTest('UTS browser session read unavailable: rate_limited');
+  warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
   return { ...read, counted: true };
 }
 
@@ -975,7 +1025,7 @@ async function sharedIssuerSessionRead(
   entry.promise = (async () => {
     const read = await readIssuerSessionWithGrace(setup, key, handle);
     if (read.status === 'active' && read.fromCache !== true && !entry.invalidated) {
-      rememberSessionRead(key, read.session, Date.now());
+      rememberSessionRead(key, read.session, read.readAt);
     }
     return read;
   })();
@@ -990,9 +1040,10 @@ async function sharedIssuerSessionRead(
 /**
  * The session read the app's per-request auth uses. It shares one issuer read per handle for a short
  * window, and shares a concurrent read (a page load's batch) too, so ordinary polling stays far
- * below the handle's allowance. A rate-limited read serves the last good session within the grace
- * period; every other failure is reported unchanged. `readBrowserSession` remains the uncached read
- * for flows that must ask the issuer each time.
+ * below the handle's allowance. A transient refusal (429, or a 5xx) serves the last good session
+ * for at most 60 seconds from the last authoritative read; every other failure is reported
+ * unchanged. `readBrowserSession` remains the uncached read for flows that must ask the issuer
+ * each time.
  */
 export async function readBrowserSessionForRequest(
   setup: BrowserSessionSetup,
@@ -1067,22 +1118,39 @@ export function isBrowserSessionTouchDue(session: BrowserSession): boolean {
 }
 
 /**
+ * What an idle-clock touch found. `account_held`: UTS answered its prepared-hold 503, so the
+ * session must not answer this request even though this isolate's read is cached, and the cached
+ * entry is already dropped. `failed`: any other failure, which leaves the session as last read.
+ */
+export type BrowserSessionTouchResult =
+  | { kind: 'touched' }
+  | { kind: 'ended' }
+  | { kind: 'account_held'; retryAfterSeconds: number | null }
+  | { kind: 'failed' };
+
+/**
  * Moves an admitted session's idle clock. The caller touches only a session the app authorized
- * this request for. Only `ended` matters to it; any other failure leaves the session as read.
+ * this request for. `ended` and `account_held` retire the cached read; the other failures leave
+ * the session as read.
  */
 export async function touchBrowserSession(
   setup: BrowserSessionSetup,
   handle: string
-): Promise<'touched' | 'ended' | 'failed'> {
+): Promise<BrowserSessionTouchResult> {
   const touched = await setup.client.touchSession(handle);
   if (touched.kind === 'ok') {
     // The cached read still carries the old idle deadline; the next request reads the moved one.
     invalidateSessionRead(sessionReadKey(setup, handle));
-    return 'touched';
+    return { kind: 'touched' };
   }
-  if (touched.kind !== 'invalid_session') return 'failed';
+  if (touched.kind === 'retryable' && touched.reason === 'account_held') {
+    // UTS masks the account: a cached `active` must not answer this request or any next one.
+    forgetHeldSessionRead(setup, handle);
+    return { kind: 'account_held', retryAfterSeconds: touched.retryAfterSeconds };
+  }
+  if (touched.kind !== 'invalid_session') return { kind: 'failed' };
   invalidateSessionRead(sessionReadKey(setup, handle));
-  return 'ended';
+  return { kind: 'ended' };
 }
 
 /**

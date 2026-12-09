@@ -19,6 +19,7 @@ import {
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
+  restoreBrowserContinuation,
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -52,6 +53,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
   releaseBrowserAuthority: jest.fn(),
+  restoreBrowserContinuation: jest.fn(),
 }));
 
 const state = 's'.repeat(43);
@@ -93,6 +95,9 @@ beforeEach(() => {
   jest.resetAllMocks();
   lastReservation = undefined;
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
+  // The route chains `.catch` on both restore and release, so every default is a resolved promise.
+  jest.mocked(restoreBrowserContinuation).mockResolvedValue(undefined);
+  jest.mocked(releaseBrowserAuthority).mockResolvedValue(undefined);
   issuer = 'retry';
   authority = initial;
   proof = startProof;
@@ -160,6 +165,9 @@ test('a retry sticks to its code and generation; terminal failure releases only 
   expect(retry.headers.get('retry-after')).toBe('7');
   expect(retry.headers.getSetCookie()).toEqual([]);
   expect(releaseBrowserAuthority).not.toHaveBeenCalled();
+  // The retry page asks for a reload, so the consumed claim is claimable again for the row's
+  // bounded lifetime; the live reservation still pins this operation.
+  expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
   const otherCode = await callback('synthetic-different-code');
   expect(otherCode.status).toBe(400);
   expect(otherCode.headers.getSetCookie()).toEqual([]);
@@ -173,6 +181,106 @@ test('a retry sticks to its code and generation; terminal failure releases only 
   const operation = createHash('sha256').update(state).update('\0').update(code).digest('hex');
   expect(releaseBrowserAuthority).toHaveBeenCalledWith(authority, operation);
   expect(consumeBrowserContinuation).toHaveBeenCalledTimes(2);
+});
+
+test('a publication rollback restores the consumed claim so reloading finishes the sign-in', async () => {
+  const userId = 'synthetic-reload-subject';
+  const signedIn = {
+    kind: 'signed_in' as const,
+    userId,
+    location: 'https://app.example.test/profile',
+    expiresAt: '2099-01-01T00:00:00Z',
+    setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+  };
+  jest
+    .mocked(completeBrowserSignIn)
+    .mockImplementation(async (_setup, _request, _admit, reserve) => {
+      expect((await reserve?.(state, code))?.kind).toBe('ready');
+      return signedIn;
+    });
+  jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+
+  const failed = await callback();
+  expect(failed.status).toBe(503);
+  expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
+  expect(releaseBrowserAuthority).toHaveBeenCalledTimes(1);
+
+  // The browser reloads the same callback after the rollback: the restored row is claimed again,
+  // and the repeated exchange returns the same deterministic handle.
+  proof = startProof;
+  authority = initial;
+  jest
+    .mocked(publishBrowserAuthority)
+    .mockResolvedValueOnce(['__Host-kilo-web-authority-new=synthetic']);
+  const reloaded = await callback();
+  expect(reloaded.status).toBe(303);
+  expect(consumeBrowserContinuation).toHaveBeenCalledTimes(2);
+  expect(restoreBrowserContinuation).toHaveBeenCalledTimes(1);
+});
+
+test('a failed claim restore keeps the reservation instead of destroying both', async () => {
+  jest
+    .mocked(completeBrowserSignIn)
+    .mockImplementation(async (_setup, _request, _admit, reserve) => {
+      expect((await reserve?.(state, code))?.kind).toBe('ready');
+      return {
+        kind: 'signed_in' as const,
+        userId: 'synthetic-reload-subject',
+        location: 'https://app.example.test/profile',
+        expiresAt: '2099-01-01T00:00:00Z',
+        setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+      };
+    });
+  jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+  jest
+    .mocked(restoreBrowserContinuation)
+    .mockRejectedValueOnce(new Error('synthetic restore failure'));
+
+  const failed = await callback();
+  expect(failed.status).toBe(503);
+  expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
+  // The proof never came back, so the reservation must stay: releasing it would destroy the only
+  // remaining record of the operation.
+  expect(releaseBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a second publication failure keeps the reservation a reload already owns', async () => {
+  jest
+    .mocked(completeBrowserSignIn)
+    .mockImplementation(async (_setup, _request, _admit, reserve) => {
+      expect((await reserve?.(state, code))?.kind).toBe('ready');
+      return {
+        kind: 'signed_in' as const,
+        userId: 'synthetic-reload-subject',
+        location: 'https://app.example.test/profile',
+        expiresAt: '2099-01-01T00:00:00Z',
+        setCookies: ['__Host-kilo-web-session=issuer-credential; Path=/'],
+      };
+    });
+  jest.mocked(publishBrowserAuthority).mockResolvedValue(null);
+  // The first failure cannot put its consumed continuation back.
+  jest
+    .mocked(restoreBrowserContinuation)
+    .mockRejectedValueOnce(new Error('synthetic restore failure'));
+
+  const first = await callback();
+  expect(first.status).toBe(503);
+  expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
+  expect(releaseBrowserAuthority).not.toHaveBeenCalled();
+
+  // The reload owns the reservation without a separate continuation. Its own publication failure
+  // must not release it: the third reload has nothing else to claim.
+  const second = await callback();
+  expect(second.status).toBe(503);
+  expect(restoreBrowserContinuation).toHaveBeenCalledTimes(1);
+  expect(releaseBrowserAuthority).not.toHaveBeenCalled();
+
+  jest
+    .mocked(publishBrowserAuthority)
+    .mockResolvedValueOnce(['__Host-kilo-web-authority-new=synthetic']);
+  const third = await callback();
+  expect(third.status).toBe(303);
+  expect(consumeBrowserContinuation).toHaveBeenCalledTimes(1);
 });
 
 test('a late callback for a newer generation cannot exchange or release its reservation', async () => {

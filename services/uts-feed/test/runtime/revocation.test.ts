@@ -426,6 +426,32 @@ describe('FeedReader entrypoint', () => {
     }
   );
 
+  it('asks the widget-grant store for held grants only when its caller does', async () => {
+    const status = vi.fn(async (_sids: readonly string[], options?: { held?: boolean }) => ({
+      status: 'ok',
+      revoked: [],
+      ...(options?.held === true ? { held: ['00000000-0000-4000-8000-000000000002'] } : {}),
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    const sid = '00000000-0000-4000-8000-000000000001';
+    expect(await reader.widgetRevocations([sid])).toEqual({ status: 'ok', revoked: [] });
+    expect(status).toHaveBeenLastCalledWith([sid], undefined);
+    expect(await reader.widgetRevocations([sid], { held: true })).toEqual({
+      status: 'ok',
+      revoked: [],
+      held: ['00000000-0000-4000-8000-000000000002'],
+    });
+    expect(status).toHaveBeenLastCalledWith([sid], { held: true });
+    await waitOnExecutionContext(ctx);
+  });
+
   it.each([
     'o11y',
     'web',

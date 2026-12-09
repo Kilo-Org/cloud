@@ -97,6 +97,13 @@ export const SignerKeysAnswerSchema = z
         signers => new Set(signers.map(entry => entry.signer)).size === UTS_SIGNER_COUNT,
         'every signer exactly once'
       ),
+    /**
+     * The signers whose `ok` keys are held keys from an earlier read, not this read's answers. A
+     * verifier treats a `kid` of one as unavailable (503) rather than unknown (401), so a key
+     * outage never signs a user out. Optional because a mint Worker of an earlier release omits
+     * it and a verifier of an earlier release drops it.
+     */
+    heldSigners: z.array(UtsSignerIndexSchema).optional(),
     // Present only when the request asks for it (`SignerKeysRequest`): a feed Worker of the
     // release before feed objects parses the answer strictly and would refuse it. An answer
     // without it holds no feed keys; the feed Worker keeps any it holds.

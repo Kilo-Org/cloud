@@ -214,8 +214,18 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
     },
   });
   if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
-  expect((await mint()).outcome).toBe('invalid_session');
-  expect((await exchange(pendingCode, token())).outcome).toBe('invalid_grant');
+  // The hold masks the account, not the session: mint answers a retry, not a terminal refusal.
+  expect((await mint()).outcome).toBe('temporarily_unavailable');
+  // The hold masks the account, not the session: a read retries without losing the handle.
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('temporarily_unavailable');
+  // A valid callback code behind the same hold answers its own retry and stays unconsumed, so
+  // the browser can reload the callback once the hold aborts.
+  expect(await exchange(pendingCode, token())).toEqual({ outcome: 'account_held' });
+  const stored = await owner.query<{ status: string }>(
+    'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+    [sha256(pendingCode.code)]
+  );
+  expect(stored.rows).toEqual([{ status: 'issued' }]);
   expect(
     await subjects.authorityHold({
       environment,
@@ -229,6 +239,209 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
     })
   ).toMatchObject({ outcome: 'aborted' });
   expect((await mint()).outcome).toBe('issued');
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('active');
+  // The same code completes the sign-in: the hold consumed and rotated nothing.
+  const exchangeHandle = token();
+  expect(await exchange(pendingCode, exchangeHandle)).toMatchObject({ outcome: 'issued' });
+  expect(await sessions.read(handleInput(exchangeHandle))).toMatchObject({ outcome: 'active' });
+});
+
+it('keeps expired, mismatched and spent callback codes terminal under a prepared hold', async () => {
+  const { accountId, sessionId } = await webSession();
+  const expired = await issueWebCode(accountId, sessionId);
+  await owner.query(
+    `UPDATE uts.authorization_codes SET created_at = now() - interval '2 minutes',
+       expires_at = now() - interval '1 minute' WHERE code_hash = $1`,
+    [sha256(expired.code)]
+  );
+  const mismatched = await issueWebCode(accountId, sessionId);
+  const spent = await issueWebCode(accountId, sessionId);
+  const spentHandle = token();
+  expect(await exchange(spent, spentHandle)).toMatchObject({ outcome: 'issued' });
+  const held = await prepareCredentialRemoval(accountId);
+  expect((await sessions.read(handleInput(spentHandle))).outcome).toBe('temporarily_unavailable');
+  // The hold answers only a code that is otherwise complete: a dead one stays terminal.
+  expect((await exchange(expired, token())).outcome).toBe('invalid_grant');
+  expect((await exchange(mismatched, token(), { challenge: token() })).outcome).toBe(
+    'invalid_grant'
+  );
+  // A spent code retried under another handle names no session, held or not.
+  expect((await exchange(spent, token())).outcome).toBe('invalid_grant');
+  // Its own retry is still a retry: the hold answers it without consuming what is already spent.
+  expect(await exchange(spent, spentHandle)).toEqual({ outcome: 'account_held' });
+  await abortCredentialRemoval(accountId, held);
+  expect((await sessions.read(handleInput(spentHandle))).outcome).toBe('active');
+  expect(await exchange(spent, spentHandle)).toMatchObject({ outcome: 'issued' });
+});
+
+it('answers a retryable 503 for a due-for-touch mint and ticket during a hold, and resumes after abort', async () => {
+  const { accountId, sessionId, handle } = await webSession();
+  // Due for a touch: a hold must mask the session before any touch write. The idle window moves
+  // with the last-seen clock so the session's own lifetime check still holds.
+  await owner.query(
+    `UPDATE uts.browser_sessions
+       SET last_seen_at = now() - interval '6 minutes',
+           idle_expires_at = least(expires_at, now() + interval '14 days' - interval '6 minutes')
+     WHERE id = $1`,
+    [sessionId]
+  );
+  const before = await sessionRow(sessionId);
+  const held = await subjects.authorityHold({
+    environment,
+    workload: 'web',
+    action: 'prepare',
+    request: {
+      intent_id: randomUUID(),
+      subject: accountId,
+      predecessor_version: 0,
+      mutation_digest: 'a'.repeat(64),
+      effects: [
+        {
+          kind: 'email',
+          body: {
+            operation_id: randomUUID(),
+            subject: accountId,
+            actor: 'system:test',
+            primary_email: 'new@example.test',
+            source_version: 1,
+          },
+        },
+      ],
+    },
+  });
+  if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
+
+  const mint = () =>
+    sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null });
+  const issueTicket = () =>
+    sessions.issueTicket({
+      ...handleInput(handle),
+      ticketHash: sha256(token()),
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+      resource: 'stream:session-1',
+      scope: 'cloud-agent-next:stream',
+      orgId: null,
+    });
+  expect((await mint()).outcome).toBe('temporarily_unavailable');
+  expect((await issueTicket()).outcome).toBe('temporarily_unavailable');
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('temporarily_unavailable');
+  // A retryable answer writes nothing: the session keeps its idle clock and no ticket exists.
+  expect(await sessionRow(sessionId)).toEqual(before);
+  const ticketRows = await owner.query<{ count: number }>(
+    'SELECT count(*)::int AS count FROM uts.tickets WHERE account_id = $1',
+    [accountId]
+  );
+  expect(ticketRows.rows[0].count).toBe(0);
+
+  expect(
+    await subjects.authorityHold({
+      environment,
+      workload: 'web',
+      action: 'abort',
+      request: { intent_id: held.intent_id, subject: accountId, batch_digest: held.batch_digest },
+    })
+  ).toMatchObject({ outcome: 'aborted' });
+  expect((await mint()).outcome).toBe('issued');
+  expect((await issueTicket()).outcome).toBe('issued');
+});
+
+async function prepareCredentialRemoval(subject: string) {
+  const held = await subjects.authorityHold({
+    environment,
+    workload: 'web',
+    action: 'prepare',
+    request: {
+      intent_id: randomUUID(),
+      subject,
+      predecessor_version: 0,
+      mutation_digest: 'a'.repeat(64),
+      effects: [
+        {
+          kind: 'email',
+          body: {
+            operation_id: randomUUID(),
+            subject,
+            actor: 'system:test',
+            primary_email: 'new@example.test',
+            source_version: 1,
+          },
+        },
+      ],
+    },
+  });
+  if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
+  return held;
+}
+
+async function abortCredentialRemoval(
+  subject: string,
+  held: { intent_id: string; batch_digest: string }
+) {
+  expect(
+    await subjects.authorityHold({
+      environment,
+      workload: 'web',
+      action: 'abort',
+      request: { intent_id: held.intent_id, subject, batch_digest: held.batch_digest },
+    })
+  ).toMatchObject({ outcome: 'aborted' });
+}
+
+it('keeps invalid_session for an ended or expired session during a prepared hold', async () => {
+  for (const ending of ['revoked', 'expired'] as const) {
+    const { accountId, sessionId, handle } = await webSession();
+    const held = await prepareCredentialRemoval(accountId);
+    if (ending === 'revoked') {
+      await owner.query(
+        `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+           revoke_reason = 'session_ended' WHERE id = $1`,
+        [sessionId]
+      );
+    } else {
+      await owner.query(
+        `UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second'
+         WHERE id = $1`,
+        [sessionId]
+      );
+    }
+    // The session's own end comes first: the hold never revives it.
+    expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
+    expect(
+      (await sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null }))
+        .outcome
+    ).toBe('invalid_session');
+    expect(
+      (
+        await sessions.issueTicket({
+          ...handleInput(handle),
+          ticketHash: sha256(token()),
+          purpose: 'stream',
+          audience: 'cloud-agent-stream',
+          resource: 'stream:session-1',
+          scope: 'cloud-agent-next:stream',
+          orgId: null,
+        })
+      ).outcome
+    ).toBe('invalid_session');
+    await abortCredentialRemoval(accountId, held);
+  }
+});
+
+it('keeps invalid_session for a blocked account, even under a hold that began blocked', async () => {
+  const { accountId, handle } = await webSession();
+  await owner.query(
+    `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+    [accountId]
+  );
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
+  await owner.query(
+    `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+       batch_digest, state, saved_status)
+     VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'blocked')`,
+    [randomUUID(), accountId]
+  );
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
 });
 
 async function firstPartyGrant(accountId: string, clientClass: 'desktop' | 'mobile') {

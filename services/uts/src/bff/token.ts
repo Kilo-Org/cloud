@@ -165,6 +165,11 @@ async function exchangeWebCode(
   );
   if (result.outcome === 'assertion_replay') return invalidClient();
   if (result.outcome === 'inspected') return jsonResponse({ subject: result.subject }, 200);
+  // A prepared hold masks the account of a valid code: the same callback can complete once it
+  // aborts, and the code was not consumed, so the browser keeps its transaction and retries.
+  if (result.outcome === 'account_held') {
+    return jsonResponse({ error: 'account_held' }, 503, { 'Retry-After': '2' });
+  }
   if (result.outcome !== 'issued') return grantError(result.outcome);
   return await sessionGrant(deps, result, result.session, handle, {});
 }

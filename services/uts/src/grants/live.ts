@@ -1,12 +1,15 @@
 import {
+  GrantPairSchema,
   GrantsLiveAnswerSchema,
   GrantsLiveRequestSchema,
+  UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_GRANTS_LIVE_PATH,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
   type GrantPair,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { jsonResponse } from '../responses';
@@ -19,8 +22,25 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subject
  * asked; a store that cannot answer fails the route (503/500), never an empty answer.
  */
 
-/** The live subset of `pairs`. */
-export type GrantsLiveRead = (pairs: readonly GrantPair[]) => Promise<GrantPair[]>;
+/**
+ * The answer: the live subset of `pairs`, plus the grants a prepared hold masks for the length of
+ * a credential removal. The read always separates them; the route decides what each caller sees,
+ * because a hold that clears on its own must never change registration ownership hands, and a
+ * caller that cannot read a separate list must not deliver content during the hold either.
+ */
+export type GrantsLiveState = { live: GrantPair[]; held: GrantPair[] };
+
+/** The read of `pairs`: live grants and masked ones, always separated. */
+export type GrantsLiveRead = (pairs: readonly GrantPair[]) => Promise<GrantsLiveState>;
+
+/**
+ * The route's own request and answer: the contract's schemas plus the request-gated `held` field,
+ * so a caller of an earlier release, which parses strictly, never receives a field it rejects.
+ */
+const GrantsLiveRequest = GrantsLiveRequestSchema.extend({ held: z.boolean().optional() });
+const GrantsLiveAnswer = GrantsLiveAnswerSchema.extend({
+  held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
+});
 
 /** Seconds a caller waits after a retryable store failure or a read past its deadline. */
 const RETRY_AFTER_SECONDS = 2;
@@ -49,8 +69,21 @@ export function identityStoreGrantsLive(
         store.drizzle(async db => {
           const accountIds = sql.param(pairs.map(pair => pair.user_id));
           const grantIds = sql.param(pairs.map(pair => pair.sid));
-          return db
-            .selectDistinct({ user_id: refreshGrants.accountId, sid: refreshGrants.id })
+          // A prepared authority hold masks an otherwise active account as blocked while a
+          // removal is in flight. The grant is still the user's: the hold clears on its own.
+          const accountHeld = sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
+            SELECT 1 FROM uts.authority_holds AS h
+            WHERE h.subject = ${accounts.id}
+              AND h.state = 'prepared'
+              AND h.saved_status = 'active'
+          ))`;
+          const rows = await db
+            .selectDistinct({
+              user_id: refreshGrants.accountId,
+              sid: refreshGrants.id,
+              accountActive: sql<boolean>`${accounts.status} = 'active'`,
+              accountHeld,
+            })
             .from(
               sql`unnest(${accountIds}::text[], ${grantIds}::uuid[]) AS pair (account_id, grant_id)`
             )
@@ -68,11 +101,22 @@ export function identityStoreGrantsLive(
                 eq(refreshGrants.clientId, 'kilo-mobile'),
                 eq(refreshGrants.status, 'active'),
                 eq(deviceSessions.status, 'active'),
-                eq(accounts.status, 'active'),
+                sql`(${accounts.status} = 'active' OR ${accountHeld})`,
                 gt(refreshGrants.idleExpiresAt, sql`now()`),
                 gt(refreshGrants.expiresAt, sql`now()`)
               )
             );
+          // One snapshot decides both answers: a masked grant is `held`, never `live`, so the
+          // route can keep it live for a caller that cannot read the separation and answer a
+          // retryable 503 to a caller that can only deliver what it is handed.
+          const live: GrantPair[] = [];
+          const held: GrantPair[] = [];
+          for (const row of rows) {
+            const pair = { user_id: row.user_id, sid: row.sid };
+            if (row.accountActive) live.push(pair);
+            else if (row.accountHeld) held.push(pair);
+          }
+          return { live, held };
         }),
       { connectionTimeoutMillis: GRANTS_LIVE_CONNECT_TIMEOUT_MS }
     );
@@ -131,20 +175,24 @@ export async function handleGrantsLiveRequest(
   }
   if (deps.read === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);
-  const parsed = GrantsLiveRequestSchema.safeParse(body);
+  const parsed = GrantsLiveRequest.safeParse(body);
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  let live: GrantPair[];
+  // A caller asks for `held` explicitly so a caller of an earlier release, which parses the
+  // answer strictly, keeps accepting one that omits it.
+  const withHeld = parsed.data.held === true;
+  let outcome: GrantsLiveState | Response;
   const deadline = Promise.withResolvers<typeof TIMED_OUT>();
   const timer = setTimeout(() => deadline.resolve(TIMED_OUT), GRANTS_LIVE_DEADLINE_MS);
   try {
     const pending = deps.read(parsed.data.pairs);
-    const answer = await Promise.race([pending, deadline.promise]);
-    if (answer === TIMED_OUT) {
+    const settled = await Promise.race([pending, deadline.promise]);
+    if (settled === TIMED_OUT) {
       void pending.catch(() => undefined);
       console.error(JSON.stringify({ event: 'uts.grants_live.timed_out' }));
-      return unavailable(RETRY_AFTER_SECONDS);
+      outcome = unavailable(RETRY_AFTER_SECONDS);
+    } else {
+      outcome = settled;
     }
-    live = answer;
   } catch (error) {
     if (!(error instanceof IdentityStoreError)) throw error;
     // The log names the failure kind and the SQLSTATE, never an id.
@@ -155,11 +203,28 @@ export async function handleGrantsLiveRequest(
         sqlState: error.sqlState,
       })
     );
-    return error.failure === 'retryable'
-      ? unavailable(RETRY_AFTER_SECONDS)
-      : jsonResponse({ error: 'server_error' }, 500);
+    outcome =
+      error.failure === 'retryable'
+        ? unavailable(RETRY_AFTER_SECONDS)
+        : jsonResponse({ error: 'server_error' }, 500);
   } finally {
     clearTimeout(timer);
   }
-  return jsonResponse(GrantsLiveAnswerSchema.parse({ live }), 200);
+  if (outcome instanceof Response) return outcome;
+  // A caller that asked for `held` suppresses those grants itself. The web app did not ask: a
+  // hold clears on its own, so its grants stay live and registration ownership never changes
+  // hands. The notifications Worker of an earlier release did not ask either, and delivers every
+  // pair in `live`: hand it a masked grant and content is pushed during a prepared hold, so the
+  // whole batch is retryable instead, and nothing is retired.
+  if (!withHeld && check.workload !== 'web' && outcome.held.length > 0) {
+    return unavailable(RETRY_AFTER_SECONDS);
+  }
+  return jsonResponse(
+    GrantsLiveAnswer.parse({
+      live:
+        !withHeld && check.workload === 'web' ? [...outcome.live, ...outcome.held] : outcome.live,
+      ...(withHeld ? { held: outcome.held } : {}),
+    }),
+    200
+  );
 }

@@ -8,6 +8,8 @@ import {
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -653,6 +655,8 @@ export const byokRouter = createTRPCRouter({
     .input(ListBYOKKeysInputSchema)
     .output(z.boolean())
     .query(async ({ input, ctx }) => {
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -665,6 +669,8 @@ export const byokRouter = createTRPCRouter({
     .output(z.array(BYOKApiKeyResponseSchema))
     .query(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
       const { organizationId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       // If organizationId provided, verify membership; otherwise use user's own keys
       const organizationRole = organizationId
@@ -698,6 +704,8 @@ export const byokRouter = createTRPCRouter({
     .input(ListBYOKKeysInputSchema)
     .output(z.array(z.object({ id: UserByokProviderIdSchema, name: z.string() })))
     .query(async ({ input, ctx }) => {
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -713,6 +721,8 @@ export const byokRouter = createTRPCRouter({
     .output(z.array(BYOKApiKeyResponseSchema))
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
       const { organizationId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
         : null;
@@ -760,6 +770,8 @@ export const byokRouter = createTRPCRouter({
     .output(ByokRoutingPreviewSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, modelId, apiKind } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId);
       }
@@ -837,15 +849,23 @@ export const byokRouter = createTRPCRouter({
   create: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(CreateBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // stores anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, provider_id, api_key } = input;
 
       // Storing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       const organizationRole = organizationId
         ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
         : null;
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       if (isByokPrivateProviderId(provider_id)) {
         throw new TRPCError({
@@ -951,15 +971,23 @@ export const byokRouter = createTRPCRouter({
   update: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(UpdateBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // stores anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, api_key } = input;
 
       // Replacing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       const organizationRole = organizationId
         ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
         : null;
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       // Verify key exists and belongs to the organization or user
       const [existingKey] = await db
@@ -1070,6 +1098,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, is_enabled } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES)
@@ -1143,6 +1173,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, serve_catalog_models } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
@@ -1209,6 +1241,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKKeyTestResultSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
       const { organizationId, id, modelId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
@@ -1666,15 +1700,23 @@ export const byokRouter = createTRPCRouter({
   delete: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(DeleteBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // deletes anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ input, ctx }) => {
       const { organizationId, id } = input;
 
       // Removing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       if (organizationId) {
         await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES);
       }
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       // Verify key exists and belongs to the organization or user
       const [existingKey] = await db

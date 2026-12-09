@@ -5,7 +5,12 @@ import {
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { kilocode_users, passkey_credentials, session_step_up_proofs } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  passkey_credentials,
+  session_step_up_proofs,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 
@@ -123,5 +128,42 @@ describe('web session revocation', () => {
 
     expect(updated.web_session_pepper).toEqual(expect.any(String));
     expect(updated.web_session_pepper).not.toBe('old-web-pepper');
+  });
+
+  it('rotates the pepper of a hold-enrolled account without mutating its held authority row', async () => {
+    const saved = process.env.UTS_WEB_ACCOUNT_COPY;
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    // A copy-enabled deployment advances the authority version on an ordinary sign-out, but a
+    // hold-enrolled row belongs to its prepared hold: only the local pepper may rotate.
+    const user = await insertTestUser({ web_session_pepper: 'held-before' });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: user.id,
+      source_version: 7,
+      hold_required: true,
+    });
+    try {
+      await expect(revokeWebSessions(user.id)).resolves.not.toBeNull();
+
+      const updated = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      expect(updated?.web_session_pepper).toEqual(expect.any(String));
+      expect(updated?.web_session_pepper).not.toBe('held-before');
+      const [version] = await db
+        .select({
+          sourceVersion: uts_web_authority_versions.source_version,
+          lastInvalidatingVersion: uts_web_authority_versions.last_invalidating_version,
+        })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id));
+      expect(version).toEqual({ sourceVersion: 7, lastInvalidatingVersion: null });
+    } finally {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id));
+      if (saved === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = saved;
+    }
   });
 });

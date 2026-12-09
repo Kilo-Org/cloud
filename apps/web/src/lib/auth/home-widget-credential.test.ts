@@ -1,12 +1,7 @@
-import type {
-  User,
-  DeviceSession,
-  DeviceRefreshToken,
-  Organization,
-  OrganizationMembership,
-} from '@kilocode/db/schema';
+import type { User, DeviceSession, DeviceRefreshToken } from '@kilocode/db/schema';
 import jwt from 'jsonwebtoken';
 import { getResourceDelegationAuthority } from './resource-delegation';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
 import {
   authenticateHomeWidget,
@@ -16,6 +11,9 @@ import {
 } from './home-widget-credential';
 
 jest.mock('./resource-delegation', () => ({ getResourceDelegationAuthority: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
+  loadEffectiveMembershipRows: jest.fn(),
+}));
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -23,8 +21,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
       kilocode_users: { findFirst: jest.fn() },
       device_sessions: { findFirst: jest.fn() },
       device_refresh_tokens: { findFirst: jest.fn() },
-      organizations: { findFirst: jest.fn() },
-      organization_memberships: { findFirst: jest.fn() },
     },
   },
 }));
@@ -42,8 +38,7 @@ const authority = jest.mocked(getResourceDelegationAuthority);
 const currentUser = jest.mocked(db.query.kilocode_users.findFirst);
 const session = jest.mocked(db.query.device_sessions.findFirst);
 const refresh = jest.mocked(db.query.device_refresh_tokens.findFirst);
-const organization = jest.mocked(db.query.organizations.findFirst);
-const membership = jest.mocked(db.query.organization_memberships.findFirst);
+const effectiveMembership = jest.mocked(loadEffectiveMembershipRows);
 
 function headers(token: string): Headers {
   return new Headers({ Authorization: `Bearer ${token}` });
@@ -55,8 +50,7 @@ beforeEach(() => {
   currentUser.mockResolvedValue(user);
   session.mockResolvedValue({ id: deviceSessionId } as DeviceSession);
   refresh.mockResolvedValue({ token_hash: 'unconsumed' } as DeviceRefreshToken);
-  organization.mockResolvedValue({ id: organizationId } as Organization);
-  membership.mockResolvedValue({ organization_id: organizationId } as OrganizationMembership);
+  effectiveMembership.mockResolvedValue([{ role: 'owner', organizationId }]);
   authority.mockResolvedValue({
     user,
     credentialKind: 'device-access',
@@ -147,8 +141,7 @@ describe('dedicated Home widget credential', () => {
     'pepper rotated',
     'session revoked',
     'session expired',
-    'org removed',
-    'membership removed',
+    'organization access removed',
   ])('rejects %s on every read', async failure => {
     const issued = await issueHomeWidgetCredential(user, organizationId);
     if (failure === 'user missing') currentUser.mockResolvedValue(undefined);
@@ -158,11 +151,38 @@ describe('dedicated Home widget credential', () => {
       currentUser.mockResolvedValue({ ...user, api_token_pepper: 'rotated' });
     if (failure === 'session revoked') session.mockResolvedValue(undefined);
     if (failure === 'session expired') refresh.mockResolvedValue(undefined);
-    if (failure === 'org removed') organization.mockResolvedValue(undefined);
-    if (failure === 'membership removed') membership.mockResolvedValue(undefined);
+    if (failure === 'organization access removed') effectiveMembership.mockResolvedValue([]);
     await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
+  });
+
+  it('decides organization access through the shared effective-membership rule', async () => {
+    const issued = await issueHomeWidgetCredential(user, organizationId);
+    // The shared rule resolves a direct row and a role inherited from a live parent; receipt
+    // consults it rather than a direct-only membership read.
+    effectiveMembership.mockClear();
+    effectiveMembership.mockResolvedValue([{ role: 'owner', organizationId }]);
+    await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
+      userId: user.id,
+      organizationId,
+    });
+    expect(effectiveMembership).toHaveBeenCalledWith(user.id, organizationId);
+  });
+
+  it('answers a retryable 503 when the signing secret is unavailable', async () => {
+    const issued = await issueHomeWidgetCredential(user, null);
+    const secret = process.env.NEXTAUTH_SECRET;
+    delete process.env.NEXTAUTH_SECRET;
+    try {
+      currentUser.mockClear();
+      await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(currentUser).not.toHaveBeenCalled();
+    } finally {
+      if (secret !== undefined) process.env.NEXTAUTH_SECRET = secret;
+    }
   });
 
   it.each(['wrong audience', 'wrong environment', 'expired', 'future issuance', 'wrong signature'])(

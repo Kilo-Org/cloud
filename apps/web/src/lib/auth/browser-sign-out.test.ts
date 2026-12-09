@@ -18,6 +18,7 @@ import {
   isPeerSignOutNotice,
   signOutBrowser,
   useBrowserSignOut,
+  withLocalSignOutNotice,
   type BrowserSignOutAttemptOptions,
 } from './browser-sign-out';
 
@@ -31,7 +32,7 @@ const setItem = jest.fn((_key: string, _value: string) => undefined);
 let fetchSpy: jest.SpiedFunction<typeof fetch>;
 
 function answer(status: number, headers: Record<string, string> = {}) {
-  return new Response(JSON.stringify({}), { status, headers });
+  return new Response(JSON.stringify({ success: true, revoked: true }), { status, headers });
 }
 
 const receipt = 'r'.repeat(43);
@@ -85,11 +86,37 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(setItem).not.toHaveBeenCalled();
   });
 
-  test('the NextAuth sign-out still runs when the revocation fails, and the failure surfaces', async () => {
+  test('a revocation whose request never answers keeps the cookies and offers a retry', async () => {
     fetchSpy.mockRejectedValue(new TypeError('network'));
-    await expect(
-      signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true })
-    ).rejects.toThrow('network');
+    const error: unknown = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    // The server session may still be live: neither the browser nor its cookies are discarded.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect((error as SignOutUnfinishedError).resume).toBeUndefined();
+  });
+
+  test('a lost reply for a bound account retries the same account before signing out', async () => {
+    fetchSpy.mockRejectedValueOnce(new TypeError('network'));
+    const error: unknown = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+      expectedUserId: 'user-a',
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    expect(mockSignOut).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(answer(200));
+    await (error as SignOutUnfinishedError).resume?.();
+    expect(signOutBodies()).toEqual([{ expectedUserId: 'user-a' }, { expectedUserId: 'user-a' }]);
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
   });
 
@@ -115,9 +142,146 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(postedPaths()).toEqual([REVOKE]);
     expect(mockSignOut).not.toHaveBeenCalled();
   });
+
+  test('a session_changed refusal leaves the replacement account intact', async () => {
+    // The bound account is no longer the cookie's: the route answers before revoking anything.
+    fetchSpy.mockResolvedValueOnce(Response.json({ error: 'session_changed' }, { status: 409 }));
+    await expect(
+      signOutBrowser('nextauth', {
+        callbackUrl: '/',
+        revokeAllBrowsers: true,
+        expectedUserId: 'user-a',
+      })
+    ).rejects.toMatchObject({ retryAfterSeconds: null });
+    expect(postedPaths()).toEqual([REVOKE]);
+    // Neither NextAuth's sign-out nor the navigation runs: the newer session stays where it is.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('a 500 revocation answer is not a completed global sign-out', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(500));
+    const error = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    if (!(error instanceof SignOutUnfinishedError)) throw new Error('Expected a stop');
+    expect(error.retryAfterSeconds).toBeNull();
+    expect(error.resume).toBeUndefined();
+    // Every cookie stays, so the unfinished sign-out is reported instead of navigating away.
+    expect(mockSignOut).not.toHaveBeenCalled();
+  });
+
+  test('an unbound 503 revocation answer offers no automatic retry', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(503, { 'retry-after': '7' }));
+    const error = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    if (!(error instanceof SignOutUnfinishedError)) throw new Error('Expected a stop');
+    expect(error.retryAfterSeconds).toBe(7);
+    // Another tab may have signed in as someone else since: only a fresh action may retry.
+    expect(error.resume).toBeUndefined();
+    expect(mockSignOut).not.toHaveBeenCalled();
+  });
+
+  test('a bound 503 revocation retries only the same account', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(503, { 'retry-after': '7' }));
+    const error = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+      expectedUserId: 'user-a',
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    if (!(error instanceof SignOutUnfinishedError)) throw new Error('Expected a stop');
+    expect(error.retryAfterSeconds).toBe(7);
+    expect(mockSignOut).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(answer(200));
+    await error.resume?.();
+    expect(postedPaths()).toEqual([REVOKE, REVOKE]);
+    // The retry carries the account it was bound to, so a newer sign-in is refused, not revoked.
+    expect(signOutBodies()).toEqual([{ expectedUserId: 'user-a' }, { expectedUserId: 'user-a' }]);
+    expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
+  });
+
+  test('a 200 that proved no live session signs this browser out as a local-only sign-out', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({ success: true, revoked: false }, { status: 200 })
+    );
+    await signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true });
+    // The server proved no live session: the callback carries that local-only outcome instead of
+    // passing for a confirmed global sign-out.
+    expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/?signout_scope=local' });
+    expect(postedPaths()).toEqual([REVOKE]);
+  });
+
+  test('a confirmed global revocation keeps the callback exactly as given', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(200));
+    await signOutBrowser('nextauth', {
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin&next=1#frag',
+      revokeAllBrowsers: true,
+    });
+    expect(mockSignOut).toHaveBeenCalledWith({
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin&next=1#frag',
+    });
+  });
+
+  test('a revocation that already cleared the cookies finishes locally', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(200, { 'x-kilo-session-cleared': '1' }));
+    await signOutBrowser('nextauth', {
+      callbackUrl: '/users/sign_in',
+      revokeAllBrowsers: true,
+    });
+    // No second, unbound NextAuth sign-out can discard a session that signed in since.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(postedPaths()).toEqual([REVOKE]);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+
+  test('a 2xx that names no revocation outcome keeps the cookies and never signs out', async () => {
+    fetchSpy.mockResolvedValueOnce(Response.json({ success: true }, { status: 200 }));
+    await expect(
+      signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true })
+    ).rejects.toBeInstanceOf(SignOutUnfinishedError);
+    // The server did not report a settled revocation: every cookie stays.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(postedPaths()).toEqual([REVOKE]);
+  });
 });
 
 describe('UTS mode signs out only what the server confirmed', () => {
+  test('a bound sign-out forwards the rendered account to the cookie-free prepare', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+      expectedUserId: 'user-a',
+    });
+    expect(signOutBodies()).toEqual([
+      { action: 'prepare', revokeAllBrowsers: true, expectedUserId: 'user-a' },
+      { action: 'commit', receipt },
+    ]);
+  });
+
+  test('an unbound sign-out sends no account binding at all', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', { callbackUrl: '/', revokeAllBrowsers: true });
+    expect(signOutBodies()[0]).toEqual({ action: 'prepare', revokeAllBrowsers: true });
+  });
+
   test('an already-settled prepare completes exactly once without sending commit', async () => {
     fetchSpy.mockResolvedValueOnce(confirmed());
     await signOutBrowser('uts', { callbackUrl: '/users/sign_in', revokeAllBrowsers: true });
@@ -232,6 +396,35 @@ describe('UTS mode signs out only what the server confirmed', () => {
     expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: false }]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('withLocalSignOutNotice', () => {
+  test.each([
+    ['a bare relative path', '/users/sign_in', '/users/sign_in?signout_scope=local'],
+    [
+      'an existing query',
+      '/users/sign_in?callbackPath=%2Fadmin%2Fusers',
+      '/users/sign_in?callbackPath=%2Fadmin%2Fusers&signout_scope=local',
+    ],
+    [
+      'a fragment',
+      '/users/sign_in?callbackPath=%2Fadmin#step',
+      '/users/sign_in?callbackPath=%2Fadmin&signout_scope=local#step',
+    ],
+    [
+      'an absolute URL',
+      'https://app.example.test/users/sign_in?next=%2Fadmin',
+      'https://app.example.test/users/sign_in?next=%2Fadmin&signout_scope=local',
+    ],
+    // The marker is a mobile-safe, idempotent value, never a duplicated parameter.
+    [
+      'an existing marker',
+      '/users/sign_in?signout_scope=other',
+      '/users/sign_in?signout_scope=local',
+    ],
+  ])('marks %s and keeps every other part', (_name, callbackUrl, expected) => {
+    expect(withLocalSignOutNotice(callbackUrl)).toBe(expected);
   });
 });
 

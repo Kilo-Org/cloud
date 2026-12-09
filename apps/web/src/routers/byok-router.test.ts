@@ -63,6 +63,8 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE } from '@kilocode/app-shared/byok-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { rootRouter } from '@/routers/root-router';
 import {
   ai_gateway_metadata_cache,
   byok_api_keys,
@@ -70,12 +72,17 @@ import {
   coding_plan_subscriptions,
   direct_byok_model_lists,
   organization_audit_logs,
+  organization_sso_domains,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { byokOwner, getByokKeyStates } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import {
+  byokOwner,
+  decryptByokRow,
+  getByokKeyStates,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   isFakeByokKmsRequest,
   TEST_BYOK_DATA_KEY,
@@ -116,7 +123,7 @@ const BEDROCK_API_KEY_CREDENTIALS = {
 };
 
 describe('BYOK Router', () => {
-  useFakeByokKms();
+  const byokKms = useFakeByokKms();
 
   let ownerUser: User;
   let memberUser: User;
@@ -161,6 +168,20 @@ describe('BYOK Router', () => {
     await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, organizationB.id));
     await db.delete(byok_api_keys).where(eq(byok_api_keys.kilo_user_id, ownerUser.id));
   });
+
+  /** A verified UTS user bearer, with the tenant facts its token signed. */
+  function utsCaller(extra: {
+    signedOrganizationId?: string;
+    utsInteractiveSso?: { amr: readonly string[] | undefined };
+  }) {
+    return createCallerFactory(rootRouter)({
+      user: ownerUser,
+      authViaToken: true,
+      credential: 'human_bearer',
+      userBearerFamily: 'uts' as const,
+      ...extra,
+    });
+  }
 
   describe('listProviders', () => {
     test('offers every addable provider and not the deprecated codestral key', async () => {
@@ -715,6 +736,80 @@ describe('BYOK Router', () => {
       expect(JSON.stringify(dbKey.encrypted_api_key_envelope)).not.toContain('sk-ant-test-key-123');
     });
 
+    test('refuses a create for an organization the UTS bearer does not sign', async () => {
+      // The bearer signs org A; naming org B is refused by the credential binding, before any
+      // membership read could admit the caller there.
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      await expect(
+        caller.byok.create({
+          organizationId: organizationB.id,
+          provider_id: 'anthropic',
+          api_key: 'sk-ant-test-key-123',
+        })
+      ).rejects.toThrow('Organization does not match the credential');
+      expect(
+        await db
+          .select()
+          .from(byok_api_keys)
+          .where(eq(byok_api_keys.organization_id, organizationB.id))
+      ).toHaveLength(0);
+    });
+
+    test('admits a signed organization spelled in another case', async () => {
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      const result = await caller.byok.create({
+        organizationId: organizationA.id.toUpperCase(),
+        provider_id: 'anthropic',
+        api_key: 'sk-ant-test-key-123',
+      });
+
+      expect(result.provider_id).toBe('anthropic');
+    });
+
+    test('refuses a personal bearer on an SSO-required organization', async () => {
+      await db.insert(organization_sso_domains).values({
+        organization_id: organizationA.id,
+        domain: `byok-sso-${crypto.randomUUID()}.example.test`,
+      });
+      try {
+        const caller = utsCaller({ utsInteractiveSso: { amr: undefined } });
+
+        await expect(
+          caller.byok.create({
+            organizationId: organizationA.id,
+            provider_id: 'anthropic',
+            api_key: 'sk-ant-test-key-123',
+          })
+        ).rejects.toThrow('This organization requires SSO sign-in');
+        expect(
+          await db
+            .select()
+            .from(byok_api_keys)
+            .where(eq(byok_api_keys.organization_id, organizationA.id))
+        ).toHaveLength(0);
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organizationA.id));
+      }
+    });
+
+    test('admits a personal bearer to an organization without an SSO policy', async () => {
+      // A personal PAT keeps working for a non-SSO organization: the policy admits it rather
+      // than demanding an SSO sign-in record.
+      const caller = utsCaller({ utsInteractiveSso: { amr: undefined } });
+
+      const result = await caller.byok.create({
+        organizationId: organizationA.id,
+        provider_id: 'anthropic',
+        api_key: 'sk-ant-test-key-123',
+      });
+
+      expect(result.provider_id).toBe('anthropic');
+    });
+
     test('should create a Vertex BYOK credential', async () => {
       const caller = await createCallerForUser(ownerUser.id);
 
@@ -1172,6 +1267,122 @@ describe('BYOK Router', () => {
         .where(eq(byok_api_keys.organization_id, organizationA.id));
       expect(keys.map(key => key.provider_id)).toEqual(['anthropic']);
       expect(decryptStoredKey(keys[0])).toBe('sk-ant-before');
+    });
+  });
+
+  /**
+   * A credential bound to one organization never acts in another, and the tenant decides before
+   * the resolver reads or writes the credential. Personal and matching-tenant calls keep working.
+   */
+  describe('credential-bound organization mutations', () => {
+    async function createOrgAKey() {
+      const caller = await createCallerForUser(ownerUser.id);
+      return caller.byok.create({
+        organizationId: organizationA.id,
+        provider_id: 'anthropic',
+        api_key: 'sk-ant-before',
+      });
+    }
+
+    test('update refuses a bearer signed for another organization without changing the key', async () => {
+      const created = await createOrgAKey();
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      await expect(
+        caller.byok.update({
+          organizationId: organizationB.id,
+          id: created.id,
+          api_key: 'sk-ant-after',
+        })
+      ).rejects.toThrow('Organization does not match the credential');
+
+      const [stored] = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.id, created.id));
+      expect(decryptStoredKey(stored)).toBe('sk-ant-before');
+    });
+
+    test('setEnabled refuses a bearer signed for another organization without toggling the key', async () => {
+      const created = await createOrgAKey();
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      await expect(
+        caller.byok.setEnabled({
+          organizationId: organizationB.id,
+          id: created.id,
+          is_enabled: false,
+        })
+      ).rejects.toThrow('Organization does not match the credential');
+
+      const [stored] = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.id, created.id));
+      expect(stored.is_enabled).toBe(true);
+    });
+
+    test('a matching-tenant bearer still updates the key', async () => {
+      const created = await createOrgAKey();
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      await expect(
+        caller.byok.update({
+          organizationId: organizationA.id,
+          id: created.id,
+          api_key: 'sk-ant-after',
+        })
+      ).resolves.toMatchObject({ id: created.id });
+    });
+
+    test('an unbound personal credential still toggles the key', async () => {
+      const created = await createOrgAKey();
+      const caller = await createCallerForUser(ownerUser.id);
+
+      await expect(
+        caller.byok.setEnabled({
+          organizationId: organizationA.id,
+          id: created.id,
+          is_enabled: false,
+        })
+      ).resolves.toMatchObject({ is_enabled: false });
+    });
+
+    test('a tenant-bound credential never falls through to the personal namespace', async () => {
+      const personal = await createCallerForUser(ownerUser.id);
+      const personalKey = await personal.byok.create({
+        provider_id: 'anthropic',
+        api_key: 'sk-ant-personal',
+      });
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+      const refusal = 'Organization does not match the credential';
+
+      // Every personal read and write refuses before it touches the personal key.
+      await expect(caller.byok.list({})).rejects.toThrow(refusal);
+      await expect(
+        caller.byok.setEnabled({ id: personalKey.id, is_enabled: false })
+      ).rejects.toThrow(refusal);
+      await expect(caller.byok.delete({ id: personalKey.id })).rejects.toThrow(refusal);
+      await expect(
+        caller.byok.create({ provider_id: 'openai', api_key: 'sk-openai-personal' })
+      ).rejects.toThrow(refusal);
+
+      const stored = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.kilo_user_id, ownerUser.id));
+      expect(stored.map(key => key.id)).toEqual([personalKey.id]);
+      expect(stored[0].is_enabled).toBe(true);
+
+      // The organization its credential signs keeps the ordinary reads and writes.
+      await expect(caller.byok.list({ organizationId: organizationA.id })).resolves.toEqual([]);
+      await expect(
+        caller.byok.create({
+          organizationId: organizationA.id,
+          provider_id: 'openai',
+          api_key: 'sk-openai-org',
+        })
+      ).resolves.toMatchObject({ provider_id: 'openai' });
     });
   });
 
@@ -2807,6 +3018,60 @@ describe('BYOK Router', () => {
       await expect(ownerCaller.byok.delete({ organizationId, id: ownerKey.id })).resolves.toEqual({
         success: true,
       });
+    });
+  });
+
+  // An organization UUID may arrive in either case. It is the KMS owner binding and is compared
+  // against the row's PostgreSQL-canonical spelling, so both spellings must name one owner.
+  describe('organization UUID canonicalization', () => {
+    test('creates, reads, updates and decrypts a key named in upper case', async () => {
+      const signed = utsCaller({ signedOrganizationId: organizationA.id });
+
+      const created = await signed.byok.create({
+        organizationId: organizationA.id.toUpperCase(),
+        provider_id: 'anthropic',
+        api_key: 'upper-case-key',
+      });
+
+      const [row] = await db.select().from(byok_api_keys).where(eq(byok_api_keys.id, created.id));
+      expect(row.organization_id).toBe(organizationA.id);
+      // The data key is bound to the canonical owner, not to the caller's spelling.
+      expect(byokKms.requests.find(request => request.path === '/data-key')?.body).toMatchObject({
+        owner_type: 'organization',
+        owner_id: organizationA.id,
+      });
+      await expect(decryptByokRow(row)).resolves.toMatchObject({
+        decryptedAPIKey: 'upper-case-key',
+      });
+
+      // Both spellings read the same key.
+      for (const organizationId of [organizationA.id, organizationA.id.toUpperCase()]) {
+        const listed = await signed.byok.list({ organizationId });
+        expect(listed.map(key => key.id)).toEqual([created.id]);
+      }
+
+      // Both spellings replace the same key; an upper-case owner used to find no row.
+      for (const [organizationId, apiKey] of [
+        [organizationA.id, 'lower-case-update'],
+        [organizationA.id.toUpperCase(), 'upper-case-update'],
+      ] as const) {
+        await expect(
+          signed.byok.update({ organizationId, id: created.id, api_key: apiKey })
+        ).resolves.toMatchObject({ id: created.id });
+      }
+
+      const [updated] = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.id, created.id));
+      await expect(decryptByokRow(updated)).resolves.toMatchObject({
+        decryptedAPIKey: 'upper-case-update',
+      });
+
+      // Every KMS binding of create, update and decrypt names the canonical owner.
+      for (const request of byokKms.requests) {
+        expect(request.body.owner_id).toBe(organizationA.id);
+      }
     });
   });
 });

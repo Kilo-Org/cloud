@@ -121,14 +121,18 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     return read.status === 'not_found' ? { status: 'not_found' } : UNAVAILABLE;
   }
 
-  async widgetRevocations(sids: unknown): Promise<unknown> {
+  async widgetRevocations(sids: unknown, options?: unknown): Promise<unknown> {
     if (!this.#admitted('widgetRevocations')) return { status: 'refused' };
     const parsed = z.array(z.uuid()).min(1).max(200).safeParse(sids);
     if (!parsed.success) return { status: 'refused' };
     const binding = this.env.UTS_WIDGET_GRANTS;
     if (binding === undefined) return UNAVAILABLE;
+    const withHeld =
+      z.object({ held: z.boolean().optional() }).safeParse(options).data?.held === true;
     try {
-      return WidgetGrantRevocationsSchema.parse(await binding.status(parsed.data));
+      return WidgetGrantRevocationsSchema.parse(
+        await binding.status(parsed.data, withHeld ? { held: true } : undefined)
+      );
     } catch {
       return UNAVAILABLE;
     }

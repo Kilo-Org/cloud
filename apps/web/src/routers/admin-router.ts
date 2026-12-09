@@ -158,7 +158,15 @@ import { TRPCError } from '@trpc/server';
 import { assertNoError, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+  utsSignOutEnvironment,
+} from '@/lib/auth/uts-sign-out-everywhere';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -375,6 +383,11 @@ const sessionIdSchema = z
 
 const ResetAPIKeySchema = z.object({
   userId: z.string(),
+});
+
+const SignOutBrowserSessionsSchema = z.object({
+  userId: z.string(),
+  attemptId: z.uuid().optional(),
 });
 
 const CheckKiloPassSchema = z.object({
@@ -884,22 +897,46 @@ export const adminRouter = createTRPCRouter({
 
     signOutBrowserSessions: adminProcedure
       .meta({ adminAudit: { kind: 'handler', actions: ['user.browser_sessions.revoke'] } })
-      .input(ResetAPIKeySchema)
+      .input(SignOutBrowserSessionsSchema)
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
+        // UTS ends the account's browser sessions before the pepper rotates and before the
+        // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
+        // A copy, an authority or any registered deployment this sign-out can reach still holds
+        // UTS sessions to end, so only a deployment with none skips the confirmation.
+        if (requiresUtsSignOutConfirmation()) {
+          const environment = utsSignOutEnvironment();
+          // One `attemptId` per staff confirmation keys the exact batch that confirmation
+          // committed, so its retry republishes that batch while a separate sign-out names a new
+          // one and ends any session that appeared in between. Without it (an older client), the
+          // primary pepper keys the operation, exactly as the web and mobile sign-outs do: while
+          // UTS is unconfirmed the pepper has not rotated, so every retry names the batch the
+          // first attempt committed and UTS republishes it. The `staff:` prefix keeps this batch
+          // distinct from a mobile or web sign-out on the same pepper, and the admin keeps a staff
+          // sign-out of the same pepper from colliding with another admin's.
+          const endedSession =
+            input.attemptId === undefined
+              ? `staff:${ctx.user.id}:pepper:${
+                  (await readWebSessionPepper(input.userId)) ?? 'none'
+                }`
+              : `staff:${ctx.user.id}:attempt:${input.attemptId}`;
+          if (
+            environment === null ||
+            !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
+              actor: `admin:${ctx.user.id}`,
+              reason: 'staff_signout',
+            }))
+          ) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message:
+                'Could not confirm browser sign-out with the token service. Please try again.',
+            });
+          }
+        }
         // The recipient comes from the revoking update itself, so no read
         // after the rotation can fail the action or skip the audit write.
-        const revocation = webAuthorityEnabled()
-          ? await withWebAuthorityWriter(async tx => {
-              const updated = await revokeWebSessions(input.userId, tx);
-              if (updated)
-                await enqueueUserAuthority(tx, input.userId, {
-                  kind: 'end-browser-sessions',
-                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
-                });
-              return updated;
-            })
-          : await revokeWebSessions(input.userId);
+        const revocation = await revokeWebSessions(input.userId);
         if (revocation) {
           await scheduleSecurityNotice(
             revocation.user,

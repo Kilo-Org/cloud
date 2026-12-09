@@ -34,6 +34,7 @@ vi.hoisted(() => {
   // module scope; the app's own catalog is the English reference either way.
   vi.stubGlobal('__DEV__', false);
 });
+vi.mock('expo-crypto', () => ({ randomUUID: () => '00000000-0000-4000-8000-000000000001' }));
 
 const push = vi.hoisted(() => vi.fn());
 const back = vi.hoisted(() => vi.fn());

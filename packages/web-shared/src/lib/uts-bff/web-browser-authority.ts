@@ -393,9 +393,10 @@ export async function endInitialBrowserSession(
   expected: BrowserAuthority,
   userId: string,
   pepper: string | null,
-  revokeAll: boolean
+  revokeAll: boolean,
+  enqueueUtsEnd = true
 ): Promise<boolean> {
-  const copy = revokeAll && webAccountCopyEnabled();
+  const copy = revokeAll && enqueueUtsEnd && webAccountCopyEnabled();
   const end = async (tx: DrizzleTransaction) => {
     // Publication takes the account lock before the authority lock. Recheck both
     // snapshots under those locks before rotating the account pepper.
@@ -1036,6 +1037,21 @@ export async function releaseBrowserAuthority(
       )
     );
 }
+
+/**
+ * Puts back the continuation a claim consumed when the caller could not publish its result. The
+ * same browser retries the same callback with the transaction cookie it still holds, and the
+ * row's own deadline bounds that retry; a successful publication never restores anything, so the
+ * single-use claim still closes every replay after the sign-in commits. A row already restored or
+ * claimed again is left alone.
+ */
+export async function restoreBrowserContinuation(
+  continuation: BrowserContinuation,
+  connection: DrizzleConnection = db
+): Promise<void> {
+  await connection.insert(web_browser_continuations).values(continuation).onConflictDoNothing();
+}
+
 export async function publishBrowserAuthority(
   expected: BrowserAuthority,
   operation: string,

@@ -16,7 +16,7 @@ import type { JtiUse } from './client-auth';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
 import { currentHandleSession, exchangeWebCode } from './session-exchange';
 import { codeBinding, handleAccountId } from '../sso-authority/prefetch';
-import { acceptClientAssertion, liveWebSession } from './session-queries';
+import { acceptClientAssertion, readWebSession } from './session-queries';
 import { issueWebSessionTicket } from './session-tickets';
 
 /** Browser-session operations record the proof JTI and related writes atomically. */
@@ -53,6 +53,11 @@ export type WebCodeInput = {
 export type WebCodeResult =
   | ({ outcome: 'issued' } & SessionTokens)
   | { outcome: 'inspected'; subject: string }
+  /**
+   * A valid code whose account a prepared authority hold masks: retryable, and the code stays
+   * unconsumed so the same callback completes once the hold aborts.
+   */
+  | { outcome: 'account_held' }
   | { outcome: 'invalid_grant' | 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
 
 export type HandleInput = {
@@ -63,7 +68,9 @@ export type HandleInput = {
 
 export type ReadResult =
   | { outcome: 'active'; session: WebSession }
-  | { outcome: 'invalid_session' | 'assertion_replay' };
+  | { outcome: 'invalid_session' | 'assertion_replay' }
+  /** A prepared authority hold masks the account: the same handle works once it clears. */
+  | { outcome: 'temporarily_unavailable' };
 
 /** A ticket minted from the live session, for the purpose and audience its scope fixes (C3). */
 export type IssueTicketInput = HandleInput & {
@@ -76,7 +83,9 @@ export type IssueTicketInput = HandleInput & {
 };
 export type IssueTicketResult =
   | { outcome: 'issued'; expiresAt: Date }
-  | { outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' };
+  | {
+      outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' | 'temporarily_unavailable';
+    };
 
 /** `orgId`: the organization the token binds to, or null for none. */
 export type MintInput = HandleInput & {
@@ -98,7 +107,8 @@ export type MintResult =
         | 'org_denied'
         | 'step_up_required'
         | 'assertion_replay'
-        | 'staff_required';
+        | 'staff_required'
+        | 'temporarily_unavailable';
     };
 
 /** A revoking call's outcome and the feed entries to publish (also on a repeat). */
@@ -170,13 +180,20 @@ export function identityStoreWebSessions(
 
     async read(input) {
       return store.transaction(async tx => {
+        // One snapshot decides all three: an ended, expired or revoked session is
+        // `invalid_session` whatever the account says; a live session whose active account a
+        // prepared hold masks is a retryable 503. Answer that before spending the assertion, so
+        // the retrying client's proof still works.
+        const read = await readWebSession(tx, input.handleHash);
+        if (read.outcome === 'temporarily_unavailable') {
+          return { outcome: 'temporarily_unavailable' };
+        }
         const { jkt, jti, expiresAt } = input.assertion;
         if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
           return { outcome: 'assertion_replay' };
         }
-        const live = await liveWebSession(tx, input.handleHash);
-        if (!live) return { outcome: 'invalid_session' };
-        return { outcome: 'active', session: currentHandleSession(live) };
+        if (read.outcome === 'invalid_session') return { outcome: 'invalid_session' };
+        return { outcome: 'active', session: currentHandleSession(read.session) };
       });
     },
 

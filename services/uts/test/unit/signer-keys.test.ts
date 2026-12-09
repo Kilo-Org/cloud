@@ -123,6 +123,8 @@ describe('combineSignerKeys', () => {
       [0, 1].map(feed => ({ feed, status: 'ok', keys: feedKeysOf(feed), readAt: T0 }))
     );
     expect(held.feeds[1]).toEqual({ keys: feedKeysOf(1), readAt: T0 });
+    // A read that answered every object names no held signer.
+    expect(combined.heldSigners).toBeUndefined();
   });
 
   it("stands in a failed or refused signer's held keys, with the time they were read", () => {
@@ -141,6 +143,7 @@ describe('combineSignerKeys', () => {
       readAt: later,
     });
     expect(after.signers[4]).toEqual({ keys: keysOf(4), readAt: T0 });
+    expect(combined.heldSigners).toEqual([4, 9]);
     expect(errors).toHaveBeenCalledWith(
       expect.stringContaining('"event":"uts.signer_keys.signer_failed","signer":4')
     );
@@ -248,6 +251,9 @@ describe('signerKeysAnswer', () => {
     const answered = await waiting;
     expect(answered.signers.every(entry => entry.status === 'ok' && entry.readAt === T0)).toBe(
       true
+    );
+    expect(answered.heldSigners).toEqual(
+      Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer)
     );
     expect(read.reads).toEqual([T0, T0 + SIGNER_KEYS_COPY_MS]);
   });

@@ -242,7 +242,11 @@ export async function advanceUserAuthorityVersion(
     );
 }
 
-async function holdsWebAuthority(tx: DrizzleTransaction, subject: string) {
+/**
+ * Whether the subject's authority row is enrolled in an operator-held mutation. Such a row belongs
+ * to its prepared hold, so an ordinary authority mutation must not advance or enqueue for it.
+ */
+export async function holdsWebAuthority(tx: DrizzleTransaction, subject: string): Promise<boolean> {
   const [version] = await tx
     .select({ held: uts_web_authority_versions.hold_required })
     .from(uts_web_authority_versions)

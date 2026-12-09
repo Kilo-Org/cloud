@@ -331,7 +331,12 @@ describe('UTS bearer admission', () => {
       .set({ external_org_id: ssoOrganizationId })
       .where(eq(organizations.id, organization.id));
     bearer(
-      await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: ssoOrganizationId })
+      await utsToken({
+        sub: user.id,
+        org: organization.id,
+        amr: ['sso'],
+        sso_org: ssoOrganizationId,
+      })
     );
 
     const result = await getUserFromAuth({

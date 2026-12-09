@@ -302,7 +302,10 @@ describe('the caller check', () => {
       expect(bootstrap.status).toBe(200);
       expect(bootstrap.headers.get('Cache-Control')).toBe('no-store');
       expect(Number(bootstrap.headers.get('Kilo-Feed-Head-Age'))).toBeGreaterThanOrEqual(3);
-      expect(await bootstrap.json()).toMatchObject({ head, jwks: { keys: [...KEYS, ...FEED_KEYS] } });
+      expect(await bootstrap.json()).toMatchObject({
+        head,
+        jwks: { keys: [...KEYS, ...FEED_KEYS] },
+      });
       expect(fetched).toEqual([`${TEST_STS_ISSUER}/.well-known/jwks.json`]);
     }
   );
@@ -390,7 +393,10 @@ describe('the production feed as deployed', () => {
     for (const workload of ['web', 'ai-gateway']) {
       const admitted = await get('/revocation/bootstrap', env, await headersFor(workload));
       expect(admitted.status).toBe(200);
-      expect(await admitted.json()).toMatchObject({ head, jwks: { keys: [...KEYS, ...FEED_KEYS] } });
+      expect(await admitted.json()).toMatchObject({
+        head,
+        jwks: { keys: [...KEYS, ...FEED_KEYS] },
+      });
     }
     expect(fetched).toEqual([`${issuer}/.well-known/jwks.json`]);
   });
@@ -440,7 +446,10 @@ describe('the production feed as deployed', () => {
     const responses = await burst;
     expect(responses.map(response => response.status)).toEqual(Array(64).fill(200));
     for (const response of responses) {
-      expect(await response.json()).toMatchObject({ head, jwks: { keys: [...KEYS, ...FEED_KEYS] } });
+      expect(await response.json()).toMatchObject({
+        head,
+        jwks: { keys: [...KEYS, ...FEED_KEYS] },
+      });
     }
     expect(reads.calls).toEqual(['head 0', 'head 0', 'list 0']);
   });

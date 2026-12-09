@@ -26,7 +26,6 @@ describe('getFallbackReasoningOptions', () => {
     ['z-ai/glm-5.2', ['none', 'high', 'xhigh']],
     ['xai/grok-4.5', ['low', 'medium', 'high']],
     ['moonshotai/kimi-k3', ['low', 'high', 'max']],
-    ['inception/mercury-2', ['none', 'low', 'medium', 'high']],
     ['meta/muse-1', ['minimal', 'low', 'medium', 'high', 'xhigh']],
     ['nvidia/nemotron-3-super-120b-a12b:free', ['none', 'medium', 'high']],
     ['openai/gpt-5.6-sol', ['none', 'low', 'medium', 'high', 'xhigh', 'max']],

@@ -2141,7 +2141,9 @@ describe('api routes', () => {
   });
 
   it('does not let a stalled session-metadata read hold the page open', async () => {
-    vi.useFakeTimers();
+    // Fake only the timer APIs `withCallScope` uses, so the request's own async
+    // work settles without the clock moving.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const { db, fns } = makeDbFakes();
@@ -2149,10 +2151,14 @@ describe('api routes', () => {
       fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
 
       const history = { messages: [], nextCursor: null, omittedItemCount: 0 };
+      const snapshotStarted = Promise.withResolvers<void>();
       vi.mocked(getSessionIngestDO).mockReturnValue({
         readKiloSdkMessages: vi.fn(async () => history),
         // The best-effort metadata read never answers.
-        readKiloSdkSessionSnapshot: vi.fn(() => Promise.withResolvers<unknown>().promise),
+        readKiloSdkSessionSnapshot: vi.fn(() => {
+          snapshotStarted.resolve();
+          return new Promise<unknown>(() => {});
+        }),
       } as never);
 
       const pending = makeApiApp().fetch(
@@ -2161,9 +2167,10 @@ describe('api routes', () => {
         }),
         makeTestEnv()
       );
-      // Flush the request to the metadata deadline, then run past it: the page
-      // must answer with the history and no metadata rather than wait.
-      await vi.advanceTimersByTimeAsync(0);
+      // The metadata deadline is armed before the read starts, so its deferred
+      // is the signal that the budget timer exists. Run past it only then: the
+      // page must answer with the history and no metadata rather than wait.
+      await snapshotStarted.promise;
       await vi.advanceTimersByTimeAsync(5_000);
       const res = await pending;
 
@@ -3162,12 +3169,15 @@ describe('api routes', () => {
     prepareLegacyTreeDelete(sessionId);
     const cachedSessions = new Set([sessionId]);
     const retryEviction = Promise.withResolvers<void>();
+    const evictionStarted = Promise.withResolvers<void>();
     let evictionAttempts = 0;
     const sessionCache = {
       remove: vi.fn(async (id: string) => {
         evictionAttempts += 1;
-        if (evictionAttempts === 1) await new Promise(() => {});
-        else await retryEviction.promise;
+        if (evictionAttempts === 1) {
+          evictionStarted.resolve();
+          await new Promise(() => {});
+        } else await retryEviction.promise;
         cachedSessions.delete(id);
       }),
       has: (id: string) => cachedSessions.has(id),
@@ -3184,17 +3194,18 @@ describe('api routes', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.useFakeTimers();
+    // Fake only the timer APIs `withCallScope` uses, so the request's own async
+    // work settles without the clock moving.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
       const responsePromise = Promise.resolve(
         makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
           waitUntil,
         } as unknown as ExecutionContext)
       );
-      // Let the request reach the eviction call before advancing its budget.
-      for (let i = 0; i < 100 && sessionCache.remove.mock.calls.length === 0; i += 1) {
-        await vi.advanceTimersByTimeAsync(0);
-      }
+      // The confirmation budget is armed before the eviction call starts, so its
+      // deferred is the signal that the budget timer exists.
+      await evictionStarted.promise;
       expect(sessionCache.remove).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
       const res = await responsePromise;
@@ -3475,8 +3486,12 @@ describe('api routes', () => {
     prepareLegacyTreeDelete(sessionId);
     const sessionCache = { remove: vi.fn(async () => undefined) };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const markDeletedStarted = Promise.withResolvers<void>();
     const ingestStub = {
-      markDeleted: vi.fn(() => new Promise<void>(() => {})),
+      markDeleted: vi.fn(() => {
+        markDeletedStarted.resolve();
+        return new Promise<void>(() => {});
+      }),
       clear: vi.fn(async () => undefined),
     };
     vi.mocked(getSessionIngestDO).mockReturnValue(
@@ -3489,16 +3504,18 @@ describe('api routes', () => {
     const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.useFakeTimers();
+    // Fake only the timer APIs `withCallScope` uses, so the request's own async
+    // work settles without the clock moving.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
       const responsePromise = Promise.resolve(
         makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
           waitUntil,
         } as unknown as ExecutionContext)
       );
-      for (let i = 0; i < 100 && ingestStub.markDeleted.mock.calls.length === 0; i += 1) {
-        await vi.advanceTimersByTimeAsync(0);
-      }
+      // The confirmation budget is armed before the marker write starts, so its
+      // deferred is the signal that the budget timer exists.
+      await markDeletedStarted.promise;
       expect(ingestStub.markDeleted).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
       const res = await responsePromise;
@@ -4685,7 +4702,7 @@ describe('api routes', () => {
     });
 
     it('falls back to heartbeat titles when the overlay query outlives its budget', async () => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const connectionStub = {
@@ -4702,15 +4719,21 @@ describe('api routes', () => {
         // an answer that is already complete, so the route must return the
         // heartbeat titles instead of holding the caller open until its own
         // budget expires — which is what made this route a client timeout.
-        fns.selectResult.mockImplementationOnce(() => Promise.withResolvers<unknown[]>().promise);
+        const overlayStarted = Promise.withResolvers<void>();
+        fns.selectResult.mockImplementationOnce(() => {
+          overlayStarted.resolve();
+          return new Promise<unknown[]>(() => {});
+        });
 
         const app = makeApiApp();
         const pending = app.fetch(
           new Request('http://local/sessions/active', { method: 'GET' }),
           makeTestEnv()
         );
-        // Flush the request to its budget timer, then run past it.
-        await vi.advanceTimersByTimeAsync(0);
+        // The overlay budget is armed before the stalled query starts, so its
+        // deferred is the signal that the budget timer exists. Run past it only
+        // then.
+        await overlayStarted.promise;
         await vi.advanceTimersByTimeAsync(5_000);
         const res = await pending;
 

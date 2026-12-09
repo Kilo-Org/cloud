@@ -28,6 +28,23 @@ it('counts parked and Axiom-owed custody rows per stream object', async () => {
   await expect(stub.custodyCounts()).resolves.toEqual({ hotCopyParked: 1, axiomOwed: 4 });
 });
 
+it('sweeps a stream that holds only DO custody rows and no archive object', async () => {
+  const stream = uniqueStream('custody-do-only');
+  const registry = getRegistryDOStub(env);
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (_instance, state) => {
+    await state.storage.put({ 'hot_copy_parked:000000000002': { stream } });
+  });
+  const before = await registry.stsBundleCustody();
+  expect(before.streamsChecked).toBeGreaterThanOrEqual(0);
+  // First sight of the stream (its resume wake) registers it in the registry inventory:
+  // with no R2 prefix and no legacy head, the sweep used to miss it entirely.
+  await stub.resumeLegacyDrain(stream);
+  const after = await registry.stsBundleCustody();
+  expect(after.streamsChecked).toBe(before.streamsChecked + 1);
+  expect(after.hotCopyParked).toBe(before.hotCopyParked + 1);
+});
+
 it('reports hole custody only when the archive scan is complete', async () => {
   const stream = uniqueStream('custody-holes');
   const stub = getVerifierDOStub(env, stream);

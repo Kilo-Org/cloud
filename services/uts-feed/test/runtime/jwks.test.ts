@@ -172,6 +172,11 @@ function expectKeySetHeaders(
   expect(response.headers.get('Cache-Control')).toBe(cacheControl);
   expect(response.headers.get('Age')).toBe(age);
   expect(response.headers.get('Kilo-Key-Set-Oldest-Age')).toBe(oldestAge);
+  // The absolute oldest read time is the one header a cache cannot make younger: whole
+  // epoch seconds, never in the future.
+  const readAt = response.headers.get('Kilo-Key-Set-Oldest-Read-At');
+  expect(readAt).toMatch(/^[0-9]+$/);
+  expect(Number(readAt)).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
 }
 
 /** The limits while the oldest keys are as old as the newest: 300 - Age + 86100 + Age = 86400. */
@@ -193,6 +198,8 @@ describe('key set endpoint', () => {
     );
     expect(response.status).toBe(200);
     expectKeySetHeaders(response, '0', '0', SAME_AGE_LIMITS);
+    // Keys read at T0 and served at T0: the absolute read time is T0 in epoch seconds.
+    expect(response.headers.get('Kilo-Key-Set-Oldest-Read-At')).toBe(String(T0 / 1000));
     expect(response.headers.get('Content-Type')).toBe('application/json');
     const keys = await keysOf(response);
     expect(keys).toHaveLength(36);

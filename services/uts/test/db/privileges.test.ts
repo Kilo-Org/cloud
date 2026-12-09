@@ -1602,6 +1602,7 @@ describe('functions', () => {
       'uts.guard_mailbox_code_windows()',
       'uts.guard_mailbox_reservation_result()',
       'uts.guard_notice_transition()',
+      'uts.guard_operator_audit_event()',
       'uts.guard_operator_key_revocation()',
       'uts.guard_passkey_counter_use()',
       'uts.guard_pending_mailbox_version()',

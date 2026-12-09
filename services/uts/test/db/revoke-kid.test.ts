@@ -2,7 +2,7 @@ import { tokenKid } from '@kilocode/uts-contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import { KID_REVOCATION_MIN_LIFETIME_MS, recordKidRevocation } from '../../src/keys/revoke-store';
-import { TestDatabase, insertAccount, randomHash, sqlStateOf } from './harness';
+import { TestDatabase, auditEvent, insertAccount, insertAudit, randomHash, sqlStateOf } from './harness';
 
 /** The emergency key removal's write (design 5.7): the live `kid` row, its audit row, the
  * 24-hour tombstone floor, and the read-back a repeated removal gets. The write runs as a real
@@ -196,5 +196,79 @@ describe('the kid revocation write', () => {
         )
       ).resolves.toBe('22023');
     }
+  });
+  it('emits no duplicate kid.revoked audit event on a no-op retry, and one on an extension', async () => {
+    const kid = tokenKid(7, 'E'.repeat(43));
+    const removedAt = Date.now();
+    const owner = await db.connectAsOwner();
+    const count = async () =>
+      (
+        await owner.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM uts.audit_events
+            WHERE event_type = 'ai.kilo.uts.kid.revoked'
+              AND event #>> '{data,attributes,kid}' = $1`,
+          [kid]
+        )
+      ).rows[0]?.n;
+    await recordOn(operatorStore, kid, removedAt + 70 * 60_000, removedAt);
+    expect(await count()).toBe('1');
+    await recordOn(operatorStore, kid, removedAt + 70 * 60_000, removedAt);
+    expect(await count()).toBe('1');
+    await recordOn(operatorStore, kid, removedAt + 40 * 60 * 60_000, removedAt);
+    expect(await count()).toBe('2');
+  });
+
+  it('reserves operator audit types and the recoveryCleared marker from the app role', async () => {
+    const app = await db.connect('uts_app_a');
+    await expect(
+      sqlStateOf(() => insertAudit(app, auditEvent(crypto.randomUUID(), {
+        type: 'ai.kilo.uts.kid.revoked',
+      })))
+    ).resolves.toBe('42501');
+    const base = auditEvent();
+    await expect(
+      sqlStateOf(() =>
+        insertAudit(app, {
+          ...base,
+          data: { ...base.data, attributes: { recoveryCleared: true } },
+        })
+      )
+    ).resolves.toBe('42501');
+    // An ordinary app audit event still writes.
+    await insertAudit(app, auditEvent());
+  });
+
+  it('refuses a blocked_account write that races an unblock, and a revoked_at decrease that omits revoked_at', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = `oauth/stamp-${crypto.randomUUID()}`;
+    // Seed rows with trigger-defying times as the owner with triggers disabled, then let the
+    // app role write against them: the stamp itself must refuse, deterministically.
+    await owner.query(`SET session_replication_role = replica`);
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+       VALUES ('unblocked_account', $1, now() + interval '1 minute', now() + interval '20 minutes'),
+              ('grant', $1, now() + interval '1 minute', now() + interval '20 minutes')`,
+      [subject]
+    );
+    await owner.query(`SET session_replication_role = origin`);
+    const app = await db.connect('uts_app_a');
+    await expect(
+      sqlStateOf(() =>
+        app.query(
+          `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+           VALUES ('blocked_account', $1, now() + interval '70 minutes')`,
+          [subject]
+        )
+      )
+    ).resolves.toBe('40001');
+    await expect(
+      sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.revocations SET feed_expires_at = now() + interval '30 minutes'
+            WHERE kind = 'grant' AND subject_id = $1`,
+          [subject]
+        )
+      )
+    ).resolves.toBe('40001');
   });
 });

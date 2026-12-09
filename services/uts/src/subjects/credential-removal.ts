@@ -19,6 +19,7 @@ import {
   importBytes,
   lockCredentialMailbox,
   passkeyRef,
+  remainingAuthorityUnavailable,
   remainingMethods,
   type UnmirroredWorkos,
 } from './credential-authority';
@@ -172,6 +173,10 @@ export async function syncCredentialRemoval(
     if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
     else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
       strongestClassLost = 'sso';
+    // An SSO strength the live read could not prove is unknown, not lost: a transient WorkOS
+    // outage must retry, never quarantine the account into credential recovery.
+    if (methods.ssoUnknown && strongestClassLost === 'sso')
+      throw remainingAuthorityUnavailable();
     quarantine =
       !account.recovery && (quarantine || strongestClassLost !== null || !methods.usable);
   }

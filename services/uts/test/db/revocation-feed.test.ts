@@ -6,6 +6,7 @@ import { IdentityStore } from '../../src/db/client';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { FEED_MAX_ENTRIES, StoredFeedEntrySchema } from '../../src/revocation/entries';
 import { type FeedEntriesRead, readFeedEntries } from '../../src/revocation/store';
+import { repeatedOperation } from '../../src/subjects/operation-receipts';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 /**
@@ -359,5 +360,46 @@ describe('the retained revocation guards', () => {
     const entries = result.feedEntries.toSorted((a, b) => a.kind.localeCompare(b.kind));
     expect(entries.map(entry => entry.kind)).toEqual(['blocked_account', 'unblocked_account']);
     expect(entries[1].expiresAt - entries[0].expiresAt).toBe(600_000);
+  });
+  it('republishes only live non-kid rows behind a stored receipt, with their live times', async () => {
+    const target = `user-${randomUUID()}`;
+    const grantId = `grant-${randomUUID()}`;
+    const operationId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+       VALUES ('grant', $1, now(), now() + interval '20 minutes')`,
+      [grantId]
+    );
+    const live = await owner.query<{ revoked_at: number; expires_at: number }>(
+      `SELECT floor(extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_at,
+              floor(extract(epoch FROM feed_expires_at) * 1000)::float8 AS expires_at
+         FROM uts.revocations WHERE kind = 'grant' AND subject_id = $1`,
+      [grantId]
+    );
+    // A forged receipt: an arbitrary kid entry, the live grant with invented times, and a
+    // grant with no live row at all. Only the live grant may republish, with its live times.
+    const forged = [
+      { kind: 'kid', id: 'uts-token-00-forged', revoked_before: null, revoked_at: 1, expires_at: 2 },
+      { kind: 'grant', id: grantId, revoked_before: null, revoked_at: 1, expires_at: 2 },
+      { kind: 'grant', id: 'grant-missing', revoked_before: null, revoked_at: 1, expires_at: 2 },
+    ];
+    await owner.query(
+      `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version,
+         feed_entries, expires_at)
+       VALUES ($1, 'unblock', $2, 1, $3::jsonb, now() + interval '7 days')`,
+      [operationId, target, JSON.stringify(forged)]
+    );
+    const entries = await store.transaction(tx =>
+      repeatedOperation(tx, operationId, 'unblock', target, 1)
+    );
+    expect(entries).toEqual([
+      {
+        kind: 'grant',
+        id: grantId,
+        revokedBefore: null,
+        revokedAt: live.rows[0]?.revoked_at,
+        expiresAt: live.rows[0]?.expires_at,
+      },
+    ]);
   });
 });

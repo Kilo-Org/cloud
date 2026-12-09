@@ -709,6 +709,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       shared: pats.prefetch(hash, request),
     }));
 
+    const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
     // The feed head verifies under a feed key of the UTS key set.
@@ -737,7 +738,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const record = resolved.record;
     // The shared-cache read or the lookup may have waited: decide on the feed as it is now, so a
     // revocation installed meanwhile counts and the head is still at most 60 s old.
-    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope, refreshFeed);
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
@@ -790,6 +791,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     if (!admitBotKeyLookup(clientAddress)) return failures.rateLimited(1, 'bot_key_rate_limited');
 
+    const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
     const keys = await issuer.keySet.ready(scope);
@@ -832,7 +834,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const record = resolved.record;
 
     // Decide on the feed as it is now, so a revocation installed during the lookup counts.
-    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
+    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope, refreshFeed);
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }

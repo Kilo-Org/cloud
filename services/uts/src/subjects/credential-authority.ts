@@ -11,7 +11,7 @@ import { blockInFeed, revokeEverything } from './revoke-store';
 export const mailboxDomain = (email: string) => email.slice(email.indexOf('@') + 1);
 
 /** A live authority read that failed: the removal may retry rather than decide on a guess. */
-function remainingAuthorityUnavailable() {
+export function remainingAuthorityUnavailable() {
   return new IdentityStoreError('retryable', {
     sqlState: '40001',
     constraint: undefined,
@@ -194,14 +194,14 @@ export async function remainingMethods(
     else if (authority.kind === 'ok' && domain !== '' && authority.verifiedDomains.has(domain))
       sso = true;
   }
-  if (sso) return { ...found, ssoRequired, sso: true, usable: true };
+  if (sso) return { ...found, ssoRequired, sso: true, ssoUnknown: false, usable: true };
   // A local method that already makes the account usable decides on its own, so a failed live read
   // of a WorkOS connection never blocks an operation it cannot affect. It never stands in for the
   // SSO strength a live answer proves.
   if (!ssoRequired && (found.passkey || found.method))
-    return { ...found, ssoRequired, sso: false, usable: true };
+    return { ...found, ssoRequired, sso: false, ssoUnknown: sawRetry, usable: true };
   if (sawRetry) throw remainingAuthorityUnavailable();
-  return { ...found, ssoRequired, sso: false, usable: false };
+  return { ...found, ssoRequired, sso: false, ssoUnknown: false, usable: false };
 }
 
 export async function containCredentialRecovery(

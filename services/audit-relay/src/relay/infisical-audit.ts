@@ -383,10 +383,21 @@ export async function fetchInfisicalAuditPage(
 
 type RangeResult = { logs: SanitizedInfisicalAuditLog[]; bytes: number };
 
+/** The retained-window charge of accepted logs: their sanitized JSONL bytes, never raw pages. */
+function sanitizedBytes(logs: readonly SanitizedInfisicalAuditLog[]): number {
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  for (const log of logs) bytes += encoder.encode(`${JSON.stringify(log)}\n`).byteLength;
+  return bytes;
+}
+
 /**
- * One bounded range, paginated by offset until a short page. An exact-full final
- * page is followed by one more request; nothing assumes a successor exists.
- * A range still full at the page cap signals `split`.
+ * One bounded range. Above the minimum span it is a single page: a range that needs a second
+ * page is shrunk by time, so a concurrent append can never make an offset walk skip an event,
+ * and a range still full signals `split`. At the minimum span there is nothing smaller to split
+ * into, so the range pages by offset (bounded by the page cap), dedupes on `id` against append
+ * shifts, and re-reads offset 0 to prove the window did not move under the walk; a window that
+ * moves twice defers (`budget`) instead of dropping its tail.
  */
 async function fetchRange(
   baseUrl: string,
@@ -394,21 +405,63 @@ async function fetchRange(
   fromMs: number,
   queryEndMs: number,
   http: typeof fetch,
-  budget: FetchBudget
+  budget: FetchBudget,
+  pageByOffset: boolean
 ): Promise<RangeResult> {
-  // One page only: a range that needs a second page is shrunk by time, so a
-  // concurrent append can never make an offset walk skip an event.
-  const result = await fetchInfisicalAuditPage(
-    baseUrl,
-    token,
-    new Date(fromMs),
-    new Date(queryEndMs),
-    0,
-    http,
-    budget
-  );
-  if (result.more) throw new InfisicalAuditFetchError('split');
-  return { logs: result.logs, bytes: result.bytes };
+  if (!pageByOffset) {
+    const result = await fetchInfisicalAuditPage(
+      baseUrl,
+      token,
+      new Date(fromMs),
+      new Date(queryEndMs),
+      0,
+      http,
+      budget
+    );
+    if (result.more) throw new InfisicalAuditFetchError('split');
+    return { logs: result.logs, bytes: sanitizedBytes(result.logs) };
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const byId = new Map<string, SanitizedInfisicalAuditLog>();
+    let firstPageIds: string[] = [];
+    let offset = 0;
+    for (let page = 0; page < INFISICAL_AUDIT_MAX_PAGES; page++) {
+      const result = await fetchInfisicalAuditPage(
+        baseUrl,
+        token,
+        new Date(fromMs),
+        new Date(queryEndMs),
+        offset,
+        http,
+        budget
+      );
+      if (page === 0) firstPageIds = result.logs.map(log => log.id);
+      for (const log of result.logs) if (!byId.has(log.id)) byId.set(log.id, log);
+      if (!result.more) break;
+      if (page === INFISICAL_AUDIT_MAX_PAGES - 1) {
+        throw new InfisicalAuditFetchError('size');
+      }
+      offset += INFISICAL_AUDIT_PAGE_LIMIT;
+    }
+    const again = await fetchInfisicalAuditPage(
+      baseUrl,
+      token,
+      new Date(fromMs),
+      new Date(queryEndMs),
+      0,
+      http,
+      budget
+    );
+    const againIds = again.logs.map(log => log.id);
+    const stable =
+      againIds.length === firstPageIds.length &&
+      againIds.every((id, index) => id === firstPageIds[index]);
+    if (stable) {
+      const logs = [...byId.values()];
+      return { logs, bytes: sanitizedBytes(logs) };
+    }
+  }
+  throw new InfisicalAuditFetchError('budget');
 }
 
 async function fetchAdaptive(
@@ -424,7 +477,15 @@ async function fetchAdaptive(
   const queryEndMs = Math.min(toMs + INFISICAL_AUDIT_OVERLAP_MS, windowEndMs);
   const spanMs = toMs - fromMs;
   try {
-    const result = await fetchRange(baseUrl, token, fromMs, queryEndMs, http, budget);
+    const result = await fetchRange(
+      baseUrl,
+      token,
+      fromMs,
+      queryEndMs,
+      http,
+      budget,
+      spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS
+    );
     // Only an accepted leaf is retained; a discarded parent probe costs I/O but
     // never the 24 MiB retained-window budget.
     if (retained.bytes + result.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {

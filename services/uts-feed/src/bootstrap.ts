@@ -15,6 +15,8 @@ export type BootstrapRead =
       status: 'ok';
       jwks: Record<string, unknown>;
       keyAges: KeySetAges;
+      /** When the key set's oldest keys were read, epoch ms, for the absolute header. */
+      oldestReadAt: number;
       head: string;
       /** The head's `iat`, in seconds, for the head-age header of the HTTPS answer. */
       headIssuedAt: number;
@@ -34,16 +36,23 @@ export async function serveBootstrap(
   ctx: ExecutionContext,
   https?: HttpsReadOptions
 ): Promise<BootstrapRead> {
-  const [keySet, head] = await Promise.all([
-    serveKeySet(env.UTS_MINT, config.environment, ctx),
-    serveHead(env.UTS_FEED_READS, config, ctx, https),
-  ]);
+  const keySetPromise = serveKeySet(env.UTS_MINT, config.environment, ctx);
+  const head = await serveHead(env.UTS_FEED_READS, config, ctx, https);
+  // The list needs only the head's hash: fetch it in parallel with the key-set read instead of
+  // waiting serially behind slow signer objects on a cold start.
+  const listPromise =
+    head.status === 'ok'
+      ? serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https)
+      : Promise.resolve(null);
+  listPromise.catch(() => undefined);
+  const keySet = await keySetPromise;
   if (keySet.status === 'misconfigured' || head.status === 'misconfigured') {
     return { status: 'misconfigured' };
   }
   if (head.status !== 'ok') return head;
   if (keySet.status !== 'ok') return { status: 'unavailable' };
-  const list = await serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https);
+  const list = await listPromise;
+  if (list === null) return { status: 'unavailable' };
   if (list.status === 'not_found') return { status: 'unavailable' };
   if (list.status !== 'ok') return list;
   return {
@@ -53,6 +62,7 @@ export async function serveBootstrap(
       newest: Math.floor(keySet.ageMs / 1000),
       oldest: Math.floor(keySet.oldestAgeMs / 1000),
     },
+    oldestReadAt: keySet.oldestReadAt,
     head: head.head,
     headIssuedAt: head.issuedAt,
     incompleteSigners: keySet.incompleteSigners,

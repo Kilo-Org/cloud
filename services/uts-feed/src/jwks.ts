@@ -65,6 +65,8 @@ export type KeySetRead =
       body: string;
       ageMs: number;
       oldestAgeMs: number;
+      /** When the oldest keys were read, epoch ms: cache residence cannot make it younger. */
+      oldestReadAt: number;
       incompleteSigners: number[];
     }
   | KeySetFailure;
@@ -357,6 +359,7 @@ function okRead(set: ServedSet, now: number): KeySetRead {
     body: set.body,
     ageMs: Math.max(0, now - set.newestReadAt),
     oldestAgeMs: Math.max(0, now - set.oldestReadAt),
+    oldestReadAt: set.oldestReadAt,
     incompleteSigners: set.incompleteSigners,
   };
 }

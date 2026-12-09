@@ -18,7 +18,7 @@ import {
   webAccountMirrors,
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
-import { feedEntriesOfTransaction } from '../revocation/store';
+import { feedEntriesOfTransaction, verifiedFeedEntries } from '../revocation/store';
 import { recordImportReceipts } from './account-import-receipts';
 import { lockSsoDomain, lockSubject } from './authority-locks';
 import type { OrgAuthority } from '../sso-authority/ports';
@@ -124,6 +124,8 @@ export async function reconcileWebAccount(
   const hash = snapshotHash(request);
   const replay = previous?.sourceVersion === version ? previous : undefined;
   if (replay && !replay.snapshotHash.equals(hash)) return conflict;
+  // A replay republishes only entries re-read from live revocation rows, never receipt JSON.
+  const replayFeedEntries = replay ? await verifiedFeedEntries(tx, replay.feedEntries) : [];
   if (previous?.deleted && request.status !== 'deleted') return deleted;
 
   const tombstones = await tx
@@ -187,7 +189,8 @@ export async function reconcileWebAccount(
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
-    if (replay && !account) return { outcome: 'already_imported', feedEntries: replay.feedEntries };
+    if (replay && !account)
+      return { outcome: 'already_imported', feedEntries: replayFeedEntries };
     const result = await applySubjectOperation(tx, {
       ...operation,
       operation: 'revoke',
@@ -200,7 +203,7 @@ export async function reconcileWebAccount(
   if (account?.credentialRecoveryRequired)
     return {
       ...refuse('credential_recovery_required'),
-      ...(replay ? { feedEntries: replay.feedEntries } : {}),
+      ...(replay ? { feedEntries: replayFeedEntries } : {}),
     };
   if (account && account.importedAt === null) return conflict;
   if (request.passkeys.length !== 0 && request.rp_id !== rpId) return conflict;
@@ -472,8 +475,8 @@ export async function reconcileWebAccount(
     await adoptMethods();
     const feedEntries =
       account.status === 'active'
-        ? replay.feedEntries.filter(entry => entry.kind !== 'blocked_account')
-        : replay.feedEntries;
+        ? replayFeedEntries.filter(entry => entry.kind !== 'blocked_account')
+        : replayFeedEntries;
     return { outcome: 'already_imported', feedEntries };
   }
 

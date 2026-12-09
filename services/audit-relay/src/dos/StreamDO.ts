@@ -6,7 +6,7 @@ import type { Env } from '../env';
 import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
-import { noteAxiomAcked } from './RegistryDO';
+import { noteAxiomAcked, noteCustodyStream } from './RegistryDO';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
 
@@ -140,6 +140,8 @@ export class StreamDO extends DurableObject<Env> {
   // Serialises alarm runs and stray previous-build calls inside the instance: R2 and fetch
   // awaits open the input gate, so without it two runs could deliver and delete the same row.
   private tail: Promise<unknown> = Promise.resolve();
+  /** The stream this instance already registered in the registry custody inventory. */
+  private registeredStream: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -187,6 +189,7 @@ export class StreamDO extends DurableObject<Env> {
         );
         return retry;
       }
+      await this.noteStream(batch.stream);
       try {
         const { archive } = await deliverBatch(this.env, batch);
         return {
@@ -626,6 +629,22 @@ export class StreamDO extends DurableObject<Env> {
   private async noteStream(stream: string): Promise<void> {
     if ((await this.ctx.storage.get<string>(LEGACY_STREAM_KEY)) !== stream) {
       await this.ctx.storage.put(LEGACY_STREAM_KEY, stream);
+    }
+    // Register in the registry's custody inventory so the delete-gate sweep cannot miss a
+    // stream whose rows live only in this object. A failed registration never blocks a drain:
+    // the row stays owed here and a later row or resume registers again.
+    if (this.registeredStream === stream) return;
+    try {
+      await noteCustodyStream(this.env, stream);
+      this.registeredStream = stream;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.custody_register_failed',
+          stream,
+          error: errorName(error),
+        })
+      );
     }
   }
 

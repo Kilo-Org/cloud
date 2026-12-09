@@ -8,6 +8,7 @@ import {
   JWKS_STALE_WAIT_MS,
   JWKS_TTL_MS,
   KEY_SET_OLDEST_AGE_HEADER,
+  KEY_SET_OLDEST_READ_AT_HEADER,
   UNKNOWN_KID_REFRESH_INTERVAL_MS,
   httpJwksSource,
   type VerifyResult,
@@ -517,7 +518,7 @@ describe('the HTTPS key-set source', () => {
     [number | null, number | null] | 'rejects',
   ];
   it.each<AgeRow>([
-    ['reads both ages', '30', '600', [30, 600]],
+    ['bounds a legacy oldest age by the whole Age (cache residence)', '30', '600', [30, 630]],
     ['reads zero ages', '0', '0', [0, 0]],
     ['answers null for absent headers', undefined, undefined, [null, null]],
     ['answers null for an absent oldest age', '30', undefined, [30, null]],
@@ -544,6 +545,53 @@ describe('the HTTPS key-set source', () => {
         oldestAge: expected[1],
       });
     }
+  });
+
+  it('reads the absolute oldest-read-at header and does not inflate the oldest age', async () => {
+    const headers = new Headers({ age: '30' });
+    headers.set(KEY_SET_OLDEST_AGE_HEADER, '600');
+    headers.set(KEY_SET_OLDEST_READ_AT_HEADER, '1795000000');
+    const source = httpJwksSource('https://uts.test', async () =>
+      Response.json({ keys: [] }, { headers })
+    );
+    expect(await source(AbortSignal.timeout(1000))).toMatchObject({
+      age: 30,
+      oldestAge: 600,
+      oldestReadAtSeconds: 1795000000,
+    });
+  });
+
+  it('rejects a malformed oldest-read-at header', async () => {
+    const headers = new Headers({ age: '0' });
+    headers.set(KEY_SET_OLDEST_AGE_HEADER, '0');
+    headers.set(KEY_SET_OLDEST_READ_AT_HEADER, 'soon');
+    const source = httpJwksSource('https://uts.test', async () =>
+      Response.json({ keys: [] }, { headers })
+    );
+    await expect(source(AbortSignal.timeout(1000))).rejects.toThrow();
+  });
+
+  it('stops serving a set at its absolute oldest read plus 24 hours, not its fetch plus 24 hours', async () => {
+    const issuer = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    // The oldest keys were read 23 hours ago, but the (cache-served) ages claim they are fresh.
+    const oldestReadAtSeconds = Math.floor((Date.now() - 23 * 60 * 60_000) / 1000);
+    let down = false;
+    const keySet = createKeySetCache(async () => {
+      if (down) throw new Error('issuer down');
+      return {
+        body: { keys: [issuer.jwk, feed.jwk] },
+        age: 0,
+        oldestAge: 0,
+        oldestReadAtSeconds,
+      };
+    }, 'uts');
+    expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({ status: 'key' });
+    down = true;
+    advance(60 * 60_000 + 1_000);
+    expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({
+      status: 'unavailable',
+    });
   });
 });
 

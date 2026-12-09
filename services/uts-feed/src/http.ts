@@ -7,6 +7,7 @@ import {
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_JWKS_PATH,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
   UTS_SIGNER_KEYS_HOLD_MS,
@@ -45,6 +46,7 @@ function errorResponse(
 function keySetHeaders(
   ageMs: number,
   oldestAgeMs: number,
+  oldestReadAt: number,
   incompleteSigners: readonly number[]
 ): Record<string, string> {
   const age = Math.floor(ageMs / 1000);
@@ -56,6 +58,9 @@ function keySetHeaders(
     'Cache-Control': `max-age=${maxAge}, stale-if-error=${staleIfError}`,
     Age: String(age),
     [UTS_JWKS_OLDEST_AGE_HEADER]: String(Math.floor(oldestAgeMs / 1000)),
+    // Absolute and immutable in a cached response: a proxy's residence time must never make
+    // the oldest keys look younger than their read, past their 24-hour removal tombstone.
+    [UTS_JWKS_OLDEST_READ_AT_HEADER]: String(Math.floor(oldestReadAt / 1000)),
     ...(incompleteSigners.length === 0
       ? {}
       : {
@@ -72,7 +77,7 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
   switch (read.status) {
     case 'ok':
       return new Response(read.body, {
-        headers: keySetHeaders(read.ageMs, read.oldestAgeMs, read.incompleteSigners),
+        headers: keySetHeaders(read.ageMs, read.oldestAgeMs, read.oldestReadAt, read.incompleteSigners),
       });
     case 'unavailable':
       // Reached only when the isolate holds no usable set; the next read may start this late.
@@ -190,6 +195,7 @@ async function revocationFeed(
           ...NO_STORE,
           Age: String(read.keyAges.newest),
           [UTS_JWKS_OLDEST_AGE_HEADER]: String(read.keyAges.oldest),
+          [UTS_JWKS_OLDEST_READ_AT_HEADER]: String(Math.floor(read.oldestReadAt / 1000)),
           [UTS_FEED_HEAD_AGE_HEADER]: headAge(read.headIssuedAt),
           ...(read.incompleteSigners.length === 0
             ? {}

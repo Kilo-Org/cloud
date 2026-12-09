@@ -876,6 +876,38 @@ describe('credential removal authority', () => {
     await expect(
       removeWith(unavailable.store, alone.subject, alone.google, 10)
     ).rejects.toMatchObject({ sqlState: '40001' });
+
+    // Removing one WorkOS method while the other's live read fails: the remaining SSO strength
+    // is unknown, not lost. A local method keeps the account usable, so the removal must retry
+    // (40001) and leave the account active, never quarantine it into credential recovery.
+    const twin = await unmirroredAccount(served);
+    const otherConnection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [twin.subject, randomUUID(), otherConnection]
+    );
+    const removed = await owner.query<{ provider_subject: string }>(
+      `SELECT provider_subject FROM uts.sign_in_methods
+        WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+      [twin.subject, served]
+    );
+    const flaky = authorityStore(input =>
+      input.kind === 'domain'
+        ? { outcome: 'not_found' }
+        : input.workosConnectionId === otherConnection
+          ? { outcome: 'retry' }
+          : serving(served, ['example.com'])
+    );
+    await expect(
+      removeWith(
+        flaky.store,
+        twin.subject,
+        identity('workos', removed.rows[0]?.provider_subject),
+        10
+      )
+    ).rejects.toMatchObject({ sqlState: '40001' });
+    expect(await accountRow(twin.subject)).toMatchObject({ status: 'active', blocked_at: null });
   });
 
   it('keeps an unmirrored WorkOS method for the domain it was linked for', async () => {

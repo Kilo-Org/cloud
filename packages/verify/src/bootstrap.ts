@@ -15,7 +15,13 @@ import {
   type KeySetAges,
   type KeySetCache,
 } from './jwks';
-import { parseRevocationList, verifyFeedHead, type RevocationFeed } from './revocation';
+import {
+  FeedHeadPayloadSchema,
+  parseRevocationList,
+  verifyFeedHead,
+  type RevocationFeed,
+} from './revocation';
+import { decodeJws } from './jws';
 
 /** A bootstrap call that has not answered by then counts as a failure. */
 export const BOOTSTRAP_FETCH_TIMEOUT_MS = 5_000;
@@ -38,6 +44,11 @@ export type UtsBootstrapAnswer = {
   head: string;
   /** The list bytes that head covers, as `RevocationFeedSource.list` returns them. */
   list: Uint8Array<ArrayBuffer>;
+  /**
+   * When the key set's oldest keys were read, epoch ms. Optional: an endpoint of an earlier
+   * release omits it, and the 24-hour limit then counts from `keyAges.oldest` alone.
+   */
+  oldestReadAt?: number | null;
   /**
    * The signers whose keys this set carries no fresh answer for. Optional: an endpoint of an
    * earlier release omits it, which means every signer answered.
@@ -87,6 +98,14 @@ export function createBootstrap(
     failure = { attemptId: done.id, retryAt: at + retryMs };
   }
 
+  /** The list hash an unverified head payload names, or null when it does not parse as one. */
+  function candidateListHash(compact: string): string | null {
+    const jws = decodeJws(compact);
+    if (jws === null) return null;
+    const payload = FeedHeadPayloadSchema.safeParse(jws.payload);
+    return payload.success ? payload.data.list_hash : null;
+  }
+
   function start(scope: CallScope, at: number): Attempt {
     const started: Attempt = { ...liveness(scope, at), id: nextAttemptId++ };
     attempt = started;
@@ -95,19 +114,37 @@ export function createBootstrap(
         const answer = await source(AbortSignal.timeout(BOOTSTRAP_FETCH_TIMEOUT_MS));
         const keyAges = parseKeySetAges(answer.keyAges);
         if (keyAges === null) throw new Error('bootstrap answer without valid key ages');
+        // Hash and parse the list while the key set imports: the candidate hash comes from the
+        // unverified head payload, and nothing installs until the head verifies under a feed
+        // key of the imported set and names that same hash, so a cold start never waits
+        // serially behind slow signer key imports before touching the list.
+        const candidateHash = candidateListHash(answer.head);
+        const listPromise =
+          candidateHash === null ? null : parseRevocationList(candidateHash, answer.list);
+        listPromise?.catch(() => undefined);
         const keys = await importKeySet(answer.jwks, 'uts');
         const head = await verifyFeedHead(answer.head, kid => keys.feedKeys.get(kid) ?? null);
-        const list = await parseRevocationList(head.listHash, answer.list);
+        const list =
+          listPromise !== null && candidateHash === head.listHash
+            ? await listPromise
+            : await parseRevocationList(head.listHash, answer.list);
         // Applies whole or not at all: a key set already past its 24-hour limit, counted from the
         // call start, would not be held, so nothing of the answer is installed.
         const now = Date.now();
-        if (started.startedAt - keyAges.oldest * 1000 + JWKS_MAX_STALE_MS <= now) {
+        const oldestReadAt =
+          answer.oldestReadAt !== undefined &&
+          answer.oldestReadAt !== null &&
+          Number.isFinite(answer.oldestReadAt) &&
+          answer.oldestReadAt > 0
+            ? Math.min(answer.oldestReadAt, started.startedAt - keyAges.oldest * 1000)
+            : started.startedAt - keyAges.oldest * 1000;
+        if (oldestReadAt + JWKS_MAX_STALE_MS <= now) {
           throw new Error('bootstrap key set past its 24-hour limit');
         }
         if (!feed.install({ head, list }, now)) {
           throw new Error('bootstrap head does not count');
         }
-        keySet.install(keys, keyAges, started.startedAt, now, answer.incompleteSigners);
+        keySet.install(keys, keyAges, started.startedAt, now, answer.incompleteSigners, oldestReadAt);
         if (attempt?.id === started.id) attempt = null;
         // Clears only this attempt's failure or an older one, never a later attempt's.
         if (failure !== null && failure.attemptId <= started.id) failure = null;

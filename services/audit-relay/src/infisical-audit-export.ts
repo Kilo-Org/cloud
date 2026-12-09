@@ -21,6 +21,7 @@ import {
   utcHourStart,
   InfisicalAuditFetchError,
   type FetchBudget,
+  type InfisicalWindow,
   type SanitizedInfisicalAuditLog,
 } from './relay/infisical-audit';
 import { secretsFor } from './secrets';
@@ -493,8 +494,113 @@ function isBudget(error: unknown): boolean {
   return error instanceof InfisicalAuditFetchError && error.stage === 'budget';
 }
 
-/** Delivers one hourly window: R2 first, pending checkpoint, then Axiom. */
-async function deliverHour(
+/** Slices of a dense hour: 12 five-minute windows, each archived and checkpointed in turn. */
+const HOURLY_SLICE_MS = 5 * 60 * 1000;
+const HOURLY_SLICES = 12;
+
+function hourlySliceKey(hour: Date, label: string, digest: string): string {
+  return `${INFISICAL_AUDIT_ARCHIVE_PREFIX}hourly-slices/${hour.toISOString().slice(0, 13)}/${label}-${digest}.jsonl.gz`;
+}
+
+/**
+ * One dense hour, slice by slice. Every finished slice is archived and checkpointed before the
+ * next starts, so a run that exhausts its 100-request budget resumes where it stopped instead
+ * of restarting the hour forever. A slice that can never be exported is recorded as a
+ * slice-granularity gap and the rest of the hour still archives; the hour itself joins the
+ * hourly gap list, so the delivered boundary never crosses it.
+ */
+async function deliverHourSliced(
+  env: Env,
+  token: string,
+  baseUrl: string,
+  hour: Date,
+  cursor: InfisicalAuditCursor,
+  http: typeof fetch,
+  budget: FetchBudget
+): Promise<WindowExport> {
+  const registry = getRegistryDOStub(env);
+  const hourIso = hour.toISOString();
+  const progress =
+    cursor.hourlyProgress?.hourStart === hourIso
+      ? cursor.hourlyProgress
+      : { hourStart: hourIso, slices: {}, gaps: [] };
+  cursor.hourlyProgress = progress;
+  for (let index = 0; index < HOURLY_SLICES; index++) {
+    const label = String(index * 5).padStart(2, '0');
+    const sliceStart = new Date(hour.getTime() + index * HOURLY_SLICE_MS);
+    const sliceIso = sliceStart.toISOString();
+    if (progress.slices[label] !== undefined || progress.gaps.includes(sliceIso)) continue;
+    let fetched: InfisicalWindow;
+    try {
+      fetched = await fetchInfisicalAuditWindow(
+        baseUrl,
+        token,
+        sliceStart,
+        new Date(sliceStart.getTime() + HOURLY_SLICE_MS),
+        http,
+        budget
+      );
+    } catch (error) {
+      if (!isPermanentWindowFailure(error)) {
+        await registry.writeInfisicalAuditCursor(cursor);
+        throw error;
+      }
+      progress.gaps = addGap(progress.gaps, sliceIso);
+      logGap('hourly', sliceStart, error);
+      await registry.writeInfisicalAuditCursor(cursor);
+      continue;
+    }
+    const jsonl = infisicalJsonl(fetched.logs);
+    const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+    const key = hourlySliceKey(hour, label, digest);
+    await putJsonl(env, key, jsonl, budget);
+    progress.slices[label] = { key, digest, events: fetched.logs.length };
+    // A completed slice is forward progress: this hour is not stalling on its budget.
+    cursor.hourlyDeferredAttempts = 0;
+    await registry.writeInfisicalAuditCursor(cursor);
+  }
+  if (
+    progress.gaps.length > 0 &&
+    !cursor.hourlyGaps.includes(hourIso) &&
+    cursor.hourlyGaps.length >= MAX_GAPS
+  ) {
+    throw new InfisicalAuditFetchError('size');
+  }
+  const byId = new Map<string, SanitizedInfisicalAuditLog>();
+  for (const label of Object.keys(progress.slices).sort()) {
+    const entry = progress.slices[label];
+    if (entry === undefined) continue;
+    const logs = await readArchivedPart(env, entry.key, budget);
+    if ((await digestOf(logs)) !== entry.digest) {
+      throw new Error('hourly_slice_digest_mismatch');
+    }
+    for (const log of logs) if (!byId.has(log.id)) byId.set(log.id, log);
+  }
+  const logs = [...byId.values()];
+  const jsonl = infisicalJsonl(logs);
+  const digest = await digestOf(logs);
+  const key = infisicalHourlyKey(hour, digest);
+  const archive = await putJsonl(env, key, jsonl, budget);
+  cursor.pendingHourly = { hourStart: hourIso, key, digest };
+  for (const gap of progress.gaps) {
+    if (!cursor.hourlySliceGaps.includes(gap)) cursor.hourlySliceGaps.push(gap);
+  }
+  if (progress.gaps.length > 0) cursor.hourlyGaps = addGap(cursor.hourlyGaps, hourIso);
+  cursor.hourlyProgress = null;
+  await registry.writeInfisicalAuditCursor(cursor);
+  const axiom = await postAxiom(env, key, digest, logs, cursor, http, budget);
+  cursor.pendingHourly = null;
+  return {
+    events: logs.length,
+    bytes: new TextEncoder().encode(jsonl).byteLength,
+    archive,
+    axiom,
+    key,
+  };
+}
+
+/** Delivers one hourly window whole: R2 first, pending checkpoint, then Axiom. */
+async function deliverHourWhole(
   env: Env,
   token: string,
   baseUrl: string,
@@ -520,6 +626,38 @@ async function deliverHour(
   const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);
   cursor.pendingHourly = null;
   return { events: fetched.logs.length, bytes: fetched.bytes, archive, axiom, key };
+}
+
+/**
+ * Delivers one hourly window. A whole-hour fetch that exhausts the run budget switches the
+ * hour to slice mode for the next run; one that fails permanently switches at once, so only
+ * the unexportable slice gaps instead of the whole hour.
+ */
+async function deliverHour(
+  env: Env,
+  token: string,
+  baseUrl: string,
+  hour: Date,
+  cursor: InfisicalAuditCursor,
+  http: typeof fetch,
+  budget: FetchBudget
+): Promise<WindowExport> {
+  if (cursor.hourlyProgress?.hourStart === hour.toISOString()) {
+    return deliverHourSliced(env, token, baseUrl, hour, cursor, http, budget);
+  }
+  try {
+    return await deliverHourWhole(env, token, baseUrl, hour, cursor, http, budget);
+  } catch (error) {
+    if (isBudget(error)) {
+      cursor.hourlyProgress = { hourStart: hour.toISOString(), slices: {}, gaps: [] };
+      await getRegistryDOStub(env).writeInfisicalAuditCursor(cursor);
+      throw error;
+    }
+    if (isPermanentWindowFailure(error)) {
+      return deliverHourSliced(env, token, baseUrl, hour, cursor, http, budget);
+    }
+    throw error;
+  }
 }
 
 /**

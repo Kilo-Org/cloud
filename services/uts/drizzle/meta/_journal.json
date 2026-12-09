@@ -456,6 +456,13 @@
       "when": 1796834262269,
       "tag": "0064_device_session_sso_org_access",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796834262270,
+      "tag": "0065_revocation_stamp_and_operator_audit",
+      "breakpoints": true
     }
   ]
 }

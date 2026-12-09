@@ -4671,7 +4671,10 @@ test('KiloClaw production manual deploys require the serving image before decidi
 });
 
 test('KiloClaw pin never deploys when the pinned Worker has a different image', () => {
-  const pin = workers.jobs['deploy-pinned-version'].steps.find(step => step.id === 'pin');
+  const pin = workers.jobs['deploy-pinned-version'].steps.find(step =>
+    String(step.run ?? '').includes('preserve-kiloclaw-image.mjs')
+  );
+  assert.ok(pin, 'the pinned deploy runs the KiloClaw image guard');
   const directory = mkdtempSync(join(tmpdir(), 'kiloclaw-pin-'));
   try {
     const bin = join(directory, 'services/sts/node_modules/.bin');
@@ -4864,11 +4867,12 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
   assert.deepEqual(jobs('worker-version-deploy', selection, 'success'), [pinned]);
   assert.deepEqual(jobs('worker-version-deploy', selection, 'failure'), [pinned]);
   assert.deepEqual(jobs('deploy-workers', selection, 'skipped'), ['missing-selection']);
-  // A pin for a dedicated Worker never runs the shared pinned job, whose identity cannot mint it.
+  // A pin for a dedicated Worker never runs the shared pinned job, whose identity cannot mint it:
+  // the call falls to the selection guard, and worker-version-deploy routes it to its own workflow.
   for (const worker of ['sts', 'uts', 'uts-feed']) {
     assert.deepEqual(
       jobs('deploy-workers', { ...selection, pinned_worker: worker }, 'skipped'),
-      [],
+      ['missing-selection'],
       worker
     );
   }

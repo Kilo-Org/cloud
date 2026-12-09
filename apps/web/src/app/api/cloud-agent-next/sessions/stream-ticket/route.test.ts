@@ -166,9 +166,10 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
       organization_id: organization.id,
       domain: `sso-${randomUUID()}.example.test`,
     });
+    // Each organization carries its own WorkOS id: the column is unique.
     await db
       .update(organizations)
-      .set({ external_org_id: 'org_target' })
+      .set({ external_org_id: `org_${randomUUID()}` })
       .where(eq(organizations.id, organization.id));
     const token = await fixture.token({
       sub: user.id,
@@ -215,15 +216,16 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
       organization_id: organization.id,
       domain: `sso-${randomUUID()}.example.test`,
     });
+    const ssoOrganizationId = `org_${randomUUID()}`;
     await db
       .update(organizations)
-      .set({ external_org_id: 'org_target' })
+      .set({ external_org_id: ssoOrganizationId })
       .where(eq(organizations.id, organization.id));
     const token = await fixture.token({
       sub: user.id,
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
       amr: ['sso'],
-      sso_org: 'org_target',
+      sso_org: ssoOrganizationId,
     });
 
     const response = await POST(
@@ -248,7 +250,7 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     });
     await db
       .update(organizations)
-      .set({ external_org_id: 'org_target' })
+      .set({ external_org_id: `org_${randomUUID()}` })
       .where(eq(organizations.id, organization.id));
     const token = await fixture.token({
       sub: user.id,

@@ -294,9 +294,11 @@ describe('UTS bearer admission', () => {
       organization_id: organization.id,
       domain: `sso-provenance-${crypto.randomUUID()}.example.test`,
     });
+    // Each organization carries its own WorkOS id: the column is unique.
+    const ssoOrganizationId = `org_${crypto.randomUUID()}`;
     await db
       .update(organizations)
-      .set({ external_org_id: 'org_target' })
+      .set({ external_org_id: ssoOrganizationId })
       .where(eq(organizations.id, organization.id));
     bearer(
       await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: 'org_other' })
@@ -323,12 +325,13 @@ describe('UTS bearer admission', () => {
       organization_id: organization.id,
       domain: `sso-provenance-${crypto.randomUUID()}.example.test`,
     });
+    const ssoOrganizationId = `org_${crypto.randomUUID()}`;
     await db
       .update(organizations)
-      .set({ external_org_id: 'org_target' })
+      .set({ external_org_id: ssoOrganizationId })
       .where(eq(organizations.id, organization.id));
     bearer(
-      await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: 'org_target' })
+      await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: ssoOrganizationId })
     );
 
     const result = await getUserFromAuth({
@@ -340,7 +343,7 @@ describe('UTS bearer admission', () => {
     expect(result.user?.id).toBe(user.id);
     expect(result.utsInteractiveSso).toEqual({
       amr: ['sso'],
-      ssoOrganizationId: 'org_target',
+      ssoOrganizationId,
     });
   });
 

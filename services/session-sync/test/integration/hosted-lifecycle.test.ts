@@ -312,6 +312,77 @@ describe('hosted precreate', () => {
     ).toMatchObject({ ok: true });
   });
 
+  it('replays a create without an allocation after the lease advanced, without resetting it', async () => {
+    const principal = personal(`hosted-reconcile-${crypto.randomUUID()}`);
+    const { sessionID, stub } = await precreated(principal, {
+      cloudAgentSessionId: 'cloud-reconcile',
+    });
+    // The row moves to another allocation after its precreate.
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          expectedEpoch: 1,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_B,
+        },
+      })
+    ).toMatchObject({ ok: true });
+    // A replayed create names no allocation, so it is the same identity: reported as already
+    // hosted, and neither the committed allocation nor the epoch changes.
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: { version: 1, principal, cloudAgentSessionId: 'cloud-reconcile' },
+      })
+    ).toMatchObject({
+      ok: true,
+      value: {
+        created: false,
+        adopted: false,
+        session: { producerEpoch: 2, hostedAllocationID: ALLOCATION_B },
+      },
+    });
+    // The identity is never widened: another Cloud Agent binding still conflicts.
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: { version: 1, principal, cloudAgentSessionId: 'cloud-other' },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+    // An explicit allocation stays strict: a create claiming another one conflicts.
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          cloudAgentSessionId: 'cloud-reconcile',
+          allocationID: ALLOCATION_A,
+        },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+  });
+
+  it('never precreates over an idle session without adoption', async () => {
+    const principal = personal(`hosted-reconcile-local-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    await stub.register({
+      principal,
+      sessionID,
+      request: { version: 1, sourceID: crypto.randomUUID() },
+    });
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: { version: 1, principal, cloudAgentSessionId: 'cloud-reconcile-local' },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+  });
+
   it('fails adoption closed for a mismatched creator or an already hosted row', async () => {
     const organizationID = crypto.randomUUID();
     const creator = member(`hosted-owner-${crypto.randomUUID()}`, organizationID);
@@ -1283,6 +1354,47 @@ describe('STS admission of hosted lifecycle routes', () => {
       'X-Internal-Secret': 'retired-internal-secret',
     });
     expect(mixed.status).toBe(400);
+  });
+
+  it('admits the session-ingest journal delete and metadata, but not a local session', async () => {
+    const principal = personal(`hosted-ingest-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const cloudAgentSessionId = 'cloud-ingest-journal';
+    expect(
+      (
+        await call(
+          'POST',
+          `/internal/sessions/${encodeURIComponent(sessionID)}/precreate`,
+          precreateRequest(principal, { cloudAgentSessionId }),
+          await serviceAuthorization(
+            signer,
+            'cloud-agent-next',
+            'session-sync:hosted-lifecycle.write'
+          )
+        )
+      ).status
+    ).toBe(200);
+    // The journal carries the binding it was authorized for, and the session-ingest workload may
+    // send it after the organization membership has ended.
+    const headers = await serviceAuthorization(
+      signer,
+      'session-ingest',
+      'session-sync:hosted-lifecycle.write'
+    );
+    const deleted = await call(
+      'DELETE',
+      `/internal/sessions/${encodeURIComponent(sessionID)}`,
+      {
+        version: 1,
+        principal,
+        cleanup: { mode: 'authorized_journal', cloudAgentSessionId },
+      },
+      headers
+    );
+    expect(deleted.status).toBe(200);
+    await expect(deleted.json()).resolves.toMatchObject({
+      session: { sessionID, deleted: true, cloudAgentSessionId },
+    });
   });
 
   it('round-trips the lifecycle through the internal routes', async () => {

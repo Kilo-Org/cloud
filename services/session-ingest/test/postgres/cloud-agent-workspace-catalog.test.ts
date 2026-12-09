@@ -89,7 +89,8 @@ beforeAll(async () => {
       deletion_sole_root_session_id text,
       deletion_manifest jsonb,
       runtime_locations jsonb,
-      deleted_session_ids text[]
+      deleted_session_ids text[],
+      session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
     );
     CREATE TABLE cli_sessions_v2 (
       session_id text NOT NULL,

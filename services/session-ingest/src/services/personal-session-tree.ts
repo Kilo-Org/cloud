@@ -234,6 +234,7 @@ type DeletedSessionRow = Pick<
   | 'cloud_agent_worktree_id'
   | 'parent_session_id'
   | 'organization_id'
+  | 'cloud_agent_session_id'
   | 'git_url'
   | 'git_branch'
   | 'created_on_platform'
@@ -320,6 +321,7 @@ export function commitPersonalSessionErase(
         parent_session_id: cli_sessions_v2.parent_session_id,
         cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         organization_id: cli_sessions_v2.organization_id,
+        cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
         git_url: cli_sessions_v2.git_url,
         git_branch: cli_sessions_v2.git_branch,
         created_on_platform: cli_sessions_v2.created_on_platform,

@@ -39,7 +39,10 @@ import {
 } from 'drizzle-orm/pg-core';
 import { isNotNull, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
-import type { SessionLiveSummary } from '@kilocode/session-ingest-contracts';
+import type {
+  SessionLiveSummary,
+  WorktreeSessionManifestEntry,
+} from '@kilocode/session-ingest-contracts';
 import {
   KiloPassTier,
   KiloPassCadence,
@@ -7783,6 +7786,13 @@ export const cloud_agent_worktrees = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
+    // The complete ordered membership of the workspace: one immutable entry per chat, appended
+    // when the chat is created and removed only when that chat or the whole workspace is deleted.
+    // Status, title and activity never touch it. A completed tombstone must leave it empty.
+    session_manifest: jsonb()
+      .$type<WorktreeSessionManifestEntry[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
   },
   table => [
     index('IDX_cloud_agent_worktrees_owner_scope').on(table.kilo_user_id, table.organization_id),
@@ -7800,12 +7810,46 @@ export const cloud_agent_worktrees = pgTable(
       .concurrently(),
     check(
       'cloud_agent_worktrees_deletion_check',
-      sql`${table.deletion_completed_at} IS NULL OR (${table.deletion_started_at} IS NOT NULL AND ${table.name} IS NULL AND ${table.deletion_manifest} IS NULL AND ${table.runtime_locations} = '[]'::jsonb)`
+      sql`${table.deletion_completed_at} IS NULL OR (${table.deletion_started_at} IS NOT NULL AND ${table.name} IS NULL AND ${table.deletion_manifest} IS NULL AND ${table.runtime_locations} = '[]'::jsonb AND ${table.session_manifest} = '[]'::jsonb)`
     ),
   ]
 );
 
 export type CloudAgentWorktree = typeof cloud_agent_worktrees.$inferSelect;
+
+/**
+ * The anonymous share link of a hosted Cloud Agent session (`/s/<token>`). Anonymous viewers have
+ * no user to address a per-user Durable Object with, so the public token resolves through this
+ * narrow table to the owner, tenant and session. It holds no transcript: the reader loads the
+ * session from Session Sync after this lookup.
+ */
+export const shared_cloud_agent_sessions = pgTable(
+  'shared_cloud_agent_sessions',
+  {
+    public_id: uuid().primaryKey().notNull(),
+    kilo_user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    organization_id: uuid().references(() => organizations.id, { onDelete: 'set null' }),
+    session_id: text().notNull(),
+    cloud_agent_session_id: text().notNull(),
+    // The instant the snapshot share was taken; null for a live share.
+    snapshot_at: timestamp({ withTimezone: true, mode: 'string' }),
+    include_new_messages: boolean().notNull().default(false),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    revoked_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    index('IDX_shared_cloud_agent_sessions_user_session')
+      .on(table.kilo_user_id, table.session_id)
+      .concurrently(),
+    index('IDX_shared_cloud_agent_sessions_cloud_agent_session_id')
+      .on(table.cloud_agent_session_id)
+      .concurrently(),
+  ]
+);
+
+export type SharedCloudAgentSession = typeof shared_cloud_agent_sessions.$inferSelect;
 
 export const cli_sessions_v2 = pgTable(
   'cli_sessions_v2',
@@ -8191,11 +8235,8 @@ export const todo_item_sessions = pgTable(
       foreignColumns: [todo_items.id, todo_items.kilo_user_id],
       name: 'todo_item_sessions_todo_item_id_kilo_user_id_fk',
     }).onDelete('cascade'),
-    foreignKey({
-      columns: [table.session_id, table.kilo_user_id],
-      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
-      name: 'todo_item_sessions_session_id_kilo_user_id_fk',
-    }).onDelete('cascade'),
+    // No foreign key to `cli_sessions_v2`: a Cloud Agent chat's session row lives in Session Sync
+    // and may have no `cli_sessions_v2` row at all. The link keeps only the identity it names.
     index('IDX_todo_item_sessions_todo_item_id').on(table.todo_item_id, table.kilo_user_id),
     enumCheck('todo_item_sessions_origin_check', table.origin, TodoItemSessionOrigin),
   ]

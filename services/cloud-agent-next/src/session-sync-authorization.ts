@@ -187,10 +187,20 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
       if (!owned) throw new Error('Native session ownership is not available');
     }
+    // A hosted session accepts no write without both the authenticated allocation and the
+    // producer epoch committed for exactly this runtime incarnation. The epoch fences writes that
+    // were already admitted when a wrapper restarts inside the same allocation.
+    const hostedProducer = credential.hostedProducer;
     return cloudAgentSyncAuthorizationSchema.parse({
       userID: claims.userId,
       ...(credential.organizationId ? { organizationID: credential.organizationId } : {}),
       expiresAt: claims.exp * 1000,
+      ...(hostedProducer === undefined
+        ? {}
+        : {
+            allocationID: hostedProducer.allocationID,
+            producerEpoch: hostedProducer.producerEpoch,
+          }),
     });
   }
 }

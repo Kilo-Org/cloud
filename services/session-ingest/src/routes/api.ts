@@ -23,6 +23,7 @@ import {
   STS_SESSION_INGEST_ACCOUNT_ERASURE,
 } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import {
   cloudAgentSessionIdSchema,
   DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
@@ -87,6 +88,7 @@ import {
   sessionEraseFailureReason,
 } from '../services/session-erasure';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
+import { updateSessionSyncMetadata } from '../services/session-sync-hosted-lifecycle';
 import { clearSessionLocalState } from '../services/session-local-state';
 import { observeSessionDelete, type RecordSessionDeleteStage } from './session-delete-observation';
 import {
@@ -1920,6 +1922,22 @@ api.post(
     }
 
     const kiloUserId = c.get('user_id');
+    // The committed PostgreSQL title is authoritative here. Session Sync keeps its own copy of the
+    // user's title override for its summary index; the mirror never delays or fails the rename
+    // notification the user already committed.
+    const executionCtx = honoExecutionCtx(c);
+    const mirrorRename = (organizationId: string | null): void => {
+      const work = updateSessionSyncMetadata({
+        env: c.env,
+        ctx: executionCtx,
+        kiloUserId,
+        organizationId,
+        kiloSessionId: parsed.data,
+        title: bodyParse.data.title,
+      }).then(() => undefined);
+      if (executionCtx === undefined) void work;
+      else executionCtx.waitUntil(work);
+    };
     if (c.get('userBearer') === 'uts') {
       // A scoped bearer names one personal session, so an explicit organization tenant can only
       // describe a session that moved after commit: refuse it without touching the committed title.
@@ -1934,9 +1952,9 @@ api.post(
         parsed.data,
         bodyParse.data.title
       );
-      return result === null
-        ? c.json({ success: false, error: 'session_not_found' }, 404)
-        : c.json(result, 200);
+      if (result === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+      mirrorRename(null);
+      return c.json(result, 200);
     }
 
     const stub = getUserConnectionDO(c.env, { kiloUserId });
@@ -1989,9 +2007,9 @@ api.post(
           parsed.data,
           bodyParse.data.title
         );
-        return result === null
-          ? c.json({ success: false, error: 'session_not_found' }, 404)
-          : c.json(result, 200);
+        if (result === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+        mirrorRename(null);
+        return c.json(result, 200);
       }
       const result = await stub.notifyOrganizationSessionRenamed(
         kiloUserId,
@@ -1999,9 +2017,9 @@ api.post(
         parsed.data,
         bodyParse.data.title
       );
-      return result === null
-        ? c.json({ success: false, error: 'session_not_found' }, 404)
-        : c.json(result, 200);
+      if (result === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+      mirrorRename(tenant.organizationId);
+      return c.json(result, 200);
     }
 
     const accessibleSession = await resolveAccessibleKiloSession(c.env, {
@@ -2023,9 +2041,9 @@ api.post(
             parsed.data,
             bodyParse.data.title
           );
-    return result === null
-      ? c.json({ success: false, error: 'session_not_found' }, 404)
-      : c.json(result, 200);
+    if (result === null) return c.json({ success: false, error: 'session_not_found' }, 404);
+    mirrorRename(accessibleSession.organizationId);
+    return c.json(result, 200);
   }
 );
 

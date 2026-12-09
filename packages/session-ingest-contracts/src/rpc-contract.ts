@@ -164,6 +164,22 @@ export type RegisterCloudAgentWorkspaceResult =
   | { status: 'ready'; created: boolean }
   | { status: 'rejected'; code: RegisterCloudAgentWorkspaceRejection };
 
+/**
+ * One member chat of a workspace, as persisted in
+ * `cloud_agent_worktrees.session_manifest`. An entry is immutable once written: a chat is
+ * appended when it is created and the entry is removed only when that chat or the workspace is
+ * deleted. The order is creation order, so the manifest is the complete membership list and does
+ * not depend on `tab_order`, which omits newly created chats.
+ */
+export const worktreeSessionManifestEntrySchema = z
+  .object({
+    sessionId: sessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    createdAt: z.iso.datetime(),
+  })
+  .strict();
+export type WorktreeSessionManifestEntry = z.infer<typeof worktreeSessionManifestEntrySchema>;
+
 /** Keep the Session Ingest provider value stable across independent Worker deployments. */
 export function cloudAgentWorktreeProvider(
   provider: CloudAgentWorktreeLocation['provider'] | 'aws-ec2'
@@ -456,6 +472,11 @@ export const deleteHostedWorkspaceSessionSchema = z
     sessionId: sessionIdSchema,
     cloudAgentSessionId: cloudAgentSessionIdSchema,
     requirePersonalSubtree: z.literal(true).optional(),
+    /**
+     * The workspace tenant, so the caller can still tombstone the session in Session Sync after
+     * the PostgreSQL row is gone. The workspace row survives a single chat delete.
+     */
+    organizationId: z.uuid().optional(),
   })
   .strict();
 export type DeleteHostedWorkspaceSessionParams = z.input<typeof deleteHostedWorkspaceSessionSchema>;

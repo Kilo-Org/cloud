@@ -848,6 +848,14 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
     }
   ): Promise<CloudWakeupReply>;
   onRoute(update: ControlPlaneRouteNotification): Promise<void>;
+  /**
+   * Binds Session Sync's hosted producer lease to the connected runtime incarnation, so a
+   * recreation or wrapper restart fences writes the previous wrapper already had admitted.
+   */
+  ensureHostedLease(input: {
+    allocationID: string;
+    wrapperInstanceID: string;
+  }): Promise<{ producerEpoch: number | null }>;
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
   /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
@@ -909,6 +917,12 @@ export type ControlRuntimeCredentialProxyFence = {
 
 const READY_RUNTIME_RETRY_KEY = 'ready_runtime_handle_retry';
 const READY_RUNTIME_RETRY_MS = 1_000;
+/**
+ * One chat's Session Sync lease bind on the `hello` path. It is short because the hello never
+ * waits for Session Sync to become healthy: a chat that misses the window stays fenced and its
+ * next upload authorization retries the bind.
+ */
+const SESSION_SYNC_LEASE_BIND_MS = 3_000;
 type ReadyRuntimeRetryRoute = { sessionId: string; deadline: number };
 type ReadyRuntimeRetry = {
   connectionId: string;
@@ -5615,6 +5629,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
           );
         }
       }
+      // Commit the Session Sync producer lease for this verified runtime incarnation before any
+      // route reports ready, so the new wrapper's first upload already carries the new epoch and
+      // writes admitted for the old wrapper are fenced.
+      await this.ensureSessionSyncLeases(next);
       await onWrapperConnected(this.routeContext(next), restarted);
       if (
         this.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
@@ -6890,6 +6908,39 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const state = await this.readAllocation();
       await failCurrentAttempt(this.routeContext(state), sessionId, attemptId, reason, stage);
     });
+  }
+
+  /**
+   * Asks every chat in this sandbox to bind Session Sync's producer lease to the connected
+   * incarnation. A chat whose lease already matches answers without I/O; the first hello after a
+   * recreation or a wrapper restart commits the transition. A failed chat is recorded and does not
+   * stop the sandbox: its uploads stay fenced until the next hello or grant resolution retries.
+   */
+  private async ensureSessionSyncLeases(state: AllocationState): Promise<void> {
+    const { allocationId, wrapperId } = state;
+    if (allocationId === null || wrapperId === null) return;
+    const ownerId = await this.requireOwner();
+    if (ownerId === null) return;
+    for (const route of await listRoutes(this.db)) {
+      const peer = this.sessionPeerFor(ownerId, route.sessionId);
+      if (peer === null) continue;
+      try {
+        await withTimeout(
+          peer.ensureHostedLease({ allocationID: allocationId, wrapperInstanceID: wrapperId }),
+          SESSION_SYNC_LEASE_BIND_MS,
+          'Session Sync lease advance timed out'
+        );
+      } catch (error) {
+        logger
+          .withFields({
+            logTag: 'session_sync_lease_advance_failed',
+            sessionId: route.sessionId,
+            allocationId,
+            errorClass: error instanceof Error ? error.name : typeof error,
+          })
+          .warn('Session Sync lease advance failed; uploads stay fenced until it retries');
+      }
+    }
   }
 
   private async notifySession(

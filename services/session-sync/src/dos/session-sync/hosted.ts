@@ -79,16 +79,30 @@ export function precreate(
   return created;
 }
 
-/** Whether an existing row is the identical precreate binding, rather than a conflict. */
+/**
+ * Whether an existing row is the identical precreate binding, rather than a conflict.
+ *
+ * A precreate without an allocation is a pure identity replay: the row already names the same
+ * creator, tenant and Cloud Agent session, so it answers as already hosted and changes nothing.
+ * The producer lease is not part of that comparison, because `advance-lease` owns every allocation
+ * binding (epoch 0 -> 1 -> 2 ...) and a replayed create or a reconciliation must not reset it. A
+ * precreate that names an allocation stays strict: the stored allocation must still be that one.
+ * Any other creator, tenant or Cloud Agent session fails closed.
+ */
 export function samePrecreate(meta: Meta, principal: Principal, request: HostedPrecreateRequest) {
-  return (
-    meta.creator_id === principal.userID &&
-    meta.retention_policy === HOSTED_RETENTION &&
-    meta.tenant_type === principal.tenant.type &&
-    meta.tenant_id === principal.tenant.id &&
-    meta.cloud_agent_session_id === (request.cloudAgentSessionId ?? null) &&
-    meta.hosted_allocation_id === (request.allocationID ?? null)
-  );
+  if (
+    meta.creator_id !== principal.userID ||
+    meta.retention_policy !== HOSTED_RETENTION ||
+    meta.tenant_type !== principal.tenant.type ||
+    meta.tenant_id !== principal.tenant.id ||
+    meta.cloud_agent_session_id !== (request.cloudAgentSessionId ?? null)
+  ) {
+    return false;
+  }
+  if (request.allocationID === undefined && request.cloudAgentSessionId !== undefined) {
+    return meta.cloud_agent_session_id !== null;
+  }
+  return meta.hosted_allocation_id === (request.allocationID ?? null);
 }
 
 /**

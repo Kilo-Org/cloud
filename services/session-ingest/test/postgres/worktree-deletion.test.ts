@@ -68,7 +68,8 @@ beforeAll(async () => {
       deleted_session_ids text[] NOT NULL DEFAULT '{}',
       closed_session_ids text[] NOT NULL DEFAULT '{}',
       tab_order text[] NOT NULL DEFAULT '{}',
-      last_activity_at timestamptz
+      last_activity_at timestamptz,
+      session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,

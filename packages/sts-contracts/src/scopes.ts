@@ -518,8 +518,9 @@ export const STS_SESSION_SYNC_INTERNAL_CALL = {
 /**
  * The Cloud Agent control plane owns the hosted session lifecycle in Session Sync: it precreates a
  * session before a sandbox exists, moves the producer lease on sandbox replacement, updates hosted
- * metadata, and brokers deletion (`/internal/sessions/:id/*`). Only `cloud-agent-next` may send it:
- * the web app has no hosted lifecycle authority of its own.
+ * metadata, and brokers deletion (`/internal/sessions/:id/*`). `session-ingest` may also send it, to
+ * tombstone a session through its durable worktree-deletion journal and to carry a user rename; it
+ * never creates or advances a hosted session. The web app has no hosted lifecycle authority.
  */
 export const STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE = {
   audience: 'session-sync',

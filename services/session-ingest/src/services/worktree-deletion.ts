@@ -17,6 +17,7 @@ import {
   WORKTREE_CHILD_LINEAGE_CONFLICT,
   WORKTREE_MEMBERSHIP_CHANGED,
   type CanDestroyCloudAgentWorktreeSandboxResult,
+  type WorktreeSessionManifestEntry,
   type UnresolvedCloudAgentSandboxOwner,
   type BeginCloudAgentWorktreeDeletionParams,
   type CloudAgentWorktreeDeletionParams,
@@ -41,6 +42,14 @@ import {
   firstWorktreeSessionId,
   readSessionAllocations,
 } from './worktree-allocation';
+import {
+  assertTombstoneSettled,
+  tombstoneSessionSyncSession,
+} from './session-sync-hosted-lifecycle';
+import {
+  appendWorktreeSessionManifestEntry,
+  readWorktreeSessionManifest,
+} from './worktree-session-manifest';
 
 type WorktreeDb = Pick<
   WorkerDb,
@@ -161,6 +170,42 @@ async function lockWorktree(db: WorktreeDb, params: CloudAgentWorktreeDeletionPa
     .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId))
     .for('update');
   return authorize(db, row, params);
+}
+
+/**
+ * Adds the created chat to the workspace membership manifest. It runs in the same transaction as
+ * the ownership row and after every identity conflict check, so a refused create writes nothing.
+ * An entry is immutable: a replay keeps the first creation time, and a chat that left the
+ * manifest through a deletion stays out until it is created again.
+ */
+export async function appendCloudAgentWorktreeSession(
+  tx: WorktreeTransaction,
+  params: CreateSessionForCloudAgentParams
+): Promise<void> {
+  const worktreeId = params.cloudAgentWorktreeId;
+  if (!worktreeId) return;
+  const [row] = await tx
+    .select({ session_manifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.worktree_id, worktreeId))
+    .limit(1)
+    .for('update');
+  if (!row) throw new Error(WORKTREE_ACCESS_DENIED);
+  const manifest = readWorktreeSessionManifest(row.session_manifest);
+  if (!manifest.valid) {
+    console.warn(JSON.stringify({ event: 'worktree_session_manifest_invalid', worktreeId }));
+  }
+  const appended = appendWorktreeSessionManifestEntry(manifest.entries, {
+    sessionId: params.sessionId,
+    cloudAgentSessionId:
+      params.cloudAgentSessionId as WorktreeSessionManifestEntry['cloudAgentSessionId'],
+    createdAt: new Date().toISOString(),
+  });
+  if (appended.length === manifest.entries.length) return;
+  await tx
+    .update(cloud_agent_worktrees)
+    .set({ session_manifest: appended })
+    .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
 }
 
 export async function registerCloudAgentWorktree(
@@ -874,7 +919,8 @@ async function deleteWorktreeContentCore(
   env: Env,
   params: CloudAgentWorktreeDeletionParams,
   timing: { setStage: (stage: string) => void; sessionCount?: number },
-  afterCommit: (deletedSessions: readonly DeletedSessionRecord[]) => void
+  afterCommit: (deletedSessions: readonly DeletedSessionRecord[]) => void,
+  executionContext?: SessionEventExecutionContext
 ): Promise<WorktreeContentDeletion> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   timing.setStage('readState');
@@ -960,6 +1006,23 @@ async function deleteWorktreeContentCore(
   // The rows are committed, so publish their deletion before any best-effort cache wait: a
   // stalled refresh RPC must not stop the caller from registering the events.
   afterCommit(deletedSessions);
+  // Session Sync owns each session's transcript, so the journal tombstones the sessions it just
+  // removed. The deletion manifest stays until the final tombstone, so a retry can always repeat
+  // this step; a refusal aborts the attempt and the caller retries the same worktree.
+  timing.setStage('sessionSyncTombstone');
+  for (const session of state.manifest.sessions) {
+    if (session.cloudAgentSessionId === null) continue;
+    assertTombstoneSettled(
+      await tombstoneSessionSyncSession({
+        env,
+        ctx: executionContext,
+        kiloUserId: params.kiloUserId,
+        organizationId: params.organizationId ?? null,
+        kiloSessionId: session.sessionId,
+        cloudAgentSessionId: session.cloudAgentSessionId,
+      })
+    );
+  }
   // The first cache pass ran before this transaction, so its tombstones can lapse while a slow
   // delete is still uncommitted. Re-arm them for the rows just deleted, so the fence always
   // starts after the row is gone. A cache failure here must never reject the deletion.
@@ -1031,6 +1094,9 @@ async function finalizeWorktreeDeletion(
         closed_session_ids: [],
         tab_order: [],
         deletion_manifest: null,
+        // A completed tombstone proves the workspace has no members left; the check constraint
+        // requires the manifest to be empty at the same commit.
+        session_manifest: [],
         deletion_completed_at: new Date().toISOString(),
         deleted_session_ids: sessionIds,
       })
@@ -1050,10 +1116,16 @@ export async function deleteWorktreeContent(
   executionContext?: SessionEventExecutionContext
 ): Promise<CloudAgentWorktreeDeletionResult> {
   return deletionDiagnostic('delete_content', params, async timing => {
-    const { result } = await deleteWorktreeContentCore(env, params, timing, deletedSessions => {
-      timing.setStage('notifications');
-      notifyDeletedSessions(env, params, deletedSessions, executionContext);
-    });
+    const { result } = await deleteWorktreeContentCore(
+      env,
+      params,
+      timing,
+      deletedSessions => {
+        timing.setStage('notifications');
+        notifyDeletedSessions(env, params, deletedSessions, executionContext);
+      },
+      executionContext
+    );
     return result;
   });
 }
@@ -1064,13 +1136,19 @@ export async function completeWorktreeDeletion(
   executionContext?: SessionEventExecutionContext
 ): Promise<CloudAgentWorktreeDeletionResult> {
   return deletionDiagnostic('complete', params, async timing => {
-    const { result } = await deleteWorktreeContentCore(env, params, timing, deletedSessions => {
-      // Publish as soon as the content transaction commits, before the best-effort cache
-      // refresh. The tombstone is a separate transaction that can fail; a lost event would
-      // leave clients believing the deleted sessions still exist.
-      timing.setStage('notifications');
-      notifyDeletedSessions(env, params, deletedSessions, executionContext);
-    });
+    const { result } = await deleteWorktreeContentCore(
+      env,
+      params,
+      timing,
+      deletedSessions => {
+        // Publish as soon as the content transaction commits, before the best-effort cache
+        // refresh. The tombstone is a separate transaction that can fail; a lost event would
+        // leave clients believing the deleted sessions still exist.
+        timing.setStage('notifications');
+        notifyDeletedSessions(env, params, deletedSessions, executionContext);
+      },
+      executionContext
+    );
     return finalizeWorktreeDeletion(env, params, result.deletedSessionIds, timing);
   });
 }

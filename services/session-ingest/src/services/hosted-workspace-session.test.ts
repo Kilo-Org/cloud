@@ -29,6 +29,16 @@ function selectBuilder(value: unknown[]) {
   };
 }
 
+function manifestSelectBuilder(value: unknown[]) {
+  return {
+    from: vi.fn(() => ({
+      where: vi.fn(() => ({
+        limit: vi.fn(() => ({ for: vi.fn(() => Promise.resolve(value)) })),
+      })),
+    })),
+  };
+}
+
 function lockedSelectBuilder(value: unknown[], lock: () => void, ordered: boolean) {
   const lockResult = { for: vi.fn(() => (lock(), Promise.resolve(value))) };
   return {
@@ -69,9 +79,21 @@ function createDb(options: { deleteRows: boolean }) {
         cloud_agent_worktree_id: workspaceId,
         parent_session_id: null,
         organization_id: null,
+        cloud_agent_session_id: cloudAgentSessionId,
         git_url: null,
         git_branch: null,
         created_on_platform: 'agent-manager',
+      },
+    ]),
+    manifestSelectBuilder([
+      {
+        session_manifest: [
+          {
+            sessionId: kiloSessionId,
+            cloudAgentSessionId,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
       },
     ]),
   ];
@@ -88,7 +110,7 @@ function createDb(options: { deleteRows: boolean }) {
     transaction: vi.fn(async callback => callback(tx)),
   } as unknown as WorkerDb;
 
-  if (!options.deleteRows) builders.splice(3);
+  if (!options.deleteRows) builders.splice(3, 2);
   return { db, locks };
 }
 

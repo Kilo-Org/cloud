@@ -365,6 +365,7 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
   workspaceId: CloudAgentWorktreeId;
   sessionId: HostedWorkspaceSessionId;
   kiloSessionId: string;
+  organizationId?: string | null;
   personalOnly?: true;
 }): Promise<void> {
   try {
@@ -372,6 +373,7 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
       kiloUserId: input.userId,
       workspaceId: input.workspaceId,
       sessionId: input.kiloSessionId,
+      ...(input.organizationId ? { organizationId: input.organizationId } : {}),
       cloudAgentSessionId: input.sessionId,
       ...(input.personalOnly ? { requirePersonalSubtree: input.personalOnly } : {}),
     });
@@ -412,6 +414,7 @@ async function teardownHostedWorkspaceSession(input: {
   sessionId: HostedWorkspaceSessionId;
   workspaceId: CloudAgentWorktreeId;
   kiloSessionId: string;
+  organizationId?: string | null;
   generation: string | null | undefined;
 }): Promise<'complete' | 'pending'> {
   try {
@@ -950,6 +953,7 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
       kiloSessionId: recorded?.kiloSessionId ?? row.sessionId,
+      organizationId: workspace.organizationId,
       generation,
     });
   });

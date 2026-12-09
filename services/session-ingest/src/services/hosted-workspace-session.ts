@@ -13,6 +13,10 @@ import {
   type CloudAgentWorktreeId,
   type DeleteHostedWorkspaceSessionParams,
 } from '@kilocode/session-ingest-contracts';
+import {
+  readWorktreeSessionManifest,
+  removeWorktreeSessionManifestSessions,
+} from './worktree-session-manifest';
 import { lockSessionRetirement } from './session-row';
 import { SessionDeleteRaceError } from './session-delete-serialization';
 
@@ -23,6 +27,7 @@ type SessionDeleteRow = {
   cloud_agent_worktree_id: string | null;
   parent_session_id: string | null;
   organization_id: string | null;
+  cloud_agent_session_id: string | null;
   git_url: string | null;
   git_branch: string | null;
   created_on_platform: string;
@@ -226,6 +231,7 @@ export async function deleteHostedWorkspaceSessionRows(
         cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
         cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         parent_session_id: cli_sessions_v2.parent_session_id,
+        organization_id: cli_sessions_v2.organization_id,
       })
       .from(cli_sessions_v2)
       .where(
@@ -294,6 +300,7 @@ export async function deleteHostedWorkspaceSessionRows(
         parent_session_id: cli_sessions_v2.parent_session_id,
         cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         organization_id: cli_sessions_v2.organization_id,
+        cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
         git_url: cli_sessions_v2.git_url,
         git_branch: cli_sessions_v2.git_branch,
         created_on_platform: cli_sessions_v2.created_on_platform,
@@ -343,7 +350,34 @@ export async function deleteHostedWorkspaceSessionRows(
         FROM unnest(${sql.param(orderedSessionIds)}::text[]) AS sessions(id)
       `);
     }
+    await removeSessionsFromManifest(tx, params.workspaceId, orderedSessionIds);
 
     return { deleted: true, deletedSessionIds: orderedSessionIds, rows };
   });
+}
+
+/**
+ * Drops the deleted chats from the workspace membership manifest in the locked worktree row.
+ * The row is already locked by every caller, so a read-modify-write cannot lose a concurrent
+ * append. `cloud_agent_worktrees.session_manifest` stays ordered by first creation.
+ */
+async function removeSessionsFromManifest(
+  tx: SessionTransaction,
+  workspaceId: CloudAgentWorktreeId,
+  sessionIds: readonly string[]
+): Promise<void> {
+  const [worktree] = await tx
+    .select({ session_manifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.worktree_id, workspaceId))
+    .limit(1)
+    .for('update');
+  if (!worktree) return;
+  const current = readWorktreeSessionManifest(worktree.session_manifest);
+  const next = removeWorktreeSessionManifestSessions(current.entries, sessionIds);
+  if (next.length === current.entries.length) return;
+  await tx
+    .update(cloud_agent_worktrees)
+    .set({ session_manifest: next })
+    .where(eq(cloud_agent_worktrees.worktree_id, workspaceId));
 }

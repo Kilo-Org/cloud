@@ -1,0 +1,261 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  advanceHostedLease,
+  hostedLeaseTransitionId,
+  hostedPrincipal,
+  precreateHostedSession,
+} from './session-sync-hosted-lifecycle';
+
+const identity = {
+  kiloSessionId: 'ses_11111111111111111111111111',
+  cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+  userId: 'user-1',
+  organizationId: null,
+};
+
+function binding() {
+  return {
+    session: {
+      sessionID: identity.kiloSessionId,
+      tenant: { type: 'user' as const, id: identity.userId },
+      creatorID: identity.userId,
+      producerEpoch: 1,
+      hostedAllocationID: 'alloc-a',
+      sourceID: null,
+      retentionPolicy: 'hosted_explicit' as const,
+      cloudAgentSessionId: identity.cloudAgentSessionId,
+      createdOnPlatform: null,
+      title: null,
+      deleted: false,
+      deletedAt: null,
+    },
+  };
+}
+
+function envWith(
+  answer: (url: string, body: unknown) => { status?: number; body?: unknown } | unknown
+) {
+  const requests: { url: string; body: unknown }[] = [];
+  const fetch = vi.fn(async (input: RequestInfo, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+    requests.push({ url, body });
+    const answerValue = answer(url, body);
+    const envelope =
+      typeof answerValue === 'object' && answerValue !== null && 'body' in answerValue
+        ? (answerValue as { status?: number; body?: unknown })
+        : { body: answerValue };
+    return new Response(JSON.stringify(envelope.body), {
+      status: envelope.status ?? 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+  return {
+    requests,
+    env: {
+      STS: {
+        mintTokens: async () => ({
+          status: 'ok' as const,
+          tokens: [
+            {
+              status: 'issued' as const,
+              audience: 'session-sync',
+              scope: 'session-sync:hosted-lifecycle.write',
+              token: 'sts-token',
+              jti: 'jti',
+              expiresAt: Math.floor(Date.now() / 1000) + 600,
+            },
+          ],
+        }),
+      },
+      SESSION_SYNC: { fetch } as unknown as Fetcher,
+    },
+  };
+}
+
+describe('hosted lease transition id', () => {
+  it('is a stable UUID per verified runtime incarnation', async () => {
+    const first = await hostedLeaseTransitionId('alloc-a', 'wrapper-1');
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(await hostedLeaseTransitionId('alloc-a', 'wrapper-1')).toBe(first);
+    expect(await hostedLeaseTransitionId('alloc-a', 'wrapper-2')).not.toBe(first);
+    expect(await hostedLeaseTransitionId('alloc-b', 'wrapper-1')).not.toBe(first);
+  });
+});
+
+describe('hosted session identity', () => {
+  it('uses the user as the tenant for a personal session and the organization otherwise', () => {
+    expect(hostedPrincipal('user-1', null)).toEqual({
+      userID: 'user-1',
+      tenant: { type: 'user', id: 'user-1' },
+    });
+    const organizationId = '22222222-2222-4222-8222-222222222222';
+    expect(hostedPrincipal('user-1', organizationId)).toEqual({
+      userID: 'user-1',
+      tenant: { type: 'organization', id: organizationId },
+    });
+  });
+});
+
+describe('hosted precreate', () => {
+  it('sends the identity without an allocation and reports success', async () => {
+    const { env, requests } = envWith(() => ({
+      created: true,
+      adopted: false,
+      session: binding().session,
+    }));
+    await expect(
+      precreateHostedSession(env, undefined, {
+        ...identity,
+        createdOnPlatform: 'cloud-agent',
+      })
+    ).resolves.toBe(true);
+    expect(requests[0]?.url).toContain(`/internal/sessions/${identity.kiloSessionId}/precreate`);
+    expect(requests[0]?.body).toMatchObject({
+      version: 1,
+      cloudAgentSessionId: identity.cloudAgentSessionId,
+      createdOnPlatform: 'cloud-agent',
+      principal: { userID: 'user-1', tenant: { type: 'user', id: 'user-1' } },
+    });
+    expect(requests[0]?.body).not.toHaveProperty('allocationID');
+  });
+});
+
+describe('hosted lease advance', () => {
+  it('advances from the persisted epoch and reports the committed one', async () => {
+    const { env, requests } = envWith(() => ({ producerEpoch: 3, allocationID: 'alloc-a' }));
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: 2,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: true, producerEpoch: 3 });
+    expect(requests[0]?.body).toMatchObject({
+      expectedEpoch: 2,
+      nextAllocationID: 'alloc-a',
+      transitionId: '33333333-3333-5333-8333-333333333333',
+    });
+  });
+
+  it('creates the hosted row with the allocation when the create-time precreate did not land', async () => {
+    const { env, requests } = envWith((url, body) => {
+      if (url.endsWith('/advance-lease')) {
+        return { status: 404, body: { error: { code: 'session_not_found', message: 'missing' } } };
+      }
+      if (url.endsWith('/precreate')) {
+        expect(body).toMatchObject({ allocationID: 'alloc-a' });
+        return {
+          body: {
+            created: true,
+            adopted: false,
+            session: { ...binding().session, producerEpoch: 1 },
+          },
+        };
+      }
+      return {};
+    });
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: 0,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: true, producerEpoch: 1 });
+    expect(requests.map(request => request.url.split('/').at(-1))).toEqual([
+      'advance-lease',
+      'precreate',
+    ]);
+  });
+
+  it('recovers the committed binding before its first advance when no local epoch exists', async () => {
+    const { env, requests } = envWith((url, body) => {
+      if (url.endsWith('/precreate')) {
+        expect(body).not.toHaveProperty('allocationID');
+        return {
+          body: {
+            created: true,
+            adopted: false,
+            session: { ...binding().session, producerEpoch: 0 },
+          },
+        };
+      }
+      return { producerEpoch: 1, allocationID: 'alloc-a' };
+    });
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: null,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: true, producerEpoch: 1 });
+    expect(requests.map(request => request.url.split('/').at(-1))).toEqual([
+      'precreate',
+      'advance-lease',
+    ]);
+  });
+
+  it('reconciles the committed epoch once after a stale local epoch', async () => {
+    let advances = 0;
+    const { env } = envWith((url, body) => {
+      if (url.endsWith('/advance-lease')) {
+        advances += 1;
+        if ((body as { expectedEpoch: number }).expectedEpoch === 1) {
+          return { status: 409, body: { error: { code: 'epoch_conflict', message: 'moved' } } };
+        }
+        return { body: { producerEpoch: 5, allocationID: 'alloc-a' } };
+      }
+      return {
+        body: {
+          created: false,
+          adopted: false,
+          session: { ...binding().session, producerEpoch: 4 },
+        },
+      };
+    });
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-2',
+        expectedEpoch: 1,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: true, producerEpoch: 5 });
+    expect(advances).toBe(2);
+  });
+
+  it('reports a refusal instead of advancing a local session', async () => {
+    const { env } = envWith(() => ({
+      status: 409,
+      body: { error: { code: 'session_type_conflict', message: 'not hosted' } },
+    }));
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: 0,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: false, code: '409:session_type_conflict' });
+  });
+
+  it('fails closed when the deployment binds no Session Sync service', async () => {
+    await expect(
+      advanceHostedLease({}, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: 0,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: false, code: 'binding_missing' });
+  });
+});

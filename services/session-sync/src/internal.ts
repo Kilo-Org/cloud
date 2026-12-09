@@ -59,13 +59,15 @@ const USER_ERASE_ROUTE: InternalRouteContract = {
 };
 
 /**
- * The Cloud Agent control plane alone owns hosted session creation, producer replacement, metadata
- * and deletion. The web app has no hosted lifecycle authority, so the scope admits one workload.
+ * The Cloud Agent control plane owns hosted session creation, producer replacement and metadata.
+ * The session-ingest Worker sends the deletion of a session it deletes through the durable
+ * worktree-deletion journal and the user rename of a chat; it never creates or advances a hosted
+ * session. The web app has no hosted lifecycle authority, so the scope admits two workloads.
  */
 const HOSTED_LIFECYCLE_ROUTE: InternalRouteContract = {
   label: 'session_sync_hosted_lifecycle',
   scope: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
-  workloads: ['cloud-agent-next'],
+  workloads: ['cloud-agent-next', 'session-ingest'],
   legacyHeader: 'X-Internal-Secret',
 };
 

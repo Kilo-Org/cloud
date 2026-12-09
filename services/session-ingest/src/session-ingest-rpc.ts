@@ -134,6 +134,7 @@ import {
   completeWorktreeDeletion,
   deleteWorktreeContent,
   canDestroyWorktreeSandbox,
+  appendCloudAgentWorktreeSession,
   registerCloudAgentWorktree,
   retireWorktreeIfSoleMember,
   isWorktreeSessionDeleting,
@@ -163,6 +164,10 @@ import { applyReportedSessionTitle, reportSessionTitleSchema } from './services/
 import { applyMetadataChanges } from './ingest/metadata';
 import { laterLastActivityAt } from './ingest/last-activity';
 import { higherTotalCostMicrodollars } from './ingest/total-cost';
+import {
+  assertTombstoneSettled,
+  tombstoneSessionSyncSession,
+} from './services/session-sync-hosted-lifecycle';
 import { errorClass } from './util/error-class';
 
 const MAX_CLOUD_AGENT_ROOT_SESSION_TITLE_CHARACTERS = 512;
@@ -676,6 +681,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
               )
             );
         }
+        await appendCloudAgentWorktreeSession(tx, parsed);
         return { existingRow: undefined, persistedRow: created };
       }
 
@@ -717,6 +723,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           )
         )
         .returning();
+      // The replay names the same immutable session, so the membership entry stays as created.
+      await appendCloudAgentWorktreeSession(tx, parsed);
       return { existingRow: existing, persistedRow: updated };
     });
   }
@@ -1903,6 +1911,34 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       throw error;
     }
 
+    // Session Sync owns the session transcript, so the deleted chats are tombstoned before the
+    // delete reports success. The PostgreSQL row may already be gone on a retry; the caller's
+    // binding still proves which session the authorized deletion targets, so the root tombstone
+    // always runs. A child session that no longer exists has no retry of its own and stays
+    // best-effort.
+    const organizationId = parsed.organizationId ?? outcome.rows[0]?.organization_id ?? null;
+    assertTombstoneSettled(
+      await tombstoneSessionSyncSession({
+        env: this.env,
+        ctx: this.ctx,
+        kiloUserId: parsed.kiloUserId,
+        organizationId,
+        kiloSessionId: parsed.sessionId,
+        cloudAgentSessionId: parsed.cloudAgentSessionId,
+      })
+    );
+    for (const row of outcome.rows) {
+      if (row.cloud_agent_session_id === null || row.session_id === parsed.sessionId) continue;
+      await tombstoneSessionSyncSession({
+        env: this.env,
+        ctx: this.ctx,
+        kiloUserId: parsed.kiloUserId,
+        organizationId: row.organization_id,
+        kiloSessionId: row.session_id,
+        cloudAgentSessionId: row.cloud_agent_session_id,
+      });
+    }
+
     if (outcome.deleted) {
       const deletedAt = new Date().toISOString();
       for (const row of outcome.rows) {
@@ -1988,7 +2024,30 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const erased = await commitPersonalSessionErase(db, kiloUserId, sessionId, cloudAgentSessionId);
     if (erased.kind === 'workspace_conflict') throw new Error(WORKSPACE_IDENTITY_CONFLICT);
+    // A personal session's tenant is its user. The tombstone runs even when the row was already
+    // deleted, so a retry of the authorized erase still finishes the Session Sync deletion.
+    assertTombstoneSettled(
+      await tombstoneSessionSyncSession({
+        env: this.env,
+        ctx: this.ctx,
+        kiloUserId,
+        organizationId: null,
+        kiloSessionId: sessionId,
+        cloudAgentSessionId,
+      })
+    );
     if (erased.kind === 'deleted') {
+      for (const row of erased.rows) {
+        if (row.cloud_agent_session_id === null || row.session_id === sessionId) continue;
+        await tombstoneSessionSyncSession({
+          env: this.env,
+          ctx: this.ctx,
+          kiloUserId,
+          organizationId: null,
+          kiloSessionId: row.session_id,
+          cloudAgentSessionId: row.cloud_agent_session_id,
+        });
+      }
       const deletedAt = new Date().toISOString();
       for (const row of erased.rows) {
         notifyUserSessionEvent(

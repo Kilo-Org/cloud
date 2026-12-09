@@ -89,6 +89,7 @@ import {
   type CreateSessionForCloudAgentParams,
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
+  type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
 import { asc, eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -108,6 +109,12 @@ import { getSandboxProviderBinding } from '../../persistence/session-metadata.js
 import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace-instruction.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
+import {
+  advanceHostedLease,
+  hostedLeaseTransitionId,
+  precreateHostedSession,
+  updateHostedSessionMetadata,
+} from '../../session-sync-hosted-lifecycle.js';
 import {
   botGrantDenied,
   registerDiscordRunStream,
@@ -467,6 +474,17 @@ const GENERATION = 2;
 const REGISTRATION_KEY = 'control_plane_session';
 const DELETE_GENERATION_KEY = 'personal_delete_generation';
 const DELETE_RECEIPT_PREFIX = 'personal_delete_receipt:';
+/**
+ * The Session Sync producer lease this session committed, bound to the verified runtime
+ * incarnation. It is a cache of the committed state: Session Sync stays authoritative, and a
+ * missing or stale value is reconciled before every hosted write authorization.
+ */
+const SESSION_SYNC_LEASE_KEY = 'session_sync_hosted_lease';
+type SessionSyncLeaseBinding = {
+  allocationID: string;
+  wrapperInstanceID: string;
+  producerEpoch: number;
+};
 
 type PersonalSessionDeletionIdentity = {
   ownerId: string;
@@ -1137,6 +1155,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.listStatusOutbox = createSessionListStatusOutbox({
       storage: ctx.storage,
       publish: update => this.env.SESSION_INGEST.publishCloudAgentSessionStatus(update),
+      publishMetadata: update => this.mirrorHostedMetadata(update),
     });
     this.nativeLiveSummary = createNativeLiveSummary(ctx.storage);
     this.runtimeHarnessRecorder = createRuntimeHarnessRecorder({
@@ -1726,6 +1745,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
           this.runtimeAuthorization = sealed.authorization;
         }
+        this.announceHostedSession();
         return null;
       }
     );
@@ -2089,6 +2109,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.registration = registration;
     this.metadata = metadata;
     this.runtimeAuthorization = sealed.authorization;
+    this.announceHostedSession();
     return { success: true };
   }
 
@@ -2240,6 +2261,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     this.registration = registration;
     this.metadata = metadata;
+    this.announceHostedSession();
     return true;
   }
 
@@ -2590,6 +2612,130 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Binds Session Sync's producer lease to the sandbox's verified runtime incarnation. The Sandbox
+   * DO calls this on every `hello` acceptance, so a recreation or a same-allocation wrapper restart
+   * fences the old wrapper's already-admitted writes before the new wrapper receives any work.
+   */
+  async ensureHostedLease(input: unknown): Promise<{ producerEpoch: number | null }> {
+    await this.initialized;
+    const parsed = z
+      .strictObject({
+        allocationID: z.string().min(1).max(256),
+        wrapperInstanceID: z.string().min(1).max(256),
+      })
+      .safeParse(input);
+    if (!parsed.success) return { producerEpoch: null };
+    const producerEpoch = await this.ensureSessionSyncLease(
+      parsed.data.allocationID,
+      parsed.data.wrapperInstanceID
+    );
+    return { producerEpoch };
+  }
+
+  /** The Session Sync identity of this session, or null before it is registered. */
+  private hostedSessionIdentity(): {
+    kiloSessionId: string;
+    cloudAgentSessionId: string;
+    userId: string;
+    organizationId: string | null;
+  } | null {
+    const metadata = this.metadata;
+    const registration = this.registration;
+    if (metadata === null || registration === null) return null;
+    return {
+      kiloSessionId: registration.spec.kiloSessionId,
+      cloudAgentSessionId: this.sessionId,
+      userId: metadata.identity.userId,
+      organizationId: metadata.identity.orgId ?? null,
+    };
+  }
+
+  /**
+   * Mirrors one committed list-status snapshot into the hosted summary. Status and activity only.
+   * The snapshot's `rename` is the CLI's generated title, which must never replace the user's.
+   */
+  private mirrorHostedMetadata(update: PublishCloudAgentSessionStatusParams): Promise<unknown> {
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) return Promise.resolve();
+    const activityAt =
+      update.lastActivityAt === undefined ? undefined : Date.parse(update.lastActivityAt);
+    return updateHostedSessionMetadata(this.env, this.ctx, {
+      ...identity,
+      status: update.status,
+      ...(activityAt === undefined || !Number.isFinite(activityAt) ? {} : { activityAt }),
+    });
+  }
+
+  private readSessionSyncLease(): SessionSyncLeaseBinding | null {
+    const value = this.ctx.storage.kv.get<unknown>(SESSION_SYNC_LEASE_KEY);
+    if (value === null || typeof value !== 'object') return null;
+    const binding = value as Partial<SessionSyncLeaseBinding>;
+    return typeof binding.allocationID === 'string' &&
+      typeof binding.wrapperInstanceID === 'string' &&
+      typeof binding.producerEpoch === 'number'
+      ? {
+          allocationID: binding.allocationID,
+          wrapperInstanceID: binding.wrapperInstanceID,
+          producerEpoch: binding.producerEpoch,
+        }
+      : null;
+  }
+
+  /**
+   * The committed producer epoch of the verified `(allocationId, wrapperInstanceId)` incarnation.
+   * A matching cached binding is answered without any I/O. Otherwise the compare-and-set transition
+   * is committed in Session Sync first and the result is persisted here, so a write authorization
+   * issued for an earlier incarnation cannot still present the current epoch.
+   *
+   * Returns null when no epoch can be committed. The upload authorization then carries no hosted
+   * producer, which Session Sync refuses and the runtime retries.
+   */
+  private async ensureSessionSyncLease(
+    allocationID: string,
+    wrapperInstanceID: string
+  ): Promise<number | null> {
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) return null;
+    const current = this.readSessionSyncLease();
+    if (
+      current !== null &&
+      current.allocationID === allocationID &&
+      current.wrapperInstanceID === wrapperInstanceID
+    ) {
+      return current.producerEpoch;
+    }
+    const transitionId = await hostedLeaseTransitionId(allocationID, wrapperInstanceID);
+    const outcome = await advanceHostedLease(this.env, this.ctx, {
+      ...identity,
+      allocationID,
+      wrapperInstanceID,
+      expectedEpoch: current?.producerEpoch ?? null,
+      transitionId,
+    });
+    if (!outcome.ok) return null;
+    this.ctx.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+      allocationID,
+      wrapperInstanceID,
+      producerEpoch: outcome.producerEpoch,
+    } satisfies SessionSyncLeaseBinding);
+    return outcome.producerEpoch;
+  }
+
+  /**
+   * Precreates the hosted session. A failure is recorded and never fails the create: the
+   * PostgreSQL row is still the authority, and the backfill reconciles a missing hosted row.
+   */
+  private announceHostedSession(): void {
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) return;
+    const work = precreateHostedSession(this.env, this.ctx, {
+      ...identity,
+      createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
+    });
+    this.ctx.waitUntil(work.catch(() => undefined));
+  }
+
   private async resolveRuntimeProxyGrant(
     handle: string,
     originProof: string | undefined,
@@ -2608,6 +2754,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
     let verifiedAllocationId: string | undefined;
+    let fenceAllocationID: string | undefined;
+    let fenceWrapperInstanceID: string | undefined;
     let localDenial: RuntimeProxyAuthorizationDenial | null = null;
     let admittedSandboxId: string | undefined;
     const readers = {
@@ -2644,6 +2792,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             correlation: { sessionId: metadata.identity.sessionId, kiloSessionId, sandboxId },
           });
           verifiedAllocationId = result?.verifiedAllocationId;
+          // The fence is the Sandbox DO's authenticated view of the live runtime incarnation: the
+          // presented handle must match it, so its allocation and wrapper ids are the verified pair
+          // the Session Sync lease is bound to.
+          fenceAllocationID = result?.fence.allocationId;
+          fenceWrapperInstanceID = result?.fence.wrapperInstanceId;
           if (purpose === 'presence-runner' && !verifiedAllocationId) return null;
           if (result) admittedSandboxId ??= sandboxId;
           localScopeView = result?.scopeView;
@@ -2665,9 +2818,29 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       localDenial = fenceOutcome;
     }
     if (local) {
-      if (!botRuntime && localScopeView === undefined && purpose === undefined) return local;
+      // Session Sync's host metadata is authoritative for a hosted session, so the grant carries
+      // the producer lease committed for exactly this verified incarnation.
+      let hostedProducer: RuntimeProxyCredential['hostedProducer'];
+      if (
+        target === 'session-ingest' &&
+        !botRuntime &&
+        fenceAllocationID !== undefined &&
+        fenceWrapperInstanceID !== undefined
+      ) {
+        const producerEpoch = await this.ensureSessionSyncLease(
+          fenceAllocationID,
+          fenceWrapperInstanceID
+        );
+        if (producerEpoch !== null) {
+          hostedProducer = { allocationID: fenceAllocationID, producerEpoch };
+        }
+      }
+      const hosted = hostedProducer === undefined ? {} : { hostedProducer };
+      if (!botRuntime && localScopeView === undefined && purpose === undefined)
+        return { ...local, ...hosted };
       return {
         ...local,
+        ...hosted,
         ...(botRuntime ? { botRuntime: true } : {}),
         ...(localScopeView === undefined ? {} : { scopeView: localScopeView }),
         ...(verifiedAllocationId === undefined ? {} : { verifiedAllocationId }),

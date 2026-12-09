@@ -81,6 +81,7 @@ function worktree(values: Partial<CloudAgentWorktree> = {}): CloudAgentWorktree 
     closed_session_ids: [],
     tab_order: [],
     last_activity_at: null,
+    session_manifest: [],
     ...values,
   };
 }

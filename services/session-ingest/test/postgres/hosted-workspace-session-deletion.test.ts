@@ -61,7 +61,9 @@ beforeAll(async () => {
       tab_order text[] NOT NULL DEFAULT '{}',
       updated_at timestamptz NOT NULL DEFAULT now(),
       deletion_started_at timestamptz,
-      deletion_sole_root_session_id text
+      deletion_sole_root_session_id text,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -217,6 +219,43 @@ describe('deleteHostedWorkspaceSessionRows', () => {
       { closed_session_ids: [rootKiloSessionId], tab_order: [rootKiloSessionId] },
     ]);
     expect(outcome.rows.every(row => row.cloud_agent_worktree_id === workspaceId)).toBe(true);
+  });
+
+  it('removes only the deleted chats from the workspace membership manifest', async () => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET session_manifest = ${JSON.stringify([
+        {
+          sessionId: rootKiloSessionId,
+          cloudAgentSessionId: rootCloudSessionId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: siblingKiloSessionId,
+          cloudAgentSessionId: siblingCloudSessionId,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ])}::jsonb
+      WHERE worktree_id = ${workspaceId}
+    `);
+    await deleteHostedWorkspaceSessionRows(client.db as unknown as WorkerDb, {
+      kiloUserId: userId,
+      workspaceId,
+      sessionId: siblingKiloSessionId,
+      cloudAgentSessionId: siblingCloudSessionId,
+    });
+    const [row] = (
+      await client.db.execute<{ session_manifest: unknown }>(sql`
+        SELECT session_manifest FROM pg_temp.cloud_agent_worktrees WHERE worktree_id = ${workspaceId}
+      `)
+    ).rows;
+    expect(row?.session_manifest).toEqual([
+      {
+        sessionId: rootKiloSessionId,
+        cloudAgentSessionId: rootCloudSessionId,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
   });
 
   it('rejects deleting the final hosted root and leaves the session intact', async () => {

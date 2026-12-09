@@ -1,6 +1,6 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { webhook_event_signatures, webhook_events, webhook_events_v2 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { after } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -78,16 +78,21 @@ function reportWebhookEventObjectFailure(
 }
 
 async function webhookEventExists(event: WebhookEventRef): Promise<boolean> {
-  // FOR SHARE waits for a release or user deletion that has deleted the row
-  // but not yet committed, and then skips the row.
-  const [row] = await db
-    .select({ id: webhook_events_v2.id })
-    .from(webhook_events_v2)
-    .where(
-      and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
-    )
-    .for('share');
-  return row !== undefined;
+  return db.transaction(async tx => {
+    // FOR SHARE waits for a release or user deletion that has deleted the row
+    // but not yet committed, and then skips the row. User deletion holds that
+    // lock across its R2 calls, so the wait is bounded; a timeout throws and
+    // leaves the object to the bucket's lifecycle rule.
+    await tx.execute(sql`SET LOCAL lock_timeout = '30s'`);
+    const [row] = await tx
+      .select({ id: webhook_events_v2.id })
+      .from(webhook_events_v2)
+      .where(
+        and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
+      )
+      .for('share');
+    return row !== undefined;
+  });
 }
 
 /**

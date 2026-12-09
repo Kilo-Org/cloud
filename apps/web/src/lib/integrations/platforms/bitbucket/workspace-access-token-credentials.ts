@@ -32,6 +32,7 @@ import {
 import { BitbucketWorkspaceAccessTokenMetadataSchema } from './metadata';
 import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
+  hasDirectOrganizationManagerRole,
   lockBitbucketWorkspaceAccessTokenOrganization as acquireOrganizationCredentialLock,
   requireBitbucketWorkspaceAccessTokenOrganizationManager,
   type BitbucketOrganizationManagerAuthority,
@@ -250,35 +251,11 @@ export async function disconnectBitbucketWorkspaceAccessToken(
 ): Promise<{ integrationId: string }> {
   const organizationId = canonicalizeOrganizationId(input.organizationId);
   await preauthorizeOrganizationManager(organizationId, input.actorUserId, input.authority);
-  // The binding row is what UTS admits a release against, so the grant must be dead before the
-  // row goes. A failed retirement throws here, leaving both for the retry to find again.
-  if (input.retireWorkflowGrant !== undefined) {
-    const [observed] = await db
-      .select({ metadata: platform_integrations.metadata })
-      .from(platform_integrations)
-      .where(
-        and(
-          eq(platform_integrations.id, input.integrationId),
-          eq(platform_integrations.owned_by_organization_id, organizationId),
-          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
-          eq(
-            platform_integrations.integration_type,
-            BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
-          )
-        )
-      );
-    if (!observed) {
-      throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
-    }
-    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(observed.metadata);
-    const workflowGrantId = metadata.success ? metadata.data.workflowGrantId : undefined;
-    if (workflowGrantId !== undefined) {
-      await input.retireWorkflowGrant(workflowGrantId);
-    }
-  }
   await input.beforeDisconnect?.();
 
   return db.transaction(async tx => {
+    // The same lock the auto-enroll bind takes. A grant bound while this disconnect waited is
+    // therefore read below and retired, never deleted with a live consent behind it.
     await acquireOrganizationCredentialLock(tx, organizationId);
     const actor = await requireOrganizationManager(
       tx,
@@ -289,6 +266,7 @@ export async function disconnectBitbucketWorkspaceAccessToken(
     const [integration] = await tx
       .select({
         id: platform_integrations.id,
+        metadata: platform_integrations.metadata,
         workspaceUuid: platform_integrations.platform_account_id,
         workspaceSlug: platform_integrations.platform_account_login,
       })
@@ -307,6 +285,14 @@ export async function disconnectBitbucketWorkspaceAccessToken(
       .for('update');
     if (!integration || !integration.workspaceUuid || !integration.workspaceSlug) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
+    }
+
+    // The binding row is what UTS admits a release against, so the grant must be dead before the
+    // row goes. A failed retirement aborts the transaction, leaving both for the retry to find.
+    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(integration.metadata);
+    const workflowGrantId = metadata.success ? metadata.data.workflowGrantId : undefined;
+    if (workflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
+      await input.retireWorkflowGrant(workflowGrantId);
     }
 
     await writeAudit({
@@ -704,7 +690,10 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
 }): Promise<BitbucketWorkspaceAccessTokenGrantEnrollment> {
   const organizationId = canonicalizeOrganizationId(input.organizationId);
   return db.transaction(async tx => {
+    // A contended lock must fail within the pass budget instead of waiting it out.
+    await tx.execute(sql`SET LOCAL lock_timeout = '3000ms'`);
     await acquireOrganizationCredentialLock(tx, organizationId);
+    if (!(await hasDirectOrganizationManagerRole(tx, organizationId, input.userId))) return 'skipped';
     const [current] = await tx
       .select({ metadata: platform_integrations.metadata })
       .from(platform_integrations)

@@ -5,6 +5,7 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { buildBitbucketOrganizationCredentialLockKey } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 
 export type BitbucketWorkspaceAccessTokenAuthorizedActor = {
   id: string;
@@ -101,4 +102,29 @@ export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
   }
 
   return { id: actor.id, email: actor.email, name: actor.name };
+}
+
+/**
+ * Whether `userId` holds a manager role **directly** in the organization. The token broker
+ * admits a release only through a direct `organization_memberships` row, so a role inherited
+ * from a parent organization does not qualify.
+ */
+export async function hasDirectOrganizationManagerRole(
+  tx: DrizzleTransaction,
+  organizationId: string,
+  userId: string
+): Promise<boolean> {
+  // The canonical membership-mutation lock: a concurrent demotion serializes with this read.
+  await lockOrganizationMembershipMutation(tx, organizationId, userId);
+  const [row] = await tx
+    .select({ role: organization_memberships.role })
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.kilo_user_id, userId)
+      )
+    )
+    .limit(1);
+  return row !== undefined && ORGANIZATION_BILLING_ROLES.some(role => role === row.role);
 }

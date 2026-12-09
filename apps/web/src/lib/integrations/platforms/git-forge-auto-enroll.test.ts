@@ -6,23 +6,24 @@ import {
   organization_memberships,
   organizations,
   platform_integrations,
-  user_github_app_tokens,
-  user_github_forge_grants,
 } from '@kilocode/db/schema';
-import { GITLAB_FORGE_GRANT_METADATA_KEY } from '@kilocode/worker-utils/gitlab-credential';
 import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
-import { eq } from 'drizzle-orm';
+import { buildBitbucketOrganizationCredentialLockKey } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  addUserToOrganization,
+  createOrganization,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 import type * as GitForgeGrants from './git-forge-grants';
-import type { revokeGitHubUserAuthorizationGrant } from './github/forge-grant';
 import {
   BITBUCKET_WORKSPACE_GRANT_ID_KEY,
   BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
+  disconnectBitbucketWorkspaceAccessToken,
 } from './bitbucket/workspace-access-token-credentials';
+import { enrollBitbucketCodeReviewGrant } from './bitbucket/code-review-grant';
 import {
   enrollUnenrolledGitForgeGrants,
   isGitForgeAutoEnrollCandidate,
@@ -30,19 +31,34 @@ import {
   type GitForgeAutoEnrollCounts,
 } from './git-forge-auto-enroll';
 
-const GITHUB_SCOPE = 'git-token-service:github-user-authorizations.read';
 const BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 const BITBUCKET_CODE_REVIEW_SCOPE = Object.values(BITBUCKET_CODE_REVIEW_SCOPES)[0];
+const ORPHANS_KEY = 'git-forge-auto-enroll:orphans';
 
 const mockCreateGrant = jestGlobals.fn<typeof GitForgeGrants.createGitForgeGrant>();
 const mockRetireWorkspaceGrant =
   jestGlobals.fn<typeof GitForgeGrants.retireBitbucketWorkspaceAccessTokenGrant>();
 const mockEndCodeReviewGrant =
   jestGlobals.fn<typeof GitForgeGrants.endBitbucketCodeReviewWorkflowGrant>();
-const mockRevokeGitHubGrant = jestGlobals.fn<typeof revokeGitHubUserAuthorizationGrant>();
-const mockRepairGitLab = jestGlobals.fn<typeof repairGitLabForgeGrantEnrollment>();
 const mockRedisSet =
   jestGlobals.fn<(key: string, value: string, options: unknown) => Promise<'OK' | null>>();
+const mockRedisGet = jestGlobals.fn<(key: string) => Promise<string | null>>();
+const mockHset = jestGlobals.fn<(key: string, field: string, value: string) => Promise<number>>();
+const mockExpire = jestGlobals.fn<(key: string, seconds: number) => Promise<number>>();
+const mockHkeys = jestGlobals.fn<(key: string) => Promise<string[]>>();
+const mockHget = jestGlobals.fn<(key: string, field: string) => Promise<string | null>>();
+const mockHdel = jestGlobals.fn<(key: string, field: string) => Promise<number>>();
+const mockGetRedis = jestGlobals.fn<() => Promise<unknown>>();
+
+const redisClient = {
+  set: mockRedisSet,
+  get: mockRedisGet,
+  hset: mockHset,
+  expire: mockExpire,
+  hkeys: mockHkeys,
+  hget: mockHget,
+  hdel: mockHdel,
+};
 
 jest.mock('./git-forge-grants', () => ({
   ...jest.requireActual('./git-forge-grants'),
@@ -57,23 +73,9 @@ jest.mock('./git-forge-grants', () => ({
     mockEndCodeReviewGrant(grantId, organizationId),
 }));
 
-jest.mock('./github/forge-grant', () => ({
-  ...jest.requireActual('./github/forge-grant'),
-  revokeGitHubUserAuthorizationGrant: (input: { grantId: string; generation: string }) =>
-    mockRevokeGitHubGrant(input),
-}));
-
-jest.mock('@/lib/integrations/gitlab-service', () => ({
-  repairGitLabForgeGrantEnrollment: (
-    owner: { type: 'user' | 'org'; id: string },
-    userId: string,
-    options?: { headers?: Headers; signal?: AbortSignal }
-  ) => mockRepairGitLab(owner, userId, options),
-}));
-
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/redis'),
-  getDeferredRedisClient: async () => ({ set: mockRedisSet }),
+  getDeferredRedisClient: () => mockGetRedis(),
 }));
 
 const EMPTY: GitForgeAutoEnrollCounts = { enrolled: 0, skipped: 0, failed: 0, denied: 0 };
@@ -82,34 +84,18 @@ const headers = () => new Headers({ cookie: 'kilo-web=fixture-session' });
 beforeEach(() => {
   jest.resetAllMocks();
   delete process.env.UTS_FORGE_GRANT_AUTO_ENROLL;
+  mockGetRedis.mockResolvedValue(redisClient);
   mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
   mockRedisSet.mockResolvedValue('OK');
+  mockRedisGet.mockResolvedValue(null);
+  mockHkeys.mockResolvedValue([]);
+  mockHget.mockResolvedValue(null);
+  mockHset.mockResolvedValue(1);
+  mockExpire.mockResolvedValue(1);
+  mockHdel.mockResolvedValue(1);
   mockRetireWorkspaceGrant.mockResolvedValue(undefined);
   mockEndCodeReviewGrant.mockResolvedValue(undefined);
-  mockRevokeGitHubGrant.mockResolvedValue(true);
-  mockRepairGitLab.mockResolvedValue('enrolled');
 });
-
-async function githubFixture() {
-  const user = await insertTestUser();
-  const generation = randomUUID();
-  const [token] = await db
-    .insert(user_github_app_tokens)
-    .values({
-      kilo_user_id: user.id,
-      github_app_type: 'standard',
-      credential_source: 'github_app',
-      github_user_id: randomUUID(),
-      github_login: 'fixture-login',
-      access_token_encrypted: 'opaque',
-      access_token_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-      refresh_token_encrypted: 'opaque',
-      refresh_token_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-      connection_generation: generation,
-    })
-    .returning({ id: user_github_app_tokens.id });
-  return { user, generation, tokenId: token.id };
-}
 
 async function workspaceFixture(input?: { ownerUserId?: string; organizationId?: string }) {
   const manager = input?.ownerUserId ? { id: input.ownerUserId } : await insertTestUser();
@@ -134,14 +120,16 @@ async function workspaceFixture(input?: { ownerUserId?: string; organizationId?:
   return { manager, organizationId, workspaceUuid, integrationId: integration.id };
 }
 
-async function codeReviewFixture() {
-  const manager = await insertTestUser();
-  const organization = await createTestOrganization('Auto enroll code review', manager.id, 0);
+async function codeReviewFixture(input?: { ownerUserId?: string; organizationId?: string }) {
+  const manager = input?.ownerUserId ? { id: input.ownerUserId } : await insertTestUser();
+  const organizationId =
+    input?.organizationId ??
+    (await createTestOrganization('Auto enroll code review', manager.id, 0)).id;
   const workspaceUuid = randomUUID();
   const [integration] = await db
     .insert(platform_integrations)
     .values({
-      owned_by_organization_id: organization.id,
+      owned_by_organization_id: organizationId,
       owned_by_user_id: null,
       created_by_user_id: manager.id,
       platform: 'bitbucket',
@@ -155,7 +143,7 @@ async function codeReviewFixture() {
   const [config] = await db
     .insert(agent_configs)
     .values({
-      owned_by_organization_id: organization.id,
+      owned_by_organization_id: organizationId,
       agent_type: 'code_review',
       platform: 'bitbucket',
       created_by: manager.id,
@@ -165,42 +153,11 @@ async function codeReviewFixture() {
     .returning({ id: agent_configs.id });
   return {
     manager,
-    organization,
+    organizationId,
     workspaceUuid,
     integrationId: integration.id,
     configId: config.id,
   };
-}
-
-async function gitlabFixture(input: { owner: 'user' | 'org'; tombstone?: boolean }) {
-  const user = await insertTestUser();
-  const organization =
-    input.owner === 'org' ? await createTestOrganization('Auto enroll gitlab', user.id, 0) : null;
-  const metadata = input.tombstone ? { [GITLAB_FORGE_GRANT_METADATA_KEY]: null } : {};
-  const [integration] = await db
-    .insert(platform_integrations)
-    .values({
-      owned_by_organization_id: organization?.id ?? null,
-      owned_by_user_id: organization === null ? user.id : null,
-      created_by_user_id: user.id,
-      platform: 'gitlab',
-      integration_type: 'pat',
-      platform_account_id: randomUUID(),
-      platform_account_login: 'fixture-user',
-      integration_status: 'active',
-      metadata,
-    })
-    .returning({ id: platform_integrations.id });
-  await db.insert(agent_configs).values({
-    owned_by_organization_id: organization?.id ?? null,
-    owned_by_user_id: organization === null ? user.id : null,
-    agent_type: 'code_review',
-    platform: 'gitlab',
-    created_by: user.id,
-    is_enabled: true,
-    config: { selected_repository_ids: ['123'] },
-  });
-  return { user, organization, integrationId: integration.id };
 }
 
 async function storedMetadata(integrationId: string): Promise<unknown> {
@@ -209,6 +166,10 @@ async function storedMetadata(integrationId: string): Promise<unknown> {
     .from(platform_integrations)
     .where(eq(platform_integrations.id, integrationId));
   return row.metadata;
+}
+
+function windowSet(userId: string) {
+  return [`git-forge-auto-enroll:${userId}`, '1', { nx: true, ex: 300 }];
 }
 
 describe('isGitForgeAutoEnrollCandidate', () => {
@@ -223,134 +184,86 @@ describe('isGitForgeAutoEnrollCandidate', () => {
 });
 
 describe('scheduleGitForgeAutoEnroll', () => {
-  it('claims one Redis window per user and enrolls once inside it', async () => {
-    const { user } = await githubFixture();
-    const minted = randomUUID();
-    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: minted });
+  it('skips the pass while another request owns the window, leaving the connection unenrolled', async () => {
+    const { manager, integrationId } = await workspaceFixture();
+    mockRedisSet.mockResolvedValueOnce(null);
 
-    const firstHeaders = headers();
-    await scheduleGitForgeAutoEnroll({ user, headersList: firstHeaders });
-    await scheduleGitForgeAutoEnroll({ user, headersList: headers() });
+    await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
 
-    expect(mockRedisSet).toHaveBeenNthCalledWith(1, `git-forge-auto-enroll:${user.id}`, '1', {
-      nx: true,
-      ex: 300,
+    expect(mockRedisSet).toHaveBeenCalledWith(...windowSet(manager.id));
+    expect(mockCreateGrant).not.toHaveBeenCalled();
+    await expect(storedMetadata(integrationId)).resolves.not.toHaveProperty(
+      BITBUCKET_WORKSPACE_GRANT_ID_KEY
+    );
+  });
+
+  it('runs one pass for two concurrent schedules', async () => {
+    const { manager } = await workspaceFixture();
+    const mintGate = Promise.withResolvers<{ kind: 'created'; grantId: string }>();
+    const mintStarted = Promise.withResolvers<void>();
+    mockCreateGrant.mockImplementation(() => {
+      mintStarted.resolve();
+      return mintGate.promise;
     });
-    expect(mockRedisSet).toHaveBeenCalledTimes(2);
+
+    const first = scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
+    await mintStarted.promise;
+    await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
+
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+    mintGate.resolve({ kind: 'created', grantId: randomUUID() });
+    await first;
     expect(mockCreateGrant).toHaveBeenCalledTimes(1);
   });
 
-  it('skips the window when Redis says another request owns it', async () => {
-    const { user } = await githubFixture();
-    mockRedisSet.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
-    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
+  it('fails closed when Redis is unreachable', async () => {
+    const { manager, integrationId } = await workspaceFixture();
+    mockGetRedis.mockRejectedValueOnce(new Error('redis down'));
 
-    await scheduleGitForgeAutoEnroll({ user, headersList: headers() });
-    await scheduleGitForgeAutoEnroll({ user, headersList: headers() });
+    await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
 
-    expect(mockCreateGrant).toHaveBeenCalledTimes(1);
+    expect(mockCreateGrant).not.toHaveBeenCalled();
+    await expect(storedMetadata(integrationId)).resolves.not.toHaveProperty(
+      BITBUCKET_WORKSPACE_GRANT_ID_KEY
+    );
   });
 
-  it('enrolls anyway when Redis is unreachable', async () => {
-    const { user, generation } = await githubFixture();
-    const minted = randomUUID();
-    mockRedisSet.mockRejectedValueOnce(new Error('redis down'));
-    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: minted });
+  it('backs off a refused connection instead of minting on every window', async () => {
+    const { manager, integrationId } = await workspaceFixture();
+    mockCreateGrant.mockResolvedValueOnce({ kind: 'denied' });
 
-    await scheduleGitForgeAutoEnroll({ user, headersList: headers() });
+    await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
 
-    const rows = await db
-      .select({ grantId: user_github_forge_grants.grant_id })
-      .from(user_github_forge_grants)
-      .where(eq(user_github_forge_grants.connection_generation, generation));
-    expect(rows).toEqual([{ grantId: minted }]);
+    expect(mockCreateGrant).toHaveBeenCalledTimes(1);
+    const backoffKey = `git-forge-auto-enroll:backoff:${manager.id}:bitbucketWorkspace:${integrationId}`;
+    expect(mockRedisSet).toHaveBeenCalledWith(backoffKey, 'denied', { ex: 3600 });
+
+    mockRedisGet.mockResolvedValue('1');
+    await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
+    expect(mockCreateGrant).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('enrollUnenrolledGitForgeGrants', () => {
   it('refuses a bearer request, which carries no browser consent', async () => {
-    const { user } = await githubFixture();
     await expect(
       enrollUnenrolledGitForgeGrants({
-        userId: user.id,
+        userId: 'test-user',
         headers: new Headers({ authorization: 'Bearer fixture' }),
       })
-    ).resolves.toEqual({
-      github: EMPTY,
-      bitbucketWorkspace: EMPTY,
-      bitbucketCodeReview: EMPTY,
-      gitlab: EMPTY,
-    });
+    ).resolves.toEqual({ bitbucketWorkspace: EMPTY, bitbucketCodeReview: EMPTY });
     expect(mockCreateGrant).not.toHaveBeenCalled();
   });
 
-  it('enrolls a live personal GitHub connection from the captured headers', async () => {
-    const { user, generation } = await githubFixture();
+  it('enrolls a Bitbucket workspace connection the user manages directly', async () => {
+    const { manager, organizationId, integrationId } = await workspaceFixture();
     const minted = randomUUID();
     mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: minted });
     const captured = headers();
 
-    const summary = await enrollUnenrolledGitForgeGrants({ userId: user.id, headers: captured });
-
-    expect(summary.github).toEqual({ enrolled: 1, skipped: 0, failed: 0, denied: 0 });
-    expect(mockCreateGrant).toHaveBeenCalledWith(captured, user.id, { scopes: [GITHUB_SCOPE] });
-    const rows = await db
-      .select({
-        grantId: user_github_forge_grants.grant_id,
-        environment: user_github_forge_grants.environment,
-      })
-      .from(user_github_forge_grants)
-      .where(eq(user_github_forge_grants.connection_generation, generation));
-    expect(rows).toEqual([{ grantId: minted, environment: 'development' }]);
-  });
-
-  it('retires the minted GitHub grant when another writer bound the connection first', async () => {
-    const { user, generation, tokenId } = await githubFixture();
-    const minted = randomUUID();
-    const winner = randomUUID();
-    mockCreateGrant.mockImplementation(async () => {
-      await db.insert(user_github_forge_grants).values({
-        grant_id: winner,
-        authorization_id: tokenId,
-        connection_generation: generation,
-        environment: 'development',
-      });
-      return { kind: 'created', grantId: minted };
-    });
-
-    const summary = await enrollUnenrolledGitForgeGrants({ userId: user.id, headers: headers() });
-
-    expect(summary.github).toEqual({ enrolled: 0, skipped: 1, failed: 0, denied: 0 });
-    expect(mockRevokeGitHubGrant).toHaveBeenCalledWith({ grantId: minted, generation });
-    const rows = await db
-      .select({ grantId: user_github_forge_grants.grant_id })
-      .from(user_github_forge_grants)
-      .where(eq(user_github_forge_grants.connection_generation, generation));
-    expect(rows).toEqual([{ grantId: winner }]);
-  });
-
-  it('counts a refused GitHub consent without writing a binding', async () => {
-    const { user, generation } = await githubFixture();
-    mockCreateGrant.mockResolvedValue({ kind: 'denied' });
-
-    const summary = await enrollUnenrolledGitForgeGrants({ userId: user.id, headers: headers() });
-
-    expect(summary.github).toEqual({ enrolled: 0, skipped: 0, failed: 0, denied: 1 });
-    const rows = await db
-      .select({ grantId: user_github_forge_grants.grant_id })
-      .from(user_github_forge_grants)
-      .where(eq(user_github_forge_grants.connection_generation, generation));
-    expect(rows).toEqual([]);
-  });
-
-  it('enrolls a Bitbucket workspace connection the user manages', async () => {
-    const { manager, organizationId, integrationId } = await workspaceFixture();
-    const minted = randomUUID();
-    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: minted });
-
     const summary = await enrollUnenrolledGitForgeGrants({
       userId: manager.id,
-      headers: headers(),
+      headers: captured,
     });
 
     expect(summary.bitbucketWorkspace).toEqual({
@@ -359,7 +272,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
       failed: 0,
       denied: 0,
     });
-    expect(mockCreateGrant).toHaveBeenCalledWith(expect.any(Headers), manager.id, {
+    expect(mockCreateGrant).toHaveBeenCalledWith(captured, manager.id, {
       scopes: [BITBUCKET_WORKSPACE_SCOPE],
       org: organizationId,
     });
@@ -369,10 +282,39 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     });
   });
 
-  it('enrolls a child organization through the parent organization owner role', async () => {
+  it.each(['owner', 'admin', 'billing_manager'] as const)(
+    'enrolls a child organization where the user holds a direct %s role',
+    async role => {
+      const manager = await insertTestUser();
+      const parent = await createTestOrganization('Auto enroll parent', manager.id, 0);
+      const child = await createOrganization('Auto enroll child');
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      await addUserToOrganization(child.id, manager.id, role);
+      const { integrationId } = await workspaceFixture({
+        ownerUserId: manager.id,
+        organizationId: child.id,
+      });
+      mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
+
+      const summary = await enrollUnenrolledGitForgeGrants({
+        userId: manager.id,
+        headers: headers(),
+      });
+
+      expect(summary.bitbucketWorkspace.enrolled).toBe(1);
+      await expect(storedMetadata(integrationId)).resolves.toHaveProperty(
+        BITBUCKET_WORKSPACE_GRANT_ID_KEY
+      );
+    }
+  );
+
+  it('never enrolls a parent-organization owner who only inherits the child role', async () => {
     const manager = await insertTestUser();
-    const parent = await createTestOrganization('Auto enroll parent', manager.id, 0);
-    const child = await createOrganization('Auto enroll child');
+    const parent = await createTestOrganization('Auto enroll inherited parent', manager.id, 0);
+    const child = await createOrganization('Auto enroll inherited child');
     await db
       .update(organizations)
       .set({ parent_organization_id: parent.id })
@@ -381,43 +323,46 @@ describe('enrollUnenrolledGitForgeGrants', () => {
       ownerUserId: manager.id,
       organizationId: child.id,
     });
-    const minted = randomUUID();
-    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: minted });
 
     const summary = await enrollUnenrolledGitForgeGrants({
       userId: manager.id,
       headers: headers(),
     });
 
-    expect(summary.bitbucketWorkspace.enrolled).toBe(1);
-    await expect(storedMetadata(integrationId)).resolves.toMatchObject({
-      [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: minted,
-      [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: manager.id,
-    });
+    expect(summary.bitbucketWorkspace).toEqual(EMPTY);
+    expect(mockCreateGrant).not.toHaveBeenCalled();
+    await expect(storedMetadata(integrationId)).resolves.not.toHaveProperty(
+      BITBUCKET_WORKSPACE_GRANT_ID_KEY
+    );
   });
 
-  it('leaves an inherited member without a manager role out', async () => {
-    const manager = await insertTestUser();
-    const member = await insertTestUser();
-    const organization = await createTestOrganization('Auto enroll member', manager.id, 0);
-    await db.insert(organization_memberships).values({
-      organization_id: organization.id,
-      kilo_user_id: member.id,
-      role: 'member',
+  it('aborts the bind and retires the mint when the manager is demoted mid-mint', async () => {
+    const { manager, organizationId, integrationId } = await workspaceFixture();
+    const minted = randomUUID();
+    mockCreateGrant.mockImplementation(async () => {
+      await db
+        .delete(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, organizationId),
+            eq(organization_memberships.kilo_user_id, manager.id)
+          )
+        );
+      return { kind: 'created', grantId: minted };
     });
-    const { integrationId } = await workspaceFixture({
-      ownerUserId: manager.id,
-      organizationId: organization.id,
-    });
-    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
 
     const summary = await enrollUnenrolledGitForgeGrants({
-      userId: member.id,
+      userId: manager.id,
       headers: headers(),
     });
 
-    expect(summary.bitbucketWorkspace).toEqual(EMPTY);
-    expect(mockCreateGrant).not.toHaveBeenCalled();
+    expect(summary.bitbucketWorkspace).toEqual({
+      enrolled: 0,
+      skipped: 1,
+      failed: 0,
+      denied: 0,
+    });
+    expect(mockRetireWorkspaceGrant).toHaveBeenCalledWith(minted, organizationId);
     await expect(storedMetadata(integrationId)).resolves.not.toHaveProperty(
       BITBUCKET_WORKSPACE_GRANT_ID_KEY
     );
@@ -458,6 +403,76 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     });
   });
 
+  it('records an unconfirmed retirement and drains it on the next pass', async () => {
+    const { manager, organizationId, integrationId } = await workspaceFixture();
+    const minted = randomUUID();
+    mockCreateGrant.mockImplementation(async () => {
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            displayName: 'Acme',
+            [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: randomUUID(),
+            [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: manager.id,
+          },
+        })
+        .where(eq(platform_integrations.id, integrationId));
+      return { kind: 'created', grantId: minted };
+    });
+    mockRetireWorkspaceGrant.mockRejectedValueOnce(new Error('uts down'));
+
+    await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
+
+    const field = `bitbucketWorkspace:${organizationId}:${minted}`;
+    expect(mockHset).toHaveBeenCalledWith(ORPHANS_KEY, field, expect.any(String));
+    expect(JSON.parse(mockHset.mock.calls[0][2])).toMatchObject({
+      platform: 'bitbucketWorkspace',
+      organizationId,
+      integrationId,
+      userId: manager.id,
+      grantId: minted,
+    });
+
+    mockHkeys.mockResolvedValue([field]);
+    mockHget.mockResolvedValue(mockHset.mock.calls[0][2]);
+    const other = await insertTestUser();
+    await scheduleGitForgeAutoEnroll({ user: other, headersList: headers() });
+
+    expect(mockRetireWorkspaceGrant).toHaveBeenLastCalledWith(minted, organizationId);
+    expect(mockHdel).toHaveBeenCalledWith(ORPHANS_KEY, field);
+  });
+
+  it('forgets an orphan record whose grant the database actually bound', async () => {
+    const { manager, organizationId, integrationId } = await workspaceFixture();
+    const bound = randomUUID();
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          displayName: 'Acme',
+          [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: bound,
+          [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: manager.id,
+        },
+      })
+      .where(eq(platform_integrations.id, integrationId));
+    const field = `bitbucketWorkspace:${organizationId}:${bound}`;
+    mockHkeys.mockResolvedValue([field]);
+    mockHget.mockResolvedValue(
+      JSON.stringify({
+        platform: 'bitbucketWorkspace',
+        organizationId,
+        integrationId,
+        userId: manager.id,
+        grantId: bound,
+      })
+    );
+
+    await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
+
+    expect(mockHdel).toHaveBeenCalledWith(ORPHANS_KEY, field);
+    expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
+  });
+
   it('enrolls an enabled Bitbucket Code Reviewer with no grant row', async () => {
     const { manager, workspaceUuid, integrationId } = await codeReviewFixture();
     const minted = randomUUID();
@@ -486,15 +501,16 @@ describe('enrollUnenrolledGitForgeGrants', () => {
   });
 
   it('never re-enrolls a Bitbucket Code Reviewer whose grant row was revoked', async () => {
-    const { manager, organization, workspaceUuid, integrationId } = await codeReviewFixture();
+    const { manager, organizationId, workspaceUuid, integrationId } = await codeReviewFixture();
     await db.insert(bitbucket_code_review_grants).values({
       grant_id: randomUUID(),
-      organization_id: organization.id,
+      organization_id: organizationId,
       platform_integration_id: integrationId,
       workspace_uuid: workspaceUuid,
       kilo_user_id: manager.id,
       revoked_at: new Date().toISOString(),
     });
+    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
 
     const summary = await enrollUnenrolledGitForgeGrants({
       userId: manager.id,
@@ -510,7 +526,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
   });
 
   it('ends the minted Code Reviewer grant when a concurrent enrollment inserted first', async () => {
-    const { manager, organization, workspaceUuid, integrationId } = await codeReviewFixture();
+    const { manager, organizationId, workspaceUuid, integrationId } = await codeReviewFixture();
     const minted = randomUUID();
     const winner = randomUUID();
     const workspaceGrant = randomUUID();
@@ -520,7 +536,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
       }
       await db.insert(bitbucket_code_review_grants).values({
         grant_id: winner,
-        organization_id: organization.id,
+        organization_id: organizationId,
         platform_integration_id: integrationId,
         workspace_uuid: workspaceUuid,
         kilo_user_id: manager.id,
@@ -539,101 +555,106 @@ describe('enrollUnenrolledGitForgeGrants', () => {
       failed: 0,
       denied: 0,
     });
-    expect(mockEndCodeReviewGrant).toHaveBeenCalledWith(minted, organization.id);
+    expect(mockEndCodeReviewGrant).toHaveBeenCalledWith(minted, organizationId);
     const rows = await db
       .select({ grantId: bitbucket_code_review_grants.grant_id })
       .from(bitbucket_code_review_grants)
       .where(eq(bitbucket_code_review_grants.platform_integration_id, integrationId));
     expect(rows).toEqual([{ grantId: winner }]);
   });
+});
 
-  it('repairs a personal GitLab connection with the captured headers', async () => {
-    const { user } = await gitlabFixture({ owner: 'user' });
-    const captured = headers();
+describe('Bitbucket disconnect fencing', () => {
+  it('retires a grant bound while disconnect waited on the organization lock', async () => {
+    const { manager, organizationId, integrationId } = await workspaceFixture();
+    const bound = randomUUID();
+    const binderGate = Promise.withResolvers<void>();
 
-    const summary = await enrollUnenrolledGitForgeGrants({ userId: user.id, headers: captured });
+    // The concurrent bind holds the organization lock and commits only when disconnect's
+    // `beforeDisconnect` lets it, so the disconnect must read the bound metadata afterwards.
+    const holder = db.transaction(async tx => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${buildBitbucketOrganizationCredentialLockKey(organizationId)}, 0))`
+      );
+      await binderGate.promise;
+      await tx
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            displayName: 'Acme',
+            [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: bound,
+            [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: manager.id,
+          },
+        })
+        .where(eq(platform_integrations.id, integrationId));
+    });
 
-    expect(summary.gitlab).toEqual({ enrolled: 1, skipped: 0, failed: 0, denied: 0 });
-    expect(mockRepairGitLab).toHaveBeenCalledWith(
-      { type: 'user', id: user.id },
-      user.id,
-      expect.objectContaining({ headers: captured, signal: expect.any(AbortSignal) })
-    );
+    const retireWorkflowGrant = jestGlobals.fn<(grantId: string) => Promise<void>>();
+    retireWorkflowGrant.mockResolvedValue(undefined);
+    const disconnect = disconnectBitbucketWorkspaceAccessToken({
+      organizationId,
+      actorUserId: manager.id,
+      integrationId,
+      authority: 'member',
+      beforeDisconnect: async () => {
+        binderGate.resolve();
+        await holder;
+      },
+      retireWorkflowGrant,
+    });
+
+    await disconnect;
+
+    expect(retireWorkflowGrant).toHaveBeenCalledWith(bound);
+    const [row] = await db
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integrationId));
+    expect(row).toBeUndefined();
   });
+});
 
-  it('repairs a GitLab connection whose binding is a null tombstone', async () => {
-    const { user } = await gitlabFixture({ owner: 'user', tombstone: true });
-
-    const summary = await enrollUnenrolledGitForgeGrants({ userId: user.id, headers: headers() });
-
-    expect(summary.gitlab.enrolled).toBe(1);
-    expect(mockRepairGitLab).toHaveBeenCalledTimes(1);
-  });
-
-  it('repairs an organization GitLab connection as the managing user', async () => {
-    const { user } = await gitlabFixture({ owner: 'org' });
-
-    const summary = await enrollUnenrolledGitForgeGrants({ userId: user.id, headers: headers() });
-
-    expect(summary.gitlab.enrolled).toBe(1);
-    expect(mockRepairGitLab).toHaveBeenCalledWith(
-      { type: 'org', id: expect.any(String) },
-      user.id,
-      expect.objectContaining({ headers: expect.any(Headers) })
-    );
-  });
-
-  it('counts a revoked GitLab subject as denied and an outage as failed', async () => {
-    const revoked = await gitlabFixture({ owner: 'user' });
-    mockRepairGitLab.mockResolvedValueOnce('subject_revoked');
-    await expect(
-      enrollUnenrolledGitForgeGrants({ userId: revoked.user.id, headers: headers() })
-    ).resolves.toMatchObject({ gitlab: { ...EMPTY, denied: 1 } });
-
-    const outage = await gitlabFixture({ owner: 'user' });
-    mockRepairGitLab.mockResolvedValueOnce('unavailable');
-    await expect(
-      enrollUnenrolledGitForgeGrants({ userId: outage.user.id, headers: headers() })
-    ).resolves.toMatchObject({ gitlab: { ...EMPTY, failed: 1 } });
-  });
-
-  it('keeps enrolling sibling platforms when one mint is denied', async () => {
-    const manager = await insertTestUser();
-    const generation = randomUUID();
-    await db.insert(user_github_app_tokens).values({
+describe('Bitbucket Code Reviewer enrollment serialization', () => {
+  it('replaces a live auto-enrolled grant instead of colliding with it', async () => {
+    const { manager, organizationId, workspaceUuid, integrationId } = await codeReviewFixture();
+    const autoEnrolled = randomUUID();
+    await db.insert(bitbucket_code_review_grants).values({
+      grant_id: autoEnrolled,
+      organization_id: organizationId,
+      platform_integration_id: integrationId,
+      workspace_uuid: workspaceUuid,
       kilo_user_id: manager.id,
-      github_app_type: 'standard',
-      credential_source: 'github_app',
-      github_user_id: randomUUID(),
-      github_login: 'fixture-login',
-      access_token_encrypted: 'opaque',
-      access_token_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-      refresh_token_encrypted: 'opaque',
-      refresh_token_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-      connection_generation: generation,
     });
-    const { integrationId } = await workspaceFixture({ ownerUserId: manager.id });
-    const workspaceGrant = randomUUID();
-    mockCreateGrant.mockImplementation(async (_headers, _userId, request) =>
-      request.scopes.includes(GITHUB_SCOPE)
-        ? { kind: 'denied' }
-        : { kind: 'created', grantId: workspaceGrant }
+    const interactive = randomUUID();
+    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: interactive });
+
+    await expect(
+      enrollBitbucketCodeReviewGrant({
+        headers: headers(),
+        userId: manager.id,
+        organizationId,
+        workspace: {
+          integrationId,
+          workspaceUuid,
+          workspaceSlug: 'acme',
+        },
+        keepLive: false,
+      })
+    ).resolves.toEqual({ kind: 'enrolled' });
+
+    expect(mockEndCodeReviewGrant).toHaveBeenCalledWith(autoEnrolled, organizationId);
+    const rows = await db
+      .select({
+        grantId: bitbucket_code_review_grants.grant_id,
+        revokedAt: bitbucket_code_review_grants.revoked_at,
+      })
+      .from(bitbucket_code_review_grants)
+      .where(eq(bitbucket_code_review_grants.platform_integration_id, integrationId));
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { grantId: autoEnrolled, revokedAt: expect.any(String) },
+        { grantId: interactive, revokedAt: null },
+      ])
     );
-
-    const summary = await enrollUnenrolledGitForgeGrants({
-      userId: manager.id,
-      headers: headers(),
-    });
-
-    expect(summary.github.denied).toBe(1);
-    expect(summary.bitbucketWorkspace.enrolled).toBe(1);
-    const githubRows = await db
-      .select({ grantId: user_github_forge_grants.grant_id })
-      .from(user_github_forge_grants)
-      .where(eq(user_github_forge_grants.connection_generation, generation));
-    expect(githubRows).toEqual([]);
-    await expect(storedMetadata(integrationId)).resolves.toMatchObject({
-      [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: workspaceGrant,
-    });
   });
 });

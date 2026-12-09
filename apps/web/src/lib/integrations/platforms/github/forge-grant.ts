@@ -131,57 +131,6 @@ export async function githubForgeGrantRetirementPending(input: {
   return row !== undefined;
 }
 
-/**
- * Asks UTS to end one grant this workload minted. `true` means UTS confirmed it is gone, whether
- * this call ended it or an earlier one did.
- */
-async function requestGitHubGrantRetirement(input: {
-  url: URL;
-  credential: string;
-  grantId: string;
-  generation: string;
-}): Promise<boolean> {
-  const response = await fetch(input.url, {
-    method: 'POST',
-    cache: 'no-store',
-    redirect: 'error',
-    headers: { authorization: `Bearer ${input.credential}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      grant_id: input.grantId,
-      target: `github-user-authorization:${input.generation}`,
-    }),
-    signal: AbortSignal.timeout(3_000),
-  }).catch(() => null);
-  if (response?.status === 204) return true;
-  await response?.body?.cancel().catch(() => undefined);
-  return false;
-}
-
-/**
- * Ends one minted grant UTS still holds. A caller that bound no row -- a lost race or a
- * disconnect during the mint -- uses this so the request leaves no live consent behind.
- */
-export async function revokeGitHubUserAuthorizationGrant(input: {
-  grantId: string;
-  generation: string;
-}): Promise<boolean> {
-  try {
-    const connection = await gitForgeUtsConnection();
-    if (!connection) return false;
-    const credential = await stsServiceTokenFrom(connection.sts, {
-      audience: 'uts',
-      scope: UTS_WORK_GRANT_REVOKE_SCOPE,
-    });
-    return await requestGitHubGrantRetirement({
-      url: new URL(UTS_WORK_GRANT_REVOKE_PATH, connection.issuer),
-      credential,
-      ...input,
-    });
-  } catch {
-    return false;
-  }
-}
-
 /** Retire exact grants after a connection changes; the cron retries rows left by outages. */
 export async function retireGitHubForgeGrants(authorizationId?: string): Promise<void> {
   if (process.env.GITHUB_USER_FORGE_RETIREMENTS !== 'on') return;
@@ -209,16 +158,22 @@ export async function retireGitHubForgeGrants(authorizationId?: string): Promise
     const url = new URL(UTS_WORK_GRANT_REVOKE_PATH, connection.issuer);
     const outcomes = await Promise.allSettled(
       rows.map(async ({ grantId, generation }) => {
-        const confirmed = await requestGitHubGrantRetirement({
-          url,
-          credential,
-          grantId,
-          generation,
-        });
-        if (confirmed) {
+        const response = await fetch(url, {
+          method: 'POST',
+          cache: 'no-store',
+          redirect: 'error',
+          headers: { authorization: `Bearer ${credential}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            grant_id: grantId,
+            target: `github-user-authorization:${generation}`,
+          }),
+          signal: AbortSignal.timeout(3_000),
+        }).catch(() => null);
+        if (response?.status === 204) {
           await db.delete(grants).where(eq(grants.grant_id, grantId));
           return;
         }
+        await response?.body?.cancel().catch(() => undefined);
         await db
           .update(grants)
           .set({ next_retire_attempt_at: sql`now() + interval '1 minute'` })

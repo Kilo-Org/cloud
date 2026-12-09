@@ -1,28 +1,20 @@
 import 'server-only';
 
-import {
-  ORGANIZATION_BILLING_ROLES,
-  ORGANIZATION_ROLE_PRIORITY,
-} from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   agent_configs,
   bitbucket_code_review_grants,
+  organization_memberships,
   platform_integrations,
-  user_github_app_tokens,
-  user_github_forge_grants,
 } from '@kilocode/db/schema';
 import { BITBUCKET_CODE_REVIEW_SCOPES, type UtsEnvironment } from '@kilocode/uts-contracts';
-import { readGitLabForgeGrantBinding } from '@kilocode/worker-utils/gitlab-credential';
-import { and, eq, inArray, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notExists, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
+import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
-import type { AgentConfigOwner } from '@/lib/agent-config/db/agent-configs';
-import type { GitLabForgeGrantEnrollment } from './gitlab/forge-grant';
-import { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 import {
   createGitForgeGrant,
   endBitbucketCodeReviewWorkflowGrant,
@@ -34,9 +26,8 @@ import {
   enrollUnenrolledBitbucketWorkspaceAccessTokenGrant,
 } from './bitbucket/workspace-access-token-credentials';
 import { enrollUnenrolledBitbucketCodeReviewGrant } from './bitbucket/code-review-grant';
-import { GITHUB_USER_TOKEN_SCOPE, revokeGitHubUserAuthorizationGrant } from './github/forge-grant';
 
-/** One connection's outcome on one platform. */
+/** One connection's outcome on one surface. */
 export type GitForgeAutoEnrollCounts = {
   enrolled: number;
   skipped: number;
@@ -44,14 +35,17 @@ export type GitForgeAutoEnrollCounts = {
   denied: number;
 };
 
+/** The two surfaces the background backfill cannot enroll: it is refused by organization SSO. */
 export type GitForgeAutoEnrollSummary = {
-  github: GitForgeAutoEnrollCounts;
   bitbucketWorkspace: GitForgeAutoEnrollCounts;
   bitbucketCodeReview: GitForgeAutoEnrollCounts;
-  gitlab: GitForgeAutoEnrollCounts;
 };
 
+type Surface = keyof GitForgeAutoEnrollSummary;
+
 type PlatformResult = { counts: GitForgeAutoEnrollCounts; candidates: number };
+
+type Redis = RedisClient;
 
 type AutoEnrollContext = {
   userId: string;
@@ -59,13 +53,36 @@ type AutoEnrollContext = {
   environment: UtsEnvironment;
   managerOrganizationIds: string[];
   deadlineAt: number;
+  redis: Redis;
 };
+
+/** One minted grant the bind did not take, kept until UTS confirms its retirement. */
+const orphanRecordSchema = z
+  .object({
+    platform: z.enum(['bitbucketWorkspace', 'bitbucketCodeReview']),
+    organizationId: z.uuid(),
+    integrationId: z.uuid(),
+    userId: z.string().min(1),
+    grantId: z.uuid(),
+  })
+  .strict();
+
+type OrphanRecord = z.infer<typeof orphanRecordSchema>;
 
 /** The whole deferred pass stops starting new items after this budget. */
 const AUTO_ENROLL_BUDGET_MS = 60_000;
 /** One request per user per window does the work; the rest of the page loads skip it. */
 const AUTO_ENROLL_WINDOW_KEY_PREFIX = 'git-forge-auto-enroll:';
 const AUTO_ENROLL_WINDOW_SECONDS = 300;
+const BACKOFF_KEY_PREFIX = 'git-forge-auto-enroll:backoff:';
+/** A refused consent is not retried for an hour: another visit would be refused the same way. */
+const DENIED_BACKOFF_SECONDS = 3_600;
+/** A transient failure retries sooner, but never on every page load. */
+const ERROR_BACKOFF_SECONDS = 900;
+/** Unconfirmed retirements, drained a bounded number per pass. */
+const ORPHANS_KEY = 'git-forge-auto-enroll:orphans';
+const ORPHAN_TTL_SECONDS = 7 * 86_400;
+const MAX_ORPHANS_PER_PASS = 10;
 
 /** Per-process single-flight: a burst of requests before the cache write lands shares one run. */
 const inFlight = new Set<string>();
@@ -78,22 +95,21 @@ const zeroCounts = (): GitForgeAutoEnrollCounts => ({
 });
 
 const zeroSummary = (): GitForgeAutoEnrollSummary => ({
-  github: zeroCounts(),
   bitbucketWorkspace: zeroCounts(),
   bitbucketCodeReview: zeroCounts(),
-  gitlab: zeroCounts(),
 });
+
+function logAutoEnrollEvent(event: string, fields: Record<string, unknown> = {}): void {
+  logExceptInTest(JSON.stringify({ event, ...fields }));
+}
 
 /** One item's failure is its own row: an internal id, never an account, token or header. */
 function logItemError(platform: string, resourceId: string, error: unknown): void {
-  logExceptInTest(
-    JSON.stringify({
-      event: 'git_forge_auto_enroll.item_failed',
-      platform,
-      resourceId,
-      reason: error instanceof Error ? error.name : typeof error,
-    })
-  );
+  logAutoEnrollEvent('git_forge_auto_enroll.item_failed', {
+    platform,
+    resourceId,
+    reason: error instanceof Error ? error.name : typeof error,
+  });
 }
 
 /**
@@ -106,83 +122,245 @@ export function isGitForgeAutoEnrollCandidate(ctx: {
   return process.env.UTS_FORGE_GRANT_AUTO_ENROLL !== 'off' && ctx.browserSessionFamily === 'uts';
 }
 
-/**
- * Claims this user's debounce window. A cache outage fails open: the per-item fences make a
- * duplicate run harmless, so losing the debounce must not lose the enrollment.
- */
-async function claimAutoEnrollWindow(userId: string): Promise<boolean> {
+async function deferredRedis(): Promise<Redis | null> {
   try {
-    const redis = await getDeferredRedisClient();
-    const claimed = await redis.set(`${AUTO_ENROLL_WINDOW_KEY_PREFIX}${userId}`, '1', {
-      nx: true,
-      ex: AUTO_ENROLL_WINDOW_SECONDS,
-    });
-    return claimed !== null;
+    return await getDeferredRedisClient();
   } catch {
-    logExceptInTest(JSON.stringify({ event: 'git_forge_auto_enroll.debounce_unavailable' }));
-    return true;
+    return null;
+  }
+}
+
+type WindowClaim =
+  | { kind: 'claimed'; redis: Redis }
+  | { kind: 'owned' }
+  | { kind: 'unavailable' };
+
+/**
+ * Claims this user's debounce window. Unlike the grants themselves, the pass is opportunistic:
+ * an unreachable cache skips it rather than sending page-load traffic to Postgres on every
+ * request.
+ */
+async function claimAutoEnrollWindow(userId: string): Promise<WindowClaim> {
+  const redis = await deferredRedis();
+  if (redis === null) return { kind: 'unavailable' };
+  try {
+    const claimed = await redis.set(
+      `${AUTO_ENROLL_WINDOW_KEY_PREFIX}${userId}`,
+      '1',
+      { nx: true, ex: AUTO_ENROLL_WINDOW_SECONDS }
+    );
+    return claimed === null ? { kind: 'owned' } : { kind: 'claimed', redis };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+function backoffKey(userId: string, platform: Surface, integrationId: string): string {
+  return `${BACKOFF_KEY_PREFIX}${userId}:${platform}:${integrationId}`;
+}
+
+async function isBackedOff(redis: Redis, key: string): Promise<boolean> {
+  try {
+    return (await redis.get(key)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+async function setBackoff(
+  redis: Redis,
+  key: string,
+  seconds: number,
+  reason: string
+): Promise<void> {
+  try {
+    await redis.set(key, reason, { ex: seconds });
+  } catch {
+    logAutoEnrollEvent('git_forge_auto_enroll.backoff_unavailable');
+  }
+}
+
+function orphanField(record: OrphanRecord): string {
+  return `${record.platform}:${record.organizationId}:${record.grantId}`;
+}
+
+async function recordOrphan(redis: Redis, record: OrphanRecord): Promise<void> {
+  try {
+    await redis.hset(ORPHANS_KEY, orphanField(record), JSON.stringify(record));
+    await redis.expire(ORPHANS_KEY, ORPHAN_TTL_SECONDS);
+  } catch {
+    logAutoEnrollEvent('git_forge_auto_enroll.orphan_unrecorded', {
+      platform: record.platform,
+      resourceId: record.integrationId,
+    });
+  }
+}
+
+async function retireMintedGrant(record: OrphanRecord): Promise<void> {
+  if (record.platform === 'bitbucketWorkspace') {
+    await retireBitbucketWorkspaceAccessTokenGrant(record.grantId, record.organizationId);
+    return;
+  }
+  await endBitbucketCodeReviewWorkflowGrant(record.grantId, record.organizationId);
+}
+
+/** Retires a mint the bind did not take, or keeps it for the next pass when UTS did not confirm. */
+async function retireOrRecord(redis: Redis, record: OrphanRecord): Promise<void> {
+  try {
+    await retireMintedGrant(record);
+  } catch {
+    logAutoEnrollEvent('git_forge_auto_enroll.retirement_unconfirmed', {
+      platform: record.platform,
+      resourceId: record.integrationId,
+    });
+    await recordOrphan(redis, record);
+  }
+}
+
+/** Whether the database still binds this exact grant, so retirement must be skipped. */
+async function grantIsBound(record: OrphanRecord): Promise<boolean> {
+  if (record.platform === 'bitbucketWorkspace') {
+    const [row] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, record.integrationId))
+      .limit(1);
+    if (row === undefined) return false;
+    const metadata: unknown = row.metadata;
+    return (
+      typeof metadata === 'object' &&
+      metadata !== null &&
+      !Array.isArray(metadata) &&
+      Reflect.get(metadata, BITBUCKET_WORKSPACE_GRANT_ID_KEY) === record.grantId
+    );
+  }
+  const [row] = await db
+    .select({ id: bitbucket_code_review_grants.id })
+    .from(bitbucket_code_review_grants)
+    .where(eq(bitbucket_code_review_grants.grant_id, record.grantId))
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * Ends the grants a failed pass left behind. A grant the database binds (another writer won the
+ * race with the same mint) is only forgotten; an unbound one is retired and forgotten once UTS
+ * confirms.
+ */
+async function drainOrphans(redis: Redis, deadlineAt: number): Promise<void> {
+  if (Date.now() >= deadlineAt) return;
+  let fields: string[];
+  try {
+    fields = await redis.hkeys(ORPHANS_KEY);
+  } catch {
+    return;
+  }
+  for (const field of fields.slice(0, MAX_ORPHANS_PER_PASS)) {
+    if (Date.now() >= deadlineAt) return;
+    try {
+      const raw = await redis.hget(ORPHANS_KEY, field);
+      if (raw === null) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        await redis.hdel(ORPHANS_KEY, field);
+        continue;
+      }
+      const record = orphanRecordSchema.safeParse(parsed);
+      if (!record.success) {
+        await redis.hdel(ORPHANS_KEY, field);
+        continue;
+      }
+      if (await grantIsBound(record.data)) {
+        await redis.hdel(ORPHANS_KEY, field);
+        continue;
+      }
+      await retireMintedGrant(record.data);
+      await redis.hdel(ORPHANS_KEY, field);
+    } catch {
+      // Keep the field: the next pass retries this retirement.
+    }
   }
 }
 
 /**
  * Runs the enrollment after the response, from the headers captured at the request boundary.
- * The headers are cloned here, before any deferral, so the work never reads `next/headers`.
+ * The deadline starts here, so no discovery query, mint or lock wait can outlast the pass.
  */
 export async function scheduleGitForgeAutoEnroll(ctx: {
   user: { id: string };
   headersList: Headers;
 }): Promise<void> {
   const userId = ctx.user.id;
+  const deadlineAt = Date.now() + AUTO_ENROLL_BUDGET_MS;
   if (inFlight.has(userId)) return;
   inFlight.add(userId);
   const headers = new Headers(ctx.headersList);
   try {
-    if (!(await claimAutoEnrollWindow(userId))) return;
-    await enrollUnenrolledGitForgeGrants({ userId, headers });
+    const window = await claimAutoEnrollWindow(userId);
+    if (window.kind === 'owned') return;
+    if (window.kind === 'unavailable') {
+      logAutoEnrollEvent('git_forge_auto_enroll.debounce_unavailable');
+      return;
+    }
+    await drainOrphans(window.redis, deadlineAt);
+    await enrollUnenrolledGitForgeGrants({
+      userId,
+      headers,
+      deadlineAt,
+      redis: window.redis,
+    });
   } finally {
     inFlight.delete(userId);
   }
 }
 
 /**
- * The highest role the user effectively holds in each organization. Inherited roles count, so a
- * parent organization's admin manages a child organization's forge connections too.
+ * The organizations where the user holds a manager role **directly**. The token broker requires
+ * a direct membership row for the owning organization, so an owner who only inherits the role
+ * from a parent organization must not be enrolled here.
  */
-async function loadManagerOrganizationIds(userId: string): Promise<string[]> {
-  const rows = await loadEffectiveMembershipRowsForUser(userId);
-  const highest = new Map<string, (typeof ORGANIZATION_ROLE_PRIORITY)[number]>();
-  for (const row of rows) {
-    const held = highest.get(row.organizationId);
-    if (
-      held === undefined ||
-      ORGANIZATION_ROLE_PRIORITY.indexOf(row.role) < ORGANIZATION_ROLE_PRIORITY.indexOf(held)
-    ) {
-      highest.set(row.organizationId, row.role);
-    }
-  }
-  return [...highest]
-    .filter(([, role]) => ORGANIZATION_BILLING_ROLES.some(allowed => allowed === role))
-    .map(([organizationId]) => organizationId);
+async function loadDirectManagerOrganizationIds(userId: string): Promise<string[]> {
+  const rows = await db
+    .select({
+      organizationId: organization_memberships.organization_id,
+      role: organization_memberships.role,
+    })
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, userId),
+        inArray(organization_memberships.role, [...ORGANIZATION_BILLING_ROLES])
+      )
+    );
+  return [...new Set(rows.map(row => row.organizationId))];
 }
 
 /**
- * Enrolls every live forge connection of `userId` that never carried a grant, using the consent
- * of the browser session `headers` name. Each platform and each item is isolated, so one refusal
- * never stops its siblings, and no item starts after the pass's deadline.
+ * Enrolls the Bitbucket connections of `userId` that never carried a grant, using the consent of
+ * the browser session `headers` name. Each surface and each connection is isolated, so one
+ * refusal never stops its sibling.
  */
 export async function enrollUnenrolledGitForgeGrants(input: {
   userId: string;
   headers: Headers;
+  deadlineAt?: number;
+  redis?: Redis | null;
 }): Promise<GitForgeAutoEnrollSummary> {
   const summary = zeroSummary();
   // A bearer request cannot give browser consent: `createGitForgeGrant` would deny every mint.
   if (input.headers.has('authorization')) return summary;
   const environment = utsBrowserSessionServingEnvironment();
   if (environment === null) return summary;
+  const deadlineAt = input.deadlineAt ?? Date.now() + AUTO_ENROLL_BUDGET_MS;
+  const redis = input.redis ?? (await deferredRedis());
+  if (redis === null) return summary;
+  if (Date.now() >= deadlineAt) return summary;
 
   let managerOrganizationIds: string[] = [];
   try {
-    managerOrganizationIds = await loadManagerOrganizationIds(input.userId);
+    managerOrganizationIds = await loadDirectManagerOrganizationIds(input.userId);
   } catch (error) {
     logItemError('membership', 'memberships', error);
   }
@@ -192,14 +370,16 @@ export async function enrollUnenrolledGitForgeGrants(input: {
     headers: input.headers,
     environment,
     managerOrganizationIds,
-    deadlineAt: Date.now() + AUTO_ENROLL_BUDGET_MS,
+    deadlineAt,
+    redis,
   };
 
   let candidates = 0;
   const run = async (
-    platform: keyof GitForgeAutoEnrollSummary,
+    platform: Surface,
     enroll: () => Promise<PlatformResult>
   ): Promise<void> => {
+    if (Date.now() >= context.deadlineAt) return;
     try {
       const result = await enroll();
       summary[platform] = result.counts;
@@ -210,102 +390,22 @@ export async function enrollUnenrolledGitForgeGrants(input: {
     }
   };
 
-  await run('github', () => enrollGitHub(context));
   await run('bitbucketWorkspace', () => enrollBitbucketWorkspace(context));
   await run('bitbucketCodeReview', () => enrollBitbucketCodeReview(context));
-  await run('gitlab', () => enrollGitLab(context));
 
   // Only a request that found unenrolled work logs, so page loads for enrolled users stay quiet.
   if (candidates > 0) {
-    logExceptInTest(JSON.stringify({ event: 'git_forge_auto_enroll.completed', ...summary }));
+    logAutoEnrollEvent('git_forge_auto_enroll.completed', { ...summary });
   }
   return summary;
 }
 
-async function enrollGitHub(context: AutoEnrollContext): Promise<PlatformResult> {
-  const counts = zeroCounts();
-  const rows = await db
-    .select({
-      id: user_github_app_tokens.id,
-      generation: user_github_app_tokens.connection_generation,
-    })
-    .from(user_github_app_tokens)
-    .where(
-      and(
-        eq(user_github_app_tokens.kilo_user_id, context.userId),
-        eq(user_github_app_tokens.github_app_type, 'standard'),
-        isNull(user_github_app_tokens.revoked_at),
-        isNotNull(user_github_app_tokens.connection_generation),
-        notExists(
-          db
-            .select({ grantId: user_github_forge_grants.grant_id })
-            .from(user_github_forge_grants)
-            .where(
-              and(
-                eq(user_github_forge_grants.authorization_id, user_github_app_tokens.id),
-                eq(
-                  user_github_forge_grants.connection_generation,
-                  user_github_app_tokens.connection_generation
-                )
-              )
-            )
-        )
-      )
-    );
-
-  for (const row of rows) {
-    const generation = row.generation;
-    if (generation === null) continue;
-    if (Date.now() >= context.deadlineAt) break;
-    try {
-      const created = await createGitForgeGrant(context.headers, context.userId, {
-        scopes: [GITHUB_USER_TOKEN_SCOPE],
-      });
-      if (created.kind === 'denied' || created.kind === 'subject_revoked') {
-        counts.denied += 1;
-        continue;
-      }
-      if (created.kind !== 'created') {
-        counts.failed += 1;
-        continue;
-      }
-      // The bind selects the exact connection the mint was made for: a disconnect or a
-      // reconnect that landed meanwhile leaves no row, and the generation conflict means
-      // another writer already bound this connection.
-      const inserted = await db.execute<{ grant_id: string }>(sql`
-        INSERT INTO user_github_forge_grants
-          (grant_id, authorization_id, connection_generation, environment)
-        SELECT ${created.grantId}::uuid, ${row.id}::uuid, connection_generation, ${context.environment}::text
-        FROM user_github_app_tokens
-        WHERE id = ${row.id}::uuid
-          AND connection_generation = ${generation}::uuid
-          AND revoked_at IS NULL
-        ON CONFLICT (connection_generation) DO NOTHING
-        RETURNING grant_id
-      `);
-      if (inserted.rows.length > 0) {
-        counts.enrolled += 1;
-        continue;
-      }
-      counts.skipped += 1;
-      const revoked = await revokeGitHubUserAuthorizationGrant({
-        grantId: created.grantId,
-        generation,
-      });
-      if (!revoked) {
-        logItemError('github', row.id, new Error('retirement_unconfirmed'));
-      }
-    } catch (error) {
-      counts.failed += 1;
-      logItemError('github', row.id, error);
-    }
-  }
-  return { counts, candidates: rows.length };
-}
-
-async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<PlatformResult> {
+async function enrollBitbucketWorkspace(
+  context: AutoEnrollContext
+): Promise<PlatformResult> {
   const counts = zeroCounts();
   if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
+  if (Date.now() >= context.deadlineAt) return { counts, candidates: 0 };
   const rows = await db
     .select({
       id: platform_integrations.id,
@@ -324,10 +424,15 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
       )
     );
 
+  let candidates = 0;
   for (const row of rows) {
     const organizationId = row.organizationId;
     if (organizationId === null) continue;
+    const backoff = backoffKey(context.userId, 'bitbucketWorkspace', row.id);
+    if (await isBackedOff(context.redis, backoff)) continue;
+    candidates += 1;
     if (Date.now() >= context.deadlineAt) break;
+    let mintedGrantId: string | null = null;
     try {
       const created = await createGitForgeGrant(context.headers, context.userId, {
         scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
@@ -335,39 +440,59 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
       });
       if (created.kind === 'denied' || created.kind === 'subject_revoked') {
         counts.denied += 1;
+        await setBackoff(context.redis, backoff, DENIED_BACKOFF_SECONDS, created.kind);
         continue;
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
+        await setBackoff(context.redis, backoff, ERROR_BACKOFF_SECONDS, created.kind);
         continue;
       }
+      mintedGrantId = created.grantId;
       const outcome = await enrollUnenrolledBitbucketWorkspaceAccessTokenGrant({
         organizationId,
         integrationId: row.id,
         userId: context.userId,
-        grantId: created.grantId,
+        grantId: mintedGrantId,
       });
       if (outcome === 'enrolled') {
         counts.enrolled += 1;
+        mintedGrantId = null;
         continue;
       }
       counts.skipped += 1;
-      try {
-        await retireBitbucketWorkspaceAccessTokenGrant(created.grantId, organizationId);
-      } catch {
-        logItemError('bitbucket_workspace', row.id, new Error('retirement_unconfirmed'));
-      }
+      await retireOrRecord(context.redis, {
+        platform: 'bitbucketWorkspace',
+        organizationId,
+        integrationId: row.id,
+        userId: context.userId,
+        grantId: mintedGrantId,
+      });
+      mintedGrantId = null;
     } catch (error) {
       counts.failed += 1;
       logItemError('bitbucket_workspace', row.id, error);
+      if (mintedGrantId !== null) {
+        await retireOrRecord(context.redis, {
+          platform: 'bitbucketWorkspace',
+          organizationId,
+          integrationId: row.id,
+          userId: context.userId,
+          grantId: mintedGrantId,
+        });
+      }
+      await setBackoff(context.redis, backoff, ERROR_BACKOFF_SECONDS, 'error');
     }
   }
-  return { counts, candidates: rows.length };
+  return { counts, candidates };
 }
 
-async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<PlatformResult> {
+async function enrollBitbucketCodeReview(
+  context: AutoEnrollContext
+): Promise<PlatformResult> {
   const counts = zeroCounts();
   if (context.managerOrganizationIds.length === 0) return { counts, candidates: 0 };
+  if (Date.now() >= context.deadlineAt) return { counts, candidates: 0 };
   const rows = await db
     .select({
       configId: agent_configs.id,
@@ -403,11 +528,16 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
       )
     );
 
+  let candidates = 0;
   for (const row of rows) {
     const organizationId = row.organizationId;
     const workspaceUuid = row.workspaceUuid;
     if (organizationId === null || workspaceUuid === null) continue;
+    const backoff = backoffKey(context.userId, 'bitbucketCodeReview', row.integrationId);
+    if (await isBackedOff(context.redis, backoff)) continue;
+    candidates += 1;
     if (Date.now() >= context.deadlineAt) break;
+    let mintedGrantId: string | null = null;
     try {
       const created = await createGitForgeGrant(context.headers, context.userId, {
         scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
@@ -415,132 +545,51 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
       });
       if (created.kind === 'denied' || created.kind === 'subject_revoked') {
         counts.denied += 1;
+        await setBackoff(context.redis, backoff, DENIED_BACKOFF_SECONDS, created.kind);
         continue;
       }
       if (created.kind !== 'created') {
         counts.failed += 1;
+        await setBackoff(context.redis, backoff, ERROR_BACKOFF_SECONDS, created.kind);
         continue;
       }
+      mintedGrantId = created.grantId;
       const outcome = await enrollUnenrolledBitbucketCodeReviewGrant({
         organizationId,
         configId: row.configId,
         integrationId: row.integrationId,
         workspaceUuid,
         userId: context.userId,
-        grantId: created.grantId,
+        grantId: mintedGrantId,
       });
       if (outcome === 'enrolled') {
         counts.enrolled += 1;
+        mintedGrantId = null;
         continue;
       }
       counts.skipped += 1;
-      try {
-        await endBitbucketCodeReviewWorkflowGrant(created.grantId, organizationId);
-      } catch {
-        logItemError(
-          'bitbucket_code_review',
-          row.integrationId,
-          new Error('retirement_unconfirmed')
-        );
-      }
+      await retireOrRecord(context.redis, {
+        platform: 'bitbucketCodeReview',
+        organizationId,
+        integrationId: row.integrationId,
+        userId: context.userId,
+        grantId: mintedGrantId,
+      });
+      mintedGrantId = null;
     } catch (error) {
       counts.failed += 1;
       logItemError('bitbucket_code_review', row.integrationId, error);
+      if (mintedGrantId !== null) {
+        await retireOrRecord(context.redis, {
+          platform: 'bitbucketCodeReview',
+          organizationId,
+          integrationId: row.integrationId,
+          userId: context.userId,
+          grantId: mintedGrantId,
+        });
+      }
+      await setBackoff(context.redis, backoff, ERROR_BACKOFF_SECONDS, 'error');
     }
   }
-  return { counts, candidates: rows.length };
-}
-
-function countGitLabOutcome(
-  counts: GitForgeAutoEnrollCounts,
-  outcome: GitLabForgeGrantEnrollment | null
-): void {
-  switch (outcome) {
-    case 'enrolled':
-    case 'already_enrolled':
-      counts.enrolled += 1;
-      return;
-    case 'denied':
-    case 'subject_revoked':
-      counts.denied += 1;
-      return;
-    case 'unavailable':
-      counts.failed += 1;
-      return;
-    default:
-      // `off`, `aborted`, `not_eligible`, `connection_changed`, or no connection to repair.
-      counts.skipped += 1;
-  }
-}
-
-async function enrollGitLab(context: AutoEnrollContext): Promise<PlatformResult> {
-  const counts = zeroCounts();
-  const ownership =
-    context.managerOrganizationIds.length === 0
-      ? eq(agent_configs.owned_by_user_id, context.userId)
-      : or(
-          eq(agent_configs.owned_by_user_id, context.userId),
-          inArray(agent_configs.owned_by_organization_id, context.managerOrganizationIds)
-        );
-  const rows = await db
-    .select({
-      ownerUserId: agent_configs.owned_by_user_id,
-      ownerOrganizationId: agent_configs.owned_by_organization_id,
-      metadata: platform_integrations.metadata,
-    })
-    .from(agent_configs)
-    .innerJoin(
-      platform_integrations,
-      and(
-        or(
-          and(
-            isNotNull(agent_configs.owned_by_user_id),
-            eq(platform_integrations.owned_by_user_id, agent_configs.owned_by_user_id)
-          ),
-          and(
-            isNotNull(agent_configs.owned_by_organization_id),
-            eq(
-              platform_integrations.owned_by_organization_id,
-              agent_configs.owned_by_organization_id
-            )
-          )
-        ),
-        eq(platform_integrations.platform, 'gitlab'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
-        isNotNull(platform_integrations.platform_account_id)
-      )
-    )
-    .where(
-      and(
-        eq(agent_configs.platform, 'gitlab'),
-        eq(agent_configs.agent_type, 'code_review'),
-        eq(agent_configs.is_enabled, true),
-        ownership
-      )
-    );
-
-  // A missing key and a `null` tombstone both read as unenrolled: the repair replaces either.
-  const candidates = rows.filter(row => readGitLabForgeGrantBinding(row.metadata) === null);
-  for (const row of candidates) {
-    const owner: AgentConfigOwner | null =
-      row.ownerUserId !== null
-        ? { type: 'user', id: row.ownerUserId }
-        : row.ownerOrganizationId !== null
-          ? { type: 'org', id: row.ownerOrganizationId }
-          : null;
-    if (owner === null) continue;
-    if (Date.now() >= context.deadlineAt) break;
-    try {
-      const outcome = await repairGitLabForgeGrantEnrollment(owner, context.userId, {
-        headers: context.headers,
-        signal: AbortSignal.timeout(Math.max(1, context.deadlineAt - Date.now())),
-      });
-      countGitLabOutcome(counts, outcome);
-    } catch (error) {
-      counts.failed += 1;
-      logItemError('gitlab', owner.id, error);
-    }
-  }
-  return { counts, candidates: candidates.length };
+  return { counts, candidates };
 }

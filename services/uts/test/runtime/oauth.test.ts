@@ -723,7 +723,7 @@ describe('token endpoint: refresh_token', () => {
     expect(await errorOf(unsigned)).toBe('invalid_grant');
   });
 
-  it('answers 500 for a permanent store failure and a misconfigured signer', async () => {
+  it('answers 500 for a permanent store failure and terminal invalid_grant for a signer failure after rotation', async () => {
     const thirdParty = () =>
       formRequest('/token', {
         grant_type: 'refresh_token',
@@ -744,12 +744,13 @@ describe('token endpoint: refresh_token', () => {
         ...minted(),
       }),
     });
+    // The rotation already committed: whatever the signer failure, this credential is spent.
     const refused = await call(
       thirdParty(),
       oauthDeps(issued.access, { sign: async () => ({ status: 'misconfigured' }) })
     );
-    expect(refused.status).toBe(500);
-    expect(await errorOf(refused)).toBe('server_error');
+    expect(refused.status).toBe(400);
+    expect(await errorOf(refused)).toBe('invalid_grant');
   });
 });
 

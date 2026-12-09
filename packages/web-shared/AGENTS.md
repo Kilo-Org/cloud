@@ -163,11 +163,14 @@ practice, and the added latency makes no sense for autocomplete.
 ## Data collection versus ZDR
 
 `provider.data_collection: 'deny'` only excludes providers that store prompts
-for feedback or training; they may still store prompts for compliance. Only
-`zdr: true` excludes all prompt retention. The organization Data Collection
-Policy maps to `data_collection`, never `zdr`. Provider `training` and
-`retainsPrompts` follow the same split. See
-[OpenRouter's ZDR guide](https://openrouter.ai/docs/guides/features/zdr).
+for feedback or training. `zdr: true` (Vercel: `zeroDataRetention`) also
+excludes routine retention, but neither gateway's ZDR rules out retention for
+abuse prevention or legal obligations. Never call ZDR "no retention at all",
+and keep user-facing retention text free of gateway names. The organization
+Data Collection Policy maps to `data_collection`, never `zdr`. Provider
+`training` and `retainsPrompts` follow the same split. See
+[OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
+[Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
 
 ## R2 request logs and provider metadata
 

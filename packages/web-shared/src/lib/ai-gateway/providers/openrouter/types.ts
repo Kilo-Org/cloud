@@ -21,10 +21,14 @@ export type OpenRouterProviderConfig = {
   ignore?: string[];
   /**
    * `deny` excludes providers that store prompts for feedback or training. Providers may still
-   * store prompts for compliance; only `zdr` excludes all retention.
+   * store prompts for compliance; `zdr` also excludes that.
    */
   data_collection?: 'allow' | 'deny';
-  /** `true` excludes providers that store prompts at all, so it also excludes training. */
+  /**
+   * `true` excludes providers that routinely store prompts, so it also excludes training. Providers
+   * may still retain prompts for abuse prevention or legal obligations. Sent to Vercel as
+   * `zeroDataRetention`.
+   */
   zdr?: boolean;
   /**
    * Best-effort preference for providers that support every requested parameter. Support varies

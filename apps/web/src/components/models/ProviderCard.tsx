@@ -10,6 +10,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import type { OpenRouterProvider } from './util';
 import { Checkbox } from '@/components/ui/checkbox';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
+import { RETAINS_PROMPTS_DESCRIPTION } from '@/components/organizations/providers-and-models/PolicyPills';
 
 interface ProviderCardProps {
   provider: OpenRouterProvider;
@@ -109,7 +110,7 @@ export function ProviderCard({
                           </Badge>
                         </TooltipTrigger>
                         <TooltipContent>
-                          <p>Retains user prompts</p>
+                          <p>{RETAINS_PROMPTS_DESCRIPTION}</p>
                         </TooltipContent>
                       </Tooltip>
                     )}

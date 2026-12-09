@@ -117,7 +117,14 @@ accidental replacement or deletion during updates.
   **live v1 stacks must stay as they are**. Do not release or change the v1 proxy interface.
 - **Clean disconnect:** Use "Disconnect AWS compute" in Compute settings to revoke the proxy
   Durable Object link and remove the Kilo connection record while leaving the AWS stack and
-  retained Elastic IP intact.
+  retained Elastic IP intact. A disconnect is final for that installation: a connection check that
+  finishes later cannot restore the proxy link. Start a new setup to connect the stack again.
+- **Deploy order and rollback:** A Template v1 draft reports exactly the v1 connection fields, so
+  an older Web deployment can still finish a v1 setup against a newer Worker, and the sealed
+  credentials it saves stay readable by an older Worker. The expanded draft fields (pinned
+  allocation, static address, KMS key) appear only for Template v2 stacks, which an older Web
+  deployment cannot start. Rolling the Worker back to a build without Template v2 support leaves
+  existing Template v2 connections unreadable, so roll back only while no v2 connection exists.
 
 ## Limitations
 

@@ -37,6 +37,7 @@ import {
   awsEc2TierSupport,
   isApprovedAwsEc2Image,
   validateAwsEc2Stack,
+  type AwsEc2TierSupport,
 } from './aws-ec2-stack.js';
 import { createAwsSetupService } from './aws-setup-service.js';
 import { readAwsBootstrapConfiguration, readAwsKiloRoleArn } from './aws-account-access.js';
@@ -226,6 +227,33 @@ export function buildAwsEc2ChangeSetCommand(input: {
   ].join(' ');
 }
 
+/**
+ * An update is available only when the Change Set changes a value when executed. A v2 command
+ * keeps every customer parameter, so a stack with an explicit host or proxy AMI override keeps its
+ * image: there the template's mapping is the only AMI the update can move.
+ */
+export function awsEc2UpdateAvailable(input: {
+  stack: AwsStack;
+  current: AwsEc2ByocConfiguration;
+  currentProxyAmiId: string | undefined;
+  latest: AwsEc2SetupIntent['release'];
+  tierSupport: AwsEc2TierSupport;
+}): boolean {
+  const { stack, current, currentProxyAmiId, latest, tierSupport } = input;
+  if (current.templateVersion < latest.templateVersion) return true;
+  if (tierSupport === 'update_required') return true;
+  if (latest.templateVersion < 2) return current.imageId !== latest.imageId;
+  const hostOverride = (stack.parameters.HostAmiId ?? '') !== '';
+  if (!hostOverride && current.imageId !== latest.imageId) return true;
+  const proxyOverride = (stack.parameters.ProxyAmiId ?? '') !== '';
+  return (
+    !proxyOverride &&
+    latest.proxyImageId !== undefined &&
+    currentProxyAmiId !== undefined &&
+    currentProxyAmiId !== latest.proxyImageId
+  );
+}
+
 /** The template names the controller role from the installation, so Kilo knows it before launch. */
 export function awsEc2ControllerRoleArn(
   intent: Pick<AwsEc2SetupIntent, 'accountId' | 'installation'>
@@ -304,6 +332,21 @@ export function awsEc2ResourcesFromSetupStack(
   });
   if (!result.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
   return result.data;
+}
+
+/**
+ * The draft validation response is a compatibility exchange. The deployed web app parses the
+ * configuration with the v1 strict schema and writes the sealed credentials from it, so a v1 stack
+ * reports exactly the fields that schema has. The expanded fields ride on v2 stacks, which only
+ * the web app that understands them can set up.
+ */
+export function awsEc2DraftConfiguration(config: AwsEc2ByocConfiguration): AwsEc2ByocConfiguration {
+  if (config.templateVersion >= 2) return config;
+  const legacy: AwsEc2ByocConfiguration = { ...config };
+  delete legacy.egressAllocationId;
+  delete legacy.egressIp;
+  delete legacy.kmsKeyArn;
+  return legacy;
 }
 
 /**
@@ -404,13 +447,15 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   /**
    * Authorizes the stack proxy DO from the trusted setup intent before CloudFormation completes.
    * Template v2+ gates ProxyInstance CreationPolicy on the proxy completing its DO handshake, so
-   * configuring only after CREATE_COMPLETE deadlocks fresh stacks.
+   * configuring only after CREATE_COMPLETE deadlocks fresh stacks. A disconnect is final for the
+   * installation, so a rejected configuration restarts setup instead of restoring authority.
    */
   async function configureDraftProxy(intent: AwsEc2SetupIntent) {
-    await env.AWS_STACK_PROXY.getByName(intent.installation).configure({
+    const authorized = await env.AWS_STACK_PROXY.getByName(intent.installation).configure({
       region: 'us-east-1',
       accountId: intent.accountId,
     });
+    if (!authorized) throw new AwsSetupError('byoc_aws_setup_changed');
   }
   /** Checks the stack, pins/verifies its static egress EIP, and authorizes its proxy DO. */
   async function verify(
@@ -451,10 +496,11 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       (stack.outputs.ProxyInstanceId && address.instanceId !== stack.outputs.ProxyInstanceId)
     )
       throw new AwsSetupError('byoc_aws_stack_mismatch');
-    await env.AWS_STACK_PROXY.getByName(resolved.installation).configure({
+    const authorized = await env.AWS_STACK_PROXY.getByName(resolved.installation).configure({
       region: resolved.region,
       accountId: resolved.roleArn.split(':')[4],
     });
+    if (!authorized) throw new AwsSetupError('byoc_aws_setup_changed');
     const pinnedConfig = awsEc2ByocConfigurationSchema.parse({
       ...resolved,
       egressAllocationId: allocationId,
@@ -495,7 +541,10 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
           complete: async (stack, credentials) => {
             const initial = awsEc2ResourcesFromSetupStack(env, intent, roleArn, stack);
             const { configuration, verification } = await verify(initial, stack, credentials);
-            return { configuration, egressIp: verification.egressIp };
+            return {
+              configuration: awsEc2DraftConfiguration(configuration),
+              egressIp: verification.egressIp,
+            };
           },
         });
       } catch (error) {
@@ -559,13 +608,13 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         throw new AwsSetupError('byoc_aws_egress_changed');
       const tierSupport = awsEc2TierSupport(stack);
       const currentProxyAmiId = awsEc2ImageIdSchema.safeParse(stack.outputs.ProxyAmiId).data;
-      const updateAvailable =
-        resolved.templateVersion < latest.templateVersion ||
-        resolved.imageId !== latest.imageId ||
-        (latest.proxyImageId !== undefined &&
-          currentProxyAmiId !== undefined &&
-          currentProxyAmiId !== latest.proxyImageId) ||
-        tierSupport === 'update_required';
+      const updateAvailable = awsEc2UpdateAvailable({
+        stack,
+        current: resolved,
+        currentProxyAmiId,
+        latest,
+        tierSupport,
+      });
       // In v1, ProxyInterface owns 10.84.0.10 as its primary private IP at device 0.
       // EC2 AssignPrivateIpAddresses only reassigns secondary IPs, while CloudFormation
       // create-before-delete waits for the replacement ProxyInstance to signal before

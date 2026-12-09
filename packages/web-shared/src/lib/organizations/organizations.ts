@@ -471,6 +471,18 @@ export async function lockOrganizationMembershipMutation(
   );
 }
 
+/** Writers that already hold a user row must not wait for a sign-in holding this key. */
+export async function tryLockOrganizationMembershipMutation(
+  tx: DrizzleTransaction,
+  organizationId: Organization['id'],
+  userId: User['id']
+): Promise<boolean> {
+  const result = await tx.execute<{ locked: boolean }>(
+    sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${organizationId} || ':' || ${userId}, 0)) AS locked`
+  );
+  return result.rows[0]?.locked === true;
+}
+
 export async function addSsoUserToOrganization(
   organizationId: Organization['id'],
   userId: User['id'],

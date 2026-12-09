@@ -3521,26 +3521,45 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await wrapper.next();
     const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
 
-    wrapper.send({
-      type: 'session.failed',
-      sessionId: SESSION,
-      reason: 'workspace_setup_failed',
-      step: 'checkout',
-      subtype: 'git_branch_missing',
-      // The wrapper's clone ref count must survive the frame's strict parse.
-      remoteBranchRefCount: 4,
+    // Capture the diagnostic the Sandbox DO writes for the failure the wrapper
+    // reports over the socket: forwarding the count is the behaviour under test.
+    const failedDiagnostics: Record<string, unknown>[] = [];
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      const bounded = fields as unknown as Record<string, unknown>;
+      if (bounded.diagnosticEvent === 'route_failed') failedDiagnostics.push(bounded);
+      return logger;
     });
-    await waitFor(() =>
-      expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
-        state: 'failed',
-        attemptId,
+    try {
+      wrapper.send({
+        type: 'session.failed',
+        sessionId: SESSION,
         reason: 'workspace_setup_failed',
+        step: 'checkout',
         subtype: 'git_branch_missing',
-      })
-    );
-    const failedRow = await readRouteRow(stub, SESSION);
-    expect(failedRow?.state).toBe('failed');
-    expect(failedRow?.failure_subtype).toBe('git_branch_missing');
+        // The wrapper's clone ref count must survive the frame's strict parse.
+        remoteBranchRefCount: 4,
+      });
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'workspace_setup_failed',
+          subtype: 'git_branch_missing',
+        })
+      );
+      const failedRow = await readRouteRow(stub, SESSION);
+      expect(failedRow?.state).toBe('failed');
+      expect(failedRow?.failure_subtype).toBe('git_branch_missing');
+      expect(failedDiagnostics).toContainEqual(
+        expect.objectContaining({
+          diagnosticEvent: 'route_failed',
+          subtype: 'git_branch_missing',
+          remoteBranchRefCount: 4,
+        })
+      );
+    } finally {
+      withFields.mockRestore();
+    }
 
     wrapper.send({ type: 'session.ready', sessionId: SESSION });
     await new Promise(resolve => setTimeout(resolve, 50));

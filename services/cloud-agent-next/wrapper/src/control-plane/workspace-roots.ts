@@ -191,7 +191,7 @@ export function rootProgressDetail(
 /**
  * The same failure with the repository named in its message, so the log line
  * that ends a preparation says which of several repositories it stopped on. The
- * wire frame keeps its closed step and subtype.
+ * wire frame keeps its closed step, subtype and bounded diagnostics.
  */
 export function nameRepository(root: PrepareRoot, error: unknown): unknown {
   if (!isEnvironmentRoot(root) || !(error instanceof Error)) return error;
@@ -203,6 +203,9 @@ export function nameRepository(root: PrepareRoot, error: unknown): unknown {
     message,
     ...(error.detail === undefined ? {} : { detail: error.detail }),
     ...(error.gitFailure === undefined ? {} : { gitFailure: error.gitFailure }),
+    ...(error.remoteBranchRefCount === undefined
+      ? {}
+      : { remoteBranchRefCount: error.remoteBranchRefCount }),
     retryable: error.retryable,
   });
 }

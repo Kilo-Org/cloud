@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import os from 'node:os';
@@ -80,6 +80,119 @@ describe('path resolution', () => {
       'invalid_path'
     );
   });
+});
+
+function stageWrite(
+  files: SandboxFiles,
+  requestId: string,
+  value: string,
+  fileMode: 'create' | 'append'
+) {
+  expect(
+    files.beginWrite({
+      type: 'sandbox.file.write.begin',
+      requestId,
+      path: 'file.txt',
+      size: Buffer.byteLength(value),
+      fileMode,
+    }).ok
+  ).toBe(true);
+  files.writeChunk({
+    type: 'sandbox.file.write.chunk',
+    requestId,
+    seq: 0,
+    data: Buffer.from(value).toString('base64'),
+  });
+  return () => files.endWrite({ type: 'sandbox.file.write.end', requestId });
+}
+
+it('publishes only the winning of two overlapping creates', async () => {
+  const files = service();
+  const first = stageWrite(files, 'first', 'first', 'create');
+  const second = stageWrite(files, 'second', 'second', 'create');
+  expect(first()).toMatchObject({ ok: true, result: { size: 5 } });
+  expect(second()).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  expect(await fs.readFile(path.join(workspace, 'file.txt'), 'utf8')).toBe('first');
+  expect(await fs.readdir(workspace)).toEqual(['file.txt']);
+});
+
+it('preserves both overlapping appends including when the file is initially absent', async () => {
+  const files = service();
+  const first = stageWrite(files, 'first', 'first', 'append');
+  const second = stageWrite(files, 'second', '-second', 'append');
+  expect(first()).toMatchObject({ ok: true, result: { size: 5 } });
+  expect(second()).toMatchObject({ ok: true, result: { size: 12 } });
+  expect(await fs.readFile(path.join(workspace, 'file.txt'), 'utf8')).toBe('first-second');
+});
+
+it('keeps the original bytes when reading the append target fails', async () => {
+  const destination = path.join(workspace, 'file.txt');
+  await fs.writeFile(destination, 'original');
+  const end = stageWrite(service(), 'append', '-new', 'append');
+  const read = spyOn(fsSync, 'readSync').mockImplementationOnce(() => {
+    throw Object.assign(new Error('Read failed'), { code: 'EIO' });
+  });
+  try {
+    expect(end()).toMatchObject({ ok: false, error: { code: 'unavailable' } });
+  } finally {
+    read.mockRestore();
+  }
+  expect(await fs.readFile(destination, 'utf8')).toBe('original');
+  expect(await fs.readdir(workspace)).toEqual(['file.txt']);
+});
+
+it('publishes an append with the mode its target already has', async () => {
+  const destination = path.join(workspace, 'run.sh');
+  await fs.writeFile(destination, '#!/bin/sh\n');
+  await fs.chmod(destination, 0o755);
+  const files = service();
+  expect(
+    files.beginWrite({
+      type: 'sandbox.file.write.begin',
+      requestId: 'append-mode',
+      path: 'run.sh',
+      size: 7,
+      fileMode: 'append',
+    }).ok
+  ).toBe(true);
+  files.writeChunk({
+    type: 'sandbox.file.write.chunk',
+    requestId: 'append-mode',
+    seq: 0,
+    data: Buffer.from('echo 1\n').toString('base64'),
+  });
+  expect(
+    files.endWrite({ type: 'sandbox.file.write.end', requestId: 'append-mode' })
+  ).toMatchObject({ ok: true, result: { size: 17 } });
+  expect(await fs.readFile(destination, 'utf8')).toBe('#!/bin/sh\necho 1\n');
+  expect((await fs.stat(destination)).mode & 0o777).toBe(0o755);
+});
+
+it('lets an explicit mode win over the append target mode', async () => {
+  const destination = path.join(workspace, 'run.sh');
+  await fs.writeFile(destination, '#!/bin/sh\n');
+  await fs.chmod(destination, 0o755);
+  const files = service();
+  expect(
+    files.beginWrite({
+      type: 'sandbox.file.write.begin',
+      requestId: 'append-explicit-mode',
+      path: 'run.sh',
+      size: 7,
+      fileMode: 'append',
+      mode: 0o640,
+    }).ok
+  ).toBe(true);
+  files.writeChunk({
+    type: 'sandbox.file.write.chunk',
+    requestId: 'append-explicit-mode',
+    seq: 0,
+    data: Buffer.from('echo 1\n').toString('base64'),
+  });
+  expect(
+    files.endWrite({ type: 'sandbox.file.write.end', requestId: 'append-explicit-mode' })
+  ).toMatchObject({ ok: true, result: { size: 17 } });
+  expect((await fs.stat(destination)).mode & 0o777).toBe(0o640);
 });
 
 describe('files', () => {

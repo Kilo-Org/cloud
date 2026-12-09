@@ -211,6 +211,7 @@ export type ProviderAdapter = {
   /** Validate launch-owned runtime configuration before welcoming the authenticated wrapper. */
   validateWrapperAdmission?(ref: string): Promise<void>;
   describeRuntime?(ref: string): CloudAgentRunContainer | undefined;
+  admitStart?(billing?: SandboxBillingInput): Promise<void>;
   ensureBillingAdmission(ref: string, billing?: SandboxBillingInput): Promise<void>;
   /**
    * Read the stored compute-billing block without admitting or waking anything.

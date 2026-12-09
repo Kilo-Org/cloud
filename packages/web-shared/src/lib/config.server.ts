@@ -198,6 +198,11 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = getEnvVariable(
   'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS'
 );
 
+// Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty
+// disables the three sandbox capabilities for everyone; `*` enables every user. The Cloud Agent
+// Worker enforces the same variable again, so a BFF mistake cannot open sandbox compute.
+export const SANDBOX_V1_ENABLED_IDS = getEnvVariable('SANDBOX_V1_ENABLED_IDS');
+
 // Slack
 export const SLACK_CLIENT_ID = getEnvVariable('SLACK_CLIENT_ID');
 // Linear (bot integration)

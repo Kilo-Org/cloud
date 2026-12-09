@@ -1,0 +1,410 @@
+import { z } from 'zod';
+import { V1_ROUTES, type V1RouteId } from './scopes.js';
+import {
+  auditQuerySchema,
+  changesFileQuerySchema,
+  chatInfoSchema,
+  createChatResponseSchema,
+  createChatSchema,
+  createSandboxSchema,
+  errorEnvelopeSchema,
+  execResultSchema,
+  execSchema,
+  fileListQuerySchema,
+  fileQuerySchema,
+  fileReadQuerySchema,
+  interactionsResponse,
+  meSchema,
+  optionsSchema,
+  paginationQuerySchema,
+  patchSandboxSchema,
+  previewSchema,
+  processCreateSchema,
+  processInfoSchema,
+  processOutputQuerySchema,
+  processOutputSchema,
+  processStartSchema,
+  rejectInteractionSchema,
+  repositorySchema,
+  replyInteractionSchema,
+  sandboxInfoSchema,
+  sandboxListQuerySchema,
+  sandboxListResponseSchema,
+  workspaceChatListResponseSchema,
+  sendMessageSchema,
+  signalSchema,
+  turnSchema,
+  interactionSchema,
+} from './schemas.js';
+
+type Success = {
+  status: number;
+  schema?: z.ZodType;
+  binary?: boolean;
+  stream?: boolean;
+  operationHeaders?: boolean;
+};
+
+type Operation = {
+  summary: string;
+  input?: z.ZodType;
+  query?: z.ZodObject;
+  success?: Success;
+  accepted?: boolean;
+  binaryInput?: boolean;
+  idempotent?: boolean;
+};
+
+const OK_SANDBOX = { status: 200, schema: sandboxInfoSchema };
+const CREATED_SANDBOX = { status: 201, schema: sandboxInfoSchema };
+
+const ACCEPTED = {
+  status: 202,
+  schema: z.strictObject({
+    operationId: z.uuid(),
+    generation: z.string(),
+    status: z.string(),
+  }),
+  operationHeaders: true,
+};
+const BINARY = { status: 200, binary: true };
+
+const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
+  'GET /v1/openapi.json': {
+    summary: 'The OpenAPI 3.1 description of this API',
+    success: { status: 200, schema: z.object({}) },
+  },
+  'GET /v1/me': {
+    summary: 'The authenticated caller and its capability',
+    success: { status: 200, schema: meSchema },
+  },
+  'GET /v1/sandboxes/options': {
+    summary: 'The providers and sizes this caller may create',
+    success: { status: 200, schema: optionsSchema },
+  },
+  'POST /v1/sandboxes': {
+    summary: 'Create a blank or repository-backed sandbox',
+    input: createSandboxSchema.omit({ environmentId: true, profileId: true }).extend({
+      repositories: z
+        .array(repositorySchema.extend({ platform: z.enum(['github', 'gitlab']) }))
+        .max(1)
+        .optional(),
+    }),
+    success: CREATED_SANDBOX,
+    idempotent: true,
+  },
+  'GET /v1/sandboxes': {
+    summary: 'List the caller-owned sandboxes',
+    query: sandboxListQuerySchema,
+    success: { status: 200, schema: sandboxListResponseSchema },
+  },
+  'GET /v1/sandboxes/:id': { summary: 'Read one sandbox', success: OK_SANDBOX },
+  'PATCH /v1/sandboxes/:id': {
+    summary: 'Update the sandbox label',
+    input: patchSandboxSchema.pick({ label: true }).required(),
+    success: OK_SANDBOX,
+  },
+  'DELETE /v1/sandboxes/:id': { summary: 'Delete a sandbox asynchronously', success: ACCEPTED },
+  'POST /v1/sandboxes/:id/start': { summary: 'Start a stopped sandbox', success: ACCEPTED },
+  'POST /v1/sandboxes/:id/stop': { summary: 'Stop a running sandbox', success: ACCEPTED },
+  'GET /v1/sandboxes/:id/changes': { summary: 'Read the workspace diff' },
+  'GET /v1/sandboxes/:id/changes/file': {
+    summary: 'Read one changed workspace file',
+    query: changesFileQuerySchema,
+    success: BINARY,
+  },
+  'GET /v1/sandboxes/:id/audit': {
+    summary: 'Read the workspace audit page',
+    query: auditQuerySchema,
+  },
+  'POST /v1/sandboxes/:id/previews': {
+    summary: 'Mint a 60-second preview entry link',
+    input: previewSchema,
+    success: { status: 201, schema: z.strictObject({ url: z.url(), expiresAt: z.iso.datetime() }) },
+  },
+  'POST /v1/sandboxes/:id/processes': {
+    summary: 'Start one durable process',
+    input: processCreateSchema,
+    success: { status: 201, schema: processStartSchema },
+    idempotent: true,
+  },
+  'GET /v1/sandboxes/:id/processes': { summary: 'List the durable processes' },
+  'GET /v1/sandboxes/:id/processes/:pid': {
+    summary: 'Read one durable process',
+    success: { status: 200, schema: processInfoSchema },
+  },
+  'GET /v1/sandboxes/:id/processes/:pid/output': {
+    summary: 'Read process output from a sequence',
+    query: processOutputQuerySchema,
+    success: { status: 200, schema: processOutputSchema },
+  },
+  'POST /v1/sandboxes/:id/processes/:pid/signal': {
+    summary: 'Signal one durable process',
+    input: signalSchema,
+    success: { status: 200, schema: z.strictObject({ delivered: z.literal(true) }) },
+    accepted: true,
+  },
+  'POST /v1/sandboxes/:id/exec': {
+    summary: 'Run a bounded command (JSON) or stream NDJSON with Accept: application/x-ndjson',
+    input: execSchema,
+    success: { status: 200, schema: execResultSchema, stream: true },
+    idempotent: true,
+  },
+  'GET /v1/sandboxes/:id/files': {
+    summary: 'Read one workspace file',
+    query: fileReadQuerySchema,
+    success: BINARY,
+  },
+  'PUT /v1/sandboxes/:id/files': {
+    summary: 'Write one workspace file',
+    query: fileQuerySchema,
+    binaryInput: true,
+    success: {
+      status: 200,
+      schema: z.strictObject({ path: z.string(), bytes: z.int().nonnegative() }),
+    },
+  },
+  'DELETE /v1/sandboxes/:id/files': {
+    summary: 'Delete one workspace path',
+    query: fileReadQuerySchema,
+    success: { status: 204 },
+  },
+  'GET /v1/sandboxes/:id/files/list': {
+    summary: 'List one workspace directory',
+    query: fileListQuerySchema,
+    success: {
+      status: 200,
+      schema: z.strictObject({
+        entries: z.array(
+          z.strictObject({
+            name: z.string(),
+            path: z.string(),
+            type: z.enum(['file', 'directory', 'symlink', 'other']),
+            size: z.number().nullable(),
+            mtimeMs: z.number().nullable(),
+          })
+        ),
+        nextCursor: z.string().nullable(),
+      }),
+    },
+  },
+  'POST /v1/sandboxes/:id/chats': {
+    summary: 'Create a chat and queue its first turn',
+    input: createChatSchema,
+    success: { status: 201, schema: createChatResponseSchema },
+    idempotent: true,
+  },
+  'GET /v1/sandboxes/:id/chats': {
+    summary: "List a sandbox's chats",
+    success: { status: 200, schema: workspaceChatListResponseSchema },
+  },
+  'GET /v1/chats': { summary: 'List the caller-owned chats', query: paginationQuerySchema },
+  'GET /v1/chats/:id': {
+    summary: 'Read one chat',
+    success: { status: 200, schema: chatInfoSchema },
+  },
+  'DELETE /v1/chats/:id': {
+    summary: 'Delete one chat',
+    success: {
+      status: 200,
+      schema: z.strictObject({ deleted: z.literal(true), cleanup: z.literal('complete') }),
+    },
+    accepted: true,
+    idempotent: true,
+  },
+  'POST /v1/chats/:id/messages': {
+    summary: 'Queue one user turn',
+    input: sendMessageSchema,
+    success: {
+      status: 200,
+      schema: z.strictObject({ messageId: z.string().nullable(), delivery: z.string() }),
+    },
+    idempotent: true,
+  },
+  'GET /v1/chats/:id/turns/:messageId': {
+    summary: 'Read one turn with chat cost and pending interactions',
+    success: { status: 200, schema: turnSchema },
+  },
+  'GET /v1/chats/:id/interactions': {
+    summary: 'List pending interactions',
+    success: { status: 200, schema: interactionsResponse },
+  },
+  'POST /v1/chats/:id/interactions/:iid/reply': {
+    summary: 'Answer a pending interaction',
+    input: replyInteractionSchema,
+  },
+  'POST /v1/chats/:id/interactions/:iid/reject': {
+    summary: 'Reject a pending interaction',
+    input: rejectInteractionSchema,
+  },
+  'POST /v1/chats/:id/interrupt': { summary: 'Interrupt the executing turn only' },
+  'POST /v1/chats/:id/stop': { summary: "Cancel this chat's open messages" },
+};
+
+/** The JSON Schema of one Zod schema, with every unrepresentable part kept permissive. */
+function jsonSchema(schema: z.ZodType): Record<string, unknown> {
+  return z.toJSONSchema(schema, {
+    io: 'input',
+    unrepresentable: 'any',
+    override: context => {
+      if (context.zodSchema === z.unknown()) return { description: 'Any JSON value' };
+      return undefined;
+    },
+  });
+}
+
+const binaryContent = { schema: { type: 'string', format: 'binary' } };
+
+function successResponse(success: Success) {
+  const content: Record<string, unknown> = {};
+  if (success.schema !== undefined)
+    content['application/json'] = { schema: jsonSchema(success.schema) };
+  if (success.binary) content['application/octet-stream'] = binaryContent;
+  if (success.stream) {
+    content['application/x-ndjson'] = {
+      schema: {
+        type: 'string',
+        description:
+          'One JSON frame per line. Frames describe start, output, gap, heartbeat, or exit. The exit frame may report an error.',
+      },
+    };
+  }
+  return {
+    description: success.status === 202 ? 'Accepted for processing' : 'Success',
+    ...(Object.keys(content).length === 0 ? {} : { content }),
+    ...(success.operationHeaders
+      ? {
+          headers: {
+            Location: { schema: { type: 'string' } },
+            'Retry-After': { schema: { type: 'integer' } },
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * The OpenAPI 3.1 document uses the registered routes and derives request schemas
+ * from the supported inputs in the handlers' validation schemas.
+ */
+export function v1OpenApiDocument(): Record<string, unknown> {
+  const paths: Record<string, Record<string, unknown>> = {};
+  for (const route of V1_ROUTES) {
+    const operation = OPERATIONS[route.id];
+    const path = route.path.replace(/:([^/]+)/g, '{$1}');
+    const parameters: Array<Record<string, unknown>> = [];
+    for (const segment of route.path.split('/')) {
+      if (!segment.startsWith(':')) continue;
+      parameters.push({
+        name: segment.slice(1),
+        in: 'path',
+        required: true,
+        schema: { type: 'string' },
+      });
+    }
+    const document: Record<string, unknown> = {
+      operationId: route.id.replace(/[^A-Za-z0-9]+/g, '_'),
+      summary: operation.summary,
+      responses: {
+        [String(operation.success?.status ?? 200)]: successResponse(
+          operation.success ?? {
+            status: 200,
+            schema: z.object({}).loose(),
+          }
+        ),
+        ...(operation.accepted ? { 202: successResponse(ACCEPTED) } : {}),
+        default: {
+          description: 'Failure',
+          content: { 'application/json': { schema: jsonSchema(errorEnvelopeSchema) } },
+        },
+      },
+    };
+    if (operation.input !== undefined) {
+      document.requestBody = {
+        required: true,
+        content: { 'application/json': { schema: jsonSchema(operation.input) } },
+      };
+    }
+    if (operation.binaryInput) {
+      document.requestBody = {
+        required: false,
+        content: { 'application/octet-stream': binaryContent },
+      };
+    }
+    if (route.id === 'GET /v1/openapi.json') document.security = [];
+    else {
+      parameters.push({
+        name: 'X-Kilocode-OrganizationId',
+        in: 'header',
+        required: false,
+        description: 'Selects the organization for an organization-scoped request.',
+        schema: { type: 'string', format: 'uuid' },
+      });
+    }
+    if (operation.query !== undefined) {
+      const query = jsonSchema(operation.query) as {
+        properties?: Record<string, unknown>;
+        required?: string[];
+      };
+      for (const [name, schema] of Object.entries(query.properties ?? {})) {
+        parameters.push({
+          name,
+          in: 'query',
+          required: query.required?.includes(name) ?? false,
+          schema,
+        });
+      }
+    }
+    if (operation.idempotent === true) {
+      parameters.push({
+        name: 'Idempotency-Key',
+        in: 'header',
+        required: false,
+        description:
+          route.id === 'DELETE /v1/chats/:id'
+            ? 'Recommended for resumable chat deletion. Replays one answer for 24 hours. Use 1 to 255 printable ASCII characters.'
+            : 'Replays one answer for 24 hours; 1 to 255 printable ASCII characters.',
+        schema: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[ -~]+$' },
+      });
+    }
+    if (parameters.length > 0) document.parameters = parameters;
+    paths[path] = { ...(paths[path] ?? {}), [route.method.toLowerCase()]: document };
+  }
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'Kilo Sandbox API',
+      version: '1.0.0',
+      description:
+        'Blank and repository-backed sandboxes, durable processes, workspace files, previews, changes and chats.',
+    },
+    servers: [{ url: '/' }],
+    components: {
+      securitySchemes: {
+        utsAccessToken: {
+          type: 'http',
+          scheme: 'bearer',
+          description: 'A UTS access token for a sandboxes.v1.* scope.',
+        },
+        utsPersonalAccessToken: {
+          type: 'http',
+          scheme: 'bearer',
+          description: 'A UTS personal access token for one sandboxes.v1.* scope.',
+        },
+      },
+      schemas: {
+        Sandbox: jsonSchema(sandboxInfoSchema),
+        Process: jsonSchema(processInfoSchema),
+        ExecResult: jsonSchema(execResultSchema),
+        Chat: jsonSchema(chatInfoSchema),
+        Turn: jsonSchema(turnSchema),
+        Interaction: jsonSchema(interactionSchema),
+        Error: jsonSchema(errorEnvelopeSchema),
+      },
+    },
+    security: [{ utsAccessToken: [] }, { utsPersonalAccessToken: [] }],
+    paths,
+  };
+}
+
+export { replyInteractionSchema, sendMessageSchema, fileQuerySchema, fileListQuerySchema };

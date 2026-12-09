@@ -1,0 +1,534 @@
+import {
+  createRuntimeAuthorization,
+  sealRuntimeAuthorization,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
+import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-lifetime.js';
+import {
+  runtimeTokenAudienceMode,
+  runtimeTokenAuth,
+} from '../session/runtime-authorization-persistence.js';
+import {
+  generateKiloSessionId,
+  workspaceAnchorSessionId,
+  cloudAgentWorktreeIdSchema,
+} from '@kilocode/session-ingest-contracts';
+import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { readPendingInteractions } from '../sandbox-session/session-rpc.js';
+import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
+import { generateSessionId } from '../session-identity.js';
+import { createMessageId } from '../session/message-id.js';
+import { requestHash } from './idempotency.js';
+import { buildControlPlaneSandboxSelection } from '../session/control-plane-session-input.js';
+import {
+  preflightAndQueuePromptMessage,
+  type QueueMessageContext,
+} from '../session/queue-message.js';
+import type { SessionMetadata } from '../persistence/session-metadata.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { Env } from '../types.js';
+import { internalWorktreeProvider, type SandboxHandle } from './workspaces.js';
+import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
+import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
+import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
+import { V1Failure, forbidden, invalid, notFound, unavailable } from './errors.js';
+import type { ChatInfo } from './schemas.js';
+import type { V1Auth } from './auth.js';
+
+type SessionStub = ReturnType<typeof getSandboxSessionStub>;
+
+function sessionStub(env: Env, userId: string, sessionId: string): SessionStub {
+  return getSandboxSessionStub(env, userId, sessionId);
+}
+
+function chatStatusFromSnapshot(
+  snapshot: Awaited<ReturnType<SessionStub['getSession']>>
+): ChatInfo['status'] {
+  if (snapshot.type !== 'found') return 'idle';
+  if (snapshot.messages.some(message => message.state === 'accepted')) return 'running';
+  if (snapshot.messages.some(message => message.state === 'queued')) return 'running';
+  if (snapshot.messages.some(message => message.state === 'failed')) return 'failed';
+  return 'idle';
+}
+
+function pendingCount(pending: { questions: unknown[]; permissions: unknown[] }): number {
+  return pending.questions.length + pending.permissions.length;
+}
+
+/** Builds the grouped metadata for one chat on an existing workspace-owned sandbox. */
+function chatMetadata(input: {
+  auth: V1Auth;
+  runtimeAuth: ReturnType<typeof runtimeTokenAuth>;
+  handle: SandboxHandle;
+  spec: WorkspaceSpecPayload;
+  cloudAgentSessionId: string;
+  kiloSessionId: string;
+  agent?: string;
+  model: string;
+  effort?: string;
+}): SessionMetadata {
+  const row = input.handle.row;
+  const spec = input.spec;
+  const provider = spec.provider === 'kilo-managed' ? 'cloudflare-containers' : spec.provider;
+  const allocation = sandboxAllocationSchema.parse(spec.allocation);
+  const binding = SandboxProviderBindingSchema.parse(spec.providerBinding);
+  const gitUrl = row.gitUrl === null ? null : new URL(row.gitUrl);
+  const repository =
+    gitUrl === null
+      ? undefined
+      : gitUrl.hostname === 'gitlab.com'
+        ? { type: 'gitlab' as const, url: gitUrl.toString() }
+        : { type: 'github' as const, repo: gitUrl.pathname.slice(1).replace(/\.git$/, '') };
+  return {
+    metadataSchemaVersion: 2,
+    identity: {
+      sessionId: input.cloudAgentSessionId,
+      userId: input.auth.principal.userId,
+      ...(input.auth.principal.orgId === null ? {} : { orgId: input.auth.principal.orgId }),
+      createdOnPlatform: 'sandbox-v1',
+      billingOrigin: 'sandbox-v1',
+    },
+    auth: {
+      kiloSessionId: input.kiloSessionId,
+      ...input.runtimeAuth,
+    },
+    agent: {
+      mode: input.agent ?? 'code',
+      model: input.model,
+      ...(input.effort === undefined ? {} : { variant: input.effort }),
+    },
+    ...(repository === undefined
+      ? {}
+      : {
+          repository: {
+            ...repository,
+            ...(row.gitBranch === null ? {} : { upstreamBranch: row.gitBranch }),
+          },
+        }),
+    workspace: {
+      sandboxId: input.handle.sandboxId,
+      sandboxProvider: provider,
+      sandboxAllocation: allocation,
+      sandboxProviderBinding: binding,
+      worktreeId: cloudAgentWorktreeIdSchema.parse(row.worktreeId),
+      workspacePath: spec.directory,
+      ...(row.gitBranch === null ? {} : { branchName: row.gitBranch }),
+    },
+    lifecycle: { version: Date.now(), timestamp: Date.now() },
+  };
+}
+
+export type CreateChatInput = {
+  prompt: string;
+  agent?: string;
+  model: string;
+  effort?: string;
+  unattendedMode?: 'pause' | 'fail';
+  messageId?: string;
+};
+
+/**
+ * Creates one root chat on the workspace sandbox and queues its first turn. The chat owns no
+ * compute; the workspace already owns the sandbox. The first chat of a zero-chat workspace is
+ * registered here, which is what makes the workspace reachable by the Session DO.
+ */
+export async function createChat(
+  env: Env,
+  auth: V1Auth,
+  handle: SandboxHandle,
+  input: CreateChatInput,
+  executionCtx?: SecretsExecutionContext
+): Promise<{ chat: ChatInfo; initialTurn: { messageId: string | null } }> {
+  const spec = handle.runtime?.workspace?.spec;
+  if (spec === undefined)
+    throw unavailable('workspace_not_ready', 'The workspace is unavailable', 2);
+  const initialMessageId = input.messageId ?? createMessageId();
+  // A reclaimed create uses the same ownership row and initial turn.
+  const kiloSessionId =
+    input.messageId === undefined
+      ? generateKiloSessionId()
+      : `ses_${(0xffffffffffffn - BigInt(`0x${initialMessageId.slice(4, 16)}`)).toString(16).padStart(12, '0')}${initialMessageId.slice(16)}`;
+  const uid = input.messageId === undefined ? null : await requestHash(kiloSessionId);
+  const proposedId =
+    uid === null
+      ? generateSessionId()
+      : `workspace_${uid.slice(0, 8)}-${uid.slice(8, 12)}-4${uid.slice(13, 16)}-8${uid.slice(17, 20)}-${uid.slice(20, 32)}`;
+  const anchor = workspaceAnchorSessionId(handle.row.worktreeId);
+  const preferWorkspaceAnchor =
+    anchor !== undefined &&
+    (await sessionStub(env, auth.principal.userId, anchor).getSession()).type ===
+      'session-not-found';
+  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', executionCtx).catch(
+    () => null
+  );
+  if (secret === null)
+    throw unavailable('authentication_unavailable', 'Authentication unavailable', 2);
+  const ownership = await env.SESSION_INGEST.createSessionForCloudAgent({
+    sessionId: kiloSessionId,
+    kiloUserId: auth.principal.userId,
+    cloudAgentSessionId: proposedId,
+    preferWorkspaceAnchor,
+    cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
+    cloudAgentWorktreeLocation: {
+      sandboxId: handle.sandboxId,
+      provider: internalWorktreeProvider(spec.provider),
+    },
+    ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
+    createdOnPlatform: 'sandbox-v1',
+    ...(handle.row.gitUrl === null ? {} : { gitUrl: handle.row.gitUrl }),
+    ...(handle.row.gitBranch === null ? {} : { gitBranch: handle.row.gitBranch }),
+  });
+  if (ownership.status !== 'ready') {
+    throw invalid('chat_not_created', 'The chat ownership row was refused');
+  }
+
+  const cloudAgentSessionId = ownership.cloudAgentSessionId;
+  if (cloudAgentSessionId === undefined) {
+    throw unavailable('chat_registration_unavailable', 'Chat registration is unavailable', 2);
+  }
+  const runtime = await createRuntimeAuthorization({
+    token: auth.token,
+    secret,
+    connectionString: env.HYPERDRIVE.connectionString,
+    resourceKind: 'cloud-agent-next',
+    resourceId: cloudAgentSessionId,
+    environment: resolveRuntimeEnvironment(env.ENVIRONMENT),
+    ...runtimeAuthorizationLifetime(env),
+    audienceMode: runtimeTokenAudienceMode(),
+    ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
+  }).catch((error: unknown) => {
+    if (error instanceof RuntimeAuthorizationRevokedError)
+      throw forbidden('runtime_authorization_denied', 'Runtime authorization denied');
+    throw error;
+  });
+  const metadata = chatMetadata({
+    auth,
+    handle,
+    spec,
+    cloudAgentSessionId,
+    kiloSessionId,
+    runtimeAuth: runtimeTokenAuth(runtime.tokens),
+    agent: input.agent,
+    model: input.model,
+    effort: input.effort,
+  });
+  const stub = sessionStub(env, auth.principal.userId, cloudAgentSessionId);
+  const registered = await stub.registerSessionFromMetadata({
+    metadata,
+    runtimeAuthorizationSeal: await sealRuntimeAuthorization(runtime.authorization, secret),
+    sandboxSelection: buildControlPlaneSandboxSelection(metadata, env, handle.sandboxId),
+  });
+  if (!registered.success) {
+    throw invalid('chat_not_created', 'The chat session was refused', {
+      reason: registered.code,
+    });
+  }
+
+  const queued = await preflightAndQueuePromptMessage(
+    {
+      cloudAgentSessionId,
+      turn: { type: 'prompt', prompt: input.prompt, id: initialMessageId },
+      ...(input.unattendedMode === undefined ? {} : { unattendedMode: input.unattendedMode }),
+      ...(input.agent === undefined && input.model === undefined && input.effort === undefined
+        ? {}
+        : {
+            agent: {
+              ...(input.agent === undefined ? {} : { mode: input.agent }),
+              model: input.model,
+              ...(input.effort === undefined ? {} : { variant: input.effort }),
+            },
+          }),
+    },
+    queueContext(env, auth, executionCtx),
+    'v1.chats.create'
+  );
+  return {
+    chat: {
+      id: cloudAgentSessionId,
+      sandboxId: handle.row.worktreeId.replace(/^worktree_/, ''),
+      kiloSessionId,
+      status: 'running',
+      createdAt: null,
+    },
+    initialTurn: { messageId: queued.messageId ?? null },
+  };
+}
+
+function queueContext(
+  env: Env,
+  auth: V1Auth,
+  executionCtx?: SecretsExecutionContext
+): QueueMessageContext {
+  return {
+    env,
+    userId: auth.principal.userId,
+    authToken: auth.token,
+    ...(executionCtx === undefined ? {} : { executionCtx }),
+  };
+}
+
+export type ChatHandle = {
+  sessionId: string;
+  cloudAgentSessionId: string;
+  worktreeId: string;
+  stub: SessionStub;
+};
+
+/** One chat for its exact owner and tenant, with its Session DO stub. */
+export async function requireChat(env: Env, auth: V1Auth, id: string): Promise<ChatHandle> {
+  const { loadChat } = await import('./workspaces.js');
+  const row = await loadChat(env, auth, id);
+  if (row === null || row.cloudAgentSessionId === '') throw notFound('No such chat');
+  return {
+    sessionId: row.sessionId,
+    cloudAgentSessionId: row.cloudAgentSessionId,
+    worktreeId: row.worktreeId,
+    stub: sessionStub(env, auth.principal.userId, row.cloudAgentSessionId),
+  };
+}
+
+/** One chat's public record and its live status. */
+export async function getChat(chat: ChatHandle): Promise<ChatInfo> {
+  const snapshot = await chat.stub.getSession();
+  return {
+    id: chat.cloudAgentSessionId,
+    sandboxId: chat.worktreeId.replace(/^worktree_/, ''),
+    kiloSessionId: chat.sessionId,
+    status: chatStatusFromSnapshot(snapshot),
+    createdAt: null,
+  };
+}
+
+export type TurnInfo = {
+  messageId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+  createdAt: number;
+  terminalAt: number | null;
+  failure: { stage: string; code: string } | null;
+  assistant: { messageId: string; text: string | null } | null;
+  chatTotalCostMicrodollars: number | null;
+  pendingInteractionsCount: number;
+};
+
+/** One turn result with the chat-level cost and the live pending-interaction count. */
+export async function getTurn(
+  chat: ChatHandle,
+  messageId: string | undefined
+): Promise<TurnInfo | null> {
+  const result = await chat.stub.getTurnResult(messageId);
+  if (result.type !== 'found') return null;
+  const turn = result.result;
+  const [snapshot, pending] = await Promise.all([
+    chat.stub.getSession(),
+    readPendingInteractions(chat.stub),
+  ]);
+  return {
+    messageId: turn.messageId,
+    status: turn.status,
+    createdAt: turn.createdAt,
+    terminalAt: turn.terminalAt ?? null,
+    failure:
+      turn.failure === undefined
+        ? null
+        : { stage: turn.failure.stage ?? 'unknown', code: turn.failure.code ?? 'unknown' },
+    assistant:
+      turn.assistant === undefined
+        ? null
+        : { messageId: turn.assistant.messageId, text: turn.assistant.text ?? null },
+    chatTotalCostMicrodollars: snapshot.type === 'found' ? snapshot.totalCostMicrodollars : null,
+    pendingInteractionsCount: pendingCount(pending),
+  };
+}
+
+export type InteractionInfo = {
+  id: string;
+  kind: 'question' | 'permission';
+  createdAt: number | null;
+  payload: unknown;
+};
+
+function interactionId(value: unknown, keys: readonly string[]): string | null {
+  if (value === null || typeof value !== 'object') return null;
+  for (const key of keys) {
+    const candidate = (value as Record<string, unknown>)[key];
+    if (typeof candidate === 'string' && candidate.length > 0) return candidate;
+  }
+  return null;
+}
+
+export async function getInteractions(chat: ChatHandle): Promise<InteractionInfo[]> {
+  const pending = await readPendingInteractions(chat.stub);
+  const items: InteractionInfo[] = [];
+  for (const question of pending.questions) {
+    const id = interactionId(question, ['id', 'questionId']);
+    if (id !== null) {
+      items.push({
+        id,
+        kind: 'question',
+        createdAt: null,
+        payload: question,
+      });
+    }
+  }
+  for (const permission of pending.permissions) {
+    const id = interactionId(permission, ['id', 'permissionId']);
+    if (id !== null) {
+      items.push({
+        id,
+        kind: 'permission',
+        createdAt: null,
+        payload: permission,
+      });
+    }
+  }
+  return items;
+}
+
+/** Projects one admission outcome as the public `/v1` refusal, so a reply is never silently lost. */
+function interactionRefusal(
+  outcome: Exclude<AnswerAdmissionOutcome, { outcome: 'sent' }>
+): V1Failure {
+  switch (outcome.outcome) {
+    case 'not_pending':
+      return invalid('interaction_not_accepted', 'The interaction is no longer pending');
+    case 'queue-full':
+      return new V1Failure(429, 'queue_full', 'The pending message queue is full; retry', {
+        retryable: true,
+        retryAfterSeconds: 1,
+      });
+    case 'balance':
+      if (outcome.status === 402)
+        return new V1Failure(
+          402,
+          'insufficient_credits',
+          'Insufficient credits: $1 minimum required'
+        );
+      if (outcome.status === 404) return notFound('No such chat');
+      if (outcome.status === 503)
+        return unavailable('balance_unavailable', 'The account balance is unavailable', 2);
+      return new V1Failure(500, 'internal_error', 'The reply could not be admitted');
+    case 'invalid':
+      return invalid('interaction_invalid', 'The reply carries no answer text');
+    case 'retryable':
+      return unavailable('interaction_retry', 'The interaction is still waiting; retry', 1);
+    case 'unavailable':
+      return unavailable(
+        'prompt_admission_unavailable',
+        'The reply could not be admitted; retry',
+        1
+      );
+  }
+}
+
+/**
+ * Answers one pending interaction through the shared answer admission: a live turn takes the
+ * answer directly, and an answer whose turn already settled is admitted as a continuation under
+ * the same payer balance and capacity rules a prompt uses. Success is reported only when the
+ * answer reached the session.
+ */
+export async function replyInteraction(
+  env: Env,
+  auth: V1Auth,
+  chat: ChatHandle,
+  id: string,
+  answers: string[][],
+  executionCtx?: SecretsExecutionContext
+): Promise<void> {
+  const interactions = await getInteractions(chat);
+  const target = interactions.find(interaction => interaction.id === id);
+  if (target === undefined) throw notFound('No such pending interaction');
+  const outcome = await answerWithAdmission({
+    env,
+    ...(executionCtx === undefined ? {} : { ctx: executionCtx }),
+    userId: auth.principal.userId,
+    authToken: auth.token,
+    cloudAgentSessionId: chat.cloudAgentSessionId,
+    resolvedPayer: { organizationId: auth.principal.orgId },
+    reply:
+      target.kind === 'permission'
+        ? { action: 'permission', permissionId: id, response: 'once' }
+        : { action: 'answer', questionId: id, answers },
+  });
+  if (outcome.outcome !== 'sent') throw interactionRefusal(outcome);
+}
+
+export async function rejectInteraction(
+  env: Env,
+  auth: V1Auth,
+  chat: ChatHandle,
+  id: string,
+  executionCtx?: SecretsExecutionContext
+): Promise<void> {
+  const interactions = await getInteractions(chat);
+  const target = interactions.find(interaction => interaction.id === id);
+  if (target === undefined) throw notFound('No such pending interaction');
+  const outcome = await answerWithAdmission({
+    env,
+    ...(executionCtx === undefined ? {} : { ctx: executionCtx }),
+    userId: auth.principal.userId,
+    authToken: auth.token,
+    cloudAgentSessionId: chat.cloudAgentSessionId,
+    resolvedPayer: { organizationId: auth.principal.orgId },
+    reply:
+      target.kind === 'permission'
+        ? { action: 'permission', permissionId: id, response: 'reject' }
+        : { action: 'reject', questionId: id },
+  });
+  // A reject queues nothing, so a settled turn refuses it as "nothing to send" while the
+  // interaction still waits. Report that as a refusal to reject instead of an empty reply.
+  if (outcome.outcome === 'invalid')
+    throw invalid('interaction_not_accepted', 'The interaction can no longer be rejected');
+  if (outcome.outcome !== 'sent') throw interactionRefusal(outcome);
+}
+
+/** Aborts only the executing turn; later queued turns stay queued. */
+export async function interruptChat(chat: ChatHandle): Promise<{ interrupted: boolean }> {
+  return await chat.stub.interrupt();
+}
+
+/**
+ * Cancels this chat's own open messages without cancelling a sibling workspace preparation:
+ * queued turns are dropped one by one, and the executing turn is interrupted.
+ */
+export async function stopChat(
+  chat: ChatHandle
+): Promise<{ dropped: number; interrupted: boolean }> {
+  const snapshot = await chat.stub.getSession();
+  let dropped = 0;
+  if (snapshot.type === 'found') {
+    for (const message of snapshot.messages) {
+      if (message.state !== 'queued') continue;
+      const result = await chat.stub.cancelQueuedMessage(message.messageId);
+      if (result.dropped) dropped += 1;
+    }
+  }
+  const interrupted = (await chat.stub.interrupt()).interrupted;
+  return { dropped, interrupted };
+}
+
+/** Queues one more user turn on an existing chat. */
+export async function sendMessage(
+  env: Env,
+  auth: V1Auth,
+  chat: ChatHandle,
+  input: CreateChatInput,
+  executionCtx?: SecretsExecutionContext
+): Promise<{ messageId: string | null; delivery: string }> {
+  const queued = await preflightAndQueuePromptMessage(
+    {
+      cloudAgentSessionId: chat.cloudAgentSessionId,
+      turn: { type: 'prompt', prompt: input.prompt, id: input.messageId },
+      ...(input.unattendedMode === undefined ? {} : { unattendedMode: input.unattendedMode }),
+      agent: {
+        ...(input.agent === undefined ? {} : { mode: input.agent }),
+        model: input.model,
+        ...(input.effort === undefined ? {} : { variant: input.effort }),
+      },
+    },
+    queueContext(env, auth, executionCtx),
+    'v1.chats.messages'
+  );
+  return { messageId: queued.messageId ?? null, delivery: queued.delivery };
+}

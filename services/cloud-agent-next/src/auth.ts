@@ -3,6 +3,27 @@ import { z } from 'zod';
 import { previewTargetSchema } from './shared/preview-target.js';
 import { AGENT_SANDBOX_PROVIDERS } from './shared/sandbox-provider.js';
 
+const previewCredentialSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('access_token'),
+      sid: z.string().min(1),
+      issuedAt: z.number().int().positive(),
+      kid: z.string().min(1),
+      exp: z.number().int().positive(),
+      amr: z.array(z.string()).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('pat'),
+      patId: z.string().min(1),
+      exp: z.number().int().positive(),
+    })
+    .strict(),
+]);
+export type PreviewCredential = z.infer<typeof previewCredentialSchema>;
+
 /**
  * The claims an entry ticket carries. The parse keeps only the declared
  * fields, so declare a claim here before reading it.
@@ -25,6 +46,8 @@ const streamTicketPayloadSchema = z.object({
   utsGrantIssuedAt: z.number().int().positive().optional(),
   utsGrantExpiresAt: z.number().int().positive().optional(),
   utsGrantKid: z.string().min(1).optional(),
+  allocationGeneration: z.string().optional(),
+  credential: previewCredentialSchema.optional(),
 });
 
 type StreamTicketPayload = z.infer<typeof streamTicketPayloadSchema>;
@@ -39,6 +62,8 @@ const previewEntryClaimsSchema = z.intersection(
     userId: z.string().min(1),
     port: z.number().int(),
     organizationId: z.string().optional(),
+    allocationGeneration: z.string().min(1).optional(),
+    credential: previewCredentialSchema.optional(),
   }),
   previewTargetSchema
 );

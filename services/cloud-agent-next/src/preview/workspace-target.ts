@@ -1,3 +1,6 @@
+import { assertWorkspaceEntitled, sandboxV1Enabled } from '../v1/admission.js';
+import { V1Failure } from '../v1/errors.js';
+import { requireSandbox } from '../v1/workspaces.js';
 import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorkspaceSummary,
@@ -52,6 +55,26 @@ export async function resolveWorkspacePreviewTarget(
   request: WorkspacePreviewRequest
 ): Promise<ResolvedPreviewTarget> {
   const workspace = request.workspace ?? (await requireCurrentWorkspaceAccess(request));
+  const principal = { userId: request.kiloUserId, orgId: request.expectedOrganizationId };
+  if (workspace.sandboxV1 === true) {
+    if (!sandboxV1Enabled(request.env, principal)) return { status: 'not_running' };
+    try {
+      const handle = await requireSandbox(request.env, { principal }, workspace.workspaceId);
+      if (handle.status !== 'running') return { status: 'not_running' };
+      await assertWorkspaceEntitled(request.env, principal, handle.runtime?.workspace ?? null);
+      return getSandboxControlStub(request.env, handle.sandboxId).previewTarget({
+        ownerId: request.kiloUserId,
+        organizationId: request.expectedOrganizationId,
+        scopeId: workspace.workspaceId,
+      });
+    } catch (error) {
+      if (error instanceof V1Failure && error.status === 403)
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
+      if (error instanceof V1Failure && (error.status === 404 || error.status === 409))
+        return { status: 'not_running' };
+      throw error;
+    }
+  }
   const root = workspace.sessions[0];
   if (root === undefined) return { status: 'not_running' };
   const metadata = await readSessionMetadata(

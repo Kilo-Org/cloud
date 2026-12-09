@@ -3,6 +3,7 @@ import {
   STS_ISSUERS,
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_PAT_LOOKUP,
+  STS_UTS_SANDBOX_PAT_LOOKUP,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -141,6 +142,9 @@ function internalAdmission(
       UTS_GRANTS_LIVE_WORKLOADS.some(allowed => allowed === workload) && tokenScope === routeScope
     );
   }
+  if (routeScope === STS_UTS_SANDBOX_PAT_LOOKUP.scope) {
+    return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
+  }
   if (SANDBOX_SCOPES.has(routeScope)) {
     return workload === UTS_SANDBOX_WORKLOAD && tokenScope === routeScope;
   }
@@ -212,6 +216,7 @@ const UTS_STS_SCOPES = [
     UTS_KEYS_REVOKE_KID_SCOPE,
     STS_UTS_PAT_LOOKUP.scope,
     STS_UTS_BOT_KEY_LOOKUP.scope,
+    STS_UTS_SANDBOX_PAT_LOOKUP.scope,
   ]),
 ];
 
@@ -295,6 +300,7 @@ export function deployedStsCallers(
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
   patLookupCallers: ServiceTokenVerifier;
+  sandboxPatLookupCallers: ServiceTokenVerifier;
   runtimeDelegationCallers: ServiceTokenVerifier;
   stsCallers: StsCallerVerifier | null;
 } {
@@ -330,6 +336,9 @@ export function deployedStsCallers(
     ),
     botTokenCallers: serviceTokenCheck(() => true),
     patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),
+    sandboxPatLookupCallers: serviceTokenCheck((workload, routeScope, tokenScope) =>
+      internalAdmission(config.environment, workload, routeScope, tokenScope)
+    ),
     runtimeDelegationCallers: serviceTokenCheck(
       (workload, scope) =>
         workload === UTS_RUNTIME_DELEGATION_ACTOR &&

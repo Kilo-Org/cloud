@@ -1,0 +1,832 @@
+import { Hono } from 'hono';
+import { createUtsFixture, FIXTURE_SESSION } from '@kilocode/worker-uts-auth/testing';
+import { SANDBOX_V1_SCOPES, type UtsPatLookupResult } from '@kilocode/uts-contracts';
+import { createPatString } from '@kilocode/verify';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { authenticateV1, revalidatePreviewCredential } from '../../src/v1/auth.js';
+import type { V1RouteId } from '../../src/v1/scopes.js';
+import { registerV1Routes } from '../../src/v1/routes.js';
+import { notFound } from '../../src/v1/errors.js';
+import { admitWorkspaceCompute } from '../../src/v1/admission.js';
+import type { HonoContext } from '../../src/hono-context.js';
+import type { SandboxHandle } from '../../src/v1/workspaces.js';
+import type { Env } from '../../src/types.js';
+
+const mocks = vi.hoisted(() => ({
+  member: vi.fn(),
+  sso: vi.fn(),
+  pepper: vi.fn(),
+  serviceToken: vi.fn(),
+  billing: vi.fn(),
+  balance: vi.fn(),
+  createSandbox: vi.fn(),
+  patchSandbox: vi.fn(),
+  requireSandbox: vi.fn(),
+  deleteSandbox: vi.fn(),
+  createChat: vi.fn(),
+  getTurn: vi.fn(),
+  claim: vi.fn(),
+  findWorkspace: vi.fn(),
+  requireChat: vi.fn(),
+  loadChat: vi.fn(),
+  interrupt: vi.fn(),
+  stop: vi.fn(),
+  reject: vi.fn(),
+  purgeChat: vi.fn(),
+  sendMessage: vi.fn(),
+  reply: vi.fn(),
+}));
+
+vi.mock('@kilocode/db/client', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  getWorkerDb: vi.fn(),
+}));
+vi.mock('@kilocode/worker-utils/organization-membership', () => ({
+  hasEffectiveOrganizationAccess: mocks.member,
+}));
+vi.mock('@kilocode/worker-utils/organization-sso', () => ({
+  admitsInteractiveOrganizationCredential: mocks.sso,
+}));
+vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  findKiloUserPepper: mocks.pepper,
+}));
+vi.mock('@kilocode/worker-utils/sts-sender', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  readStsToken: mocks.serviceToken,
+}));
+vi.mock('../../src/secrets.js', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  readCloudAgentNextSecret: async () => 'fixture-signing-value',
+}));
+
+vi.mock('../../src/v1/workspaces.js', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  createSandbox: mocks.createSandbox,
+  patchSandbox: mocks.patchSandbox,
+  requireSandbox: mocks.requireSandbox,
+  deleteSandbox: mocks.deleteSandbox,
+  loadChat: mocks.loadChat,
+}));
+vi.mock('../../src/router/handlers/hosted-workspace-mutations.js', () => ({
+  deleteSandboxV1Chat: mocks.purgeChat,
+}));
+vi.mock('../../src/v1/chats.js', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  createChat: mocks.createChat,
+  requireChat: mocks.requireChat,
+  getTurn: mocks.getTurn,
+  interruptChat: mocks.interrupt,
+  stopChat: mocks.stop,
+  rejectInteraction: mocks.reject,
+  sendMessage: mocks.sendMessage,
+  replyInteraction: mocks.reply,
+}));
+vi.mock('../../src/balance-validation.js', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  validateBalanceOnly: mocks.balance,
+}));
+
+vi.mock('../../src/v1/admission.js', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  loadWorkspaceForOwner: mocks.findWorkspace,
+  assertWorkspaceInputOwnership: async () => {},
+}));
+vi.mock('../../src/v1/idempotency.js', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  claimIdempotency: mocks.claim,
+}));
+
+const app = new Hono<HonoContext>();
+registerV1Routes(app);
+
+const ORG_ID = crypto.randomUUID();
+const USER = 'user-1';
+const fixture = await createUtsFixture();
+const env = {
+  ENVIRONMENT: 'development',
+  SANDBOX_V1_ENABLED_IDS: USER,
+  CONTAINER_USAGE_METER: { getBillingMode: mocks.billing },
+  HYPERDRIVE: { connectionString: 'postgres://fixture' },
+  UTS_FEED: fixture.feed,
+  STS: {},
+} as Env;
+const ctx = { waitUntil: vi.fn(), passThroughOnException() {}, props: {} };
+type UtsPatRecord = Extract<UtsPatLookupResult, { status: 'found' }>['record'];
+const records = new Map<string, UtsPatRecord>();
+const request = (bearer: string, org?: string, ip = true) =>
+  new Request('https://example.test/v1', {
+    headers: {
+      authorization: `Bearer ${bearer}`,
+      ...(org === undefined ? {} : { 'x-kilocode-organizationid': org }),
+      ...(ip ? { 'cf-connecting-ip': '192.0.2.1' } : {}),
+    },
+  });
+
+function admit(bearer: string, org?: string, route: V1RouteId = 'POST /v1/sandboxes') {
+  return authenticateV1(env, request(bearer, org), route, ctx);
+}
+
+async function personalAccessToken(overrides: Partial<UtsPatRecord> = {}) {
+  const token = createPatString();
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  );
+  const hash = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  const patId = crypto.randomUUID();
+  records.set(hash, {
+    patId,
+    subject: USER,
+    audience: 'cloud-agent-next',
+    scope: SANDBOX_V1_SCOPES.use,
+    org: null,
+    expiresAt: Math.floor(Date.now() / 1000) + 120,
+    ...overrides,
+  });
+  return { token, patId };
+}
+
+const interactive = (org?: string, exp?: number) =>
+  fixture.mint({
+    sub: USER,
+    aud: 'cloud-agent-next',
+    scope: SANDBOX_V1_SCOPES.use,
+    ...(org === undefined ? {} : { org, amr: ['sso'] }),
+    ...(exp === undefined ? {} : { exp }),
+  });
+
+beforeEach(async () => {
+  records.clear();
+  for (const mock of Object.values(mocks)) mock.mockReset();
+  mocks.billing.mockResolvedValue('paid');
+  mocks.balance.mockResolvedValue({ success: true });
+  await fixture.setRevokedSessions([]);
+  await fixture.setRevokedPats([]);
+  mocks.member.mockReset().mockResolvedValue(true);
+  mocks.sso.mockReset().mockResolvedValue(true);
+  mocks.pepper.mockReset().mockResolvedValue({ pepper: 'fixture-pepper', blocked: false });
+  mocks.serviceToken.mockReset().mockResolvedValue({ kind: 'token', token: 'fixture-caller' });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: URL, init: RequestInit) => {
+      const outgoing = new Request(url, init);
+      expect(outgoing.redirect).toBe('manual');
+      const { hash } = await outgoing.json<{ hash: string }>();
+      const record = records.get(hash);
+      return Response.json(record ? { status: 'found', record } : { status: 'not_found' });
+    })
+  );
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it.each(['UTS', 'personal PAT', 'organization PAT'] as const)(
+  'checks current organization membership and SSO for %s',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: kind === 'organization PAT' ? ORG_ID : null })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    expect(admitted).toMatchObject({ principal: { userId: USER, orgId: ORG_ID } });
+    expect(await admitted?.revalidate()).toBe(true);
+    expect(mocks.member).toHaveBeenCalledWith(undefined, {
+      kiloUserId: USER,
+      organizationId: ORG_ID,
+    });
+    expect(mocks.sso).toHaveBeenCalledWith(undefined, {
+      organizationId: ORG_ID,
+      amr: kind === 'UTS' ? ['sso'] : undefined,
+    });
+    mocks.member.mockResolvedValue(false);
+    expect(await admitted?.revalidate()).toBe(false);
+    await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
+      status: 403,
+      code: 'organization_not_admitted',
+    });
+    mocks.member.mockResolvedValue(true);
+    expect(await admitted?.revalidate()).toBe(true);
+    mocks.sso.mockResolvedValue(false);
+    expect(await admitted?.revalidate()).toBe(false);
+    await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
+      status: 403,
+      code: 'sso_required',
+    });
+  }
+);
+
+it('refuses a missing client address, legacy and bot credentials, and a missing account pepper', async () => {
+  const { token } = await personalAccessToken();
+  await expect(
+    authenticateV1(env, request(token, undefined, false), 'GET /v1/me', ctx)
+  ).rejects.toMatchObject({ status: 401 });
+  for (const refused of ['kilo_bot_fixture', 'eyJhbGciOiJIUzI1NiJ9.e30.fixture']) {
+    await expect(admit(refused)).rejects.toMatchObject({ status: 401 });
+  }
+  mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
+  await expect(admit(token)).rejects.toMatchObject({ status: 401 });
+  expect(mocks.serviceToken).toHaveBeenCalledWith(env.STS, expect.any(Object), ctx);
+});
+
+it.each([
+  [SANDBOX_V1_SCOPES.read, 'POST /v1/sandboxes'],
+  [SANDBOX_V1_SCOPES.config, 'POST /v1/sandboxes'],
+  [SANDBOX_V1_SCOPES.config, 'GET /v1/sandboxes/:id'],
+] as const)('refuses %s on %s', async (scope, route) => {
+  const { token } = await personalAccessToken({ scope });
+  await expect(admit(token, undefined, route)).rejects.toMatchObject({ status: 403 });
+});
+
+it('refuses an inference PAT and does not follow a PAT lookup redirect', async () => {
+  const { token } = await personalAccessToken({
+    audience: 'kilo-gateway',
+    scope: 'kilo-gateway:inference',
+  });
+  await expect(admit(token)).rejects.toBeDefined();
+  const lookup = vi.fn(async (url: URL, init: RequestInit) => {
+    expect(new Request(url, init).redirect).toBe('manual');
+    return new Response('redirect', { status: 302, headers: { location: 'https://example.test' } });
+  });
+  vi.stubGlobal('fetch', lookup);
+  await expect(admit(createPatString())).rejects.toMatchObject({ status: 503 });
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+it.each(['UTS', 'PAT'] as const)(
+  'closes a running %s authorization after feed revocation',
+  async kind => {
+    // The verifier only accepts a different list under a later signed head.
+    const nextHead = () => new Promise(resolve => setTimeout(resolve, 1_100));
+    await nextHead();
+    const pat = await personalAccessToken();
+    const auth = await admit(kind === 'PAT' ? pat.token : await interactive());
+    expect(await auth?.revalidate()).toBe(true);
+    await nextHead();
+    if (kind === 'PAT') await fixture.setRevokedPats([pat.patId]);
+    else await fixture.setRevokedSessions([FIXTURE_SESSION]);
+    expect(await auth?.revalidate()).toBe(false);
+    if (!auth) throw new Error('Missing authorization');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).toBe(false);
+  }
+);
+
+it('expires an admitted UTS stream at the exact expiry time', async () => {
+  const exp = Math.floor(Date.now() / 1000) + 30;
+  const auth = await admit(await interactive(undefined, exp));
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(exp * 1000);
+  try {
+    expect(await auth?.revalidate()).toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('preserves cleanup after an account block', async () => {
+  const { token } = await personalAccessToken();
+  mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+  await expect(admit(token)).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
+  for (const route of [
+    'POST /v1/sandboxes/:id/stop',
+    'DELETE /v1/sandboxes/:id',
+    'POST /v1/chats/:id/interrupt',
+    'POST /v1/chats/:id/stop',
+    'DELETE /v1/chats/:id',
+    'POST /v1/chats/:id/interactions/:iid/reject',
+  ] as const) {
+    await expect(admit(token, undefined, route)).resolves.toMatchObject({ credential: 'pat' });
+  }
+});
+
+const SANDBOX_ID = crypto.randomUUID();
+const SANDBOX = `/v1/sandboxes/${SANDBOX_ID}`;
+const CHAT = '/v1/chats/chat-1';
+const WORKTREE = `worktree_${SANDBOX_ID}`;
+const TURN = { prompt: 'Continue', model: 'test/model' };
+const COMMAND = { argv: ['echo', 'ok'] };
+const BINDING = { kind: 'cloudflare-containers' };
+
+function http(
+  token: string,
+  method: string,
+  path: string,
+  body?: object | string,
+  extraHeaders?: HeadersInit
+) {
+  const headers = request(token).headers;
+  new Headers(extraHeaders).forEach((value, name) => headers.set(name, value));
+  if (body && typeof body === 'object') headers.set('content-type', 'application/json');
+  return app.request(
+    `https://example.test${path}`,
+    {
+      method,
+      headers,
+      ...(body === undefined
+        ? {}
+        : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+    },
+    env,
+    ctx
+  );
+}
+
+function installWorkspace() {
+  const control = {
+    getWorkspaceChanges: vi.fn().mockResolvedValue({
+      ok: true,
+      diff: 'fixture file contents',
+      files: 1,
+      truncated: false,
+    }),
+    startWorkspaceProcess: vi.fn(async ({ processId }: { processId: string }) => ({
+      ok: true,
+      processId,
+    })),
+    readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [] }),
+    getWorkspaceProcesses: vi.fn(),
+    wakeWorkspaceSandbox: vi.fn().mockResolvedValue({
+      preparing: false,
+      error: { code: 'quota_exceeded', message: 'Quota exceeded', retryable: false },
+    }),
+    stopWorkspaceSandbox: vi.fn().mockResolvedValue({ generation: 'generation-1' }),
+    listWorkspaceFiles: vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } }),
+    readWorkspaceFile: vi.fn().mockResolvedValue({ ok: true, value: new Uint8Array([42]) }),
+    writeWorkspaceFile: vi.fn().mockResolvedValue({ ok: true, value: { size: 4 } }),
+    removeWorkspacePath: vi.fn().mockResolvedValue({ ok: true }),
+    signalWorkspaceProcess: vi.fn().mockResolvedValue({ ok: true }),
+    execWorkspaceCommand: vi.fn(async (input: { processId: string }) => ({
+      ok: true,
+      processId: input.processId,
+      exitCode: 0,
+      signal: null,
+      stdout: 'ok',
+      stderr: '',
+      timedOut: false,
+      truncated: false,
+      outputGaps: [],
+    })),
+  };
+  const handle = {
+    row: {
+      worktreeId: WORKTREE,
+      userId: USER,
+      orgId: null,
+    },
+    status: 'running',
+    control,
+    runtime: {
+      status: 'active',
+      workspace: {
+        spec: { providerBinding: BINDING, allocation: 'cloudflare-containers-standard-3' },
+      },
+    },
+  } as unknown as SandboxHandle;
+  mocks.requireSandbox.mockResolvedValue(handle);
+  const chat = { worktreeId: WORKTREE, cloudAgentSessionId: 'chat-1', sessionId: 'session-1' };
+  mocks.requireChat.mockResolvedValue(chat);
+  mocks.loadChat.mockResolvedValue(chat);
+  mocks.purgeChat.mockResolvedValue({ cleanup: 'complete' });
+  return { control, handle };
+}
+
+it('uses one real sandbox use PAT for HTTP create, files, exec, chat and delete', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  mocks.createSandbox.mockResolvedValue({ id: SANDBOX.split('/').at(-1) });
+  mocks.createChat.mockResolvedValue({
+    chat: { id: 'chat-1' },
+    initialTurn: { messageId: 'message-1' },
+  });
+  mocks.deleteSandbox.mockImplementation(async () => {
+    mocks.requireSandbox.mockRejectedValue(notFound('No such sandbox'));
+  });
+  expect((await http(token, 'POST', '/v1/sandboxes', { provider: 'kilo-managed' })).status).toBe(
+    201
+  );
+  expect((await http(token, 'GET', `${SANDBOX}/files/list`)).status).toBe(200);
+  expect(control.listWorkspaceFiles).toHaveBeenCalledWith('/', undefined, undefined);
+  expect((await http(token, 'PUT', `${SANDBOX}/files?path=note.txt`, 'test')).status).toBe(200);
+  control.writeWorkspaceFile.mockResolvedValueOnce({
+    ok: false,
+    error: { code: 'not_found', message: 'The parent directory does not exist' },
+  });
+  expect((await http(token, 'PUT', `${SANDBOX}/files?path=missing/note.txt`, 'test')).status).toBe(
+    404
+  );
+  const exec = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND);
+  expect(exec.status).toBe(200);
+  expect(await exec.json()).toMatchObject({ stdout: 'ok', exitCode: 0 });
+  expect((await http(token, 'POST', `${SANDBOX}/chats`, TURN)).status).toBe(201);
+  expect((await http(token, 'DELETE', SANDBOX)).status).toBe(202);
+  expect((await http(token, 'GET', SANDBOX)).status).toBe(404);
+});
+
+it('matches the HTTP request and response contract in OpenAPI', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  const doc = (await (await http(token, 'GET', '/v1/openapi.json')).json()) as {
+    paths: Record<
+      string,
+      Record<
+        string,
+        {
+          responses: Record<
+            string,
+            { content?: Record<string, unknown>; headers?: Record<string, unknown> }
+          >;
+          parameters?: { name: string; in: string; required?: boolean; description?: string }[];
+          requestBody?: { content: Record<string, { schema: unknown }> };
+        }
+      >
+    >;
+  };
+  const base = '/v1/sandboxes/{id}';
+  const create = doc.paths['/v1/sandboxes'].post;
+  const patch = doc.paths[base].patch;
+  const removeChat = doc.paths['/v1/chats/{id}'].delete;
+  expect(create.requestBody?.content['application/json'].schema).toMatchObject({
+    additionalProperties: false,
+    properties: {
+      repositories: {
+        items: { properties: { platform: { enum: ['github', 'gitlab'] } } },
+      },
+    },
+  });
+  expect(create.requestBody?.content['application/json'].schema).not.toHaveProperty([
+    'properties',
+    'environmentId',
+  ]);
+  expect(create.requestBody?.content['application/json'].schema).not.toHaveProperty([
+    'properties',
+    'profileId',
+  ]);
+  expect(patch.requestBody?.content['application/json'].schema).toMatchObject({
+    additionalProperties: false,
+    required: ['label'],
+  });
+  expect(
+    Object.keys(
+      (patch.requestBody?.content['application/json'].schema as { properties: object }).properties
+    )
+  ).toEqual(['label']);
+  const organizationHeader = 'X-Kilocode-OrganizationId';
+  const idempotencyHeader = 'Idempotency-Key';
+  for (const operation of [create, patch, removeChat]) {
+    expect(operation.parameters).toContainEqual(
+      expect.objectContaining({ name: organizationHeader, in: 'header', required: false })
+    );
+  }
+  expect(removeChat.parameters).toContainEqual(
+    expect.objectContaining({
+      name: idempotencyHeader,
+      in: 'header',
+      required: false,
+      description: expect.stringMatching(/recommended/i),
+    })
+  );
+  const organization = { [organizationHeader]: ORG_ID };
+  mocks.createSandbox.mockResolvedValue({ id: SANDBOX_ID });
+  for (const platform of ['github', 'gitlab']) {
+    const repository = { platform, fullName: 'o/r' };
+    const response = await http(
+      token,
+      'POST',
+      '/v1/sandboxes',
+      { repositories: [repository] },
+      organization
+    );
+    expect(response.status).toBe(201);
+    expect(mocks.createSandbox).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ principal: { userId: USER, orgId: ORG_ID } }),
+      expect.objectContaining({ repository })
+    );
+  }
+  for (const field of ['environmentId', 'profileId']) {
+    expect(
+      (await http(token, 'POST', '/v1/sandboxes', { [field]: crypto.randomUUID() })).status
+    ).toBe(400);
+  }
+  mocks.patchSandbox.mockResolvedValue({ id: SANDBOX_ID });
+  expect((await http(token, 'PATCH', SANDBOX, { label: null }, organization)).status).toBe(200);
+  expect(mocks.patchSandbox).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ principal: { userId: USER, orgId: ORG_ID } }),
+    expect.anything(),
+    null
+  );
+  for (const body of [
+    {},
+    { idleTimeoutSeconds: 60 },
+    { egressMode: 'allowlist' },
+    { egressAllowlist: [] },
+  ]) {
+    expect((await http(token, 'PATCH', SANDBOX, body)).status).toBe(400);
+  }
+  expect(
+    (await http(token, 'PATCH', SANDBOX, { label: null }, { [organizationHeader]: 'invalid' }))
+      .status
+  ).toBe(400);
+  const deletionId = crypto.randomUUID();
+  mocks.claim.mockResolvedValue({ kind: 'claimed', resourceId: deletionId, complete: vi.fn() });
+  const deleteKey = 'delete-chat-fixture';
+  expect(
+    (
+      await http(token, 'DELETE', CHAT, undefined, {
+        ...organization,
+        [idempotencyHeader]: deleteKey,
+      })
+    ).status
+  ).toBe(200);
+  expect(mocks.claim).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ orgId: ORG_ID, key: deleteKey, operation: 'chats.delete' })
+  );
+  expect((await http(token, 'DELETE', CHAT, undefined, { [idempotencyHeader]: '' })).status).toBe(
+    400
+  );
+  const processId = crypto.randomUUID();
+  const signal = `${SANDBOX}/processes/${processId}/signal`;
+  control.startWorkspaceProcess.mockResolvedValue({ ok: true, processId });
+  control.getWorkspaceProcesses.mockResolvedValue([
+    { pid: processId, status: 'exited', exitCode: 0 },
+  ]);
+  control.signalWorkspaceProcess
+    .mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'not_ready', retryable: true, message: 'Not ready' },
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      deferred: { operationId: crypto.randomUUID(), generation: crypto.randomUUID() },
+    });
+  mocks.sendMessage.mockResolvedValue({ messageId: 'message-1', delivery: 'queued' });
+  for (const [method, path, template, requestBody, status, media, headers] of [
+    [
+      'GET',
+      `${SANDBOX}/files?path=file.txt`,
+      `${base}/files`,
+      undefined,
+      200,
+      'application/octet-stream',
+    ],
+    [
+      'PUT',
+      `${SANDBOX}/files?path=file.txt&fileMode=append`,
+      `${base}/files`,
+      'test',
+      200,
+      'application/json',
+    ],
+    ['DELETE', `${SANDBOX}/files?path=file.txt`, `${base}/files`, undefined, 204, null],
+    ['POST', `${SANDBOX}/exec`, `${base}/exec`, COMMAND, 200, 'application/json'],
+    [
+      'POST',
+      `${SANDBOX}/exec`,
+      `${base}/exec`,
+      COMMAND,
+      200,
+      'application/x-ndjson',
+      { accept: 'application/x-ndjson' },
+    ],
+    ['POST', `${CHAT}/messages`, '/v1/chats/{id}/messages', TURN, 200, 'application/json'],
+    ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 409, 'application/json'],
+    ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 202, 'application/json'],
+    ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 200, 'application/json'],
+    ['POST', `${SANDBOX}/start`, `${base}/start`, undefined, 202, 'application/json'],
+    ['POST', `${SANDBOX}/stop`, `${base}/stop`, undefined, 202, 'application/json'],
+    ['DELETE', SANDBOX, base, undefined, 202, 'application/json'],
+  ] as const) {
+    const response = await http(token, method, path, requestBody, headers);
+    expect(response.status, `${method} ${template}`).toBe(status);
+    expect(response.headers.get('content-type'), template).toBe(media);
+    const responses = doc.paths[template][method.toLowerCase()].responses;
+    const description = responses[String(response.status)] ?? responses.default;
+    expect(description, template).toBeDefined();
+    if (media !== null) expect(description.content).toHaveProperty([media]);
+    else expect(description.content).toBeUndefined();
+    if (status === 202) {
+      for (const header of ['Location', 'Retry-After']) {
+        expect(description.headers).toHaveProperty([header]);
+        expect(response.headers.has(header)).toBe(true);
+      }
+    }
+    await response.arrayBuffer();
+  }
+  expect(doc.paths[`${base}/files`].put.requestBody?.content).toHaveProperty([
+    'application/octet-stream',
+  ]);
+  for (const method of ['get', 'put', 'delete']) {
+    expect(doc.paths[`${base}/files`][method].parameters).toContainEqual(
+      expect.objectContaining({ name: 'path', required: true })
+    );
+  }
+  expect(control.writeWorkspaceFile).toHaveBeenCalledWith(
+    'file.txt',
+    expect.any(Uint8Array),
+    undefined,
+    'append'
+  );
+  expect(control.readWorkspaceFile).toHaveBeenCalledTimes(1);
+});
+
+it('checks live compute and balance before use, and permits cleanup after a block', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  mocks.balance.mockResolvedValueOnce({ success: false, status: 402 });
+  expect((await http(token, 'POST', `${SANDBOX}/chats`, TURN)).status).toBe(402);
+  expect(mocks.createChat).not.toHaveBeenCalled();
+
+  mocks.billing.mockResolvedValue('shadow');
+  for (const [path, body] of [
+    [`${SANDBOX}/start`, {}],
+    [`${SANDBOX}/exec`, COMMAND],
+    [`${CHAT}/messages`, TURN],
+    [`${CHAT}/interactions/request-1/reply`, { answers: [['yes']] }],
+  ] as const) {
+    const response = await http(token, 'POST', path, body);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { code: 'byoc_or_paid_compute_required' },
+    });
+  }
+  expect(mocks.sendMessage).not.toHaveBeenCalled();
+  expect(mocks.reply).not.toHaveBeenCalled();
+  expect(control.wakeWorkspaceSandbox).not.toHaveBeenCalled();
+  expect(control.execWorkspaceCommand).not.toHaveBeenCalled();
+  mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+  mocks.interrupt.mockResolvedValue({ interrupted: true });
+  mocks.stop.mockResolvedValue({ interrupted: true });
+  for (const [method, path, body, status] of [
+    ['POST', `${SANDBOX}/stop`, {}, 202],
+    ['POST', `${CHAT}/interrupt`, {}, 200],
+    ['POST', `${CHAT}/stop`, {}, 200],
+    ['POST', `${CHAT}/interactions/request-1/reject`, {}, 200],
+    ['DELETE', CHAT, undefined, 200],
+    ['DELETE', SANDBOX, undefined, 202],
+  ] as const) {
+    expect((await http(token, method, path, body)).status).toBe(status);
+  }
+  expect(control.stopWorkspaceSandbox).toHaveBeenCalledOnce();
+  expect(mocks.purgeChat).toHaveBeenCalledOnce();
+});
+
+it('refuses explicit start and implicit wake at the allocation quota', async () => {
+  const { token } = await personalAccessToken();
+  const { handle, control } = installWorkspace();
+  handle.status = 'stopped';
+  for (const [path, body] of [
+    [`${SANDBOX}/start`, {}],
+    [`${SANDBOX}/exec`, COMMAND],
+  ] as const) {
+    const res = await http(token, 'POST', path, body);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: { code: 'quota_exceeded' } });
+  }
+  expect(control.wakeWorkspaceSandbox).toHaveBeenCalledTimes(2);
+  expect(control.execWorkspaceCommand).not.toHaveBeenCalled();
+});
+
+it('rechecks a downgrade, preserves the managed allowlist, and treats billing failure as retryable', async () => {
+  const options = {
+    env,
+    owner: { userId: USER, orgId: null },
+    providerBinding: BINDING,
+    allocation: 'cloudflare-containers-standard-3',
+  };
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({ ok: true });
+  mocks.billing.mockResolvedValue('shadow');
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'managed_compute_not_paid',
+  });
+  await expect(
+    admitWorkspaceCompute({
+      ...options,
+      env: { ...env, SANDBOX_V1_MANAGED_COMPUTE_IDS: USER },
+    })
+  ).resolves.toEqual({ ok: true });
+  mocks.billing.mockRejectedValue(new Error('Billing unavailable'));
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'billing_policy_unavailable',
+    retryable: true,
+  });
+});
+
+it('replays a buffered exec without running its command again', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  const completed = vi.fn();
+  const headers = { 'idempotency-key': 'exec-once' };
+  mocks.claim.mockResolvedValueOnce({
+    kind: 'fresh',
+    resourceId: 'process-1',
+    complete: completed,
+  });
+  const initial = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, headers);
+  expect(initial.status).toBe(200);
+  const result = await initial.json();
+  mocks.claim.mockResolvedValueOnce({
+    kind: 'replay',
+    status: 200,
+    body: result,
+    resourceId: 'process-1',
+  });
+
+  const replay = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, headers);
+  expect(replay.status).toBe(200);
+  expect(replay.headers.get('idempotent-replayed')).toBe('true');
+  expect(await replay.json()).toEqual(result);
+  expect(control.execWorkspaceCommand).toHaveBeenCalledOnce();
+  expect(completed).toHaveBeenCalledWith({ status: 200, body: result, resourceId: 'process-1' });
+});
+
+it('refuses deleted sandbox, chat or message data during HTTP replay', async () => {
+  const { token } = await personalAccessToken();
+  installWorkspace();
+  const headers = { 'idempotency-key': 'replay' };
+  for (const [path, body, resourceId] of [
+    ['/v1/sandboxes', {}, SANDBOX.split('/').at(-1)],
+    [`${SANDBOX}/chats`, TURN, 'chat-1'],
+    [`${CHAT}/messages`, TURN, 'message-1'],
+  ] as const) {
+    mocks.claim.mockResolvedValue({
+      kind: 'replay',
+      status: 201,
+      body: { id: resourceId },
+      resourceId,
+    });
+    mocks.findWorkspace.mockResolvedValue(null);
+    mocks.getTurn.mockResolvedValue(null);
+    if (resourceId === 'chat-1') {
+      mocks.requireChat.mockRejectedValueOnce(notFound('No such chat'));
+    }
+    expect((await http(token, 'POST', path, body, headers)).status).toBe(404);
+  }
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+  expect(mocks.createChat).not.toHaveBeenCalled();
+  expect(mocks.sendMessage).not.toHaveBeenCalled();
+});
+
+it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
+  'ends a real NDJSON stream with an %s credential',
+  async authority => {
+    // Feed snapshots need distinct timestamped heads.
+    const nextHead = () => new Promise(resolve => setTimeout(resolve, 1_100));
+    await nextHead();
+    const { control } = installWorkspace();
+    const pat = await personalAccessToken();
+    const expiresAt = Math.floor(Date.now() / 1000) + 30;
+    const token = authority === 'revoked PAT' ? pat.token : await interactive(undefined, expiresAt);
+    control.getWorkspaceProcesses.mockImplementation(async () => [
+      {
+        pid: control.startWorkspaceProcess.mock.calls[0]?.[0].processId,
+        status: 'running',
+      },
+    ]);
+    const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, {
+      accept: 'application/x-ndjson',
+    });
+    expect(response.status).toBe(200);
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error('Expected a response stream');
+    try {
+      const start = await reader.read();
+      expect(JSON.parse(new TextDecoder().decode(start.value))).toMatchObject({ type: 'start' });
+      if (authority === 'expired UTS') {
+        vi.spyOn(Date, 'now').mockReturnValue(expiresAt * 1000);
+      } else {
+        await nextHead();
+        if (authority === 'revoked PAT') await fixture.setRevokedPats([pat.patId]);
+        else await fixture.setRevokedSessions([FIXTURE_SESSION]);
+        vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_100);
+      }
+      const exit = await reader.read();
+      expect(JSON.parse(new TextDecoder().decode(exit.value))).toMatchObject({
+        type: 'exit',
+        error: 'unauthorized',
+      });
+      expect((await reader.read()).done).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      await reader.cancel();
+    }
+  }
+);
+
+it('allows passive change metadata with read scope and refuses access to file contents', async () => {
+  installWorkspace();
+  const { token } = await personalAccessToken({ scope: SANDBOX_V1_SCOPES.read });
+  const response = await http(token, 'GET', `${SANDBOX}/changes`);
+  expect(response.status).toBe(200);
+  const changes = await response.json();
+  expect(changes).toMatchObject({ files: 1, truncated: false });
+  expect(changes).not.toHaveProperty('diff');
+  expect(
+    (await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=${'a'.repeat(64)}`))
+      .status
+  ).toBe(403);
+});

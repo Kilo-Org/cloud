@@ -19,6 +19,7 @@ import {
   UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_PAT_LOOKUP_PATH,
+  UTS_SANDBOX_PAT_LOOKUP_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
@@ -81,7 +82,7 @@ import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
-import { handleBotKeyLookup, handlePatLookup } from './pat/http';
+import { handleBotKeyLookup, handlePatLookup, handleSandboxPatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
@@ -501,6 +502,24 @@ export async function handleRequest(
     return await handlePatLookup(request, {
       environment: config.environment,
       callers: deployedStsCallers(config, ctx).patLookupCallers,
+      lookup: async (hash, target) => {
+        const binding = patStoreBinding(env);
+        if (binding.kind === 'unprovisioned') {
+          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+        }
+        return await lookupPatHash(
+          hash,
+          identityStorePatLookup(binding.connectionString, ctx, target),
+          patLookupsInFlight(env)
+        );
+      },
+      touch: patLastUsedTouch(env, ctx),
+    });
+  }
+  if (pathname === UTS_SANDBOX_PAT_LOOKUP_PATH) {
+    return await handleSandboxPatLookup(request, {
+      environment: config.environment,
+      callers: deployedStsCallers(config, ctx).sandboxPatLookupCallers,
       lookup: async (hash, target) => {
         const binding = patStoreBinding(env);
         if (binding.kind === 'unprovisioned') {

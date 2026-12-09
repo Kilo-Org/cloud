@@ -978,6 +978,7 @@ const controlPlanePromptAgentSchema = z
 const controlPlanePromptPayloadBaseSchema = z
   .object({
     messageId: z.string().min(1).max(128),
+    unattendedMode: z.enum(['pause', 'fail']).optional(),
     wakeup: z
       .object({ instruction: z.string().nullable(), firing: z.literal(true).optional() })
       .strict()
@@ -1141,7 +1142,11 @@ export const controlPlaneDeliverPayloadSchema = z
   })
   .strict();
 
-export const controlPlaneDeliverResultSchema = z.enum(['sent', 'not_ready']);
+export const controlPlaneDeliverResultSchema = z.enum([
+  'sent',
+  'not_ready',
+  'compute_not_entitled',
+]);
 
 export const controlPlaneSessionRefPayloadSchema = z
   .object({ sessionId: z.string().min(1) })
@@ -2346,6 +2351,7 @@ const controlPlaneSandboxFileWriteBeginFrameSchema = z
     requestId: z.string().min(1).max(128),
     path: z.string().min(1).max(1024),
     size: z.number().int().nonnegative().max(SANDBOX_FILE_MAX_BYTES),
+    fileMode: z.enum(['create', 'append']).optional(),
     mode: z.number().int().min(0).max(0o777).optional(),
   })
   .strict();

@@ -1706,7 +1706,8 @@ jobs:
       # workspace's own links: src/telemetry/report-consumer.glanceable.test.ts
       # reads services/notifications and apps/web, and
       # test/integration/scm-broker-parity.test.ts reads
-      # services/git-token-service. The suites that read
+      # services/git-token-service. The PostgreSQL admission suite reads
+      # services/session-ingest. The suites that read
       # packages/cloud-agent-sdk, src/websocket/stream.test.ts and
       # test/integration/control-plane-session-v2-history.test.ts, resolve
       # without that package's node_modules. Widen the filter when a step here
@@ -1719,6 +1720,7 @@ jobs:
           --filter 'notifications...'
           --filter 'cloudflare-git-token-service...'
           --filter 'web...'
+          --filter 'cloudflare-session-ingest...'
           --filter kilocode-monorepo
 
       - name: Run cloud-agent-next unit tests

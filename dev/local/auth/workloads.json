@@ -104,6 +104,7 @@
       "uts:delegation-renew",
       "uts:sandbox-grant.issue",
       "uts:sandbox-token.mint",
+      "uts:sandbox-pats.lookup",
       "session-sync:hosted-lifecycle.write",
       "session-sync:summaries.read"
     ]

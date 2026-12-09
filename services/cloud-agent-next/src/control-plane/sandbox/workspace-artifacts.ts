@@ -1,4 +1,4 @@
-import { asc, count, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, gt, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import {
@@ -383,6 +383,31 @@ export function createWorkspaceArtifactIndex(input: {
 
     clear(): number {
       return clearRows();
+    },
+
+    queueReplayArtifact(objectKey: string, expiresAt: number): void {
+      input.db.transaction(tx => {
+        writeOrphan(
+          tx,
+          objectKey,
+          Math.max(now(), expiresAt - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS)
+        );
+      });
+    },
+
+    expireReplayArtifacts(prefix: string): void {
+      const at = now();
+      input.db
+        .update(workspaceArtifactOrphans)
+        .set({ queued_at: at })
+        .where(
+          and(
+            // The literal replay prefix exceeds Durable Object SQLite's LIKE pattern limit.
+            eq(sql<number>`instr(${workspaceArtifactOrphans.object_key}, ${prefix})`, 1),
+            gt(workspaceArtifactOrphans.queued_at, at)
+          )
+        )
+        .run();
     },
 
     earliestOrphanAt(): number | null {

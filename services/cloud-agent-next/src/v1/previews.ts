@@ -1,0 +1,94 @@
+import type { V1Auth } from './auth.js';
+import { assertWorkspaceEntitled } from './admission.js';
+import { getSandboxControlStub } from '../sandbox-control/stub.js';
+import { SignJWT } from 'jose';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import { isReservedPreviewPort } from '../shared/reserved-ports.js';
+import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import type { Env } from '../types.js';
+import type { SandboxHandle } from './workspaces.js';
+import { V1Failure, invalid } from './errors.js';
+import { requireRunning } from './workspaces.js';
+
+/** The one audience and purpose the Worker's preview entry accepts. */
+const PREVIEW_AUDIENCE = 'cloud-agent-preview';
+const ENTRY_TTL_SECONDS = 60;
+/** The Worker hop that turns the ticket into a redirect to the preview host. */
+const PREVIEW_OPEN_PATH = '/preview/open';
+
+export type PreviewLink = { url: string; expiresAt: string };
+
+/**
+ * Mints the 60-second, single-use entry link for one listening port. The ticket is the same
+ * signed `stream_ticket` the web app mints, so the preview host validates it unchanged; the
+ * nonce is consumed at the entry, never here. A stopped sandbox is refused with
+ * `409 sandbox_not_running` because previews never wake compute.
+ */
+export async function createPreview(
+  env: Env,
+  auth: V1Auth,
+  handle: SandboxHandle,
+  input: { port: number; path?: string }
+): Promise<PreviewLink> {
+  requireRunning(handle);
+  await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
+  const { sandboxId } = handle;
+  const target = await getSandboxControlStub(env, sandboxId).previewTarget({
+    ownerId: auth.principal.userId,
+    organizationId: auth.principal.orgId,
+    scopeId: handle.row.worktreeId,
+  });
+  if (target.status !== 'ok' || target.allocationGeneration === undefined) {
+    throw new V1Failure(409, 'sandbox_not_running', 'The sandbox is not ready for this preview');
+  }
+  const { provider } = target.coordinates;
+  if (isReservedPreviewPort(provider, input.port)) {
+    logControlDiagnostic(
+      'cloud_agent_sandbox_v1_preview_refused',
+      { reason: 'reserved_port', provider },
+      'warn'
+    );
+    throw invalid('reserved_port', 'That port is reserved for the sandbox runtime');
+  }
+  if (env.WORKER_URL === undefined || env.WORKER_URL === '') {
+    throw new V1Failure(503, 'preview_unavailable', 'Previews are not configured', {
+      retryable: true,
+      retryAfterSeconds: 2,
+    });
+  }
+  if (env.PREVIEW_HOST_SUFFIX === undefined || env.PREVIEW_HOST_SUFFIX === '') {
+    throw new V1Failure(503, 'preview_unavailable', 'Previews are not configured', {
+      retryable: true,
+      retryAfterSeconds: 2,
+    });
+  }
+  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET').catch(() => null);
+  if (!secret) {
+    throw new V1Failure(503, 'preview_unavailable', 'Previews are not configured', {
+      retryable: true,
+      retryAfterSeconds: 2,
+    });
+  }
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const expiresAt = Math.min(issuedAt + ENTRY_TTL_SECONDS, auth.previewCredential.exp);
+  const ticket = await new SignJWT({
+    type: 'stream_ticket',
+    purpose: 'preview',
+    userId: handle.row.userId,
+    worktreeId: handle.row.worktreeId,
+    port: input.port,
+    ...(auth.principal.orgId === null ? {} : { organizationId: auth.principal.orgId }),
+    allocationGeneration: target.allocationGeneration,
+    credential: auth.previewCredential,
+    nonce: crypto.randomUUID(),
+  })
+    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setIssuedAt(issuedAt)
+    .setExpirationTime(expiresAt)
+    .setAudience(PREVIEW_AUDIENCE)
+    .sign(new TextEncoder().encode(secret));
+  const url = new URL(PREVIEW_OPEN_PATH, env.WORKER_URL);
+  url.searchParams.set('ticket', ticket);
+  if (input.path !== undefined) url.searchParams.set('path', input.path);
+  return { url: url.toString(), expiresAt: new Date(expiresAt * 1000).toISOString() };
+}

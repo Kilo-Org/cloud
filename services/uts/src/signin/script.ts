@@ -865,6 +865,11 @@ const SCRIPT = `'use strict';
   if (PAGE === 'device-approval' || PAGE === 'device-retry' || PAGE === 'device-message') {
     keepDeviceCode(null);
   }
+  // The page that leaves for the automatic device SSO ends the tab's code: after the sign-in the
+  // device page asks for it again, and replaying the submitted one would only add a round trip.
+  if (PAGE === 'continue' && document.getElementById('device-code-clear') !== null) {
+    keepDeviceCode(null);
+  }
   // The device code's eight boxes (src/signin/pages.ts): four, a dash, four. Without this script
   // the plain field posts the code. Here that field becomes the hidden value the boxes keep in
   // step with, so the form still posts what the user typed, and the boxes decide whether Continue

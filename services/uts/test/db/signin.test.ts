@@ -1104,6 +1104,93 @@ describe('device grant', () => {
     expect(await read(other)).toMatchObject({ hasFreshStepUp: false });
   });
 
+  it('reads the entry page’s live session and the state its SSO start checks', async () => {
+    const accountId = await insertAccount(owner);
+    const {
+      rows: [account],
+    } = await owner.query<{ primary_email: string }>(
+      'SELECT primary_email FROM uts.accounts WHERE id = $1',
+      [accountId]
+    );
+    const fresh = await browserSession(accountId, 2);
+    const stale = await browserSession(accountId, 30);
+    const passkey = await storedPasskey(accountId);
+    expect(await signIn.readDeviceEntrySession(randomBytes(32), RP_ID)).toBeNull();
+    // A recent session, and a non-SSO one, read no passkey and no step-up at all.
+    expect(await signIn.readDeviceEntrySession(fresh.hash, RP_ID)).toEqual({
+      accountId,
+      sessionId: fresh.id,
+      accountEmail: account.primary_email,
+      recent: true,
+      sso: false,
+      approval: null,
+    });
+    expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toMatchObject({
+      recent: false,
+      sso: false,
+      approval: null,
+    });
+    // The SSO shape requires the session's amr to name SSO with its connection.
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET sso_connection_id = 'conn_1', amr = '{sso}'::uts.auth_method[] WHERE id = $1`,
+      [stale.id]
+    );
+    // The passkey counts only for the relying party the entry page was rendered for.
+    expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toMatchObject({
+      recent: false,
+      sso: true,
+      approval: { hasPasskey: true, hasFreshStepUp: false },
+    });
+    expect(await signIn.readDeviceEntrySession(stale.hash, 'another.example')).toMatchObject({
+      approval: { hasPasskey: false, hasFreshStepUp: false },
+    });
+    // A gate step-up of this session counts; another session's does not.
+    await owner.query(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')`,
+      [accountId, stale.id, passkey.id]
+    );
+    expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toMatchObject({
+      approval: { hasPasskey: true, hasFreshStepUp: true },
+    });
+    expect(await signIn.readDeviceEntrySession(fresh.hash, RP_ID)).toMatchObject({
+      approval: null,
+    });
+    // A revoked session reads nothing, as the code page's own lookup does.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out' WHERE id = $1`,
+      [stale.id]
+    );
+    expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toBeNull();
+  });
+
+  it('renews the issuer session the entry page reads when it was unseen for 5 minutes', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId, 2);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET last_seen_at = now() - interval '10 minutes',
+         idle_expires_at = now() + interval '1 day' WHERE id = $1`,
+      [session.id]
+    );
+    expect(await signIn.readDeviceEntrySession(session.hash, RP_ID)).toMatchObject({
+      accountId,
+      recent: true,
+    });
+    const {
+      rows: [stored],
+    } = await owner.query<{ seen: number; idle: number }>(
+      `SELECT extract(epoch FROM now() - last_seen_at)::int AS seen,
+              extract(epoch FROM idle_expires_at - now())::int AS idle
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    // The hand-off's exact refresh: last seen now, and the idle deadline 14 days out.
+    expect(stored.seen).toBeLessThan(5);
+    expect(stored.idle).toBeGreaterThan(13 * 24 * 60 * 60);
+  });
+
   it('allows a client network 30 wrong codes per hour over all its accounts', async () => {
     const host = ownNetwork();
     const { userCodeHash } = await deviceCode();

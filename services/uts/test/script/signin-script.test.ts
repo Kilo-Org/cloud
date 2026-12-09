@@ -5,6 +5,7 @@ import {
   appsPage,
   confirmAppPage,
   consentPage,
+  continuePage,
   deviceApprovalPage,
   deviceCodeEntryPage,
   emailCheckPage,
@@ -652,6 +653,7 @@ const DEVICE_CODE_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000001';
 const DEVICE_SESSION_ID = '9f0a1f5e-6f5e-4f5e-8f5e-000000000001';
 const device: PendingDevice = {
   deviceCodeId: DEVICE_CODE_ID,
+  accountId: 'oauth/script-user',
   accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
@@ -1903,6 +1905,31 @@ describe('device code kept per tab', () => {
       expect(page.replacements).toEqual(replacements);
       expect(tab.has(KEY)).toBe(false);
     }
+  });
+
+  it('ends the tab code on the page that leaves for the automatic device SSO', async () => {
+    const tab = new Map<string, string>();
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=BCDF-GHJK' });
+    expect(keptCode(tab)).toBe('BCDF-GHJK');
+    await inTab(
+      continuePage(
+        "Continuing to your organization's sign-in.",
+        'https://api.workos.com/sso/authorize',
+        true
+      ),
+      tab
+    );
+    expect(tab.has(KEY)).toBe(false);
+    // A provider's own continuation page keeps it: only the device flow ends the code.
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=ZXWV-TSRQ' });
+    await inTab(
+      continuePage(
+        "Continuing to your organization's sign-in.",
+        'https://api.workos.com/sso/authorize'
+      ),
+      tab
+    );
+    expect(keptCode(tab)).toBe('ZXWV-TSRQ');
   });
 
   it('keeps two tabs apart: a lookup in one ends only its own code', async () => {

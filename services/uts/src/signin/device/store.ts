@@ -1,5 +1,5 @@
 import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, lt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
 import {
@@ -36,6 +36,7 @@ import type {
   DeviceCodeRead,
   DeviceDecision,
   DeviceDecisionInput,
+  DeviceEntrySession,
   UserCodeEntry,
 } from '../store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
@@ -102,6 +103,65 @@ function freshGateStepUp(accountId: string, browserSessionId: string) {
     and ${s.expiresAt} > now()`;
 }
 
+/**
+ * The two facts the approval page and the entry page read of the account and its session: a
+ * passkey for this relying party, and a gate step-up of this session inside the decision's window.
+ */
+async function approvalContext(
+  tx: UtsDb,
+  session: { accountId: string; id: string },
+  rpId: string
+): Promise<{ hasPasskey: boolean; hasFreshStepUp: boolean }> {
+  const p = passkeyCredentials;
+  const s = stepUps;
+  const {
+    rows: [context],
+  } = await tx.execute<{ has_passkey: boolean; has_fresh_step_up: boolean }>(sql`
+    select exists (select 1 from ${p} where ${p.accountId} = ${session.accountId} and ${p.rpId} = ${rpId}) as has_passkey,
+      exists (select 1 from ${s} where ${freshGateStepUp(session.accountId, session.id)}) as has_fresh_step_up
+  `);
+  return { hasPasskey: context.has_passkey, hasFreshStepUp: context.has_fresh_step_up };
+}
+
+/**
+ * The live session of `/device`'s entry page, with what a sign-in start from it needs before a
+ * code is entered: the address whose domain SSO signs in, and, for a stale SSO session only, the
+ * passkey and step-up state. An ordinary entry page costs the session read alone.
+ */
+export async function readDeviceEntrySession(
+  tx: UtsDb,
+  sessionTokenHash: Uint8Array,
+  rpId: string
+): Promise<DeviceEntrySession | null> {
+  const live = await liveBrowserSession(tx, sessionTokenHash);
+  if (!live) return null;
+  if (live.email === null) throw new Error('live browser session has no account email');
+  // The entry page is activity: renew a session the issuer has not seen for 5 minutes, exactly as
+  // the sign-in hand-off does (src/bff/issuer-session.ts), so a device flow keeps it alive.
+  if (live.refresh) {
+    const b = browserSessions;
+    await tx
+      .update(b)
+      .set({
+        lastSeenAt: sql`now()`,
+        idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
+      })
+      .where(and(eq(b.id, live.id), lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)));
+  }
+  // Only a stale SSO session can start SSO from the entry page, so only it reads the approval
+  // state: an ordinary page costs the session read alone.
+  const approval =
+    !live.recent && live.ssoConnectionId !== null ? await approvalContext(tx, live, rpId) : null;
+  return {
+    accountId: live.accountId,
+    sessionId: live.id,
+    accountEmail: live.email,
+    recent: live.recent,
+    sso: live.ssoConnectionId !== null,
+    approval,
+  };
+}
+
 export async function readDeviceCode(
   tx: UtsDb,
   entry: UserCodeEntry,
@@ -130,14 +190,7 @@ export async function readDeviceCode(
   if (result.outcome !== 'found') return { outcome: result.outcome };
   const { id: deviceCodeId, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
-  const p = passkeyCredentials;
-  const s = stepUps;
-  const {
-    rows: [context],
-  } = await tx.execute<{ has_passkey: boolean; has_fresh_step_up: boolean }>(sql`
-    select exists (select 1 from ${p} where ${p.accountId} = ${live.accountId} and ${p.rpId} = ${entry.rpId}) as has_passkey,
-      exists (select 1 from ${s} where ${freshGateStepUp(live.accountId, live.id)}) as has_fresh_step_up
-  `);
+  const context = await approvalContext(tx, live, entry.rpId);
   const organization =
     code.orgId === null
       ? undefined
@@ -156,18 +209,19 @@ export async function readDeviceCode(
   const view = {
     ...code,
     deviceCodeId,
+    accountId: live.accountId,
     accountEmail: code.accountEmail,
     createdAt: new Date(code.createdAt),
     expiresAt: new Date(code.expiresAt),
     recent: live.recent,
     sso: live.ssoConnectionId !== null,
-    hasPasskey: context.has_passkey,
-    hasFreshStepUp: context.has_fresh_step_up,
+    hasPasskey: context.hasPasskey,
+    hasFreshStepUp: context.hasFreshStepUp,
     sessionId: live.id,
     ...(organization === undefined ? {} : { organization }),
   };
   return identifyClient(code.clientId).kind === 'third_party'
-    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }
+    ? { ...view, outcome: 'pending_third_party' }
     : { ...view, outcome: 'pending' };
 }
 

@@ -21,6 +21,7 @@ import {
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
+import { liveBrowserSession } from '../passkey/store';
 import { sessionAccountIdByToken } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
@@ -126,6 +127,12 @@ export type CompleteFlowInput = {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   expectedAccount?: string;
+  /**
+   * The hash of the issuer session cookie the callback presented, for an automatic device
+   * renewal: its stored return path names that session, and the settlement refuses unless the
+   * request's session is still the live one of the same account.
+   */
+  currentSessionTokenHash?: Uint8Array;
   cliOrgSso?: CliOrgSsoBinding & { sessionTokenHash: Uint8Array | null };
   /**
    * The live authority of the connection the identity named, resolved by the caller before the
@@ -353,6 +360,13 @@ export type ProviderSignInStore = {
     organization: string | null;
     appOrganizationId: string | null;
   } | null>;
+  /**
+   * The live issuer session a token hash names, when one may still act: the callback compares it
+   * with a renewal's bound session before it offers a form bound to that session. Reads only.
+   */
+  readRenewalSession?(
+    tokenHash: Uint8Array
+  ): Promise<{ sessionId: string; accountId: string } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
   localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
@@ -483,6 +497,11 @@ export function identityStoreProviderSignIn(
       freshSso === null ? null : await ssoAuthorityForConnection(freshSso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
+    readRenewalSession: async tokenHash =>
+      await store.transaction(async tx => {
+        const live = await liveBrowserSession(tx, tokenHash);
+        return live === undefined ? null : { sessionId: live.id, accountId: live.accountId };
+      }),
     completeFlow: async input => {
       const authority =
         input.provider === 'workos' &&

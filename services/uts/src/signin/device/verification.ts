@@ -12,7 +12,6 @@ import { base64url, sha256 } from '../../token/credentials';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from '../cli-org-continuation';
 import type { SignInDeps } from '../deps';
 import { beginConnectionFlow, signInChoices } from '../flows';
-import { requestSession } from '../handoff';
 import { ssoDomain } from '../identity-settlement';
 import { requestNetwork } from '../network';
 import {
@@ -23,11 +22,13 @@ import {
   signInPage,
   unavailablePage,
 } from '../pages';
+import type { SsoConfig } from '../providers/config';
 import { isSameOriginPost, readSameOriginJson } from '../requests';
 import { endSessionCookie, sessionCookieValue } from '../session';
+import { startSso } from '../sso/routes';
 import type { DeviceOrganization, PendingDevice, UserCodeSource } from '../store';
 import { type DeviceDeps, resolveDeviceClient } from './authorization';
-import { continuationOf, newContinuation } from './continuation';
+import { approvalSession, continuationOf, newContinuation } from './continuation';
 import {
   type UserCodeKey,
   formatUserCode,
@@ -75,16 +76,12 @@ const DecisionSchema = z.strictObject({
 const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
 const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
 
-// Tie approval and sign-out to the displayed sign-in without exposing the cookie or its store hash.
-export async function approvalSession(cookie: string): Promise<string> {
-  return base64url(await sha256(`uts-device-approval:${cookie}`));
-}
-
 /**
- * What the approval page may offer as SSO. A page that can approve gets the configured setting:
- * its hidden form is only for the reactive refusal, which reads the live authority itself. Only a
- * page that will show the SSO recovery reads it now, so an ordinary approval costs no read, and
- * none of them opens a database connection.
+ * What a code look-up may offer as SSO. A page that can approve gets the configured setting: its
+ * hidden form is only for the reactive refusal, which reads the live authority itself. Only a
+ * look-up whose session cannot approve reads the address's domain now, to start that SSO or to
+ * offer the sign-in that can, so an ordinary approval costs no read, and none of them opens a
+ * database connection.
  */
 async function ssoAvailableFor(
   deps: DeviceDeps,
@@ -260,9 +257,55 @@ function queryLinkRedirect(request: Request, fromUrl: string): Response {
 }
 
 /**
+ * Whether the request is a top-level navigation the user started outside a site (the address bar,
+ * another app, a redirect) or on this origin. Every Fetch Metadata header must be present and
+ * name a navigation: a browser that omits them still sends the `SameSite=Lax` session cookie on a
+ * cross-site top-level GET, so a missing header fails closed. A cross-site subresource, a frame
+ * or a fetch never starts the sign-in, so another site cannot make the browser leave for WorkOS.
+ */
+function isTopLevelNavigation(request: Request): boolean {
+  const site = request.headers.get('Sec-Fetch-Site');
+  const destination = request.headers.get('Sec-Fetch-Dest');
+  const mode = request.headers.get('Sec-Fetch-Mode');
+  return (
+    (site === 'none' || site === 'same-origin') && destination === 'document' && mode === 'navigate'
+  );
+}
+
+/**
+ * The domain SSO a stale SSO session with no passkey starts instead of showing a recovery. Its
+ * approval would fail the decision's tier B check, and the callback returns to `/device` with a
+ * fresh session, where the user types the code once. Every answer of the start is the page that
+ * follows it (the WorkOS continuation, or a refusal with the session-bound sign-in), so no
+ * answer loops back to a start.
+ */
+async function startStaleSso(
+  request: Request,
+  deps: DeviceDeps,
+  sso: Extract<SsoConfig, { status: 'on' }>,
+  accountEmail: string,
+  accountId: string,
+  sessionId: string,
+  cookie: string,
+  failureReturnTo: string | null
+): Promise<Response> {
+  return await startSso(
+    request,
+    deps.methods,
+    sso,
+    new URLSearchParams(),
+    accountEmail,
+    UTS_DEVICE_VERIFICATION_PATH,
+    await approvalSession(cookie),
+    { accountId, sessionId },
+    failureReturnTo
+  );
+}
+
+/**
  * The 303 of a query link, or the sign-in page, or the entry page. A continuation's code goes to
  * the page's script, and the response ends its cookie; a store failure keeps it for the retry.
- * One statement.
+ * One store read, before any code: an SSO session too old to approve starts its domain SSO now.
  */
 async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Response> {
   const url = new URL(request.url);
@@ -311,10 +354,51 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
         device: { handoff },
       })
     );
-  if (sessionCookieValue(request) === null) return signIn();
+  if (cookie === null) return signIn();
   try {
-    const session = await requestSession(request, deps);
+    const tokenHash = await sha256(cookie);
+    const session = await deps.signIn(store =>
+      store.readDeviceEntrySession(tokenHash, deps.config.relyingParty.rpId)
+    );
     if (session === null) return signIn();
+    const sso = deps.methods.settings.sso;
+    const ssoStartAvailable = deps.methods.ssoStartAvailable;
+    // `approval` is read only for a stale SSO session, the one the entry page can start SSO for.
+    // Such a session with no passkey cannot approve, so sign it in through its organization
+    // first: the callback returns here with a recent session, and the user types the code once.
+    const approval = session.approval;
+    if (
+      approval !== null &&
+      sso.status === 'on' &&
+      ssoStartAvailable !== undefined &&
+      isTopLevelNavigation(request) &&
+      !session.recent &&
+      session.sso &&
+      !approval.hasPasskey &&
+      !approval.hasFreshStepUp
+    ) {
+      let available = false;
+      try {
+        available = await ssoStartAvailable(ssoDomain(session.accountEmail));
+      } catch {
+        // A failed availability read falls through to the code entry page.
+      }
+      if (available) {
+        const started = await startStaleSso(
+          request,
+          deps,
+          sso,
+          session.accountEmail,
+          session.accountId,
+          session.sessionId,
+          cookie,
+          continuation?.location ?? null
+        );
+        // Only the page that leaves for WorkOS ends the continuation: a refused or failed start
+        // keeps its cookie and its `?flow=` back link, so the retry still hands the code over.
+        return started.status === 200 ? ended(started) : started;
+      }
+    }
     return ended(deviceCodeEntryPage(null, handoff));
   } catch (error) {
     // The way back keeps the continuation, whose cookie this failure leaves in place.
@@ -362,6 +446,33 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
       case 'pending': {
         const client = identifyClient(read.clientId);
         const name = client.kind === 'first_party' ? client.client.name : read.clientId;
+        // An organization the session may not approve for is a refusal the page owns: its
+        // `sso_org` recovery starts the selected organization's flow, so a mailbox-domain renewal
+        // would only delay the same refusal.
+        const organization = firstPartyOrganizationFor(deps, read);
+        const noEligibleOrganization = organization !== undefined && !organization.eligible;
+        const ssoAvailable = await ssoAvailableFor(deps, source, read, noEligibleOrganization);
+        const sso = deps.methods.settings.sso;
+        // The page would only say the session cannot approve: sign in through the organization
+        // first, and the callback returns here with a recent session.
+        if (
+          ssoAvailable &&
+          deviceNoPasskeyBlocked(source, read, noEligibleOrganization) &&
+          !read.recent &&
+          read.sso &&
+          sso.status === 'on'
+        ) {
+          return await startStaleSso(
+            request,
+            deps,
+            sso,
+            read.accountEmail,
+            read.accountId,
+            read.sessionId,
+            cookie,
+            null
+          );
+        }
         return deviceApprovalPage(
           formatUserCode(normalized),
           source,
@@ -369,7 +480,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read,
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
-          await ssoAvailableFor(deps, source, read, false),
+          ssoAvailable,
           undefined,
           await firstPartyApprovalBinding(key, {
             cookie,
@@ -377,7 +488,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
             source,
             deviceCodeId: read.deviceCodeId,
           }),
-          firstPartyOrganizationFor(deps, read)
+          organization
         );
       }
       case 'pending_third_party': {
@@ -406,6 +517,28 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         // An organization-only request with no eligible membership has no Approve to offer, so it
         // never shows the no-passkey recovery either.
         const noEligibleOrganization = !picker.allowPersonal && picker.organizations.length === 0;
+        const ssoAvailable = await ssoAvailableFor(deps, source, read, noEligibleOrganization);
+        const sso = deps.methods.settings.sso;
+        // A stale SSO session with no passkey cannot approve this request either: sign in through
+        // the organization first, and the callback returns here with a recent session.
+        if (
+          ssoAvailable &&
+          deviceNoPasskeyBlocked(source, read, noEligibleOrganization) &&
+          !read.recent &&
+          read.sso &&
+          sso.status === 'on'
+        ) {
+          return await startStaleSso(
+            request,
+            deps,
+            sso,
+            read.accountEmail,
+            read.accountId,
+            read.sessionId,
+            cookie,
+            null
+          );
+        }
         // A choice proof authenticates the displayed set, so the browser only has to echo the
         // chosen proof, not every organization on the page.
         const options = picker.organizations.map(org => org.id);
@@ -427,7 +560,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read,
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
-          await ssoAvailableFor(deps, source, read, noEligibleOrganization),
+          ssoAvailable,
           {
             deviceCodeId: read.deviceCodeId,
             page,

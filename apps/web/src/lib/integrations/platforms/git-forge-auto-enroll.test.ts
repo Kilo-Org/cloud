@@ -43,8 +43,7 @@ const mockEndCodeReviewGrant =
 const mockRedisSet =
   jestGlobals.fn<(key: string, value: string, options: unknown) => Promise<'OK' | null>>();
 const mockRedisGet = jestGlobals.fn<(key: string) => Promise<string | null>>();
-const mockHset =
-  jestGlobals.fn<(key: string, kv: Record<string, string>) => Promise<number>>();
+const mockHset = jestGlobals.fn<(key: string, kv: Record<string, string>) => Promise<number>>();
 const mockExpire = jestGlobals.fn<(key: string, seconds: number) => Promise<number>>();
 const mockHkeys = jestGlobals.fn<(key: string) => Promise<string[]>>();
 const mockHget = jestGlobals.fn<(key: string, field: string) => Promise<string | null>>();

@@ -258,6 +258,7 @@ describe('the track route with UTS on', () => {
     expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORGANIZATION_ID,
       amr: undefined,
+      tokenOrganizationId: ORGANIZATION_ID,
     });
     expect(trackAttribution).not.toHaveBeenCalled();
   });
@@ -273,8 +274,25 @@ describe('the track route with UTS on', () => {
     expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORGANIZATION_ID,
       amr: ['sso'],
+      tokenOrganizationId: ORGANIZATION_ID,
     });
     expect(trackAttribution).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards signed sso_org provenance from the UTS token into SSO admission', async () => {
+    const response = await call(
+      await token(dev, { scope: WRITE_SCOPE, amr: ['sso'], sso_org: 'org_target' }),
+      '/attributions/track',
+      utsEnv()
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORGANIZATION_ID,
+      ssoOrganizationId: 'org_target',
+    });
   });
 });
 

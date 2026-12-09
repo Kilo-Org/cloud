@@ -21,10 +21,7 @@ import { cliSessionsV2Router } from './cli-sessions-v2-router';
 import { cloudAgentSettingsRouter } from './cloud-agent-settings-router';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
-import {
-  hydrateWorkspaceChats,
-  readWorkspaceStackDirectory,
-} from '@/lib/cloud-agent/workspace-read-model-queries';
+import { readWorkspaceStackDirectory } from '@/lib/cloud-agent/workspace-read-model-queries';
 import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
 
 jest.mock('next/server', () => ({ after: (callback: () => void) => callback() }));
@@ -284,7 +281,8 @@ describe('cliSessionsV2 workspace read model', () => {
       latestOpenSessionId: unordered.session_id,
       cloudAgentSessionId: unordered.cloud_agent_session_id,
       chatCount: 4,
-      chatTabsTruncated: false,
+      openChatCount: 2,
+      closedChatCount: 2,
       baseBranch: 'main',
       baseSha: 'base-sha',
       gitUrl: GIT_URL,
@@ -295,15 +293,15 @@ describe('cliSessionsV2 workspace read model', () => {
       status: { kind: 'running', sessionId: active.session_id, sessionStatus: 'busy' },
       hasOpenRun: false,
     });
-    expect(result.workspaces[0]?.openChats.map(chat => chat.sessionId)).toEqual([
-      'ses_active',
-      'ses_unordered',
-    ]);
-    expect(result.workspaces[0]?.closedChats.map(chat => chat.sessionId)).toEqual([
-      'ses_latest',
-      'ses_first',
-    ]);
-    expect(result.workspaces[0]?.openChats[0]).toMatchObject({
+    expect(result.workspaces[0]).not.toHaveProperty('openChats');
+    expect(result.workspaces[0]).not.toHaveProperty('closedChats');
+    const caller = sessionCaller();
+    const input = { organizationId: null, worktreeId: worktree };
+    const open = await caller.workspaceChats({ ...input, tabState: 'open' });
+    const closed = await caller.workspaceChats({ ...input, tabState: 'closed' });
+    expect(open.chats.map(chat => chat.sessionId)).toEqual(['ses_active', 'ses_unordered']);
+    expect(closed.chats.map(chat => chat.sessionId)).toEqual(['ses_latest', 'ses_first']);
+    expect(open.chats[0]).toMatchObject({
       title: 'Active chat',
       cloudAgentSessionId: active.cloud_agent_session_id,
       sessionStatusUpdatedAt: now,
@@ -311,7 +309,7 @@ describe('cliSessionsV2 workspace read model', () => {
     expect(result.workspaces[0]?.status).not.toHaveProperty('latestRunStatus');
   });
 
-  it('bounds both workspace reads while retaining older navigation and status chats', async () => {
+  it('omits chat lists from both workspace reads while retaining older navigation and status chats', async () => {
     const worktree = worktreeId();
     const root = 'ses_large_root';
     const latestOpen = 'ses_large_latest_open';
@@ -359,13 +357,6 @@ describe('cliSessionsV2 workspace read model', () => {
       { closed_session_ids: closed, tab_order: [latestOpen, orderedOpen, root] }
     );
 
-    const scope = { userId: USER_ID, organizationId: null };
-    const [hydrated] = await hydrateWorkspaceChats(scope, [
-      { worktreeId: worktree, statusSessionId: statusSource },
-    ]);
-    expect(hydrated?.chats).toHaveLength(53);
-    expect(hydrated?.chatCount).toBe(183);
-
     const caller = sessionCaller();
     const summaryInput = { organizationId: null, worktreeIds: [worktree] };
     const list = (await caller.listWorkspaces({ organizationId: null })).workspaces;
@@ -374,8 +365,8 @@ describe('cliSessionsV2 workspace read model', () => {
     const [workspace] = list;
     expect(workspace).toMatchObject({
       chatCount: 183,
-      chatTabsTruncated: true,
-      chatTabsRevision: expect.any(String),
+      openChatCount: 3,
+      closedChatCount: 180,
       defaultTitle: 'Original chat title',
       rootSessionId: root,
       latestSessionId: historyId(179),
@@ -383,11 +374,8 @@ describe('cliSessionsV2 workspace read model', () => {
       cloudAgentSessionId: navigation.cloud_agent_session_id,
       status: { kind: 'attention', sessionId: statusSource },
     });
-    expect(workspace?.openChats.map(chat => chat.sessionId)).toEqual([latestOpen, root]);
-    expect(workspace?.closedChats.map(chat => chat.sessionId)).toEqual([
-      statusSource,
-      ...closed.slice(1, 51),
-    ]);
+    expect(workspace).not.toHaveProperty('openChats');
+    expect(workspace).not.toHaveProperty('closedChats');
 
     const pageInput = { organizationId: null, worktreeId: worktree, limit: 50 };
     const first = await caller.workspaceChats(pageInput);
@@ -401,24 +389,11 @@ describe('cliSessionsV2 workspace read model', () => {
       Array.from({ length: 50 }, (_, index) => historyId(index + 47))
     );
     expect(second.chats.find(chat => chat.sessionId === historyId(55))).toMatchObject({
-      closedPosition: closed.indexOf(historyId(55)) + 1,
-      tabPosition: null,
+      tabClosed: true,
     });
     expect(second.chats.find(chat => chat.sessionId === orderedOpen)).toMatchObject({
-      closedPosition: null,
-      tabPosition: 2,
+      tabClosed: false,
     });
-
-    await db
-      .update(cloud_agent_worktrees)
-      .set({
-        closed_session_ids: [...closed.slice(0, -2), ...closed.slice(-2).reverse()],
-      })
-      .where(eq(cloud_agent_worktrees.worktree_id, worktree));
-    const [updated] = (await caller.workspaceSummaries(summaryInput)).workspaces;
-    expect(updated?.chatTabsRevision).not.toBe(workspace?.chatTabsRevision);
-    expect(updated?.closedChats).toEqual(workspace?.closedChats);
-    expect(updated?.openChats).toEqual(workspace?.openChats);
   });
 
   it.each([
@@ -1129,10 +1104,128 @@ describe('cliSessionsV2 workspace read model', () => {
     await insertWorkspace([session]);
     const result = await sessionCaller().listWorkspaces({ organizationId: null });
     expect(result.workspaces[0]?.status.kind).toBe('idle');
-    expect(result.workspaces[0]?.openChats[0]?.createdAt).toBe('2026-04-29T01:16:12.945Z');
-    expect(result.workspaces[0]?.openChats[0]?.sessionStatusUpdatedAt).toBe(
-      '2026-04-29T01:16:12.945Z'
+    const tabs = await sessionCaller().workspaceChats({
+      organizationId: null,
+      worktreeId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
+      tabState: 'open',
+    });
+    expect(tabs.chats[0]?.createdAt).toBe('2026-04-29T01:16:12.945Z');
+    expect(tabs.chats[0]?.sessionStatusUpdatedAt).toBe('2026-04-29T01:16:12.945Z');
+  });
+
+  it('rejects stale tab cursors after a close or reopen and pages in the new order', async () => {
+    const worktree = worktreeId();
+    const [a, b, c, d] = ['ses_a', 'ses_b', 'ses_c', 'ses_d'] as const;
+    await insertWorkspace(
+      [a, b, c, d].map(id => makeSession(id, worktree)),
+      {
+        tab_order: [a, b],
+        closed_session_ids: [c, d],
+      }
     );
+    const caller = sessionCaller();
+    const scope = { organizationId: null, worktreeId: worktree, limit: 1 };
+    const open = { ...scope, tabState: 'open' as const };
+    const closed = { ...scope, tabState: 'closed' as const };
+    const initialClosed = await caller.workspaceChats(closed);
+    expect(initialClosed.nextCursor).not.toBeNull();
+
+    await caller.closeWorkspaceTab({ ...scope, sessionId: b });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(
+        caller.workspaceChats({ ...closed, cursor: initialClosed.nextCursor ?? undefined })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(warn.mock.calls).toContainEqual([
+        { event: 'workspace_tab_cursor_conflict', tabState: 'closed' },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+
+    const afterClose = await caller.workspaceChats(closed);
+    expect(afterClose.chats.map(chat => chat.sessionId)).toEqual([b]);
+    const next = await caller.workspaceChats({
+      ...closed,
+      cursor: afterClose.nextCursor ?? undefined,
+    });
+    expect(next.chats.map(chat => chat.sessionId)).toEqual([c]);
+
+    await caller.reopenWorkspaceTab({ ...scope, sessionId: b });
+    await expect(
+      caller.workspaceChats({ ...closed, cursor: next.nextCursor ?? undefined })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    const initialOpen = await caller.workspaceChats(open);
+    expect(initialOpen.nextCursor).not.toBeNull();
+    await caller.reorderWorkspaceTab({ ...scope, sessionId: b, beforeSessionId: a });
+    await expect(
+      caller.workspaceChats({ ...open, cursor: initialOpen.nextCursor ?? undefined })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect((await caller.workspaceChats(open)).chats.map(chat => chat.sessionId)).toEqual([b]);
+  });
+
+  it('pages all open and closed tabs independently without changing persisted tab state', async () => {
+    const worktree = worktreeId();
+    const openIds = Array.from(
+      { length: 53 },
+      (_, index) => `ses_open_${String(index).padStart(2, '0')}`
+    );
+    const closedIds = Array.from(
+      { length: 23 },
+      (_, index) => `ses_closed_${String(index).padStart(2, '0')}`
+    ).reverse();
+    const tabOrder = openIds.toReversed().slice(0, 52);
+    await insertWorkspace(
+      [...openIds, ...closedIds].map(id => makeSession(id, worktree)),
+      {
+        tab_order: tabOrder,
+        closed_session_ids: [closedIds[0], 'ses_missing', ...closedIds.slice(1)],
+      }
+    );
+    const caller = sessionCaller();
+    const scope = { organizationId: null, worktreeId: worktree };
+    const open = await caller.workspaceChats({ ...scope, tabState: 'open', limit: 50 });
+    await expect(
+      caller.workspaceChats({
+        ...scope,
+        tabState: 'open',
+        cursor: { createdAt: '2026-04-29T01:16:12.945Z', sessionId: openIds[0] },
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('tabOrderVersion'),
+    });
+    const more = await caller.workspaceChats({
+      ...scope,
+      tabState: 'open',
+      limit: 50,
+      cursor: open.nextCursor ?? undefined,
+    });
+    expect(open.chats.map(chat => chat.sessionId)).toEqual(tabOrder.slice(0, 50));
+    expect(more.chats.map(chat => chat.sessionId)).toEqual([...tabOrder.slice(50), openIds[0]]);
+    expect(more.nextCursor).toBeNull();
+    const closed = await caller.workspaceChats({ ...scope, tabState: 'closed', limit: 20 });
+    const older = await caller.workspaceChats({
+      ...scope,
+      tabState: 'closed',
+      limit: 20,
+      cursor: closed.nextCursor ?? undefined,
+    });
+    expect(closed.chats.map(chat => chat.sessionId)).toEqual(closedIds.slice(0, 20));
+    expect(older.chats.map(chat => chat.sessionId)).toEqual(closedIds.slice(20));
+    expect(older.nextCursor).toBeNull();
+    const active = await caller.workspaceChats({ ...scope, sessionId: openIds[0], limit: 1 });
+    expect(active.chats).toMatchObject([{ sessionId: openIds[0], tabClosed: false }]);
+    const summary = await caller.workspaceSummaries({
+      organizationId: null,
+      worktreeIds: [worktree],
+    });
+    expect(summary.workspaces).toMatchObject([
+      { chatCount: 76, openChatCount: 53, closedChatCount: 23 },
+    ]);
+    expect(summary.workspaces[0]).not.toHaveProperty('openChats');
+    expect(summary.workspaces[0]).not.toHaveProperty('closedChats');
   });
 
   it('pages root chats by creation and ID with no age cutoff and preserves microseconds in cursors', async () => {

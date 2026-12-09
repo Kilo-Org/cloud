@@ -157,6 +157,7 @@ jest.mock('./CloudSidebarLayout', () => ({
     selectedWorktreeId: mockWorktreeId,
     composerFocusRequest: mockComposerFocusRequest,
     worktreeChats: [],
+    workspaceControlChats: [],
     openWorktreeChats: [],
     closedWorktreeChats: [],
     deletingSessionIds: [],

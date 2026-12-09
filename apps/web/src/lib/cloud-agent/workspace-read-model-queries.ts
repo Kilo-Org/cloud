@@ -5,6 +5,7 @@ import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
@@ -33,11 +34,6 @@ export type WorkspaceChatSummary = z.infer<typeof workspaceChatSummarySchema>;
 const activitySchema = workspaceChatSummarySchema.extend({
   latestRunFailureKind: z.enum(['failed', 'system_interrupted']).nullable(),
   latestRunTerminalAt: timestamp.nullable(),
-});
-
-const workspaceChatWithPositionsSchema = workspaceChatSummarySchema.extend({
-  closedPosition: z.int().positive().nullable(),
-  tabPosition: z.int().positive().nullable(),
 });
 
 const prSchema = z.object({
@@ -220,11 +216,6 @@ const chatJson = sql`jsonb_build_object(
   'sessionStatus', s.status, 'sessionStatusUpdatedAt', s.status_updated_at
 )`;
 
-const positionedChatJson = sql`${chatJson} || jsonb_build_object(
-  'closedPosition', array_position(w.closed_session_ids, s.session_id),
-  'tabPosition', array_position(w.tab_order, s.session_id)
-)`;
-
 const latestRun = sql`SELECT status, failure_code, terminal_at
   FROM cloud_agent_session_runs
   WHERE cloud_agent_session_id = s.cloud_agent_session_id
@@ -370,29 +361,18 @@ export async function readWorkspaceStackDirectory(
 const hydratedRowSchema = z.object({
   worktreeId: z.string(),
   rootSessionId: z.string(),
-  latestSessionId: z.string(),
+  rootTitle: z.string().nullable(),
   latestOpenSessionId: z.string().nullable(),
-  chatCount: z.coerce.number().int().positive(),
+  latestOpenCloudAgentSessionId: z.string().nullable(),
+  chatCount: z.number(),
+  closedChatCount: z.number(),
   chatTabsRevision: z.string(),
-  chats: z.array(workspaceChatWithPositionsSchema),
   hasOpenRun: z.boolean(),
   observations: z.unknown(),
 });
 
-const WORKSPACE_CHAT_PREVIEW_LIMIT = 50;
-type WorkspaceChatHydrationInput = { worktreeId: string; statusSessionId: string | null };
-
-export function workspaceChatHydrationQuery(
-  scope: WorkspaceReadScope,
-  workspaces: readonly WorkspaceChatHydrationInput[]
-) {
-  const worktreeIds = workspaces.map(workspace => workspace.worktreeId);
-  const statusSessionIds = workspaces.map(workspace => workspace.statusSessionId);
+function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: string[]) {
   return sql`WITH scoped_workspaces AS (${scopedDirectory(scope)}),
-    requested_workspaces AS (
-      SELECT * FROM unnest(${sql.param(worktreeIds)}::text[], ${sql.param(statusSessionIds)}::text[])
-        AS requested(worktree_id, status_session_id)
-    ),
     workspace_open_runs AS (
       SELECT DISTINCT s.cloud_agent_worktree_id AS worktree_id
       FROM cli_sessions_v2 s INNER JOIN cloud_agent_session_runs open_run
@@ -410,49 +390,44 @@ export function workspaceChatHydrationQuery(
               OR (newer.queued_at = open_run.queued_at AND newer.message_id > open_run.message_id))
         )
     )
-    SELECT w.worktree_id AS "worktreeId", tabs.*,
-      (SELECT count(*) FROM cli_sessions_v2 s WHERE ${visibleWorkspaceChat}) AS "chatCount",
-      md5(jsonb_build_array(w.closed_session_ids, w.tab_order)::text) AS "chatTabsRevision",
+    SELECT w.worktree_id AS "worktreeId", root.session_id AS "rootSessionId", root.title AS "rootTitle",
+      latest_open.session_id AS "latestOpenSessionId",
+      latest_open.cloud_agent_session_id AS "latestOpenCloudAgentSessionId",
+      counts."chatCount", counts."closedChatCount",
+      md5(jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)::text) AS "chatTabsRevision",
       open_runs.worktree_id IS NOT NULL AS "hasOpenRun",
       pr.pr_observations AS observations
     FROM scoped_workspaces w
-    INNER JOIN requested_workspaces requested USING (worktree_id)
     LEFT JOIN workspace_open_runs open_runs ON open_runs.worktree_id = w.worktree_id
     LEFT JOIN LATERAL (${workspacePrQuery(sql`${workspacePrFields}, pr_observations`)}) pr ON true
     INNER JOIN LATERAL (
-      WITH root AS (
-        SELECT s.session_id FROM cli_sessions_v2 s WHERE ${visibleWorkspaceChat}
-        ORDER BY s.created_at, s.session_id LIMIT 1
-      ), latest_open AS (
-        SELECT s.session_id FROM cli_sessions_v2 s WHERE ${visibleWorkspaceChat}
-          AND s.session_id NOT IN (
-            SELECT id FROM unnest(w.closed_session_ids) AS closed(id) WHERE id IS NOT NULL
-          )
-        ORDER BY ${chatActivityOrder} LIMIT 1
-      ), preview AS (
-        SELECT s.session_id FROM cli_sessions_v2 s WHERE ${visibleWorkspaceChat}
-        ORDER BY ${chatActivityOrder} LIMIT ${WORKSPACE_CHAT_PREVIEW_LIMIT}
-      ), preview_ids AS (
-        SELECT session_id FROM preview
-        UNION SELECT session_id FROM root
-        UNION SELECT session_id FROM latest_open
-        UNION SELECT requested.status_session_id
-      )
-      SELECT jsonb_agg(${positionedChatJson} ORDER BY s.created_at, s.session_id) AS chats,
-        (array_agg(s.session_id ORDER BY ${chatActivityOrder}))[1] AS "latestSessionId",
-        (SELECT session_id FROM root) AS "rootSessionId",
-        (SELECT session_id FROM latest_open) AS "latestOpenSessionId"
-      FROM preview_ids ids
-      INNER JOIN cli_sessions_v2 s ON s.session_id = ids.session_id AND ${visibleWorkspaceChat}
-    ) tabs ON tabs.chats IS NOT NULL`;
+      SELECT s.session_id, s.title
+      FROM cli_sessions_v2 s
+      WHERE ${visibleWorkspaceChat}
+      ORDER BY s.created_at, s.session_id LIMIT 1
+    ) root ON true
+    LEFT JOIN LATERAL (
+      SELECT s.session_id, s.cloud_agent_session_id FROM cli_sessions_v2 s
+      WHERE ${visibleWorkspaceChat} AND NOT (${chatIsClosed})
+      ORDER BY coalesce(s.last_activity_at, s.created_at) DESC, s.session_id DESC LIMIT 1
+    ) latest_open ON true
+    CROSS JOIN LATERAL (
+      SELECT count(*)::int AS "chatCount",
+        count(closed.session_id)::int AS "closedChatCount"
+      FROM cli_sessions_v2 s
+      LEFT JOIN (
+        SELECT DISTINCT id AS session_id FROM unnest(w.closed_session_ids) AS id
+      ) closed ON closed.session_id = s.session_id
+      WHERE ${visibleWorkspaceChat}
+    ) counts
+    WHERE w.worktree_id = ANY(${sql.param(worktreeIds)}::text[])`;
 }
 
-export async function hydrateWorkspaceChats(
-  scope: WorkspaceReadScope,
-  workspaces: readonly WorkspaceChatHydrationInput[]
-) {
-  if (workspaces.length === 0) return [];
-  const { rows } = await db.execute(workspaceChatHydrationQuery(scope, workspaces));
+const chatIsClosed = sql`array_position(w.closed_session_ids, s.session_id) IS NOT NULL`;
+
+export async function hydrateWorkspaceSummaries(scope: WorkspaceReadScope, worktreeIds: string[]) {
+  if (worktreeIds.length === 0) return [];
+  const { rows } = await db.execute(workspaceSummaryHydrationQuery(scope, worktreeIds));
   return z.array(hydratedRowSchema).parse(rows);
 }
 
@@ -461,28 +436,83 @@ export async function readWorkspaceChatPage(
   input: {
     worktreeId: string;
     limit: number;
-    cursor?: { createdAt: string; sessionId: string };
+    cursor?: { createdAt: string; sessionId: string; tabOrderVersion?: string };
+    tabState?: 'open' | 'closed';
+    sessionId?: string;
   }
 ) {
+  const { cursor, tabState } = input;
+  const tabPosition = (sessionId: SQL) =>
+    tabState === 'closed'
+      ? sql`array_position(w.closed_session_ids, ${sessionId})`
+      : tabState === 'open'
+        ? sql`coalesce(array_position(w.tab_order, ${sessionId}), 2147483647)`
+        : sql`0`;
+  const position = tabPosition(sql`s.session_id`);
+  const tabOrderVersion =
+    tabState === 'closed'
+      ? sql`md5(jsonb_build_array(w.worktree_id, w.closed_session_ids)::text)`
+      : tabState === 'open'
+        ? sql`md5(jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)::text)`
+        : sql`NULL::text`;
   const { rows } = await db.execute(sql`WITH scoped_workspaces AS (${scopedDirectory(scope)})
-    SELECT ${positionedChatJson} AS chat,
-      to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt"
-    FROM cli_sessions_v2 s
-    INNER JOIN scoped_workspaces w ON w.worktree_id = s.cloud_agent_worktree_id
-      AND s.kilo_user_id = w.kilo_user_id AND s.organization_id IS NOT DISTINCT FROM w.organization_id
-    WHERE w.worktree_id = ${input.worktreeId} AND s.parent_session_id IS NULL
-      AND ${visibleChat}
-      AND ${input.cursor ? sql`(s.created_at, s.session_id) > (${input.cursor.createdAt}::timestamptz, ${input.cursor.sessionId})` : sql`true`}
-    ORDER BY s.created_at, s.session_id LIMIT ${input.limit + 1}`);
-  const parsed = z
-    .array(z.object({ chat: workspaceChatWithPositionsSchema, cursorCreatedAt: z.iso.datetime() }))
+    SELECT ${tabOrderVersion} AS "tabOrderVersion", to_jsonb(page) AS item
+    FROM scoped_workspaces w
+    LEFT JOIN LATERAL (
+      SELECT ${chatJson} || jsonb_build_object(
+          'tabClosed', ${chatIsClosed},
+          'tabPosition', array_position(w.tab_order, s.session_id),
+          'closedPosition', array_position(w.closed_session_ids, s.session_id)
+        ) AS chat,
+        ${position} AS position, s.created_at, s.session_id,
+        to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt"
+      FROM cli_sessions_v2 s
+      WHERE ${visibleWorkspaceChat}
+        AND ${tabState === 'closed' ? chatIsClosed : tabState === 'open' ? sql`NOT (${chatIsClosed})` : sql`true`}
+        AND ${input.sessionId ? sql`s.session_id = ${input.sessionId}` : sql`true`}
+        AND ${cursor ? sql`(${position}, s.created_at, s.session_id) > (${tabPosition(sql`${cursor.sessionId}::text`)}, ${cursor.createdAt}::timestamptz, ${cursor.sessionId})` : sql`true`}
+      ORDER BY position, s.created_at, s.session_id LIMIT ${input.limit + 1}
+    ) page ON true
+    WHERE w.worktree_id = ${input.worktreeId}
+    ORDER BY page.position, page.created_at, page.session_id`);
+  const parsedRows = z
+    .array(
+      z.object({
+        tabOrderVersion: z.string().nullable(),
+        item: z
+          .object({
+            chat: workspaceChatSummarySchema.extend({
+              tabClosed: z.boolean(),
+              tabPosition: z.number().nullable(),
+              closedPosition: z.number().nullable(),
+            }),
+            cursorCreatedAt: z.iso.datetime(),
+          })
+          .nullable(),
+      })
+    )
     .parse(rows);
+  const version = parsedRows[0]?.tabOrderVersion;
+  if (tabState && cursor && version && cursor.tabOrderVersion !== version) {
+    console.warn({ event: 'workspace_tab_cursor_conflict', tabState });
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Workspace tabs changed. Start paging again without a cursor.',
+    });
+  }
+  const parsed = parsedRows.flatMap(row => (row.item ? [row.item] : []));
   const hasMore = parsed.length > input.limit;
   const page = hasMore ? parsed.slice(0, input.limit) : parsed;
   const last = page.at(-1);
   return {
     chats: page.map(row => row.chat),
     nextCursor:
-      hasMore && last ? { createdAt: last.cursorCreatedAt, sessionId: last.chat.sessionId } : null,
+      hasMore && last
+        ? {
+            createdAt: last.cursorCreatedAt,
+            sessionId: last.chat.sessionId,
+            ...(version ? { tabOrderVersion: version } : {}),
+          }
+        : null,
   };
 }

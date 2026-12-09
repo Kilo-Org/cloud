@@ -81,10 +81,14 @@ const mockChats = [
     worktreeId: 'worktree_shared',
   },
 ] as StoredSession[];
+let mockPagedChats = mockChats;
 const mockSetAtom = jest.fn();
 const mockOpenSession = jest.fn();
 const mockReopenSession = jest.fn();
 let mockClosedChatIds: string[] = [];
+const mockCloseSession = jest.fn();
+const mockCreateWorktreeChat = jest.fn();
+const mockRequestClosedHistory = jest.fn();
 const mockRequestOlderMessages = jest.fn();
 let mockChatInput: Record<string, unknown> | null = null;
 let mockGatewayAvailability: UseSessionModelsResult['gatewaySelectionAvailability'];
@@ -179,23 +183,29 @@ jest.mock('./WorktreeReviewDialog', () => ({
 }));
 jest.mock('./CloudSidebarLayout', () => ({
   useWorktreeChatCreation: () => ({
-    createWorktreeChat: jest.fn(),
+    createWorktreeChat: mockCreateWorktreeChat,
     creatingWorktreeSourceSessionId: null,
   }),
   useWorktreeChatTabs: () => ({
     selectedWorktreeId: mockWorktreeId,
     // Like the real sidebar, which lists only chats of the selected worktree in this scope.
-    worktreeChats: mockWorktreeId ? mockChats : [],
+    worktreeChats: mockWorktreeId ? mockPagedChats : [],
+    workspaceControlChats: mockWorktreeId
+      ? mockPagedChats.length > 0
+        ? mockPagedChats
+        : mockChats.slice(0, 1)
+      : [],
     openWorktreeChats: mockWorktreeId
-      ? mockChats.filter(chat => !mockClosedChatIds.includes(chat.sessionId))
+      ? mockPagedChats.filter(chat => !mockClosedChatIds.includes(chat.sessionId))
       : [],
     closedWorktreeChats: mockWorktreeId
-      ? mockChats.filter(chat => mockClosedChatIds.includes(chat.sessionId))
+      ? mockPagedChats.filter(chat => mockClosedChatIds.includes(chat.sessionId))
       : [],
+    requestClosedHistory: mockRequestClosedHistory,
     deletingSessionIds: [],
     openSession: mockOpenSession,
     reopenSession: mockReopenSession,
-    closeSession: jest.fn(),
+    closeSession: mockCloseSession,
     renameSession: jest.fn(),
   }),
 }));
@@ -629,9 +639,13 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     mockOpenSession.mockClear();
     mockReopenSession.mockClear();
     mockClosedChatIds = [];
+    mockCloseSession.mockClear();
+    mockCreateWorktreeChat.mockClear();
+    mockRequestClosedHistory.mockClear();
     mockSessionId = 'ses_recent';
     mockAtParam = null;
     mockWorktreeId = 'worktree_shared';
+    mockPagedChats = mockChats;
     mockClosedPtys.length = 0;
     mockQueryClient.query.mockReset();
     mockParentSession = undefined;
@@ -1035,17 +1049,33 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     expect(mockClosedPtys).toEqual([]);
   });
 
-  it('keeps terminals when the final chat closes to the worktree-only route', () => {
+  it('keeps the terminal, preview and new chat when the final chat closes without loading history', () => {
+    mockPagedChats = mockChats.slice(0, 1);
     render();
     const terminal = openTerminal();
+    act(() => mockTabs.onSelectTab(CHAT_TAB_ID));
+    act(() => mockTabs.onCloseChat?.('ses_recent'));
+    expect(mockCloseSession).toHaveBeenCalledWith('ses_recent');
     mockSessionId = null;
+    mockPagedChats = [];
     mockAtomValues.fetchedSessionData = null;
     mockAtomValues.sessionId = null;
+    mockPreviewOptions.mockClear();
     render();
 
     expect(dom.container.querySelector('[data-pty-owner]')).toBe(terminal);
     expect(mockTabs.terminals[0]?.cloudAgentSessionId).toBe('workspace_recent');
     expect(mockClosedPtys).toEqual([]);
+    expect(mockTabs.chatSessions).toEqual([]);
+    expect(mockTabs.canCreateTerminal).toBe(true);
+    expect(mockPreviewOptions).toHaveBeenLastCalledWith(
+      { worktreeId: 'worktree_shared' },
+      undefined
+    );
+    expect(mockTabs.canCreateChat).toBe(true);
+    act(() => mockTabs.onCreateChat?.());
+    expect(mockCreateWorktreeChat).toHaveBeenCalledWith('ses_recent', { composer: null });
+    expect(mockRequestClosedHistory).not.toHaveBeenCalled();
   });
 
   it('passes current session progress to the matching URL session tab', () => {

@@ -358,6 +358,7 @@ async function load(response: Response, browser: Browser) {
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
   const requests: { path: string; body: unknown }[] = [];
+  const requestHeaders: Record<string, string>[] = [];
   const gets: { mediation?: string; signal?: AbortSignal }[] = [];
   const get: NonNullable<Browser['get']> = browser.get ?? assertionCredential;
   // The script's intervals run only when a test calls `tick`, so no test waits on the clock.
@@ -445,8 +446,9 @@ async function load(response: Response, browser: Browser) {
               create: browser.create ?? securityError,
             },
           },
-    fetch: async (path: string, init: { body: string }) => {
+    fetch: async (path: string, init: { body: string; headers?: Record<string, string> }) => {
       requests.push({ path, body: JSON.parse(init.body) });
+      requestHeaders.push(init.headers ?? {});
       const reply = await (queues.get(path)?.shift() ?? { status: 200, data: {} });
       return { ok: reply.status < 400, json: async () => reply.data };
     },
@@ -556,6 +558,7 @@ async function load(response: Response, browser: Browser) {
     focused: () => body.dataset.focus ?? null,
     forms,
     requests,
+    requestHeaders,
     gets,
     passTurnstile,
     tick,
@@ -1115,8 +1118,13 @@ describe('device approval on the issuer host', () => {
       { path: '/device/decision', body: expect.anything() },
       {
         path: '/signin/passkey/options',
-        body: { ceremony: 'step_up', device: true, expectedSessionId: DEVICE_SESSION_ID },
+        body: { ceremony: 'step_up', expectedSessionId: DEVICE_SESSION_ID },
       },
+    ]);
+    // The device marker rides a header, so the body stays the previous Worker's strict shape.
+    expect(page.requestHeaders).toEqual([
+      { 'Content-Type': 'application/json' },
+      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'device' },
     ]);
   });
 
@@ -1140,12 +1148,18 @@ describe('device approval on the issuer host', () => {
     });
     expect(options).toEqual({
       path: '/signin/passkey/options',
-      body: { ceremony: 'step_up', device: true, expectedSessionId: DEVICE_SESSION_ID },
+      body: { ceremony: 'step_up', expectedSessionId: DEVICE_SESSION_ID },
     });
     expect(verify).toEqual({
       path: '/signin/passkey/verify',
       body: expect.objectContaining({ ceremony: 'step_up', expectedSessionId: DEVICE_SESSION_ID }),
     });
+    // Only the options call is marked, and only by its header; the verify body stays strict too.
+    expect(page.requestHeaders[1]).toEqual({
+      'Content-Type': 'application/json',
+      'X-UTS-Step-Up-Context': 'device',
+    });
+    expect(page.requestHeaders[2]).toEqual({ 'Content-Type': 'application/json' });
     expect(again).toEqual({
       path: '/device/decision',
       body: expect.objectContaining({ approve: true }),
@@ -1337,11 +1351,13 @@ describe('one decision per form', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
-    // The consent page ignores `sso`: its step-up asks for no live SSO answer.
+    // The consent page ignores `sso`: its step-up asks for no live SSO answer, and its request
+    // carries no device marker in either the header or the body.
     expect(page.requests[0]).toEqual({
       path: '/signin/passkey/options',
       body: { ceremony: 'step_up' },
     });
+    expect(page.requestHeaders[0]).toEqual({ 'Content-Type': 'application/json' });
     expect(page.element('consent-form').submits).toBe(1);
     expect(page.element('consent-allow').disabled).toBe(true);
     expect(page.element('consent-deny').disabled).toBe(true);
@@ -1443,7 +1459,8 @@ describe('passkey step-up page', () => {
       }
     );
     await page.click('passkey-step-up-button');
-    // The step-up page ignores `sso` too: it binds the session but asks for no live SSO answer.
+    // The step-up page ignores `sso` too: it binds the session but carries no device marker in
+    // either the header or the body.
     expect(page.requests[0]).toEqual({
       path: '/signin/passkey/options',
       body: {
@@ -1451,6 +1468,7 @@ describe('passkey step-up page', () => {
         expectedSessionId: '5f0a1f5e-6f5e-4f5e-8f5e-000000000001',
       },
     });
+    expect(page.requestHeaders[0]).toEqual({ 'Content-Type': 'application/json' });
     expect(page.element('status').textContent).toBe(
       'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
     );

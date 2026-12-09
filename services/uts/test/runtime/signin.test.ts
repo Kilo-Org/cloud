@@ -542,22 +542,28 @@ describe('passkey ceremonies', () => {
 
   it("reads the SSO authority only for the device page's stale SSO step-up", async () => {
     const asked: string[] = [];
+    const methods = ssoMethods(async domain => {
+      asked.push(domain);
+      return true;
+    });
+    /** A step-up options request; the device marker is a header, never a body field. */
+    const stepUp = (body: unknown, device = false) =>
+      new Request(`${config.endpoints.issuer}/signin/passkey/options`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: ORIGIN,
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          ...(device ? { 'X-UTS-Step-Up-Context': 'device' } : {}),
+        },
+        body: JSON.stringify(body),
+      });
     const decide = async (created: ChallengeResult, device = true) => {
       const store = fakeSignIn({ createChallenge: async () => created });
-      const response = await handlePasskeyOptions(
-        pageJson(
-          '/signin/passkey/options',
-          { ceremony: 'step_up', ...(device ? { device: true } : {}) },
-          { cookie: COOKIE }
-        ),
-        {
-          ...store.deps,
-          methods: ssoMethods(async domain => {
-            asked.push(domain);
-            return true;
-          }),
-        }
-      );
+      const response = await handlePasskeyOptions(stepUp({ ceremony: 'step_up' }, device), {
+        ...store.deps,
+        methods,
+      });
       return await response.json();
     };
     const stale = {
@@ -581,6 +587,13 @@ describe('passkey ceremonies', () => {
     ] as const) {
       expect(await decide(created)).toMatchObject({ error: 'no_passkey', sso: false });
     }
+    // A body naming the marker would be refused by an older Worker's strict schema, so the page
+    // never sends one: the header alone marks the device step-up.
+    const marked = await handlePasskeyOptions(stepUp({ ceremony: 'step_up', device: true }), {
+      ...fakeSignIn().deps,
+      methods,
+    });
+    expect(marked.status).toBe(400);
     expect(asked).toEqual(['corp.example']);
   });
 

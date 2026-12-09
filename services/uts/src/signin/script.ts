@@ -109,11 +109,11 @@ const SCRIPT = `'use strict';
     }
   };
 
-  const post = async (path, body) => {
+  const post = async (path, body, headers = {}) => {
     const response = await fetch(path, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
     });
     const data = await response.json().catch(() => ({}));
@@ -202,12 +202,17 @@ const SCRIPT = `'use strict';
     };
     await requireSupport();
     stopIfAborted();
-    const options = await post(OPTIONS, {
-      ceremony,
-      ...(request.mediation === 'conditional' ? { autofill: true } : {}),
-      ...(request.device === true ? { device: true } : {}),
-      ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
-    });
+    // The device approval's step-up is marked by a header, never by the JSON body: a page served
+    // by this script must still pass the previous Worker's strict body schema during a rollout.
+    const options = await post(
+      OPTIONS,
+      {
+        ceremony,
+        ...(request.mediation === 'conditional' ? { autofill: true } : {}),
+        ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
+      },
+      request.device === true ? { 'X-UTS-Step-Up-Context': 'device' } : {}
+    );
     if (!options.ok) throw failure(options.data);
     stopIfAborted();
     const publicKey = options.data.options;
@@ -306,8 +311,8 @@ const SCRIPT = `'use strict';
     if (!result.ok && result.data.error === 'gate_required') {
       status('Confirm with your passkey.');
       // The step-up belongs to the session this page showed: another tab's cookie never
-      // completes it for the account named here. The device flag names the one page whose
-      // refusal offers the SSO recovery, so only it asks for the live SSO answer.
+      // completes it for the account named here. `device` marks the one page whose refusal
+      // offers the SSO recovery; the assertion sends it as a header, never in the body.
       const expectedSessionId = element.dataset.sessionId;
       await assertion('step_up', {
         device: true,

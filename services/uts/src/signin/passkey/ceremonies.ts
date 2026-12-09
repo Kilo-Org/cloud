@@ -46,6 +46,12 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
 /** The browser's timeout for a ceremony; the challenge lives 5 minutes. */
 const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
 const RP_NAME = 'Kilo';
+/**
+ * The device approval's step-up opt-in. A header, never a body field, so a page served by the new
+ * script still passes the previous Worker's strict request schema during a gradual rollout or a
+ * rollback; `Headers.get` matches the name case-insensitively.
+ */
+const STEP_UP_CONTEXT = 'x-uts-step-up-context';
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -88,11 +94,6 @@ const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({
     ceremony: z.literal('step_up'),
     expectedSessionId: z.uuid().optional(),
-    /**
-     * The device approval's own step-up: the one page whose refusal offers the SSO recovery, so
-     * the only one that asks this route for the live answer.
-     */
-    device: z.boolean().optional(),
   }),
 ]);
 
@@ -211,8 +212,7 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
       let ssoStartable = false;
       const ssoStartAvailable = deps.methods.ssoStartAvailable;
       if (
-        body.ceremony === 'step_up' &&
-        body.device === true &&
+        request.headers.get(STEP_UP_CONTEXT) === 'device' &&
         !created.recent &&
         created.sso &&
         deps.methods.settings.sso.status === 'on' &&

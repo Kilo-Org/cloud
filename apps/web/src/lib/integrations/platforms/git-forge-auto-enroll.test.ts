@@ -41,23 +41,35 @@ const mockEndCodeReviewGrant =
   jestGlobals.fn<typeof GitForgeGrants.endBitbucketCodeReviewWorkflowGrant>();
 const mockRevokeGitHubGrant = jestGlobals.fn<typeof revokeGitHubUserAuthorizationGrant>();
 const mockRepairGitLab = jestGlobals.fn<typeof repairGitLabForgeGrantEnrollment>();
-const mockRedisSet = jestGlobals.fn();
+const mockRedisSet = jestGlobals.fn<
+  (key: string, value: string, options: unknown) => Promise<'OK' | null>
+>();
 
 jest.mock('./git-forge-grants', () => ({
   ...jest.requireActual('./git-forge-grants'),
-  createGitForgeGrant: (...args: unknown[]) => mockCreateGrant(...args),
-  retireBitbucketWorkspaceAccessTokenGrant: (...args: unknown[]) =>
-    mockRetireWorkspaceGrant(...args),
-  endBitbucketCodeReviewWorkflowGrant: (...args: unknown[]) => mockEndCodeReviewGrant(...args),
+  createGitForgeGrant: (
+    headers: Headers,
+    userId: string,
+    request: { scopes: string[]; org?: string }
+  ) => mockCreateGrant(headers, userId, request),
+  retireBitbucketWorkspaceAccessTokenGrant: (grantId: string, organizationId: string) =>
+    mockRetireWorkspaceGrant(grantId, organizationId),
+  endBitbucketCodeReviewWorkflowGrant: (grantId: string, organizationId: string) =>
+    mockEndCodeReviewGrant(grantId, organizationId),
 }));
 
 jest.mock('./github/forge-grant', () => ({
   ...jest.requireActual('./github/forge-grant'),
-  revokeGitHubUserAuthorizationGrant: (...args: unknown[]) => mockRevokeGitHubGrant(...args),
+  revokeGitHubUserAuthorizationGrant: (input: { grantId: string; generation: string }) =>
+    mockRevokeGitHubGrant(input),
 }));
 
 jest.mock('@/lib/integrations/gitlab-service', () => ({
-  repairGitLabForgeGrantEnrollment: (...args: unknown[]) => mockRepairGitLab(...args),
+  repairGitLabForgeGrantEnrollment: (
+    owner: { type: 'user' | 'org'; id: string },
+    userId: string,
+    options?: { headers?: Headers; signal?: AbortSignal }
+  ) => mockRepairGitLab(owner, userId, options),
 }));
 
 jest.mock('@kilocode/web-shared/lib/redis', () => ({

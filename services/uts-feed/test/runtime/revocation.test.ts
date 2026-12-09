@@ -558,6 +558,8 @@ describe('FeedReader entrypoint', () => {
       status: 'ok',
       jwks: { keys: [...keys, ...feedKeys] },
       keyAges: { newest: 120, oldest: 120 },
+      // Signers 1–15 answered no keys, so their tokens cannot be judged from this set.
+      incompleteSigners: Array.from({ length: 15 }, (_, signer) => signer + 1),
     });
     expect(objects.calls).toEqual([]);
   });

@@ -576,6 +576,8 @@ export async function runDecision(
       () => undefined
     );
     const canRaceColdCacheRead =
+      payload.sessionId == null &&
+      payload.machineId == null &&
       payload.input.apiKind !== 'responses' &&
       payload.input.latestUserPromptPrefix === null &&
       (payload.input.messageCount === 1 ||
@@ -584,11 +586,11 @@ export async function runDecision(
           payload.input.systemPromptPrefix !== null));
     if (speculative && canRaceColdCacheRead) {
       // A cold DO read costs more than the classifier on new sessions and
-      // almost always returns nothing. Restricting the shortcut to single-turn
-      // requests and racing against both the classifier and routing
-      // prerequisites keeps cache_hit / sticky_immediate whenever the DO
-      // settles before routing is ready. A speculative error still waits below,
-      // so a warm cached classification or sticky incumbent can rescue it.
+      // almost always returns nothing. Restricting the shortcut to untracked
+      // content-keyed single-turn requests and racing against both the
+      // classifier and routing prerequisites keeps cache_hit / sticky_immediate
+      // whenever the DO settles before routing is ready. A speculative error
+      // still waits below, so a cached result or sticky incumbent can rescue it.
       const readyToDecide = Promise.all([speculative.promise, routingPrerequisites]).then(
         ([outcome]) => ({ kind: 'speculative' as const, outcome })
       );

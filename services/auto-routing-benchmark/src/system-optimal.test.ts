@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
-import { benchmarkPairKey, type BenchmarkConfig } from '@kilocode/auto-routing-contracts';
+import {
+  TAXONOMY_ROUTE_KEYS,
+  benchmarkPairKey,
+  type BenchmarkConfig,
+} from '@kilocode/auto-routing-contracts';
 import type * as DbModule from './db';
 import type * as ConfigModule from './config';
 import type * as SubscriptionsModule from './subscriptions';
@@ -210,7 +214,31 @@ describe('optimizeThresholdPolicy', () => {
 
     expect(optimization).toBeNull();
   });
-  it.each([0, 1])('declines when pair %i lacks a complete route', pairIndex => {
+  it.each([0, 1])('tunes when pair %i is absent from a route it does not serve', pairIndex => {
+    const pairs = pairsFor(
+      ['reference', 'alternative'].map(model => ({
+        model,
+        train: { score: 1, costUsd: 0.001 },
+        heldOut: { score: 1, costUsd: 0.001 },
+      }))
+    );
+    const absent = pairs[pairIndex];
+    if (!absent) throw new Error('Missing pair fixture');
+    absent.results = absent.results.filter(
+      result => result.routeKey === 'implementation/code_generation'
+    );
+    expect(
+      optimizeThresholdPolicy({
+        router: 'efficient',
+        referencePolicy: { minAccuracy: 0.95, accuracyNoiseBand: 0 },
+        pairs,
+        profile: null,
+        pricing: noPricing,
+      })
+    ).toMatchObject({ routes: 2, heldOutCases: 24 });
+  });
+
+  it.each([0, 1])('declines when pair %i covers only part of a route', pairIndex => {
     const pairs = pairsFor(
       ['reference', 'alternative'].map(model => ({
         model,
@@ -220,8 +248,10 @@ describe('optimizeThresholdPolicy', () => {
     );
     const incomplete = pairs[pairIndex];
     if (!incomplete) throw new Error('Missing pair fixture');
+    // Still present on bug_fixing, but without its held-out cases, so the
+    // per-route case sets of the pairs serving that route diverge.
     incomplete.results = incomplete.results.filter(
-      result => result.routeKey === 'implementation/code_generation'
+      result => result.routeKey === 'implementation/code_generation' || result.split === 'train'
     );
     expect(
       optimizeThresholdPolicy({
@@ -297,7 +327,7 @@ describe('optimizeThresholdPolicy', () => {
     expect(optimization).toMatchObject({ minAccuracy: 0.95, accuracyNoiseBand: 0.02 });
   });
 
-  it('tunes thresholds on the pooled ranking the published table uses', () => {
+  it('applies the same shrinkage formula and k on the train split only', () => {
     // `spiky` aces the code-generation train sample but is weak elsewhere;
     // `steady` is reliably accurate on both routes.
     const [codeGeneration, bugFixing] = ROUTES;
@@ -334,7 +364,9 @@ describe('optimizeThresholdPolicy', () => {
 
     // Measured ranking picks `spiky` on code generation: (0.6 + 0.95) / 2.
     expect(optimize(0)?.heldOutAccuracy).toBeCloseTo(0.775);
-    // Pooled, `spiky` drops to (12 + 30 × 0.75) / 42 ≈ 0.821 and `steady` wins both routes.
+    // The train-only prior is (12 + 12 × 0.5) / 24 = 0.75, so pooling drops
+    // `spiky` to (12 + 30 × 0.75) / 42 ≈ 0.821 and `steady` wins both routes.
+    // No held-out case feeds that prior.
     expect(optimize(30)?.heldOutAccuracy).toBeCloseTo(0.95);
   });
 });
@@ -517,6 +549,55 @@ describe('reevaluateSystemOptimalSettings', () => {
       revision: PROBE_REVISION,
     });
     expect(saved?.minAccuracy?.evidence).toContain('on 2 routes');
+  });
+
+  it('tunes thresholds under partial probe coverage', async () => {
+    vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
+    vi.mocked(loadSubscriptionSnapshot).mockResolvedValue([
+      {
+        model: 'platform/complete',
+        pairs: [{ model: 'platform/complete', variant: null }],
+        servingPairs: [{ model: 'platform/complete', variant: null }],
+        resolutionError: null,
+      },
+      {
+        model: 'platform/incomplete',
+        pairs: [{ model: 'platform/incomplete', variant: null }],
+        servingPairs: [{ model: 'platform/incomplete', variant: null }],
+        resolutionError: null,
+      },
+    ]);
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/complete', variant: '', run_id: 'run-complete' },
+      { model: 'platform/incomplete', variant: '', run_id: 'run-incomplete' },
+    ]);
+    vi.mocked(pairsMissingProbeResults).mockResolvedValue(
+      new Set([benchmarkPairKey({ model: 'platform/incomplete', variant: null })])
+    );
+    // Both pairs are measured on every route; dropping ineligible agentic
+    // results then leaves `platform/incomplete` on the non-agentic routes
+    // only, while `platform/complete` keeps all 18 routes.
+    vi.mocked(getRoutingCaseResultsForEntries).mockResolvedValue(
+      ['platform/complete', 'platform/incomplete'].map(model => ({
+        model,
+        variant: null,
+        results: [
+          ...resultsFor(TAXONOMY_ROUTE_KEYS, 'train', 12, 0.9, 0.001),
+          ...resultsFor(TAXONOMY_ROUTE_KEYS, 'heldOut', 12, 0.9, 0.001),
+        ],
+      }))
+    );
+
+    const saved = await reevaluateSystemOptimalSettings(env, 'efficient', null);
+
+    expect(pairsMissingProbeResults).toHaveBeenCalledWith(env.BENCH_DB, {
+      entries: [
+        { entry: { model: 'platform/complete', variant: null }, runId: 'run-complete' },
+        { entry: { model: 'platform/incomplete', variant: null }, runId: 'run-incomplete' },
+      ],
+      revision: PROBE_REVISION,
+    });
+    expect(saved?.minAccuracy?.evidence).toContain(`on ${TAXONOMY_ROUTE_KEYS.length} routes`);
   });
 
   it('keeps production-derived settings when the catalog is unavailable', async () => {

@@ -79,7 +79,8 @@ type GridPoint = {
 export function optimizeThresholdPolicy(params: {
   router: AutoRouter;
   referencePolicy: { minAccuracy: number; accuracyNoiseBand: number };
-  // Same pooling the published table ranks with (buildRoutingTable).
+  // Same shrinkage formula and k as buildRoutingTable, applied on the train
+  // split only: the train-only prior avoids leaking held-out cases into evaluation.
   accuracyShrinkK?: number;
   pairs: OfflineSweep['pairs'];
   profile: ProductionTokenProfile | null;
@@ -89,7 +90,9 @@ export function optimizeThresholdPolicy(params: {
     ...pair,
     results: pair.results.map(result => ({ ...result, split: caseSplitForId(result.caseId) })),
   }));
-  const expectedRoutes = new Set(splitPairs[0]?.results.map(result => result.routeKey) ?? []);
+  // Probe-ineligible pairs are absent from the agentic routes only, so coverage
+  // is per route: every pair present on a route must cover that route's exact
+  // case set, but no pair must be present on every route.
   const supportByRoute = new Map<string, string>();
   for (const pair of splitPairs) {
     const casesByRoute = new Map<string, string[]>();
@@ -101,10 +104,6 @@ export function optimizeThresholdPolicy(params: {
         casesByRoute.set(result.routeKey, cases);
       }
       cases.push(JSON.stringify([result.split, result.caseId, result.rep]));
-    }
-    if (casesByRoute.size !== expectedRoutes.size) return null;
-    for (const route of expectedRoutes) {
-      if (!casesByRoute.has(route)) return null;
     }
     for (const [route, cases] of casesByRoute) {
       if (new Set(cases).size !== cases.length) return null;

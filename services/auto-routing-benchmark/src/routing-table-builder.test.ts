@@ -833,7 +833,7 @@ describe('buildRoutingTable', () => {
       expect(rerank(unpooled)).toEqual(['model/cheap', 'model/value']);
     });
 
-    it('keeps the complexity mapping on the measured order', () => {
+    it('aligns the complexity fallback with the published pooled variant order', () => {
       const shared = (
         variant: string,
         routeKey: TaxonomyRouteKey,
@@ -861,13 +861,24 @@ describe('buildRoutingTable', () => {
       const measured = buildRoutingTable(variantParams);
       const pooled = buildRoutingTable({ ...variantParams, accuracyShrinkK: 15 });
 
-      expect(pooled.routes[route]?.map(c => c.variant)).toEqual(['high', 'low']);
+      // Pooling demotes the lucky `low` sample below the accuracy floor while
+      // its sibling `high` still passes, and publishes `high` first.
+      expect(pooled.routes[route]?.map(c => [c.variant, c.meetsThreshold])).toEqual([
+        ['high', true],
+        ['low', false],
+      ]);
       expect(measured.effortByComplexity?.[route]?.['model/shared']).toEqual({
         low: 'low',
         medium: 'low',
         high: 'low',
       });
-      expect(pooled.effortByComplexity).toEqual(measured.effortByComplexity);
+      // The no-bucket fallback must follow that pooled order: pinning the
+      // demoted `low` variant would drop the passing `high` sibling at serve time.
+      expect(pooled.effortByComplexity?.[route]?.['model/shared']).toEqual({
+        low: 'high',
+        medium: 'high',
+        high: 'high',
+      });
     });
   });
 });

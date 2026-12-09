@@ -249,10 +249,7 @@ export function buildRoutingTable(params: {
   let effortByComplexity: EffortByComplexity | undefined;
   if (params.perCaseResults && params.complexityLabels) {
     effortByComplexity = buildEffortByComplexity(
-      // The mapping falls back to a model's first variant in route order,
-      // so it keeps the measured order: pooling was validated on route
-      // ranking only.
-      accuracyShrinkK === 0 ? routes : rankRoutes(measuredByRoute),
+      routes,
       params.perCaseResults,
       params.complexityLabels,
       minAccuracy,

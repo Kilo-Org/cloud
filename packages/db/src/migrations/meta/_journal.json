@@ -3179,6 +3179,13 @@
       "when": 1796810612838,
       "tag": "0453_byok_kilo_credits_fallback",
       "breakpoints": true
+    },
+    {
+      "idx": 454,
+      "version": "7",
+      "when": 1796812182305,
+      "tag": "0454_workspace_read_model",
+      "breakpoints": true
     }
   ]
 }

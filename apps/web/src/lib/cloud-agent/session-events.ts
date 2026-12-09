@@ -2,9 +2,16 @@ import 'server-only';
 
 import { z } from 'zod';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { STS_SESSION_INGEST_SESSION_RENAME_NOTIFY } from '@kilocode/sts-contracts';
+import { after } from 'next/server';
+import { captureException } from '@sentry/nextjs';
+import pLimit from 'p-limit';
+import {
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
+} from '@kilocode/sts-contracts';
 import { withinBudget } from '@/lib/bounded-service-fetch';
 import {
+  assertSessionIngestWebDestination,
   sessionIngestWebRequest,
   sessionIngestWebRequestWithUserBearer,
 } from '@/lib/session-ingest-web-request';
@@ -16,6 +23,62 @@ const NOTIFY_TIMEOUT_MS = 30_000;
 const RenameNotifyResponseSchema = z.object({
   delivered: z.boolean(),
 });
+
+async function notifyWorkspaceUpdates({
+  userId,
+  organizationId,
+  worktreeIds,
+}: {
+  userId: string;
+  organizationId: string | null;
+  worktreeIds: readonly string[];
+}): Promise<void> {
+  let status: number | undefined;
+  try {
+    if (!SESSION_INGEST_WORKER_URL) {
+      assertSessionIngestWebDestination();
+      return;
+    }
+    const signal = AbortSignal.timeout(NOTIFY_TIMEOUT_MS);
+    const { url, init } = await withinBudget(
+      sessionIngestWebRequest(
+        '/api/workspaces/notify',
+        userId,
+        STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY
+      ),
+      NOTIFY_TIMEOUT_MS
+    );
+    const response = await fetch(url, {
+      ...init,
+      method: 'POST',
+      headers: { ...init.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ organizationId, worktreeIds }),
+      signal,
+    });
+    if (response.ok) return;
+    status = response.status;
+    throw new Error(`Workspace notification failed: ${status}`);
+  } catch (error) {
+    console.warn({ event: 'workspace_update_notify_failed', status });
+    captureException(error, { tags: { source: 'workspace-update-notification' } });
+  }
+}
+
+export function queueWorkspaceUpdates(
+  scope: { userId: string; organizationId: string | null },
+  worktreeIds: readonly string[]
+): void {
+  after(async () => {
+    const limit = pLimit(4);
+    const ids = [...new Set(worktreeIds)];
+    const batches: string[][] = [];
+    for (let offset = 0; offset < ids.length; offset += 200)
+      batches.push(ids.slice(offset, offset + 200));
+    await Promise.all(
+      batches.map(worktreeIds => limit(() => notifyWorkspaceUpdates({ ...scope, worktreeIds })))
+    );
+  });
+}
 
 type NotifyCliSessionRenamedInput = {
   sessionId: string;

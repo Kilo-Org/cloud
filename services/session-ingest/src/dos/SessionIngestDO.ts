@@ -32,6 +32,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
 import { readCommittedSessionRetirement } from '../services/session-creation-fence';
+import { persistWorkspaceActivityForWorktree } from '../services/workspace-activity';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
@@ -472,17 +473,49 @@ export async function persistLiveSessionColumns(
       .where(
         and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
       );
-  if (expectedOrganizationId === undefined) {
-    await update(db);
-    return true;
-  }
-  return db.transaction(async tx => {
-    if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
-      return false;
+  let updatedSession:
+    | { worktreeId: string | null; organizationId: string | null; parentSessionId: string | null }
+    | undefined;
+  const runUpdate = async (writer: Pick<typeof db, 'update'>) => {
+    if (!columns.lastActivityAtIso) {
+      await update(writer);
+      return;
     }
-    await update(tx);
-    return true;
-  });
+    const [row] = await update(writer).returning({
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      organizationId: cli_sessions_v2.organization_id,
+      parentSessionId: cli_sessions_v2.parent_session_id,
+    });
+    updatedSession = row;
+  };
+  if (expectedOrganizationId === undefined) {
+    await runUpdate(db);
+  } else {
+    const updated = await db.transaction(async tx => {
+      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+        return false;
+      }
+      await runUpdate(tx);
+      return true;
+    });
+    if (!updated) return false;
+  }
+  if (
+    columns.lastActivityAtIso &&
+    updatedSession?.worktreeId &&
+    updatedSession.parentSessionId === null
+  ) {
+    await persistWorkspaceActivityForWorktree(
+      db,
+      kiloUserId,
+      {
+        worktreeId: updatedSession.worktreeId,
+        organizationId: updatedSession.organizationId,
+      },
+      columns.lastActivityAtIso
+    );
+  }
+  return true;
 }
 
 const INGEST_META_EXTRACTORS: Array<{

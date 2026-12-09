@@ -4269,12 +4269,16 @@ describe('User', () => {
       const organizationWorktreeId = `worktree_${randomUUID()}`;
       const otherWorktreeId = `worktree_${randomUUID()}`;
       const deletionStartedAt = '2026-08-27T08:00:00.000Z';
+      const lastActivityAt = '2026-08-26T12:00:00.000Z';
       await db.insert(cloud_agent_worktrees).values([
         {
           worktree_id: personalWorktreeId,
           kilo_user_id: user.id,
           name: 'Private workspace name',
           folder_id: personalFolder.id,
+          closed_session_ids: ['ses_personal_closed'],
+          tab_order: ['ses_personal_open'],
+          last_activity_at: lastActivityAt,
           deletion_started_at: deletionStartedAt,
         },
         {
@@ -4283,6 +4287,9 @@ describe('User', () => {
           organization_id: organization.id,
           name: 'Private organization workspace',
           folder_id: organizationFolder.id,
+          closed_session_ids: ['ses_org_closed'],
+          tab_order: ['ses_org_open'],
+          last_activity_at: lastActivityAt,
         },
         {
           worktree_id: otherWorktreeId,
@@ -4290,6 +4297,9 @@ describe('User', () => {
           organization_id: organization.id,
           name: 'Keep this workspace',
           folder_id: otherFolder.id,
+          closed_session_ids: ['ses_other_closed'],
+          tab_order: ['ses_other_open'],
+          last_activity_at: lastActivityAt,
         },
       ]);
       const [otherWorktreeBefore] = await db
@@ -4306,7 +4316,14 @@ describe('User', () => {
         .where(eq(cloud_agent_worktrees.kilo_user_id, user.id));
       expect(userWorktrees).toHaveLength(2);
       expect(
-        userWorktrees.every(worktree => worktree.name === null && worktree.folder_id === null)
+        userWorktrees.every(
+          worktree =>
+            worktree.name === null &&
+            worktree.folder_id === null &&
+            worktree.closed_session_ids.length === 0 &&
+            worktree.tab_order.length === 0 &&
+            worktree.last_activity_at === null
+        )
       ).toBe(true);
       const fencedWorktree = userWorktrees.find(
         worktree => worktree.worktree_id === personalWorktreeId

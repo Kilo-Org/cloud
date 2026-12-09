@@ -50,6 +50,7 @@ let mockAtParam: string | null = null;
 let mockWorktreeId: string | null = 'worktree_shared';
 let mockTabs: ComponentProps<typeof CloudAgentWorkspaceTabs>;
 let mockReview: Partial<ReturnType<typeof useWorktreeReview>> = { scope: null };
+let mockOnReviewAccepted: Parameters<typeof useWorktreeReview>[0]['onAccepted'];
 let mockReviewDialog: ComponentProps<typeof WorktreeReviewDialog>;
 let mockChanges: ComponentProps<typeof WorktreeChangesView>;
 let mockArtifacts: ComponentProps<typeof WorkspaceArtifactsView>;
@@ -82,6 +83,8 @@ const mockChats = [
 ] as StoredSession[];
 const mockSetAtom = jest.fn();
 const mockOpenSession = jest.fn();
+const mockReopenSession = jest.fn();
+let mockClosedChatIds: string[] = [];
 const mockRequestOlderMessages = jest.fn();
 let mockChatInput: Record<string, unknown> | null = null;
 let mockGatewayAvailability: UseSessionModelsResult['gatewaySelectionAvailability'];
@@ -162,7 +165,12 @@ jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
   useCloudAgent: () => ({}),
 }));
-jest.mock('./useWorktreeReview', () => ({ useWorktreeReview: () => mockReview }));
+jest.mock('./useWorktreeReview', () => ({
+  useWorktreeReview: ({ onAccepted }: Parameters<typeof useWorktreeReview>[0]) => {
+    mockOnReviewAccepted = onAccepted;
+    return mockReview;
+  },
+}));
 jest.mock('./WorktreeReviewDialog', () => ({
   WorktreeReviewDialog: (props: ComponentProps<typeof WorktreeReviewDialog>) => {
     mockReviewDialog = props;
@@ -178,10 +186,15 @@ jest.mock('./CloudSidebarLayout', () => ({
     selectedWorktreeId: mockWorktreeId,
     // Like the real sidebar, which lists only chats of the selected worktree in this scope.
     worktreeChats: mockWorktreeId ? mockChats : [],
-    openWorktreeChats: mockWorktreeId ? mockChats : [],
-    closedWorktreeChats: [],
+    openWorktreeChats: mockWorktreeId
+      ? mockChats.filter(chat => !mockClosedChatIds.includes(chat.sessionId))
+      : [],
+    closedWorktreeChats: mockWorktreeId
+      ? mockChats.filter(chat => mockClosedChatIds.includes(chat.sessionId))
+      : [],
     deletingSessionIds: [],
     openSession: mockOpenSession,
+    reopenSession: mockReopenSession,
     closeSession: jest.fn(),
     renameSession: jest.fn(),
   }),
@@ -614,6 +627,8 @@ describe('CloudChatPage terminal ownership across navigation', () => {
   beforeEach(() => {
     mockReview = { scope: null };
     mockOpenSession.mockClear();
+    mockReopenSession.mockClear();
+    mockClosedChatIds = [];
     mockSessionId = 'ses_recent';
     mockAtParam = null;
     mockWorktreeId = 'worktree_shared';
@@ -876,12 +891,14 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     expect(dom.container.querySelector('[data-file-scope="uncommitted"]')).not.toBeNull();
   });
 
-  it('preserves review scope while navigating to its source chat before opening the file', () => {
+  it('reopens a closed review source chat before opening its file in the same scope', () => {
     const committed = reviewComment('committed', 'against-base-branch', 'workspace_historical');
+    mockClosedChatIds = ['ses_historical'];
     enableReview([committed]);
     render();
     act(() => mockReviewDialog.onOpenComment(committed));
-    expect(mockOpenSession).toHaveBeenCalledWith('ses_historical');
+    expect(mockReopenSession).toHaveBeenCalledWith('ses_historical');
+    expect(mockOpenSession).not.toHaveBeenCalled();
     expect(mockTabs.files).toEqual([]);
     mockSessionId = 'ses_historical';
     mockAtomValues.sessionId = 'workspace_historical';
@@ -900,6 +917,17 @@ describe('CloudChatPage terminal ownership across navigation', () => {
         .querySelector('[data-file-scope="against-base-branch"]')
         ?.getAttribute('data-file-owner')
     ).toBe('workspace_historical');
+  });
+
+  it('reopens a closed destination after review submission succeeds', () => {
+    mockClosedChatIds = ['ses_historical'];
+    enableReview([]);
+    render();
+    const onAccepted = mockOnReviewAccepted;
+    if (!onAccepted) throw new Error('Missing review submission callback');
+    act(() => onAccepted('ses_historical'));
+    expect(mockReopenSession).toHaveBeenCalledWith('ses_historical');
+    expect(mockOpenSession).not.toHaveBeenCalled();
   });
 
   it('counts review comments by exact layer and source while preserving legacy path keys', () => {

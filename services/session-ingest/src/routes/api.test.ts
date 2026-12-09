@@ -352,6 +352,96 @@ describe('api routes', () => {
     vi.useRealTimers();
   });
 
+  it('POST /workspaces/notify uses one authorization query and one RPC for a maximum batch', async () => {
+    const worktreeIds = Array.from(
+      { length: 200 },
+      (_, index) => `worktree_${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`
+    );
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce(worktreeIds.map(worktreeId => ({ worktreeId })));
+    const notifyWorkspaceUpdates = vi.fn(async () => ({ delivered: 2 }));
+    vi.mocked(getUserConnectionDO).mockReturnValue({ notifyWorkspaceUpdates } as never);
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: null, worktreeIds }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: 2 });
+    expect(fns.select).toHaveBeenCalledTimes(1);
+    expect(notifyWorkspaceUpdates.mock.calls).toEqual([[worktreeIds]]);
+    expect(fns.update).not.toHaveBeenCalled();
+  });
+
+  it('POST /workspaces/notify rejects the entire batch before notifying when one ID is inaccessible', async () => {
+    const worktreeIds = [
+      'worktree_11111111-1111-4111-8111-111111111111',
+      'worktree_22222222-2222-4222-8222-222222222222',
+    ];
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ worktreeId: worktreeIds[0] }]);
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: null, worktreeIds }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(404);
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { worktreeIds: ['invalid'] },
+    {
+      worktreeIds: [
+        'worktree_11111111-1111-4111-8111-111111111111',
+        'worktree_11111111-1111-4111-8111-111111111111',
+      ],
+    },
+    {
+      worktreeIds: Array.from(
+        { length: 201 },
+        (_, index) => `worktree_${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`
+      ),
+    },
+    { worktreeIds: null },
+    { worktreeIds: [], organizationId: undefined },
+  ])('POST /workspaces/notify rejects invalid batch %#', async input => {
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: null, ...input }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(400);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
+  });
+
+  it('POST /workspaces/notify handles an empty batch without querying or notifying', async () => {
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: null, worktreeIds: [] }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: 0 });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
+  });
+
   it('returns 400 for invalid sessionId on ingest/delete/share/unshare', async () => {
     const { db } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -3187,19 +3277,59 @@ describe('api routes', () => {
     });
   }
 
+  const setDeleteTestTimeout = setTimeout;
+  const clearDeleteTestTimeout = clearTimeout;
+
+  function startLegacyDelete(sessionId: string) {
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const response = Promise.resolve(
+      makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+        waitUntil,
+      } as unknown as ExecutionContext)
+    );
+    return {
+      response,
+      waitUntil,
+      async waitForEntry(entered: Promise<void>, operation: string) {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            entered,
+            response.then(({ status }) => {
+              throw new Error(`Delete answered HTTP ${status} before ${operation}`);
+            }),
+            new Promise<never>((_resolve, reject) => {
+              timeout = setDeleteTestTimeout(
+                () => reject(new Error(`Delete did not reach ${operation}`)),
+                1_000
+              );
+            }),
+          ]);
+        } finally {
+          if (timeout !== undefined) clearDeleteTestTimeout(timeout);
+        }
+      },
+      async drain() {
+        await Promise.allSettled([response]);
+        await Promise.allSettled(waitUntil.mock.calls.map(([work]) => work));
+      },
+    };
+  }
+
   it('DELETE /session/:sessionId answers cleanupPending when access eviction misses its budget', async () => {
     const sessionId = 'ses_12345678901234567890123456';
     prepareLegacyTreeDelete(sessionId);
     const cachedSessions = new Set([sessionId]);
+    const evictionEntered = Promise.withResolvers<void>();
+    const firstEviction = Promise.withResolvers<void>();
     const retryEviction = Promise.withResolvers<void>();
-    const evictionStarted = Promise.withResolvers<void>();
     let evictionAttempts = 0;
     const sessionCache = {
       remove: vi.fn(async (id: string) => {
         evictionAttempts += 1;
         if (evictionAttempts === 1) {
-          evictionStarted.resolve();
-          await new Promise(() => {});
+          evictionEntered.resolve();
+          await firstEviction.promise;
         } else await retryEviction.promise;
         cachedSessions.delete(id);
       }),
@@ -3213,29 +3343,16 @@ describe('api routes', () => {
     const connectionStub = { clearSession: vi.fn(async () => undefined) };
     vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
 
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-    // Fake only the timer APIs `withCallScope` uses, so the request's own async
-    // work settles without the clock moving.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const request = startLegacyDelete(sessionId);
     try {
-      const responsePromise = Promise.resolve(
-        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
-          waitUntil,
-        } as unknown as ExecutionContext)
-      );
-      // The confirmation budget is armed before the eviction call starts, so its
-      // deferred is the signal that the budget timer exists.
-      await awaitStartedOrEarlyResponse(
-        evictionStarted.promise,
-        responsePromise,
-        'access-cache eviction'
-      );
+      await request.waitForEntry(evictionEntered.promise, 'access eviction');
       expect(sessionCache.remove).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
-      const res = await responsePromise;
+      const res = await request.response;
 
       // The answer arrives at the confirmation budget, not at the wider cleanup
       // bound.
@@ -3245,9 +3362,9 @@ describe('api routes', () => {
       expect(sessionCache.has(sessionId)).toBe(true);
 
       // The handoff retries the eviction, so a cached read is refused afterwards.
-      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(request.waitUntil).toHaveBeenCalledTimes(1);
       retryEviction.resolve();
-      await waitUntil.mock.calls[0]?.[0];
+      await request.waitUntil.mock.calls[0]?.[0];
       expect(sessionCache.has(sessionId)).toBe(false);
       expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
 
@@ -3267,8 +3384,10 @@ describe('api routes', () => {
         failures: [{ object: 'access_cache', code: 'deadline_exceeded', count: 1 }],
       });
     } finally {
-      vi.useRealTimers();
+      firstEviction.resolve();
       retryEviction.resolve();
+      await request.drain();
+      vi.useRealTimers();
       log.mockRestore();
       warnLog.mockRestore();
       errorLog.mockRestore();
@@ -3279,7 +3398,13 @@ describe('api routes', () => {
     const sessionId = 'ses_12345678901234567890123456';
     prepareLegacyTreeDelete(sessionId);
     const eviction = Promise.withResolvers<void>();
-    const sessionCache = { remove: vi.fn(() => eviction.promise) };
+    const evictionEntered = Promise.withResolvers<void>();
+    const sessionCache = {
+      remove: vi.fn(() => {
+        evictionEntered.resolve();
+        return eviction.promise;
+      }),
+    };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
     const ingestClear = Promise.withResolvers<void>();
     const ingestStub = {
@@ -3293,17 +3418,12 @@ describe('api routes', () => {
     const connectionStub = { clearSession: vi.fn(() => connectionClear.promise) };
     vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
 
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const request = startLegacyDelete(sessionId);
     try {
-      const responsePromise = Promise.resolve(
-        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
-          waitUntil,
-        } as unknown as ExecutionContext)
-      );
       let settled = false;
-      void responsePromise.then(
+      void request.response.then(
         () => {
           settled = true;
         },
@@ -3311,18 +3431,19 @@ describe('api routes', () => {
           settled = true;
         }
       );
+      await request.waitForEntry(evictionEntered.promise, 'access eviction');
       await new Promise<void>(resolve => setTimeout(resolve, 0));
 
       // The access eviction still holds the answer, and the rest has not started.
       expect(settled).toBe(false);
       expect(ingestStub.clear).not.toHaveBeenCalled();
-      expect(waitUntil).not.toHaveBeenCalled();
+      expect(request.waitUntil).not.toHaveBeenCalled();
 
       eviction.resolve();
-      const res = await responsePromise;
+      const res = await request.response;
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ success: true });
-      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(request.waitUntil).toHaveBeenCalledTimes(1);
       expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
       expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
       expect(
@@ -3334,12 +3455,13 @@ describe('api routes', () => {
 
       ingestClear.resolve();
       connectionClear.resolve();
-      await waitUntil.mock.calls[0]?.[0];
+      await request.waitUntil.mock.calls[0]?.[0];
       expect(errorLog).not.toHaveBeenCalled();
     } finally {
       eviction.resolve();
       ingestClear.resolve();
       connectionClear.resolve();
+      await request.drain();
       log.mockRestore();
       errorLog.mockRestore();
     }
@@ -3460,64 +3582,11 @@ describe('api routes', () => {
     const sessionCache = { remove: vi.fn(async () => undefined) };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
     const marker = Promise.withResolvers<void>();
-    const ingestStub = {
-      markDeleted: vi.fn(() => marker.promise),
-      clear: vi.fn(async () => undefined),
-    };
-    vi.mocked(getSessionIngestDO).mockReturnValue(
-      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
-    );
-    vi.mocked(getUserConnectionDO).mockReturnValue({
-      clearSession: vi.fn(async () => undefined),
-    } as never);
-
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      const responsePromise = Promise.resolve(
-        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
-          waitUntil,
-        } as unknown as ExecutionContext)
-      );
-      let settled = false;
-      void responsePromise.then(
-        () => {
-          settled = true;
-        },
-        () => {
-          settled = true;
-        }
-      );
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
-
-      // The marker write holds the answer, and physical cleanup has not started.
-      expect(settled).toBe(false);
-      expect(ingestStub.markDeleted).toHaveBeenCalledWith('usr_test', sessionId);
-      expect(ingestStub.clear).not.toHaveBeenCalled();
-
-      marker.resolve();
-      const res = await responsePromise;
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ success: true });
-      expect(waitUntil).toHaveBeenCalledTimes(1);
-      expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
-      await waitUntil.mock.calls[0]?.[0];
-    } finally {
-      marker.resolve();
-      log.mockRestore();
-    }
-  });
-
-  it('DELETE /session/:sessionId answers cleanupPending when the ingest marker misses its budget', async () => {
-    const sessionId = 'ses_12345678901234567890123456';
-    prepareLegacyTreeDelete(sessionId);
-    const sessionCache = { remove: vi.fn(async () => undefined) };
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
-    const markDeletedStarted = Promise.withResolvers<void>();
+    const markerEntered = Promise.withResolvers<void>();
     const ingestStub = {
       markDeleted: vi.fn(() => {
-        markDeletedStarted.resolve();
-        return new Promise<void>(() => {});
+        markerEntered.resolve();
+        return marker.promise;
       }),
       clear: vi.fn(async () => undefined),
     };
@@ -3528,34 +3597,76 @@ describe('api routes', () => {
       clearSession: vi.fn(async () => undefined),
     } as never);
 
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const request = startLegacyDelete(sessionId);
+    try {
+      let settled = false;
+      void request.response.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await request.waitForEntry(markerEntered.promise, 'ingest marker');
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+      // The marker write holds the answer, and physical cleanup has not started.
+      expect(settled).toBe(false);
+      expect(ingestStub.markDeleted).toHaveBeenCalledWith('usr_test', sessionId);
+      expect(ingestStub.clear).not.toHaveBeenCalled();
+
+      marker.resolve();
+      const res = await request.response;
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ success: true });
+      expect(request.waitUntil).toHaveBeenCalledTimes(1);
+      expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
+      await request.waitUntil.mock.calls[0]?.[0];
+    } finally {
+      marker.resolve();
+      await request.drain();
+      log.mockRestore();
+    }
+  });
+
+  it('DELETE /session/:sessionId answers cleanupPending when the ingest marker misses its budget', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    prepareLegacyTreeDelete(sessionId);
+    const sessionCache = { remove: vi.fn(async () => undefined) };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const marker = Promise.withResolvers<void>();
+    const markerEntered = Promise.withResolvers<void>();
+    const ingestStub = {
+      markDeleted: vi.fn(() => {
+        markerEntered.resolve();
+        return marker.promise;
+      }),
+      clear: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as never);
+
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-    // Fake only the timer APIs `withCallScope` uses, so the request's own async
-    // work settles without the clock moving.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const request = startLegacyDelete(sessionId);
     try {
-      const responsePromise = Promise.resolve(
-        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
-          waitUntil,
-        } as unknown as ExecutionContext)
-      );
-      // The confirmation budget is armed before the marker write starts, so its
-      // deferred is the signal that the budget timer exists.
-      await awaitStartedOrEarlyResponse(
-        markDeletedStarted.promise,
-        responsePromise,
-        'ingest marker write'
-      );
+      await request.waitForEntry(markerEntered.promise, 'ingest marker');
       expect(ingestStub.markDeleted).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
-      const res = await responsePromise;
+      const res = await request.response;
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ success: true, cleanupPending: true });
       // The physical clear still runs in the handoff and writes the marker again.
       expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
-      await waitUntil.mock.calls[0]?.[0];
+      await request.waitUntil.mock.calls[0]?.[0];
 
       expect(warnLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
         type: 'session_delete_cleanup_pending',
@@ -3569,6 +3680,8 @@ describe('api routes', () => {
         failures: [{ object: 'ingest_marker', code: 'deadline_exceeded', count: 1 }],
       });
     } finally {
+      marker.resolve();
+      await request.drain();
       vi.useRealTimers();
       warnLog.mockRestore();
       errorLog.mockRestore();
@@ -3935,6 +4048,7 @@ describe('api routes', () => {
       .mockResolvedValueOnce([{ worktreeId: orgSession.cloud_agent_worktree_id, scopeId: null }])
       .mockResolvedValueOnce([{ started: null }])
       .mockResolvedValueOnce([orgSession])
+      .mockResolvedValueOnce([{ worktreeId: orgSession.cloud_agent_worktree_id }])
       .mockResolvedValueOnce([orgSession])
       .mockResolvedValueOnce([]);
 

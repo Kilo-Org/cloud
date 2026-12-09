@@ -2,6 +2,7 @@ import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
 } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
@@ -26,6 +27,12 @@ const routes = {
   rename: {
     label: 'rename_notify',
     scope: STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+    workloads: ['web'],
+    legacyHeader: 'X-Internal-Secret',
+  },
+  workspaceUpdates: {
+    label: 'workspace_updates_notify',
+    scope: STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY.scope,
     workloads: ['web'],
     legacyHeader: 'X-Internal-Secret',
   },

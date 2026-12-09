@@ -47,7 +47,7 @@ as before and as the other internal routes, with `auth` `sts` and `caller`, whic
 verified workload. A refusal logs `internal_receiver_sts_refused` with the receiver, route label,
 status and rule. Neither carries a credential.
 
-## Web active-sessions and rename notification credentials
+## Web active-sessions and notification credentials
 
 These routes require separate user authorization. The STS service bearer goes in
 `X-Kilo-Service-Authorization`, not `Authorization`, and must identify the `web` workload with
@@ -57,12 +57,15 @@ audience `session-ingest` and the exact route scope:
 |---|---|
 | `GET /api/sessions/active` | `session-ingest:active-sessions.read` |
 | `POST /api/session/:sessionId/rename-notify` | `session-ingest:session-rename.notify` |
+| `POST /api/workspaces/notify` | `session-ingest:workspace-updates.notify` |
 
-Production Web holds these grants; staging does not. Production deploys the receiver strict,
-`SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=sts-only`: both routes admit exactly the route-scoped
-`web` STS bearer beside their user proof, and the shared secret is refused. `legacy-and-sts`
-remains selectable only for rollback. The active-sessions sender
-uses `SESSION_INGEST_WEB_ROUTES_SENDER_AUTH=sts`.
+Production Web holds these grants; staging does not. Production always requires the exact `web`
+STS proof beside the user proof and refuses the shared secret. Deploy the workspace grant before
+or with Web. Without it, tab writes still persist but other browsers do not receive the live update.
+
+Every mode checks workspace ownership and tenant access for the entire batch before delivery.
+There is no single-workspace notification route.
+
 Scoped rename needs no auth-family switch: the receiver admits it with UTS user admission and a
 valid STS web-route configuration, and Web requires both `SESSION_INGEST_RENAME_SENDER_AUTH=sts`
 and `SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER=uts`.
@@ -70,10 +73,8 @@ The scoped rename user bearer must authorize the target session; the service tok
 for it. Both STS-capable receivers (`legacy-and-sts` and `sts-only`) admit and advertise the scoped
 arm; `legacy-only`, unset, `disabled` or an invalid mode refuse it.
 
-To roll back this change, restore `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts`: the
-receiver accepts either the route-scoped STS bearer or the previous Web sender's user-bearer-only
-requests (never both workload headers on one request). Rolling all the way back to `legacy-only` also needs the previous Web sender and user issuer
-settings: under `legacy-only` `renameArm` returns `refuse` and the rename POST answers 401.
+Outside production, the credential selector still controls legacy and STS acceptance. It cannot
+relax the production receiver.
 
 ## Cloud Agent Next caller credentials
 

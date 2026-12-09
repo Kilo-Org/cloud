@@ -5,7 +5,7 @@ import { clearSecretCacheForTest, signModernKiloToken } from '@kilocode/worker-u
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2, kilocode_users } from '@kilocode/db/schema';
+import { cli_sessions_v2, cloud_agent_worktrees, kilocode_users } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { app } from './app';
@@ -27,9 +27,13 @@ const USER_ID = 'usr_fixture';
 const SESSION_ID = 'ses_12345678901234567890123456';
 const ACTIVE_SCOPE = 'session-ingest:active-sessions.read';
 const RENAME_SCOPE = 'session-ingest:session-rename.notify';
+const WORKSPACE_SCOPE = 'session-ingest:workspace-updates.notify';
 const INVALIDATE_SCOPE = 'session-ingest:session-access.invalidate';
 const ACTIVE_PATH = '/api/sessions/active';
 const RENAME_PATH = `/api/session/${SESSION_ID}/rename-notify`;
+const WORKSPACE_PATH = '/api/workspaces/notify';
+const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
+const WORKSPACE_BODY = JSON.stringify({ organizationId: null, worktreeIds: [WORKTREE_ID] });
 const METADATA_PATH = '/.well-known/oauth-protected-resource/api';
 const ISSUER = STS_ISSUERS.production;
 const ORIGIN = 'https://ingest.kilosessions.ai';
@@ -39,6 +43,7 @@ const overlay = { session_id: SESSION_ID, title: 'Persisted title' };
 const getActiveSessions = vi.fn(async () => [{ ...activeSession }]);
 const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
+const notifyWorkspaceUpdates = vi.fn(async () => ({ delivered: 1 }));
 const sessionAccess = vi.fn();
 const invalidateOrganization = vi.fn();
 const secretRead = vi.fn(async () => fixtureKey);
@@ -103,6 +108,13 @@ beforeEach(() => {
             }),
           };
         }
+        if (table === cloud_agent_worktrees) {
+          const query = {
+            leftJoin: () => query,
+            where: async () => [{ worktreeId: WORKTREE_ID }],
+          };
+          return query;
+        }
         expect(table).toBe(cli_sessions_v2);
         if ('organizationId' in columns && !('kiloSessionId' in columns)) {
           // The rename cutover's primary tenant read.
@@ -133,6 +145,7 @@ beforeEach(() => {
     getActiveSessions,
     notifyPersonalSessionRenamed,
     notifyOrganizationSessionRenamed,
+    notifyWorkspaceUpdates,
   } as unknown as DurableObjectStub<UserConnectionDO>);
   vi.mocked(getSessionAccessCacheDO).mockReturnValue({
     getAccess: sessionAccess,
@@ -208,6 +221,13 @@ const routes = [
     body: JSON.stringify({ title: 'Fixture title' }),
     scope: RENAME_SCOPE,
     otherScope: ACTIVE_SCOPE,
+  },
+  {
+    path: WORKSPACE_PATH,
+    method: 'POST',
+    body: WORKSPACE_BODY,
+    scope: WORKSPACE_SCOPE,
+    otherScope: RENAME_SCOPE,
   },
 ] as const;
 
@@ -336,28 +356,31 @@ it.each([
 });
 
 describe.each(routes)('$method $path', route => {
-  it('requires the right web scope without falling back to a valid user assertion', async () => {
-    for (const [service, status] of [
-      [await serviceBearer(INVALIDATE_SCOPE), 403],
-      [await serviceBearer(route.otherScope), 403],
-      [await serviceBearer(route.scope, 'cloud-agent-next'), 403],
-      ['Bearer malformed', 401],
-      ['', 401],
-    ] as const) {
-      expect(
-        (
-          await request(route.path, {
-            ...route,
-            mode: 'legacy-and-sts',
-            bearer: userBearer,
-            service,
-          })
-        ).status
-      ).toBe(status);
+  it.each(['legacy-and-sts', 'sts-only'])(
+    'requires the right Web scope in %s without falling back to a valid user assertion',
+    async mode => {
+      for (const [service, status] of [
+        [await serviceBearer(INVALIDATE_SCOPE), 403],
+        [await serviceBearer(route.otherScope), 403],
+        [await serviceBearer(route.scope, 'cloud-agent-next'), 403],
+        ['Bearer malformed', 401],
+        ['', 401],
+      ] as const) {
+        expect(
+          (
+            await request(route.path, {
+              ...route,
+              mode,
+              bearer: userBearer,
+              service,
+            })
+          ).status
+        ).toBe(status);
+      }
+      expect(secretRead).not.toHaveBeenCalled();
+      expect(getUserConnectionDO).not.toHaveBeenCalled();
     }
-    expect(secretRead).not.toHaveBeenCalled();
-    expect(getUserConnectionDO).not.toHaveBeenCalled();
-  });
+  );
 
   it('requires the same admitted user when STS succeeds', async () => {
     const service = await serviceBearer(route.scope);
@@ -432,6 +455,51 @@ it('returns the same user-keyed active list and title overlay in every credentia
   }
   expect(getUserConnectionDO).toHaveBeenCalledTimes(4);
   expect(getUserConnectionDO).toHaveBeenLastCalledWith(expect.anything(), { kiloUserId: USER_ID });
+});
+
+it.each([
+  ['legacy-only', false],
+  ['legacy-and-sts', false],
+  ['legacy-and-sts', true],
+  ['sts-only', true],
+])('admits the workspace batch in %s with workload proof: %s', async (mode, withProof) => {
+  const response = await request(WORKSPACE_PATH, {
+    method: 'POST',
+    body: WORKSPACE_BODY,
+    bearer: userBearer,
+    mode,
+    service: withProof ? await serviceBearer(WORKSPACE_SCOPE) : undefined,
+    env: withProof ? undefined : { STS_ENVIRONMENT: 'staging' },
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ delivered: 1 });
+  expect(notifyWorkspaceUpdates.mock.calls).toEqual([[[WORKTREE_ID]]]);
+});
+
+it.each(['GET', 'HEAD', 'PUT', 'DELETE'])(
+  'does not admit a workspace batch over %s',
+  async method => {
+    const response = await request(WORKSPACE_PATH, {
+      method,
+      mode: 'sts-only',
+      bearer: userBearer,
+      service: await serviceBearer(WORKSPACE_SCOPE),
+    });
+    expect(response.status).toBe(404);
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
+  }
+);
+
+it('does not route authenticated requests to the former single-workspace endpoint', async () => {
+  const response = await request(`/api/workspaces/${WORKTREE_ID}/notify`, {
+    method: 'POST',
+    body: JSON.stringify({ organizationId: null }),
+    bearer: userBearer,
+    mode: 'sts-only',
+    service: await serviceBearer(WORKSPACE_SCOPE),
+  });
+  expect(response.status).toBe(404);
+  expect(getUserConnectionDO).not.toHaveBeenCalled();
 });
 
 it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
@@ -669,7 +737,7 @@ it('grants no access to adjacent routes or to invalidation', async () => {
   expect(invalidateOrganization).not.toHaveBeenCalled();
 });
 
-it('advertises exactly the two web service scopes on separate, opt-in metadata', async () => {
+it('advertises the exact Web service scopes on separate, opt-in metadata', async () => {
   expect((await request(METADATA_PATH, { env: { STS_ENVIRONMENT: 'staging' } })).status).toBe(404);
   expect(
     (await request(METADATA_PATH, { mode: 'legacy-and-sts', env: { STS_ENVIRONMENT: 'staging' } }))
@@ -681,7 +749,7 @@ it('advertises exactly the two web service scopes on separate, opt-in metadata',
     expect(await response.json()).toEqual({
       resource: `${ORIGIN}/api`,
       authorization_servers: [ISSUER],
-      scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE],
+      scopes_supported: [ACTIVE_SCOPE, RENAME_SCOPE, WORKSPACE_SCOPE],
     });
   }
   // The invalidation route no longer has a credential mode: its document is served whenever

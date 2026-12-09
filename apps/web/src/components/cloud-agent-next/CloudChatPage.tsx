@@ -250,7 +250,10 @@ export default function CloudChatPage({
     worktreeChats,
     openWorktreeChats,
     closedWorktreeChats,
+    workspaceTabsStatus,
+    retryWorkspaceTabs,
     openSession,
+    reopenSession,
     composerFocusRequest,
     closeSession,
     renameSession,
@@ -1062,9 +1065,9 @@ export default function CloudChatPage({
       closeChangesView();
       closeArtifactsView();
       setWorkspaceTabs(state => selectWorkspaceTab(state, CHAT_TAB_ID));
-      openSession(destinationKiloSessionId);
+      reopenSession(destinationKiloSessionId);
     },
-    [closeArtifactsView, closeChangesView, openSession, setWorkspaceTabs]
+    [closeArtifactsView, closeChangesView, reopenSession, setWorkspaceTabs]
   );
   const review = useWorktreeReview({
     userId: currentUserId,
@@ -1140,7 +1143,7 @@ export default function CloudChatPage({
         path: comment.anchor.path,
         scope: comment.anchor.capture.scope,
       };
-      openSession(source.sessionId);
+      reopenSession(source.sessionId);
     }
   };
   useEffect(() => {
@@ -1846,8 +1849,8 @@ export default function CloudChatPage({
                             closedChatSessionIds={closedWorktreeChats.map(chat => chat.sessionId)}
                             currentSessionId={sessionIdFromParams}
                             worktreeId={selectedWorktreeId}
-                            onSelectChat={openSession}
-                            onCloseChat={handleCloseChat}
+                            onSelectChat={reopenSession}
+                            onCloseChat={workspaceTabsStatus === null ? handleCloseChat : undefined}
                             onCreateChat={selectedWorktreeId ? handleCreateWorktreeChat : undefined}
                             canCreateChat={canCreateWorktreeChat}
                             onRenameChat={renameSession}
@@ -1864,6 +1867,16 @@ export default function CloudChatPage({
                             }}
                             selectionSuppressed={changesViewOpen}
                           />
+                        )}
+                        {workspaceTabsStatus === 'loading' && (
+                          <p role="status" className="text-muted-foreground px-2 text-xs">
+                            Loading more chat tabs…
+                          </p>
+                        )}
+                        {workspaceTabsStatus === 'error' && (
+                          <Button variant="ghost" size="sm" onClick={retryWorkspaceTabs}>
+                            Could not load all chat tabs. Retry
+                          </Button>
                         )}
                       </div>
                       <WorktreeReviewDialog

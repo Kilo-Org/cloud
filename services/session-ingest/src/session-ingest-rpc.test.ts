@@ -1,5 +1,7 @@
 import type * as DrizzleOrm from 'drizzle-orm';
 import type * as PersonalSessionTree from './services/personal-session-tree';
+import type * as HostedWorkspaceSession from './services/hosted-workspace-session';
+import type * as HostedDeleteLedger from './services/hosted-delete-ledger';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -59,11 +61,11 @@ vi.mock('./services/personal-session-tree', async importOriginal => {
 
 const hostedRpcMocks = vi.hoisted(() => ({ rows: vi.fn(), tombstone: vi.fn() }));
 vi.mock('./services/hosted-workspace-session', async importOriginal => ({
-  ...(await importOriginal<typeof import('./services/hosted-workspace-session')>()),
+  ...(await importOriginal<typeof HostedWorkspaceSession>()),
   deleteHostedWorkspaceSessionRows: hostedRpcMocks.rows,
 }));
 vi.mock('./services/hosted-delete-ledger', async importOriginal => ({
-  ...(await importOriginal<typeof import('./services/hosted-delete-ledger')>()),
+  ...(await importOriginal<typeof HostedDeleteLedger>()),
   tombstoneHostedDeleteRecord: hostedRpcMocks.tombstone,
 }));
 vi.mock('./services/session-local-state', () => ({

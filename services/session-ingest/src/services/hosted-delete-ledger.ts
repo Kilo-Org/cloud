@@ -3,6 +3,7 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { operation_ledgers } from '@kilocode/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Env } from '../env';
+import { errorClass } from '../util/error-class';
 import { tombstoneSessionSyncSession } from './session-sync-hosted-lifecycle';
 
 /**
@@ -166,55 +167,89 @@ export async function tombstoneHostedDeleteRecord(
   return 'settled';
 }
 
+/** The route that observed a failed hosted-delete bookkeeping step. */
+export type HostedDeletePendingRoute =
+  | 'http_delete'
+  | 'rpc_delete_hosted_workspace'
+  | 'scheduled_replay_hosted_deletes';
+
+/**
+ * Logs the stable record of a hosted-delete bookkeeping failure. A database error can quote bound
+ * parameters, including user and session ids, so the record carries only the route and a fixed
+ * reason derived from the error class.
+ */
+export function logHostedDeletePending(route: HostedDeletePendingRoute, error: unknown): void {
+  console.error('hosted_delete_tombstone_pending', {
+    route,
+    reason: errorClass(error) === 'DrizzleQueryError' ? 'ledger_query_failed' : 'unknown',
+  });
+}
+
 /**
  * The scheduled sweep of committed hosted deletes whose tombstone did not settle. A caller may
  * swallow the failure (a discarded sibling, an interrupted request); this sweep retries the exact
  * recorded binding until Session Sync accepts it.
  */
 export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise<void> {
-  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-  for (;;) {
-    const due = await db
-      .select({
-        kiloUserId: operation_ledgers.kilo_user_id,
-        operationKey: operation_ledgers.operation_key,
-      })
-      .from(operation_ledgers)
-      .where(
-        and(
-          eq(operation_ledgers.domain, 'session'),
-          eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
-          inArray(operation_ledgers.status, ['admitted', 'reconcile_pending']),
-          sql`${operation_ledgers.lease_expires_at} < now()`
-        )
-      )
-      .orderBy(operation_ledgers.lease_expires_at)
-      .limit(HOSTED_DELETE_BATCH);
-    if (due.length === 0 || Date.now() >= deadlineAt) return;
-    for (const row of due) {
-      const sessionId = row.operationKey.startsWith('delete_hosted:')
-        ? row.operationKey.slice('delete_hosted:'.length)
-        : row.operationKey;
-      await db
-        .update(operation_ledgers)
-        .set({
-          status: 'reconcile_pending',
-          lease_expires_at: sql`now() + make_interval(secs => ${HOSTED_DELETE_LEASE_SECONDS})`,
+  const attempted = new Set<string>();
+  try {
+    const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+    for (;;) {
+      if (Date.now() >= deadlineAt) return;
+      const due = await db
+        .select({
+          kiloUserId: operation_ledgers.kilo_user_id,
+          operationKey: operation_ledgers.operation_key,
         })
+        .from(operation_ledgers)
         .where(
           and(
-            eq(operation_ledgers.kilo_user_id, row.kiloUserId),
             eq(operation_ledgers.domain, 'session'),
             eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
-            eq(operation_ledgers.operation_key, row.operationKey),
-            inArray(operation_ledgers.status, ['admitted', 'reconcile_pending'])
+            inArray(operation_ledgers.status, ['admitted', 'reconcile_pending']),
+            sql`${operation_ledgers.lease_expires_at} < now()`
           )
-        );
-      await tombstoneHostedDeleteRecord(db, env, undefined, {
-        kiloUserId: row.kiloUserId,
-        sessionId,
-      });
-      if (Date.now() >= deadlineAt) return;
+        )
+        .orderBy(operation_ledgers.lease_expires_at)
+        .limit(HOSTED_DELETE_BATCH);
+      const pending = due.filter(row => !attempted.has(`${row.kiloUserId}\n${row.operationKey}`));
+      if (pending.length === 0) return;
+      for (const row of pending) {
+        attempted.add(`${row.kiloUserId}\n${row.operationKey}`);
+        try {
+          const sessionId = row.operationKey.startsWith('delete_hosted:')
+            ? row.operationKey.slice('delete_hosted:'.length)
+            : row.operationKey;
+          await db
+            .update(operation_ledgers)
+            .set({
+              status: 'reconcile_pending',
+              lease_expires_at: sql`now() + make_interval(secs => ${HOSTED_DELETE_LEASE_SECONDS})`,
+            })
+            .where(
+              and(
+                eq(operation_ledgers.kilo_user_id, row.kiloUserId),
+                eq(operation_ledgers.domain, 'session'),
+                eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
+                eq(operation_ledgers.operation_key, row.operationKey),
+                inArray(operation_ledgers.status, ['admitted', 'reconcile_pending'])
+              )
+            );
+          await tombstoneHostedDeleteRecord(db, env, undefined, {
+            kiloUserId: row.kiloUserId,
+            sessionId,
+          });
+        } catch (error) {
+          // One record must not abort the rest of the batch or escape the scheduled handler; the
+          // record stays due for the next sweep.
+          logHostedDeletePending('scheduled_replay_hosted_deletes', error);
+        }
+        if (Date.now() >= deadlineAt) return;
+      }
     }
+  } catch (error) {
+    // A scheduled handler must never pass a database failure to the runtime. An uncaught
+    // exception message reaches the platform log pipeline and can quote bound identifiers.
+    logHostedDeletePending('scheduled_replay_hosted_deletes', error);
   }
 }

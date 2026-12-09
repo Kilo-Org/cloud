@@ -149,7 +149,10 @@ import {
 } from './services/hosted-workspace-session';
 import { clearSessionLocalState } from './services/session-local-state';
 import { drainSessionErases } from './services/session-erasure';
-import { tombstoneHostedDeleteRecord } from './services/hosted-delete-ledger';
+import {
+  logHostedDeletePending,
+  tombstoneHostedDeleteRecord,
+} from './services/hosted-delete-ledger';
 import {
   lockWorktreeManifests,
   removeDeletedSessionsFromManifests,
@@ -1969,15 +1972,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           sessionId: parsed.sessionId,
         })) === 'pending';
     } catch (error) {
-      // A query error message can carry bound parameters, including user and session ids. Log a
-      // stable event and a code derived from the error type, never the message.
-      console.error('hosted_delete_tombstone_pending', {
-        route: 'rpc_delete_hosted_workspace',
-        reason:
-          error instanceof Error && error.name === 'DrizzleQueryError'
-            ? 'ledger_query_failed'
-            : 'unknown',
-      });
+      logHostedDeletePending('rpc_delete_hosted_workspace', error);
       hostedCleanupPending = true;
     }
     if (hostedCleanupPending) throw new Error('session_sync_tombstone_pending');

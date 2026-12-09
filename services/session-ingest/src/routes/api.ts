@@ -104,6 +104,7 @@ import {
   removeDeletedSessionsFromManifests,
 } from '../services/worktree-session-manifest';
 import {
+  logHostedDeletePending,
   recordHostedDeleteBindings,
   tombstoneHostedDeleteRecord,
 } from '../services/hosted-delete-ledger';
@@ -1300,15 +1301,7 @@ api.delete('/session/:sessionId', async c => {
           { kiloUserId, sessionId: parsed.data }
         )) === 'pending';
     } catch (error) {
-      // A query error message can carry bound parameters, including user and session ids. Log a
-      // stable event and a code derived from the error type, never the message.
-      console.error('hosted_delete_tombstone_pending', {
-        route: 'http_delete',
-        reason:
-          error instanceof Error && error.name === 'DrizzleQueryError'
-            ? 'ledger_query_failed'
-            : 'unknown',
-      });
+      logHostedDeletePending('http_delete', error);
       hostedCleanupPending = true;
     }
   }

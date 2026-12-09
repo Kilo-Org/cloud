@@ -11,17 +11,19 @@ import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { signInChoices } from '../flows';
 import { requestSession } from '../handoff';
+import { ssoDomain } from '../identity-settlement';
 import { requestNetwork } from '../network';
 import {
   deviceApprovalPage,
   deviceCodeEntryPage,
   deviceMessagePage,
+  deviceNoPasskeyBlocked,
   signInPage,
   unavailablePage,
 } from '../pages';
 import { isSameOriginPost, readSameOriginJson } from '../requests';
 import { endSessionCookie, sessionCookieValue } from '../session';
-import type { UserCodeSource } from '../store';
+import type { PendingDevice, UserCodeSource } from '../store';
 import { type DeviceDeps, resolveDeviceClient } from './authorization';
 import { continuationOf, newContinuation } from './continuation';
 import {
@@ -72,8 +74,34 @@ const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on you
 const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
 
 // Tie approval and sign-out to the displayed sign-in without exposing the cookie or its store hash.
-async function approvalSession(cookie: string): Promise<string> {
+export async function approvalSession(cookie: string): Promise<string> {
   return base64url(await sha256(`uts-device-approval:${cookie}`));
+}
+
+/**
+ * What the approval page may offer as SSO. A page that can approve gets the configured setting:
+ * its hidden form is only for the reactive refusal, which reads the live authority itself. Only a
+ * page that will show the SSO recovery reads it now, so an ordinary approval costs no read, and
+ * none of them opens a database connection.
+ */
+async function ssoAvailableFor(
+  deps: DeviceDeps,
+  source: UserCodeSource,
+  device: PendingDevice,
+  noEligibleOrganization: boolean
+): Promise<boolean> {
+  const ssoConfigured = deps.methods.settings.sso.status === 'on';
+  if (!deviceNoPasskeyBlocked(source, device, noEligibleOrganization)) return ssoConfigured;
+  const ssoStartAvailable = deps.methods.ssoStartAvailable;
+  // A recent sign-in reaches here only through a link page, whose recovery is typing the code.
+  if (!ssoConfigured || !device.sso || device.recent || ssoStartAvailable === undefined) {
+    return false;
+  }
+  try {
+    return await ssoStartAvailable(ssoDomain(device.accountEmail));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -210,6 +238,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
       userCodeHash: await userCodeHash(key, normalized),
       sessionTokenHash: await sha256(cookie),
       clientIp: requestNetwork(request).clientIp,
+      rpId: deps.config.relyingParty.rpId,
     };
     const read = await deps.signIn(store => store.readDeviceCode(entry));
     switch (read.outcome) {
@@ -223,6 +252,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read,
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
+          await ssoAvailableFor(deps, source, read, false),
           undefined,
           await firstPartyApprovalBinding(key, {
             cookie,
@@ -255,6 +285,9 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           null
         );
         const context = { cookie, code: normalized, source, deviceCodeId: read.deviceCodeId };
+        // An organization-only request with no eligible membership has no Approve to offer, so it
+        // never shows the no-passkey recovery either.
+        const noEligibleOrganization = !picker.allowPersonal && picker.organizations.length === 0;
         // A choice proof authenticates the displayed set, so the browser only has to echo the
         // chosen proof, not every organization on the page.
         const options = picker.organizations.map(org => org.id);
@@ -276,6 +309,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read,
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
+          await ssoAvailableFor(deps, source, read, noEligibleOrganization),
           {
             deviceCodeId: read.deviceCodeId,
             page,

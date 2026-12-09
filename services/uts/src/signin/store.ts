@@ -102,7 +102,11 @@ export type ChallengeResult =
       /** A registration's passkeys to exclude, or a step-up's passkeys to allow. */
       passkeys: PasskeyDescriptor[];
     }
-  | { outcome: 'no_session' | 'no_passkey' | 'limit_reached' | 'account_managed_by_web' };
+  // A step-up for an account with no passkey. The outcome names why the session cannot approve,
+  // so a device page can offer the sign-in that would; `email` stays in the Worker (the 409 never
+  // carries it) and only lets the options route check whether that domain can start SSO.
+  | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
+  | { outcome: 'no_session' | 'limit_reached' | 'account_managed_by_web' };
 
 export type AssertionInput = {
   ceremony: 'sign_in' | 'step_up';
@@ -208,6 +212,16 @@ export type PendingDevice = {
   userAgent: string | null;
   country: string | null;
   city: string | null;
+  /** Whether the session signed in within the last 10 minutes (a typed code passes on it). */
+  recent: boolean;
+  /** Whether the session signed in through an SSO connection. */
+  sso: boolean;
+  /** Whether the account has a passkey for the relying party the page was rendered for. */
+  hasPasskey: boolean;
+  /** Whether the session holds the fresh gate step-up the decision itself requires. */
+  hasFreshStepUp: boolean;
+  /** The issuer session this page was rendered for; its decision and step-up are bound to it. */
+  sessionId: string;
 };
 
 export type DeviceCodeRead =
@@ -227,9 +241,11 @@ export type UserCodeEntry = {
   sessionTokenHash: Uint8Array;
   /** The connecting address; its network shares one count of wrong codes. */
   clientIp: string | null;
+  /** The relying party whose passkeys can approve this code (design 5.14). */
+  rpId: string;
 };
 
-export type DeviceDecisionInput = UserCodeEntry & {
+export type DeviceDecisionInput = Omit<UserCodeEntry, 'rpId'> & {
   environment: UtsEnvironment;
   source: UserCodeSource;
   approve: boolean;

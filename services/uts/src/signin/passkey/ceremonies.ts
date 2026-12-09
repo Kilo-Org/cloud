@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { failureResponse } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
+import { ssoDomain } from '../identity-settlement';
 import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
@@ -45,6 +46,12 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
 /** The browser's timeout for a ceremony; the challenge lives 5 minutes. */
 const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
 const RP_NAME = 'Kilo';
+/**
+ * The device approval's step-up opt-in. A header, never a body field, so a page served by the new
+ * script still passes the previous Worker's strict request schema during a gradual rollout or a
+ * rollback; `Headers.get` matches the name case-insensitively.
+ */
+const STEP_UP_CONTEXT = 'x-uts-step-up-context';
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -114,7 +121,6 @@ type Refusal =
   | 'gate_required'
   | 'already_registered'
   | 'limit_reached'
-  | 'no_passkey'
   | 'account_inactive'
   | 'account_managed_by_web'
   | 'sso_required'
@@ -129,7 +135,6 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
   gate_required: 403,
   already_registered: 409,
   limit_reached: 409,
-  no_passkey: 409,
   account_inactive: 403,
   account_managed_by_web: 409,
   // The account's address is in a domain whose org requires SSO (design 5.2).
@@ -198,6 +203,30 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
           ceremony === 'registration' ? crypto.getRandomValues(new Uint8Array(32)) : null,
       })
     );
+    // A step-up for an account without a passkey names what the device page can offer: only a
+    // live read tells whether its address's domain can still start SSO, and that read runs only
+    // here, for the device page's own step-up, when a user actually reaches the recovery. The
+    // consent and passkey step-up pages ignore `sso`, so they never pay for it. Every other
+    // refusal stays reason-only, and the address itself never leaves the Worker.
+    if (created.outcome === 'no_passkey') {
+      let ssoStartable = false;
+      const ssoStartAvailable = deps.methods.ssoStartAvailable;
+      if (
+        request.headers.get(STEP_UP_CONTEXT) === 'device' &&
+        !created.recent &&
+        created.sso &&
+        deps.methods.settings.sso.status === 'on' &&
+        ssoStartAvailable !== undefined &&
+        created.email !== null
+      ) {
+        try {
+          ssoStartable = await ssoStartAvailable(ssoDomain(created.email));
+        } catch {
+          ssoStartable = false;
+        }
+      }
+      return jsonResponse({ error: 'no_passkey', recent: created.recent, sso: ssoStartable }, 409);
+    }
     if (created.outcome !== 'created') return refused(created.outcome);
     if (ceremony === 'registration') {
       if (created.registration === null) throw new Error('a registration challenge without a user');

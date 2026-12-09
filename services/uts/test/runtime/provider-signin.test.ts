@@ -3,7 +3,7 @@ import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-cont
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
 import { sealedReturnPath } from '../../src/signin/device/continuation';
-import { handleDevicePage } from '../../src/signin/device/verification';
+import { approvalSession, handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
@@ -1244,6 +1244,145 @@ describe('SSO routes', () => {
     );
     expect(response?.status).toBe(403);
     expect(calls).toEqual([]);
+  });
+
+  const DEVICE_COOKIE = 'D'.repeat(43);
+
+  /** A device approval's SSO start: its form's fields, its cookie and its approval binding. */
+  const deviceSsoStart = (
+    approval: string | null,
+    options: { cookie?: string; returnTo?: string; clientIp?: string } = {}
+  ) => {
+    const body = new URLSearchParams({
+      email: 'Person@Corp.Example',
+      return_to: options.returnTo ?? '/device',
+    });
+    if (approval !== null) body.set('approval_session', approval);
+    const headers: Record<string, string> = {
+      Origin: ISSUER,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    };
+    if (options.cookie !== undefined) headers.Cookie = `${SESSION_COOKIE}=${options.cookie}`;
+    if (options.clientIp !== undefined) headers['CF-Connecting-IP'] = options.clientIp;
+    return new Request(`${ISSUER}/signin/sso/start`, {
+      method: 'POST',
+      headers,
+      body: body.toString(),
+    });
+  };
+
+  it('offers the device sign-in again when a requested SSO start refuses', async () => {
+    const approval = await approvalSession(DEVICE_COOKIE);
+    const { methods } = methodsWith({
+      startFlow: async () => ({ outcome: 'no_sso_connection' }),
+    });
+    const response = await handleSsoRequest(
+      deviceSsoStart(approval, { cookie: DEVICE_COOKIE }),
+      '/signin/sso/start',
+      methods
+    );
+    // The refusal keeps its own status and words; the session stays until the button is used.
+    expect(response?.status).toBe(404);
+    expect(response?.headers.get('Set-Cookie')).toBeNull();
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('Single sign-on is not set up for this email domain.');
+    expect(html).toContain('id="device-sign-in-again-form"');
+    expect(html).toContain('action="/device/sign-out"');
+    expect(html).toContain(`name="approval_session" value="${approval}"`);
+    expect(html).toContain('id="device-sign-in-again"');
+    expect(html).toContain('class="back-link"');
+  });
+
+  it('offers that sign-in again when the SSO start is unavailable', async () => {
+    const approval = await approvalSession(DEVICE_COOKIE);
+    const { methods } = methodsWith({
+      startFlow: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await handleSsoRequest(
+      deviceSsoStart(approval, { cookie: DEVICE_COOKIE }),
+      '/signin/sso/start',
+      methods
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    expect(response?.headers.get('Set-Cookie')).toBeNull();
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('Sign-in is not available right now.');
+    expect(html).toContain('id="device-sign-in-again-form"');
+    expect(html).toContain(`name="approval_session" value="${approval}"`);
+  });
+
+  it('offers that sign-in again when the SSO starts are rate limited', async () => {
+    const approval = await approvalSession(DEVICE_COOKIE);
+    const { methods } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    let response: Response | null = null;
+    for (let index = 0; index < 61; index++) {
+      response = await handleSsoRequest(
+        deviceSsoStart(approval, { cookie: DEVICE_COOKIE, clientIp: '203.0.113.77' }),
+        '/signin/sso/start',
+        methods
+      );
+    }
+    expect(response?.status).toBe(429);
+    expect(response?.headers.get('Retry-After')).not.toBeNull();
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('Too many sign-in attempts from your network.');
+    expect(html).toContain('id="device-sign-in-again-form"');
+  });
+
+  it('keeps the device sign-in again when SSO was turned off', async () => {
+    const approval = await approvalSession(DEVICE_COOKIE);
+    const { methods: configured } = methodsWith({});
+    const methods: SignInMethods = {
+      ...configured,
+      settings: { ...configured.settings, sso: { status: 'off' } },
+    };
+    const response = await handleSsoRequest(
+      deviceSsoStart(approval, { cookie: DEVICE_COOKIE }),
+      '/signin/sso/start',
+      methods
+    );
+    // The page rendered while SSO was on still ends its session and signs in afresh.
+    expect(response?.status).toBe(404);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('Single sign-on is not available.');
+    expect(html).toContain('id="device-sign-in-again-form"');
+    expect(html).toContain(`name="approval_session" value="${approval}"`);
+    // Every other request answers as an unhandled route while SSO is off.
+    for (const request of [
+      deviceSsoStart(approval),
+      deviceSsoStart('x'.repeat(43), { cookie: DEVICE_COOKIE }),
+      deviceSsoStart(approval, { cookie: DEVICE_COOKIE, returnTo: '/signin/done' }),
+      new Request(`${ISSUER}/signin/sso/start`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'email=a%40corp.example',
+      }),
+    ]) {
+      expect(await handleSsoRequest(request, '/signin/sso/start', methods)).toBeNull();
+    }
+  });
+
+  it('renders no device sign-in for a binding the session never showed', async () => {
+    const approval = await approvalSession(DEVICE_COOKIE);
+    const { methods } = methodsWith({
+      startFlow: async () => ({ outcome: 'no_sso_connection' }),
+    });
+    for (const request of [
+      deviceSsoStart('x'.repeat(43), { cookie: DEVICE_COOKIE }),
+      deviceSsoStart(approval),
+      deviceSsoStart(approval, { cookie: 'E'.repeat(43) }),
+      deviceSsoStart(approval, { cookie: DEVICE_COOKIE, returnTo: '/signin/done' }),
+    ]) {
+      const response = await handleSsoRequest(request, '/signin/sso/start', methods);
+      expect(response?.status).toBe(404);
+      const html = (await response?.text()) ?? '';
+      expect(html).not.toContain('device-sign-in-again-form');
+    }
   });
 });
 

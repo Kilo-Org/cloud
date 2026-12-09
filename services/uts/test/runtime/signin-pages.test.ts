@@ -36,6 +36,11 @@ const device: PendingDevice = {
   userAgent: null,
   country: null,
   city: null,
+  recent: true,
+  sso: false,
+  hasPasskey: true,
+  hasFreshStepUp: false,
+  sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
 };
 
 const RECORDING_EMAIL = { turnstileSiteKey: null };
@@ -67,8 +72,8 @@ describe('sign-in page policy', () => {
     for (const response of [
       signInPage(choices({ email: RECORDING_EMAIL })),
       passkeysPage(RP_ID),
-      deviceApprovalPage('ABCD-EFGH', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION),
-      deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID, APPROVAL_SESSION),
+      deviceApprovalPage('ABCD-EFGH', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION, false),
+      deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID, APPROVAL_SESSION, false),
     ]) {
       const policy = response.headers.get('Content-Security-Policy');
       expect(policy).toContain(PASSKEY_CONNECT);
@@ -171,7 +176,8 @@ describe('passkey fallback markup', () => {
       'Kilo',
       device,
       RP_ID,
-      APPROVAL_SESSION
+      APPROVAL_SESSION,
+      false
     ).text();
     expect(link).toContain(
       '<button type="button" id="device-approve" data-passkey>Approve</button>'
@@ -183,7 +189,8 @@ describe('passkey fallback markup', () => {
       'Kilo',
       device,
       RP_ID,
-      APPROVAL_SESSION
+      APPROVAL_SESSION,
+      false
     ).text();
     expect(typed).toContain('<button type="button" id="device-approve">Approve</button>');
     expect(typed).toContain('more than 10 minutes ago');
@@ -245,10 +252,235 @@ describe('device sign-in markup', () => {
       'Kilo',
       { ...device, accountEmail },
       RP_ID,
-      APPROVAL_SESSION
+      APPROVAL_SESSION,
+      false
     ).text();
     expect(html).toContain('Signed in as <strong>&lt;b&gt;&amp;&quot;&#39;@example.test</strong>');
     expect(html).not.toContain(accountEmail);
+  });
+
+  it('escapes the account address only once in the no-passkey notice', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      { ...device, accountEmail: "o'reilly&co@corp.example", recent: false, hasPasskey: false },
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    ).text();
+    expect(html).toContain(
+      'Sign in again as o&#39;reilly&amp;co@corp.example, then type the code from your device.'
+    );
+    expect(html).not.toContain('o&amp;#39;reilly');
+  });
+
+  it('renders the no-passkey notice hidden for a session that can approve', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'link',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    ).text();
+    // The notice is in the page for the script's reactive fallback, and adds nothing to the card
+    // while the session can approve.
+    expect(html).toContain(
+      '<div class="notice notice-error stack" id="device-no-passkey-notice" role="alert" data-account-email="user@example.test" hidden>'
+    );
+    expect(html).toContain('<p><strong>This account has no passkey.</strong></p>');
+    expect(html).toContain('data-session-id="9f0a1f5e-6f5e-4f5e-8f5e-000000000001"');
+    expect(html).toContain(
+      '<p id="device-no-passkey-body">Approving a link for user@example.test requires a passkey. Type the code from your device instead.</p>'
+    );
+    expect(html).toContain(
+      '<a class="button" id="device-no-passkey-type-code" href="/device">Type the code instead</a>'
+    );
+    expect(html).not.toContain('device-no-passkey-sso-form');
+    expect(html).toContain(
+      '<form method="post" action="/device/sign-out" id="device-no-passkey-sign-in-form" hidden>'
+    );
+    expect(html).toContain('id="device-link-notice"');
+    expect(html).toContain('id="device-approve"');
+    // The notice sits right below the title, above the page's warning.
+    expect(html.indexOf('id="device-no-passkey-notice"')).toBeGreaterThan(
+      html.indexOf('id="page-title"')
+    );
+    expect(html.indexOf('id="device-no-passkey-notice"')).toBeLessThan(
+      html.indexOf('Only approve')
+    );
+  });
+
+  it('offers typing the code instead on a fresh link page without a passkey', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'link',
+      'Kilo',
+      { ...device, recent: true, hasPasskey: false },
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    ).text();
+    expect(html).toContain(
+      '<div class="notice notice-error stack" id="device-no-passkey-notice" role="alert" data-account-email="user@example.test">'
+    );
+    expect(html).toContain(
+      '<p id="device-no-passkey-body">Approving a link for user@example.test requires a passkey. Type the code from your device instead.</p>'
+    );
+    expect(html).toContain(
+      '<a class="button" id="device-no-passkey-type-code" href="/device">Type the code instead</a>'
+    );
+    expect(html).toContain(
+      '<form method="post" action="/device/sign-out" id="device-no-passkey-sign-in-form" hidden>'
+    );
+    // No Approve to press, so no passkey ceremony and no second banner; Deny and sign-out stay.
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-link-notice"');
+    expect(html).not.toContain('id="passkey-unavailable"');
+    expect(html).not.toContain('data-rp-id');
+    expect(html).toContain('id="device-deny"');
+    expect(html).toContain('id="device-sign-out"');
+    expect(html).toContain('Denying a device needs JavaScript.');
+  });
+
+  it('offers SSO where it is configured, for a stale session without a passkey', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      { ...device, recent: false, sso: true, hasPasskey: false },
+      RP_ID,
+      APPROVAL_SESSION,
+      true
+    ).text();
+    expect(html).toContain(
+      '<p id="device-no-passkey-body">Approving requires a passkey or a recent sign-in. Continue with SSO for user@example.test, then type the code from your device.</p>'
+    );
+    expect(html).toContain(
+      `<form method="post" action="/signin/sso/start" id="device-no-passkey-sso-form">\n<input type="hidden" name="email" value="user@example.test">\n<input type="hidden" name="return_to" value="/device">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<button type="submit" id="device-no-passkey-sso">Continue with SSO</button>\n</form>`
+    );
+    expect(html).toContain(
+      '<a class="button" id="device-no-passkey-type-code" href="/device" hidden>Type the code instead</a>'
+    );
+    expect(html).toContain('id="device-no-passkey-sign-in-form" hidden');
+    expect(html).not.toContain('id="device-approve"');
+  });
+
+  it('offers a new sign-in when SSO is off or the session never used it', async () => {
+    for (const [sso, ssoAvailable] of [
+      [true, false],
+      [false, true],
+    ] as const) {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'Kilo',
+        { ...device, recent: false, sso, hasPasskey: false },
+        RP_ID,
+        APPROVAL_SESSION,
+        ssoAvailable
+      ).text();
+      expect(html).toContain(
+        '<p id="device-no-passkey-body">Approving requires a passkey or a recent sign-in. Sign in again as user@example.test, then type the code from your device.</p>'
+      );
+      expect(html).toContain(
+        `<form method="post" action="/device/sign-out" id="device-no-passkey-sign-in-form">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<button type="submit" id="device-no-passkey-sign-in">Sign in again</button>\n</form>`
+      );
+      expect(html).not.toContain('device-no-passkey-sso-form');
+      expect(html).not.toContain('id="device-approve"');
+    }
+  });
+
+  it('offers Approve to a session that holds the fresh gate step-up', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      { ...device, recent: false, hasPasskey: false, hasFreshStepUp: true },
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    ).text();
+    expect(html).toContain('id="device-approve"');
+    expect(html).toContain(
+      'id="device-no-passkey-notice" role="alert" data-account-email="user@example.test" hidden'
+    );
+    expect(html).not.toContain('Denying a device needs JavaScript.');
+  });
+
+  it('shows a third-party access read-only when the session cannot approve', async () => {
+    const request = {
+      ...device,
+      recent: false,
+      hasPasskey: false,
+      scopes: ['kilo-mcp:catalog.read'],
+    };
+    const thirdParty = {
+      deviceCodeId: 'device-code',
+      page: 'p'.repeat(43),
+      deny: 'd'.repeat(43),
+      personal: 'e'.repeat(43),
+      organizations: new Map<string, string>(),
+      lines: [{ scope: 'kilo-mcp:catalog.read', text: 'Read the catalog' }],
+      picker: { organizations: [], selected: null, allowPersonal: true },
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Example',
+      request,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      thirdParty
+    ).text();
+    // No Approve, so no scope boxes and no organization picker: only what Deny needs.
+    expect(html).toContain(
+      '<dt>Access</dt><dd><ul><li><code>kilo-mcp:catalog.read</code></li></ul></dd>'
+    );
+    expect(html).not.toContain('name="consent"');
+    expect(html).not.toContain('id="consent-organization"');
+    expect(html).toContain(
+      '<div id="device-consent" data-device-code-id="device-code" data-page-binding="ppp'
+    );
+    expect(html).toContain('data-denial-binding="dddd');
+    expect(html).not.toContain('data-personal-binding');
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).toContain('id="device-deny"');
+    expect(html).toContain('id="device-no-passkey-notice"');
+  });
+
+  it('never shows the no-passkey notice for an organization-only request it refuses', async () => {
+    const request = {
+      ...device,
+      clientId: 'https://client.example.com/oauth/client.json',
+      scopes: ['kilo-mcp:catalog.read'],
+      recent: false,
+      hasPasskey: false,
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Example',
+      request,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      {
+        deviceCodeId: 'device-code',
+        page: 'p'.repeat(43),
+        deny: 'd'.repeat(43),
+        personal: undefined,
+        organizations: new Map<string, string>(),
+        lines: [{ scope: 'kilo-mcp:catalog.read', text: 'Read the catalog' }],
+        picker: { organizations: [], selected: null, allowPersonal: false },
+      }
+    ).text();
+    expect(html).not.toContain('device-no-passkey-notice');
+    expect(html).toContain('id="device-no-organization"');
+    expect(html).not.toContain('id="device-approve"');
   });
 
   it("gives only the device page's email form the tab's code field, and returns to /device", async () => {
@@ -288,6 +520,7 @@ describe('device sign-in markup', () => {
       request,
       RP_ID,
       APPROVAL_SESSION,
+      false,
       thirdParty
     ).text();
     expect(refused).toContain('Your account has no organization this app can use.');
@@ -301,10 +534,19 @@ describe('device sign-in markup', () => {
     expect(refused).toContain('kilo-mcp:catalog.read');
     // A request that allows a personal account still offers Approve.
     expect(
-      await deviceApprovalPage('ABCD-EFGH', 'typed', 'Example', request, RP_ID, APPROVAL_SESSION, {
-        ...thirdParty,
-        picker: { ...thirdParty.picker, allowPersonal: true },
-      }).text()
+      await deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'Example',
+        request,
+        RP_ID,
+        APPROVAL_SESSION,
+        false,
+        {
+          ...thirdParty,
+          picker: { ...thirdParty.picker, allowPersonal: true },
+        }
+      ).text()
     ).toContain('id="device-approve"');
   });
 });
@@ -587,7 +829,8 @@ describe('noscript notices', () => {
           'Kilo',
           device,
           RP_ID,
-          APPROVAL_SESSION
+          APPROVAL_SESSION,
+          false
         ).text()
       )
     ).toBe('Approving or denying a device needs JavaScript.');

@@ -68,6 +68,8 @@ afterAll(() => db.drop());
 const environment = 'development' as const;
 const SCOPE = 'kilo-mcp:catalog.read';
 const DELEGATED = 'kilo-api:mcp.read';
+/** Any relying party: these device approvals hold no passkey, so the read finds neither. */
+const RP_ID = 'localhost';
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const token = () => randomBytes(32).toString('base64url');
 
@@ -172,6 +174,7 @@ describe('third-party device approval and redemption', () => {
         userCodeHash,
         sessionTokenHash,
         clientIp: null,
+        rpId: RP_ID,
       });
       if (pending.outcome !== 'pending_third_party')
         throw new Error('expected a pending third-party code');
@@ -331,7 +334,12 @@ describe('third-party device approval and redemption', () => {
         network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
       })
     ).toMatchObject({ outcome: 'created' });
-    const pending = await signIn.readDeviceCode({ userCodeHash, sessionTokenHash, clientIp: null });
+    const pending = await signIn.readDeviceCode({
+      userCodeHash,
+      sessionTokenHash,
+      clientIp: null,
+      rpId: RP_ID,
+    });
     if (pending.outcome !== 'pending_third_party')
       throw new Error('expected a pending third-party code');
     const approve = {
@@ -426,6 +434,7 @@ describe('third-party device approval and redemption', () => {
         userCodeHash,
         sessionTokenHash,
         clientIp: null,
+        rpId: RP_ID,
       });
       if (pending.outcome !== 'pending_third_party')
         throw new Error('expected a pending third-party code');

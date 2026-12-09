@@ -1314,3 +1314,73 @@ it('reuses validated authority.connection for an absent-account SSO fence withou
   });
   expect(connectionCalls).toBe(1);
 });
+
+it('migrates an existing non-SSO account to required WorkOS SSO in one snapshot with a single connection lookup', async () => {
+  const initial = account();
+  const subject = initial.app_user_id;
+  const domain = `${subject.slice(0, 8)}.example.test`;
+  const email = `user@${domain}`;
+  const orgId = randomUUID();
+  const workosOrgId = `org_${subject.slice(0, 8)}`;
+  const connId = `conn_${subject.slice(0, 8)}`;
+  expect(
+    await write({
+      ...initial,
+      primary_email: email,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: subject,
+          linked_at: linkedAt,
+          verified_email: email,
+          workos_connection_id: null,
+        },
+      ],
+    })
+  ).toMatchObject({ outcome: 'imported' });
+  authorityFixture
+    .organization(orgId)
+    .policy(orgId, 'required')
+    .domain(orgId, domain, 'verified')
+    .connection(orgId, { workosConnectionId: connId, workosOrganizationId: workosOrgId });
+  let connectionCalls = 0;
+  const countingStore = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: async input => {
+        if (input.kind === 'connection') connectionCalls += 1;
+        return await authorityFixture.sso(input);
+      },
+    }
+  );
+  expect(
+    await countingStore.reconcileWebAccount(
+      {
+        ...initial,
+        primary_email: email,
+        source_version: 101,
+        sso_authority: {
+          app_organization_id: orgId,
+          workos_organization_id: workosOrgId,
+          workos_connection_id: connId,
+          role: 'member',
+        },
+        verified_identities: [
+          {
+            provider: 'workos',
+            provider_subject: `workos_${subject}`,
+            linked_at: linkedAt,
+            verified_email: email,
+            workos_connection_id: connId,
+          },
+        ],
+      },
+      'development',
+      rpId
+    )
+  ).toMatchObject({ outcome: 'imported' });
+  expect(connectionCalls).toBe(1);
+});

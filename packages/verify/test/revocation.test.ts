@@ -280,6 +280,11 @@ describe('heads and lists that do not count', () => {
     headGate.resolve();
     await listEntered.promise;
     advance(1_300);
+    // Let the real 25 ms waiter tick past the original 2.5 s head deadline while the list is still
+    // gated so the test proves the extended list deadline keeps the caller waiting instead of 503.
+    const waiterTick = Promise.withResolvers<void>();
+    setTimeout(() => waiterTick.resolve(), 40);
+    await waiterTick.promise;
     listGate.resolve();
     expect(await pending).toMatchObject({ ok: false, reason: 'revoked_session' });
   });

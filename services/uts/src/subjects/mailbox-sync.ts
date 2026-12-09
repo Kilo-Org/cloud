@@ -217,7 +217,13 @@ export async function syncPrimaryEmail(
       .where(eq(receipts.operationId, operationId));
     if (receipt) {
       if (receipt.subject !== subject || !receipt.exact) rejectAuthorityEffect('22023');
-      const entries = (await repeatedOperation(tx, operationId, operation, subject, version)) ?? [];
+      let entries = (await repeatedOperation(tx, operationId, operation, subject, version)) ?? [];
+      if (entries.some(entry => entry.kind === 'blocked_account')) {
+        const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
+        if (current?.status === 'active') {
+          entries = entries.filter(entry => entry.kind !== 'blocked_account');
+        }
+      }
       switch (receipt.outcome) {
         case 'applied':
         case 'already_applied':
@@ -225,7 +231,6 @@ export async function syncPrimaryEmail(
         case 'no_subject':
         case 'refused':
           return settledMailbox(receipt.outcome, entries, true, receipt.action);
-        default:
           throw new Error('Invalid mailbox receipt outcome');
       }
     }

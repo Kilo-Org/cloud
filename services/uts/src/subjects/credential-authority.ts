@@ -59,6 +59,18 @@ export async function unmirroredWorkosOf(db: UtsDb, subject: string): Promise<st
  * unusable, and a failed read is `retry`. The account's own domain resolver would answer
  * `not_found` while SSO is off or optional, so the connection is asked about by its own id.
  */
+export function workosAnswerOf(authority: OrgAuthority, connectionId: string): WorkosAnswer {
+  if (authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)) {
+    return {
+      kind: 'ok',
+      appOrganizationId: authority.appOrganizationId,
+      workosOrganizationId: authority.workosOrganizationId,
+      verifiedDomains: new Set(authority.verifiedDomains),
+    };
+  }
+  return authority.kind === 'unavailable' ? { kind: 'retry' } : { kind: 'unusable' };
+}
+
 export async function resolveUnmirroredWorkos(
   sso: SsoAuthority | null,
   connections: readonly string[]
@@ -67,18 +79,7 @@ export async function resolveUnmirroredWorkos(
     [...new Set(connections)].map(async connectionId => {
       const authority: OrgAuthority =
         sso !== null ? await ssoAuthorityForConnection(sso, connectionId) : { kind: 'unavailable' };
-      const answer: WorkosAnswer =
-        authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)
-          ? {
-              kind: 'ok',
-              appOrganizationId: authority.appOrganizationId,
-              workosOrganizationId: authority.workosOrganizationId,
-              verifiedDomains: new Set(authority.verifiedDomains),
-            }
-          : authority.kind === 'unavailable'
-            ? { kind: 'retry' }
-            : { kind: 'unusable' };
-      return [connectionId, answer] as const;
+      return [connectionId, workosAnswerOf(authority, connectionId)] as const;
     })
   );
   return new Map(answers);

@@ -20,6 +20,7 @@ import {
   requiredSsoOrganization,
   resolveUnmirroredWorkos,
   unmirroredWorkosOf,
+  workosAnswerOf,
   type RequiredSso,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
@@ -196,27 +197,39 @@ export function identityStoreSubjects(
       }
       const bulk = additionalBulkProviders !== undefined;
       const sso = ports.sso ?? null;
-      const authority: MirrorAuthority =
-        request.status === 'deleted'
-          ? { required: { kind: 'not_required' }, connection: null, unmirrored: new Map() }
-          : {
-              required: policyOf(await requiredSsoOrganization(sso, request.primary_email)),
-              connection: await mirrorConnection(sso, request.sso_authority),
-              // The methods the account already holds and the ones the snapshot wants are both
-              // settled inside the transaction, so every connection either side can name is
-              // answered before it opens: a credential removal that keeps a valid WorkOS method
-              // never retries for an answer the mirror could have read.
-              unmirrored: await resolveUnmirroredWorkos(sso, [
-                ...(await store.drizzle(db => unmirroredWorkosOf(db, request.app_user_id))),
-                ...request.verified_identities.flatMap(identity =>
-                  identity.provider === 'workos' &&
-                  identity.workos_connection_id !== null &&
-                  identity.workos_connection_id !== request.sso_authority?.workos_connection_id
-                    ? [identity.workos_connection_id]
-                    : []
-                ),
-              ]),
-            };
+      let authority: MirrorAuthority;
+      if (request.status === 'deleted') {
+        authority = { required: { kind: 'not_required' }, connection: null, unmirrored: new Map() };
+      } else {
+        const required = policyOf(await requiredSsoOrganization(sso, request.primary_email));
+        const connection = await mirrorConnection(sso, request.sso_authority);
+        const ssoConnectionId = request.sso_authority?.workos_connection_id ?? null;
+        // The methods the account already holds and the ones the snapshot wants are both settled
+        // inside the transaction, so every connection either side can name is answered once before
+        // it opens and seeded into `unmirrored` for downstream `remainingMethods` checks.
+        const unmirrored = await resolveUnmirroredWorkos(
+          sso,
+          [
+            ...(await store.drizzle(db => unmirroredWorkosOf(db, request.app_user_id))),
+            ...request.verified_identities.flatMap(identity =>
+              identity.provider === 'workos' && identity.workos_connection_id !== null
+                ? [identity.workos_connection_id]
+                : []
+            ),
+          ].filter(id => id !== ssoConnectionId)
+        );
+        authority = {
+          required,
+          connection,
+          unmirrored:
+            ssoConnectionId !== null && connection !== null
+              ? new Map([
+                  ...unmirrored,
+                  [ssoConnectionId, workosAnswerOf(connection, ssoConnectionId)],
+                ])
+              : unmirrored,
+        };
+      }
       try {
         return await store.transaction(async tx => {
           if (bulk && (await freshReadiness(tx, environment)).length === 0)

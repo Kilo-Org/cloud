@@ -331,8 +331,8 @@ export async function reconcileWebAccount(
       fences.some(fence => fence.legacyClass === 'sso') &&
       (passkeys.length === 0 || ssoRequired)
     ) {
-      // Lines 233-252 already guaranteed every WorkOS identity matches `sso.workos_connection_id`
-      // and `authority.connection.kind === 'ok'`, so reuse the validated connection directly.
+      // Earlier SSO validation already guaranteed every WorkOS identity matches
+      // `sso.workos_connection_id` and `authority.connection.kind === 'ok'`.
       const qualified = identities.filter(identity => {
         if (identity.provider !== 'workos' || sso === null || authority.connection?.kind !== 'ok') {
           return false;

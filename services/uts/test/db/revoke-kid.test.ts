@@ -178,7 +178,9 @@ describe('the kid revocation write', () => {
     const entries = await recordOn(operatorStore, lateKid, removedAt + 70 * 60_000, removedAt);
     expect(entries).toHaveLength(1);
     expect(entries[0]?.id).toBe(lateKid);
-    expect(entries[0]?.expiresAt).toBeGreaterThanOrEqual(Date.now() + 10 * 60_000);
+    expect((entries[0]?.expiresAt ?? 0) - (entries[0]?.revokedAt ?? 0)).toBeGreaterThanOrEqual(
+      10 * 60_000
+    );
   });
 
   it('rejects non-finite and pre-epoch expiry inside uts.revoke_signing_key', async () => {

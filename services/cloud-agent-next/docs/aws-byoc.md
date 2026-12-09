@@ -79,9 +79,10 @@ for 60 seconds.
 6. Enable the owner in `BYOC_AWS_IDS`. In Cloud Agent Compute settings, launch and verify the
    customer CloudFormation stack.
 Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`,
-optional `proxyImageId`, and `customerAccounts`. The `template` field contains `bucket`, `key`, and
-`sha256`. Populate `Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the published
-`HostAmiId` and `ProxyAmiId` before uploading the template, and add the `HostAmiId` to
+`proxyImageId`, and `customerAccounts`. The `template` field contains `bucket`, `key`, and
+`sha256`. `proxyImageId` is required when `templateVersion` is 2; the legacy Template v1 manifest
+has no proxy fields. Populate `Mappings.KiloRelease` in `deploy/aws/template.ec2.json` with the
+published `HostAmiId` and `ProxyAmiId` before uploading the template, and add the `HostAmiId` to
 `AWS_EC2_HOST_AMI_IDS`. The controller resolves live `HostAmiId` and numbered
 `LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
 
@@ -115,16 +116,24 @@ accidental replacement or deletion during updates.
   settings gates v1→v2 updates and shows no Change Set action. Kilo has not shipped the staged
   migration that releases the v1 proxy network interface while keeping the retained Elastic IP, so
   **live v1 stacks must stay as they are**. Do not release or change the v1 proxy interface.
+- **No Change Set for a live v1 stack:** In-place updates need Template v2 on both the live stack
+  and the published release. Compute settings offers no Change Set action for a v1 stack, also
+  when its host AMI differs from a v1 release, so its proxy interface and fixed egress address stay
+  untouched.
 - **Clean disconnect:** Use "Disconnect AWS compute" in Compute settings to revoke the proxy
   Durable Object link and remove the Kilo connection record while leaving the AWS stack and
   retained Elastic IP intact. A disconnect is final for that installation: a connection check that
   finishes later cannot restore the proxy link. Start a new setup to connect the stack again.
-- **Deploy order and rollback:** A Template v1 draft reports exactly the v1 connection fields, so
-  an older Web deployment can still finish a v1 setup against a newer Worker, and the sealed
-  credentials it saves stay readable by an older Worker. The expanded draft fields (pinned
-  allocation, static address, KMS key) appear only for Template v2 stacks, which an older Web
-  deployment cannot start. Rolling the Worker back to a build without Template v2 support leaves
-  existing Template v2 connections unreadable, so roll back only while no v2 connection exists.
+- **Rollout order:** Deploy the Worker and the Web code with this change first, and keep the
+  legacy Template v1 release manifest until both are live. Then switch `AWS_EC2_BYOC_RELEASE` to
+  Template v2. The manifest is the activation switch: `prepare` returns its `templateVersion`, and
+  an older Web build rejects a Template v2 setup intent. A Template v1 draft reports exactly the v1
+  connection fields, so an older Web build can finish a v1 setup against a newer Worker.
+- **Rollback floor:** Once disconnect is enabled, never roll the Worker back below the first
+  release that honors disconnect markers (this change), for v1 and v2 connections. An older
+  Worker's `grant()` calls `configure()` from the allocation, so a rollback would let a
+  disconnected proxy reclaim authority. Rolling back below Template v2 support also leaves
+  existing Template v2 connections unreadable.
 
 ## Limitations
 

@@ -477,6 +477,53 @@ describe('AWS compute settings', () => {
     expect(markup).not.toContain('Copy template URL');
   });
 
+  it('shows no Change Set action for a v1 live stack with a v1 target update', () => {
+    mockData.mockReturnValue(
+      data({
+        status: {
+          ...readyStatus,
+          data: {
+            ...readyStatus.data,
+            templateVersion: 1,
+            updateAvailable: true,
+            egressAllocationId: 'eipalloc-0123456789abcdef0',
+          },
+        },
+        updateInstructions: mutation({
+          isSuccess: true,
+          data: {
+            stackName,
+            stackId: readyStatus.data.stackId,
+            region: 'us-east-1',
+            accountId,
+            stackStatus: 'CREATE_COMPLETE',
+            rolledBack: false,
+            updateAvailable: true,
+            requiresStagedMigration: false,
+            currentTemplateVersion: 1,
+            latestTemplateVersion: 1,
+            currentHostAmiId: 'ami-0123456789abcdef0',
+            latestHostAmiId: 'ami-fedcba98765432100',
+            tierSupport: 'supported',
+            egressAllocationId: 'eipalloc-0123456789abcdef0',
+            egressIp: '203.0.113.10',
+            proxy: { connected: true, proxyVersion: 'baked' },
+            templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v1/template.ec2.json',
+            consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+          },
+        }),
+      })
+    );
+    const markup = render();
+    expect(markup).toContain('In-place update not offered');
+    expect(markup).toContain('In-place updates need Template v2');
+    expect(markup).toContain('eipalloc-0123456789abcdef0');
+    expect(markup).not.toContain('Stack update ready');
+    expect(markup).not.toContain('AWS CLI Change Set command');
+    expect(markup).not.toContain('Open change sets');
+    expect(markup).not.toContain('Copy template URL');
+  });
+
   it('shows the server error when a connected check fails', () => {
     mockData.mockReturnValue(
       data({

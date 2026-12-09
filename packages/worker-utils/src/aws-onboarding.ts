@@ -60,7 +60,12 @@ export const awsEc2ByocReleaseSchema = z
       .max(500)
       .refine(value => new Set(value).size === value.length),
   })
-  .strict();
+  .strict()
+  // A v2 template keeps the proxy AMI as a mapping, so the release must name it: a proxy-only
+  // release otherwise changes the mapping while the update check cannot see it.
+  .refine(release => release.templateVersion < 2 || release.proxyImageId !== undefined, {
+    message: 'A Template v2 release must set proxyImageId',
+  });
 
 export const awsEc2SetupIntentSchema = z
   .object({

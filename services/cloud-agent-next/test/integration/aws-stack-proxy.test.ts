@@ -518,6 +518,7 @@ describe('AWS stack proxy DO', () => {
         format: 1,
         templateVersion: 2,
         imageId: 'ami-0123456789abcdef0',
+        proxyImageId: 'ami-00000000000000003',
         template: { bucket: 'kilo-releases', key: `${sha256}/template.json`, sha256 },
         customerAccounts: [stack.accountId],
       },

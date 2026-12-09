@@ -19,6 +19,7 @@ import {
   awsEc2SetupValidation,
   awsEc2StackVerificationFailure,
   buildAwsEc2ChangeSetCommand,
+  createAwsEc2SetupIntent,
   createAwsEc2SetupService,
 } from './aws-ec2-setup.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
@@ -106,8 +107,6 @@ it('builds a v2 Change Set command that preserves every customer-chosen paramete
     region: 'us-east-1',
     stackName: 'kilo-77bf6226b2b44513bc34b72d160563da',
     templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
-    latestTemplateVersion: 2,
-    latestHostAmiId: 'ami-fedcba98765432100',
   });
   expect(cmd).toContain('aws cloudformation create-change-set');
   expect(cmd).toContain('ParameterKey=ExternalId,UsePreviousValue=true');
@@ -288,6 +287,7 @@ describe('fresh v2 stack DO pre-configuration before CREATE_COMPLETE', () => {
         format: 1,
         templateVersion: 2,
         imageId: 'ami-0123456789abcdef0',
+        proxyImageId: 'ami-00000000000000003',
         template: { bucket: 'kilo-releases', key: `${sha256}/template.json`, sha256 },
         customerAccounts: [accountId],
       },
@@ -406,6 +406,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       proxyAmiId?: string;
       proxyAmiParameter?: string;
       latestProxyImageId?: string;
+      releaseTemplateVersion?: 1 | 2;
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -475,9 +476,11 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       AWS_EC2_HOST_AMI_IDS: `${currentAmi},${latestAmi}`,
       AWS_EC2_BYOC_RELEASE: JSON.stringify({
         format: 1,
-        templateVersion: 2,
+        templateVersion: options.releaseTemplateVersion ?? 2,
         imageId: latestAmi,
-        ...(options.latestProxyImageId ? { proxyImageId: options.latestProxyImageId } : {}),
+        ...((options.releaseTemplateVersion ?? 2) >= 2
+          ? { proxyImageId: options.latestProxyImageId ?? 'ami-00000000000000003' }
+          : {}),
         template: { bucket: 'kilo-releases', key: `${sha256}/template.json`, sha256 },
         customerAccounts: [accountId],
       }),
@@ -570,6 +573,27 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.currentTemplateVersion).toBe(1);
     expect(result.latestTemplateVersion).toBe(2);
     expect(result.requiresStagedMigration).toBe(true);
+    expect(result.changeSetCommand).toBeUndefined();
+  });
+
+  it('offers no Change Set for a v1 stack with a v1 target AMI change', async () => {
+    const f = sealedConnectedFixture(1, { releaseTemplateVersion: 1 });
+    const service = createAwsEc2SetupService(f.env);
+    const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(result.currentHostAmiId).toBe(f.currentAmi);
+    expect(result.latestHostAmiId).toBe(f.latestAmi);
+    expect(result.updateAvailable).toBe(true);
+    expect(result.requiresStagedMigration).toBe(false);
+    expect(result.changeSetCommand).toBeUndefined();
+  });
+
+  it('offers no Change Set when a v2 stack targets a legacy v1 release', async () => {
+    const f = sealedConnectedFixture(2, { releaseTemplateVersion: 1 });
+    const service = createAwsEc2SetupService(f.env);
+    const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(result.currentTemplateVersion).toBe(2);
+    expect(result.latestTemplateVersion).toBe(1);
+    expect(result.requiresStagedMigration).toBe(false);
     expect(result.changeSetCommand).toBeUndefined();
   });
 
@@ -732,5 +756,173 @@ describe('draft configuration compatibility', () => {
     expect(draft.kmsKeyArn).toBe(
       'arn:aws:kms:us-east-1:123456789012:key/00000000-0000-4000-8000-000000000001'
     );
+  });
+});
+
+describe('legacy v1 manifest compatibility', () => {
+  // The strict schemas an older Web build parses the setup intent and a connected draft with.
+  const legacyIntentSchema = z
+    .object({
+      format: z.literal(1),
+      provider: z.literal('aws-ec2'),
+      accountId: z.string().regex(/^\d{12}$/),
+      stackName: z.string().regex(/^kilo-[a-f0-9]{32}$/),
+      externalId: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/),
+      kiloRoleArn: z.string(),
+      installation: z.uuid(),
+      release: z
+        .object({
+          format: z.literal(1),
+          templateVersion: z.literal(1),
+          imageId: z.string(),
+          template: z.object({ bucket: z.string(), key: z.string(), sha256: z.string() }).strict(),
+          customerAccounts: z.array(z.string()).min(1),
+        })
+        .strict(),
+    })
+    .strict();
+  const legacyDraftSchema = z
+    .object({
+      region: z.literal('us-east-1'),
+      roleArn: z.string(),
+      externalId: z.string(),
+      stackId: z.string(),
+      bucket: z.string(),
+      templateVersion: z.literal(1),
+      subnetId: z.string(),
+      securityGroupId: z.string(),
+      imageId: z.string(),
+      launchTemplateId: z.string(),
+      launchTemplateVersion: z.number().int().positive(),
+      installation: z.uuid(),
+    })
+    .strict();
+
+  it('prepares and validates a legacy v1 draft with responses an older Web build can parse', async () => {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const owner = { userId: 'legacy-v1-owner' };
+    const credentialId = crypto.randomUUID();
+    const generation = crypto.randomUUID();
+    const accountId = '123456789012';
+    const hostAmi = 'ami-0123456789abcdef0';
+    const kiloRoleArn = 'arn:aws:iam::999999999999:role/kilo';
+    const sha256 = 'a'.repeat(64);
+    const env = {
+      BYOC_AWS_IDS: owner.userId,
+      WORKER_URL: 'https://worker.example.com',
+      AWS_BYOC_KILO_ROLE_ARN: kiloRoleArn,
+      AWS_BYOC_CREDENTIALS: JSON.stringify({
+        accessKeyId: 'TESTBOOTSTRAP00001',
+        secretAccessKey: 'bootstrap-secret',
+      }),
+      AWS_EC2_HOST_AMI_IDS: hostAmi,
+      AWS_EC2_BYOC_RELEASE: JSON.stringify({
+        format: 1,
+        templateVersion: 1,
+        imageId: hostAmi,
+        template: { bucket: 'kilo-releases', key: `${sha256}/template.json`, sha256 },
+        customerAccounts: [accountId],
+      }),
+      AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
+      AWS_STACK_PROXY: {
+        getByName: vi.fn(() => ({
+          configure: vi.fn(async () => true),
+          disconnect: vi.fn(async () => {}),
+        })),
+      },
+    } as unknown as Env;
+
+    const intent = await createAwsEc2SetupIntent(
+      env,
+      { owner, credentialId, generation },
+      accountId
+    );
+    expect(legacyIntentSchema.parse(intent)).toEqual(intent);
+    expect(intent.release).not.toHaveProperty('proxyImageId');
+
+    const purpose = awsEc2SetupEnvelope({ owner, credentialId, generation });
+    const envelope = parseKeyedEnvelope(
+      encryptKeyedEnvelope(
+        JSON.stringify(intent),
+        purpose.scheme,
+        { keyId: purpose.keyId, publicKeyPem: publicKey },
+        purpose.aad
+      ),
+      purpose.scheme
+    );
+    const stackName = intent.stackName;
+    const stackId = `arn:aws:cloudformation:us-east-1:${accountId}:stack/${stackName}/1234`;
+    const roleArn = awsEc2ControllerRoleArn(intent);
+    const stackXml = `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Parameters><member><ParameterKey>KiloRoleArn</ParameterKey><ParameterValue>${kiloRoleArn}</ParameterValue></member><member><ParameterKey>ExternalId</ParameterKey><ParameterValue>${intent.externalId}</ParameterValue></member><member><ParameterKey>InstallationId</ParameterKey><ParameterValue>${generation}</ParameterValue></member><member><ParameterKey>KiloOrigin</ParameterKey><ParameterValue>https://worker.example.com</ParameterValue></member><member><ParameterKey>HostAmiId</ParameterKey><ParameterValue>${hostAmi}</ParameterValue></member><member><ParameterKey>EgressAllocationId</ParameterKey><ParameterValue></ParameterValue></member></Parameters><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>kilo-${accountId}-artifacts</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>subnet-0123456789abcdef0</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>sg-0123456789abcdef0</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${hostAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>lt-0123456789abcdef0</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${generation}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>eipalloc-0123456789abcdef0</OutputValue></member></Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`;
+    const launchTemplateXml = `<DescribeLaunchTemplateVersionsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><launchTemplateVersionSet><item><launchTemplateId>lt-0123456789abcdef0</launchTemplateId><versionNumber>1</versionNumber><launchTemplateData><imageId>${hostAmi}</imageId><instanceType>m7i.large</instanceType><instanceInitiatedShutdownBehavior>stop</instanceInitiatedShutdownBehavior><metadataOptions><httpEndpoint>disabled</httpEndpoint><httpProtocolIpv6>disabled</httpProtocolIpv6><instanceMetadataTags>disabled</instanceMetadataTags></metadataOptions><networkInterfaceSet><item><deviceIndex>0</deviceIndex><subnetId>subnet-0123456789abcdef0</subnetId><associatePublicIpAddress>false</associatePublicIpAddress><deleteOnTermination>true</deleteOnTermination><groupSet><groupId>sg-0123456789abcdef0</groupId></groupSet></item></networkInterfaceSet><blockDeviceMappingSet><item><deviceName>/dev/xvda</deviceName><ebs><encrypted>true</encrypted><deleteOnTermination>true</deleteOnTermination><volumeType>gp3</volumeType><volumeSize>32</volumeSize></ebs></item></blockDeviceMappingSet></launchTemplateData></item></launchTemplateVersionSet></DescribeLaunchTemplateVersionsResponse>`;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('sts.us-east-1.amazonaws.com')) {
+          const body =
+            typeof init?.body === 'string'
+              ? init.body
+              : input instanceof Request
+                ? await input.clone().text()
+                : '';
+          if (
+            body.includes('Action=AssumeRole') &&
+            body.includes('kilo-controller-') &&
+            !body.includes(`ExternalId=${intent.externalId}`)
+          ) {
+            return new Response(
+              '<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>',
+              { status: 403 }
+            );
+          }
+          return new Response(
+            `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>ASIA0000000000000000</AccessKeyId><SecretAccessKey>secret</SecretAccessKey><SessionToken>token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`,
+            { status: 200 }
+          );
+        }
+        if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
+          return new Response(stackXml, { status: 200 });
+        }
+        if (url.includes('ec2.us-east-1.amazonaws.com')) {
+          const body = input instanceof Request ? await input.clone().text() : '';
+          if (body.includes('Action=DescribeLaunchTemplateVersions')) {
+            return new Response(launchTemplateXml, { status: 200 });
+          }
+          return new Response(
+            `<DescribeAddressesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><addressesSet><item><allocationId>eipalloc-0123456789abcdef0</allocationId><publicIp>203.0.113.10</publicIp><associationId>eipassoc-0123456789abcdef0</associationId></item></addressesSet></DescribeAddressesResponse>`,
+            { status: 200 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      })
+    );
+
+    const result = await createAwsEc2SetupService(env).validate(
+      { owner, credentialId, generation },
+      envelope
+    );
+    expect(result.state).toBe('connected');
+    if (result.state !== 'connected') throw new Error('expected a connected draft');
+    expect(result.egressIp).toBe('203.0.113.10');
+    expect(legacyDraftSchema.parse(result.configuration)).toEqual(result.configuration);
+    expect(Object.keys(result.configuration).sort()).toEqual([
+      'bucket',
+      'externalId',
+      'imageId',
+      'installation',
+      'launchTemplateId',
+      'launchTemplateVersion',
+      'region',
+      'roleArn',
+      'securityGroupId',
+      'stackId',
+      'subnetId',
+      'templateVersion',
+    ]);
   });
 });

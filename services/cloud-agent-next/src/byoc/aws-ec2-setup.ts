@@ -188,15 +188,13 @@ function parameters(env: Env, intent: AwsEc2SetupIntent) {
 }
 
 /**
- * Builds the AWS CLI Change Set command for a safe in-place stack update. Every customer-chosen
- * parameter keeps its value: the update changes the template and its AMI mappings only.
+ * Builds the AWS CLI Change Set command for a safe in-place update of a Template v2 stack. Every
+ * customer-chosen parameter keeps its value: the update changes the template and its AMI mappings.
  */
 export function buildAwsEc2ChangeSetCommand(input: {
   region: string;
   stackName: string;
   templateUrl: string;
-  latestTemplateVersion: number;
-  latestHostAmiId: string;
 }): string {
   const paramArgs: string[] = [
     'ParameterKey=KiloRoleArn,UsePreviousValue=true',
@@ -204,17 +202,11 @@ export function buildAwsEc2ChangeSetCommand(input: {
     'ParameterKey=InstallationId,UsePreviousValue=true',
     'ParameterKey=KiloOrigin,UsePreviousValue=true',
     'ParameterKey=EgressAllocationId,UsePreviousValue=true',
+    'ParameterKey=HostAmiId,UsePreviousValue=true',
+    'ParameterKey=ProxyAmiId,UsePreviousValue=true',
+    'ParameterKey=ProxyRelease,UsePreviousValue=true',
+    'ParameterKey=ProxyInstanceType,UsePreviousValue=true',
   ];
-  if (input.latestTemplateVersion >= 2) {
-    paramArgs.push(
-      'ParameterKey=HostAmiId,UsePreviousValue=true',
-      'ParameterKey=ProxyAmiId,UsePreviousValue=true',
-      'ParameterKey=ProxyRelease,UsePreviousValue=true',
-      'ParameterKey=ProxyInstanceType,UsePreviousValue=true'
-    );
-  } else {
-    paramArgs.push(`ParameterKey=HostAmiId,ParameterValue=${input.latestHostAmiId}`);
-  }
   return [
     'aws cloudformation create-change-set',
     `--region ${input.region}`,
@@ -230,7 +222,8 @@ export function buildAwsEc2ChangeSetCommand(input: {
 /**
  * An update is available only when the Change Set changes a value when executed. A v2 command
  * keeps every customer parameter, so a stack with an explicit host or proxy AMI override keeps its
- * image: there the template's mapping is the only AMI the update can move.
+ * image: there the template's mapping is the only AMI the update can move. The manifest schema
+ * requires `proxyImageId` for a Template v2 release, so a v2 proxy AMI is always compared.
  */
 export function awsEc2UpdateAvailable(input: {
   stack: AwsStack;
@@ -247,10 +240,7 @@ export function awsEc2UpdateAvailable(input: {
   if (!hostOverride && current.imageId !== latest.imageId) return true;
   const proxyOverride = (stack.parameters.ProxyAmiId ?? '') !== '';
   return (
-    !proxyOverride &&
-    latest.proxyImageId !== undefined &&
-    currentProxyAmiId !== undefined &&
-    currentProxyAmiId !== latest.proxyImageId
+    !proxyOverride && currentProxyAmiId !== undefined && currentProxyAmiId !== latest.proxyImageId
   );
 }
 
@@ -615,11 +605,14 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         latest,
         tierSupport,
       });
-      // In v1, ProxyInterface owns 10.84.0.10 as its primary private IP at device 0.
-      // EC2 AssignPrivateIpAddresses only reassigns secondary IPs, while CloudFormation
-      // create-before-delete waits for the replacement ProxyInstance to signal before
-      // deleting the old instance/ENI. Gate v1 -> v2 on a staged migration that releases
-      // the old primary ENI while preserving the retained EIP allocation.
+      // Only a v2 stack can be updated in place. In v1, ProxyInterface owns 10.84.0.10 as its
+      // primary private IP at device 0, so a Change Set would replace the proxy without moving the
+      // address. Every v1 live stack stays untouched, whatever the target template version is.
+      const offersChangeSet = resolved.templateVersion >= 2 && latest.templateVersion >= 2;
+      // A v1 -> v2 single step cannot claim the address: EC2 AssignPrivateIpAddresses only
+      // reassigns secondary IPs, while CloudFormation create-before-delete waits for the
+      // replacement v2 ProxyInstance to signal before deleting the old instance and ENI. Gate it
+      // on a staged migration that releases the old primary ENI while keeping the retained EIP.
       const requiresStagedMigration = resolved.templateVersion < 2 && latest.templateVersion >= 2;
       return {
         stackName: stack.stackName,
@@ -642,14 +635,12 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         egressIp: address.publicIp,
         proxy,
         templateUrl,
-        ...(!requiresStagedMigration && updateAvailable
+        ...(offersChangeSet && updateAvailable
           ? {
               changeSetCommand: buildAwsEc2ChangeSetCommand({
                 region: resolved.region,
                 stackName: stack.stackName,
                 templateUrl,
-                latestTemplateVersion: latest.templateVersion,
-                latestHostAmiId: latest.imageId,
               }),
             }
           : {}),

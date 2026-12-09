@@ -696,7 +696,9 @@ function ConnectedSummary({
               {updateInstructions.requiresStagedMigration
                 ? 'Migration not available yet'
                 : updateInstructions.updateAvailable
-                  ? 'Stack update ready'
+                  ? updateInstructions.changeSetCommand
+                    ? 'Stack update ready'
+                    : 'In-place update not offered'
                   : 'Stack is on the latest template'}
             </h5>
             <Badge variant={updateInstructions.updateAvailable ? 'secondary' : 'new'}>
@@ -752,6 +754,16 @@ function ConnectedSummary({
               <span className="font-mono">{updateInstructions.egressAllocationId}</span>) stays
               unchanged.
             </p>
+          ) : !updateInstructions.changeSetCommand ? (
+            <Alert variant="destructive">
+              <AlertDescription>
+                Kilo does not offer a Change Set for this stack. In-place updates need Template v2
+                on both the connected stack and the published release. Your static egress IP{' '}
+                <span className="font-mono">{updateInstructions.egressIp}</span> (
+                <span className="font-mono">{updateInstructions.egressAllocationId}</span>) stays
+                unchanged.
+              </AlertDescription>
+            </Alert>
           ) : (
             <>
               <p className="text-muted-foreground text-xs">

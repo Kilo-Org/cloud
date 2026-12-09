@@ -82,7 +82,7 @@ describe('EC2 onboarding contract', () => {
     expect(awsEc2ConfigurationEnvelope(binding.owner, binding.credentialId).aad).not.toBe(aad);
   });
 
-  it('accepts template versions 1..2 with optional proxyImageId and pinned EIP/KMS fields', () => {
+  it('requires proxyImageId for a Template v2 release and keeps the v1 shape unchanged', () => {
     const v2Release = awsEc2ByocReleaseSchema.parse({
       ...intent().release,
       templateVersion: 2,
@@ -90,6 +90,12 @@ describe('EC2 onboarding contract', () => {
     });
     expect(v2Release.templateVersion).toBe(2);
     expect(v2Release.proxyImageId).toBe('ami-fedcba98765432100');
+    expect(
+      awsEc2ByocReleaseSchema.safeParse({ ...intent().release, templateVersion: 2 }).success
+    ).toBe(false);
+    const v1Release = awsEc2ByocReleaseSchema.parse({ ...intent().release, templateVersion: 1 });
+    expect(v1Release.templateVersion).toBe(1);
+    expect(v1Release).not.toHaveProperty('proxyImageId');
     expect(
       awsEc2ByocReleaseSchema.safeParse({ ...intent().release, templateVersion: 3 }).success
     ).toBe(false);

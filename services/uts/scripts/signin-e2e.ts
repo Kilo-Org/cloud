@@ -557,7 +557,16 @@ async function main() {
   // A link of the query form issued before the fragment form, with a wrong code, only fills the
   // page: nothing is looked up or counted, and the code leaves the URL at once (303 to
   // /device?flow=<id>, the code in that continuation's cookie, handed to the tab and ended). A
-  // POST from another site is refused.
+  // POST from another site is refused. The retry step above counted its own wrong code, so the
+  // count below is compared with the one before this link.
+  const failuresOf = async () =>
+    (
+      await admin.query<{ failures: number }>(
+        'SELECT failures FROM uts.account_user_code_failures WHERE account_id = $1',
+        [ACCOUNT]
+      )
+    ).rows[0]?.failures ?? 0;
+  const failuresBefore = await failuresOf();
   await page.goto(new URL('/device?user_code=BBBB-BBBB', base).toString());
   const landed = new URL(page.url());
   const filled = await page.locator('#user-code').inputValue();
@@ -566,23 +575,21 @@ async function main() {
     headers: { Origin: 'https://evil.example' },
     maxRedirects: 0,
   });
-  const counted = await admin.query<{ failures: number }>(
-    'SELECT failures FROM uts.account_user_code_failures WHERE account_id = $1',
-    [ACCOUNT]
-  );
+  const failuresAfter = await failuresOf();
   check(
     landed.pathname === '/device' && landed.search === '',
     'the device page drops the code from the URL'
   );
   check(
-    filled === 'BBBB-BBBB' && crossSite.status() === 403 && counted.rows.length === 0,
+    filled === 'BBBB-BBBB' && crossSite.status() === 403 && failuresAfter === failuresBefore,
     'GET fills only, cross-site POST refused, nothing counted'
   );
   log('4 linked wrong code and cross-site POST', {
     landedSearch: landed.search,
     filled,
     crossSiteStatus: crossSite.status(),
-    wrongCodesCounted: counted.rows.length,
+    failuresBefore,
+    failuresAfter,
   });
 
   // The code from the link (in the fragment) needs a passkey step-up, though the sign-in is recent.

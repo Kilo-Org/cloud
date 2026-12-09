@@ -485,6 +485,11 @@ export type DeleteHostedWorkspaceSessionResult = {
   success: true;
   sessionId: string;
   deletedSessionIds: string[];
+  /**
+   * True when the committed hosted tombstone is still pending. The scheduled Session Ingest sweep
+   * retries it; the caller must continue with runtime teardown and report pending cleanup.
+   */
+  hostedCleanupPending: boolean;
 };
 
 export const assertHostedWorkspaceSessionDeletableSchema = z

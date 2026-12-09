@@ -1974,7 +1974,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
     // The rows, notifications and local cleanup are complete. The committed delete recorded the
     // exact binding and tenant, so the hosted tombstone replays from that record even after a
-    // retry with no rows; an exception is pending work for the scheduled sweep.
+    // retry with no rows. A pending tombstone is a post-commit result: the scheduled sweep retries
+    // it, and the caller must still run its own runtime teardown.
     let hostedCleanupPending = false;
     try {
       hostedCleanupPending =
@@ -1986,12 +1987,12 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       logHostedDeletePending('rpc_delete_hosted_workspace', error);
       hostedCleanupPending = true;
     }
-    if (hostedCleanupPending) throw new Error('session_sync_tombstone_pending');
 
     return {
       success: true,
       sessionId: parsed.sessionId,
       deletedSessionIds: outcome.deletedSessionIds,
+      hostedCleanupPending,
     };
   }
 

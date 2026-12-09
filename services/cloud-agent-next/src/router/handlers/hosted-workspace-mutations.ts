@@ -18,6 +18,7 @@ import {
   managedPersonalSessionDeleteSchema,
   cloudAgentWorktreeIdSchema,
   PERSONAL_SESSION_TENANT_CONFLICT,
+  SESSION_DELETE_RETRY,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
@@ -367,9 +368,9 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
   kiloSessionId: string;
   organizationId?: string | null;
   personalOnly?: true;
-}): Promise<void> {
+}): Promise<{ hostedCleanupPending: boolean }> {
   try {
-    await input.env.SESSION_INGEST.deleteHostedWorkspaceSession({
+    const result = await input.env.SESSION_INGEST.deleteHostedWorkspaceSession({
       kiloUserId: input.userId,
       workspaceId: input.workspaceId,
       sessionId: input.kiloSessionId,
@@ -377,6 +378,7 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
       cloudAgentSessionId: input.sessionId,
       ...(input.personalOnly ? { requirePersonalSubtree: input.personalOnly } : {}),
     });
+    return { hostedCleanupPending: result.hostedCleanupPending };
   } catch (error) {
     const code = rpcErrorCode(error);
     const conflict = [
@@ -396,6 +398,12 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
         outcomeCode: conflict,
       }).catch(() => undefined);
       throw deletionConflict(conflict);
+    }
+    if (code.includes(SESSION_DELETE_RETRY)) {
+      // A pre-commit failure stops before teardown. Forward the known retry code instead of a
+      // captured unavailable failure, so the caller retries without session or workspace ids.
+      await markReconcilePending(input.db, { rowId: input.rowId }).catch(() => undefined);
+      throw new TRPCError({ code: 'CONFLICT', message: SESSION_DELETE_RETRY });
     }
     await markReconcilePending(input.db, { rowId: input.rowId }).catch(() => undefined);
     throw new TRPCError({
@@ -620,17 +628,20 @@ async function resumeMissingSessionDeletion(input: {
 async function finishHostedWorkspaceDeletion(
   input: Parameters<typeof teardownHostedWorkspaceSession>[0]
 ) {
-  await deleteHostedWorkspaceSessionInIngest({
+  const ingest = await deleteHostedWorkspaceSessionInIngest({
     ...input,
     personalOnly: input.generation === undefined ? undefined : true,
   });
   const cleanup = await teardownHostedWorkspaceSession(input);
-  if (cleanup === 'pending') {
+  if (cleanup === 'pending' || ingest.hostedCleanupPending) {
+    // A pending hosted tombstone is retried by the scheduled Session Ingest sweep; a pending
+    // runtime teardown keeps the operation unsettled as before. Either way the response reports
+    // pending cleanup and no new state is added.
     return {
       success: true as const,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
-      cleanup,
+      cleanup: 'pending' as const,
     };
   }
   return settleHostedWorkspaceDeletion(input);

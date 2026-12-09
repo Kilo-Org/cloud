@@ -3112,8 +3112,8 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
   });
 });
 
-describe('deleteHostedWorkspaceSession tombstone failure', () => {
-  it('logs a safe reason and keeps the retryable refusal', async () => {
+describe('deleteHostedWorkspaceSession pending hosted tombstone', () => {
+  it('reports the pending tombstone as a post-commit result and logs safely', async () => {
     const userId = 'oauth/delete-hosted-owner';
     const sessionId = 'ses_12345678901234567890123456';
     const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -3143,7 +3143,12 @@ describe('deleteHostedWorkspaceSession tombstone failure', () => {
           sessionId,
           cloudAgentSessionId,
         })
-      ).rejects.toThrow('session_sync_tombstone_pending');
+      ).resolves.toEqual({
+        success: true,
+        sessionId,
+        deletedSessionIds: [],
+        hostedCleanupPending: true,
+      });
       const logged = errorSpy.mock.calls
         .flat()
         .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))

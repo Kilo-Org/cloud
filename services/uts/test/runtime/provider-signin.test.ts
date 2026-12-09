@@ -1353,29 +1353,34 @@ describe('SSO routes', () => {
     expect(reads.length).toBeGreaterThan(0);
     for (const read of reads) expect(read).toEqual(expectedHash);
 
-    // Another tab's session on this callback gets no form bound to it: only the plain way back.
-    const { methods: otherTab } = methodsWith({
-      readFlow: async () => flow,
-      readRenewalSession: async () => ({
-        sessionId: crypto.randomUUID(),
-        accountId: 'oauth/another-account',
-      }),
-      ssoAuthorityOf: async () => authority,
-      completeFlow: async () => refusedResult,
-    });
-    const stranger = await finishFlow(
-      new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
-        headers: { Cookie: cookie },
-      }),
-      otherTab,
-      'workos',
-      state,
-      identityOf
-    );
-    const strangerHtml = await stranger.text();
-    expect(strangerHtml).not.toContain('action="/device/sign-out"');
-    expect(strangerHtml).not.toContain('name="approval_session"');
-    expect(strangerHtml).toContain('class="back-link"');
+    // Neither half of the binding may match alone: a new session on the same account and the
+    // same session on another account both get no form bound to them, only the plain way back.
+    const strangerArm = async (live: { accountId: string; sessionId: string }) => {
+      const { methods: otherTab } = methodsWith({
+        readFlow: async () => flow,
+        readRenewalSession: async () => live,
+        ssoAuthorityOf: async () => authority,
+        completeFlow: async () => refusedResult,
+      });
+      const page = await finishFlow(
+        new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
+          headers: { Cookie: cookie },
+        }),
+        otherTab,
+        'workos',
+        state,
+        identityOf
+      );
+      const html = await page.text();
+      expect(html).not.toContain('action="/device/sign-out"');
+      expect(html).not.toContain('name="approval_session"');
+      expect(html).toContain('<a href="/device" class="back-link">Back</a>');
+      // The renewal marker is server-only and never reaches the rendered way back.
+      expect(html).not.toContain('uts_device_renew');
+    };
+    await strangerArm({ accountId: binding.accountId, sessionId: crypto.randomUUID() });
+    await strangerArm({ accountId: 'acct-other', sessionId: binding.sessionId });
+    await strangerArm({ accountId: 'oauth/another-account', sessionId: crypto.randomUUID() });
 
     // A store read that failed cannot verify the session: neither a form bound to whoever holds
     // the cookie nor a way back into the loop this renewal came from.

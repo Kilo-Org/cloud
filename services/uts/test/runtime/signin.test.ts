@@ -1555,7 +1555,7 @@ describe('device verification page', () => {
           id: ORGANIZATION,
           name: 'Example',
           member: true,
-          roleDenied: true,
+          roleDenied: false,
           ssoRequired: true,
           eligible: false,
           canStartSso: true,

@@ -4086,6 +4086,7 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
   assert.deepEqual(job.with, {
     target_environment: '${{ inputs.target_environment }}',
     source_sha: '${{ inputs.source_sha || github.sha }}',
+    manual: "${{ inputs.worker == 'services/o11y' }}",
   });
   const runs = inputs => jobRuns(job, { vars: {}, target_environment: 'production', inputs });
   assert.equal(runs({ deploy_o11y: 'true' }), true);
@@ -4103,19 +4104,26 @@ test('o11y deploys from its own workflow and STS identity outside the shared mat
     'a failed STS deploy blocks the o11y deploy'
   );
 
-  const deploy = workflow('deploy-o11y').jobs.deploy;
+  const definition = workflow('deploy-o11y');
+  const deploy = definition.jobs.deploy;
   assert.equal(deploy.environment, '${{ inputs.target_environment }}');
   assert.deepEqual(deploy.permissions, {
     contents: 'read',
     actions: 'read',
     'id-token': 'write',
   });
+  // A manual o11y dispatch always deploys, as deploy-workers.yml's manual job does.
+  assert.equal(definition.on.workflow_call.inputs.manual.type, 'boolean');
+  assert.equal(definition.on.workflow_call.inputs.manual.default, false);
   const mint = deploy.steps.findIndex(step => step.id === 'sts');
   assert.ok(mint >= 0, 'the o11y job mints its own token');
   assert.equal(deploy.steps[mint].run, 'bash scripts/ci/sts-deploy-token.sh mint');
   // No STS_DEPLOY_SCRIPT: the dedicated policy maps no script tag, so the token is account-wide.
   assert.equal(deploy.steps[mint].env.STS_DEPLOY_SCRIPT, undefined);
   assert.equal(deploy.steps[mint].env.STS_ENVIRONMENT, '${{ inputs.target_environment }}');
+  const bundle = deploy.steps.find(step => step.id === 'bundle');
+  assert.ok(bundle, 'the o11y job compares the bundle first');
+  assert.match(bundle.run, /--manual \$\{\{ inputs\.manual \}\}/);
   const deployIndex = deploy.steps.findIndex(step =>
     step.uses?.startsWith('cloudflare/wrangler-action@')
   );

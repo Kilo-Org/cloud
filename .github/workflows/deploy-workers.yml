@@ -1757,6 +1757,7 @@ jobs:
     with:
       target_environment: ${{ inputs.target_environment }}
       source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/o11y' }}
 
   deploy-uts-sts:
     needs: deploy-sts-first-sts

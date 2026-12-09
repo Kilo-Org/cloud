@@ -24,6 +24,11 @@ on:
         required: false
         default: ''
         type: string
+      manual:
+        description: 'A manual dispatch always deploys, even when the live bundle matches'
+        required: false
+        default: false
+        type: boolean
       pinned_version_id:
         description: 'Existing Worker version to deploy from worker-version-deploy.yml'
         required: false
@@ -171,7 +176,8 @@ jobs:
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$args"
+            --args "$args" \
+            --manual ${{ inputs.manual }}
 
       # No Secrets Store binding today; the step keeps the matrix contract for one added later.
       - name: Inherit Secrets Store bindings

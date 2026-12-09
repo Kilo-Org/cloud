@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { dlopen, FFIType } from 'bun:ffi';
+import type * as BunFFI from 'bun:ffi';
 import {
   SANDBOX_FILE_CHUNK_BYTES,
   SANDBOX_FILE_MAX_BYTES,
@@ -97,6 +97,13 @@ let cachedLibc: Libc | null | undefined;
  */
 export function loadLibc(): Libc | null {
   if (cachedLibc !== undefined) return cachedLibc;
+  // Node also imports preparation, but only Bun provides the native bindings.
+  const ffi = process.getBuiltinModule('bun:ffi') as typeof BunFFI | undefined;
+  if (ffi === undefined) {
+    cachedLibc = null;
+    return null;
+  }
+  const { dlopen, FFIType } = ffi;
   for (const name of LIBC_NAMES) {
     try {
       const lib = dlopen(name, {

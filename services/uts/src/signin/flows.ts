@@ -32,6 +32,7 @@ import {
   continuePage,
   emailRecoveryPage,
   messagePage,
+  ssoContinuationPage,
   unavailablePage,
 } from './pages';
 import type { SignInCreator, SignInResolver } from './lazy-import';
@@ -385,7 +386,14 @@ export type LazyImportMissingReason = 'unverified_email' | 'signup_unavailable';
  * sign-up never share one message.
  */
 export function lazyImportRefusal(
-  outcome: 'missing' | 'email_in_use' | 'refused' | 'sso_required' | 'retry' | 'credential',
+  outcome:
+    | 'missing'
+    | 'email_in_use'
+    | 'refused'
+    | 'mailbox_unverified'
+    | 'sso_required'
+    | 'retry'
+    | 'credential',
   returnTo: string,
   email?: string | null,
   emailRecovery = false,
@@ -394,7 +402,26 @@ export function lazyImportRefusal(
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
   if (outcome === 'retry') return unavailablePage(true, back);
-  if (outcome === 'sso_required') return refusalPage('sso_required', back);
+  if (outcome === 'sso_required') {
+    // UTS holds the address this sign-in proved, so the organization's page opens prefilled
+    // instead of sending the user back to type it again.
+    return address === null
+      ? refusalPage('sso_required', back)
+      : ssoContinuationPage({ email: address, returnTo: back });
+  }
+  if (outcome === 'mailbox_unverified') {
+    if (!emailRecovery)
+      return messagePage(
+        'Sign in to Kilo',
+        'This sign-in does not prove the email address of your Kilo account, and email sign-in is unavailable on this server. Sign in with another method the account already uses.',
+        409,
+        back
+      );
+    return emailRecoveryPage(
+      'This sign-in does not prove the email address of your Kilo account. Enter the address your account uses once to finish signing in; we email you a link, and the account moves over.',
+      back
+    );
+  }
   if (outcome === 'email_in_use') {
     const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +

@@ -277,4 +277,26 @@ describe('lazy import failures', () => {
     expect(await resolve(input)).toEqual({ outcome: 'missing' });
     expect(errors.mock.calls).toEqual([]);
   });
+
+  it('answers the mailbox step a Web deploy can add, and every older outcome, as they are', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const answers = [
+      { outcome: 'mailbox_unverified' },
+      { outcome: 'email_in_use' },
+      { outcome: 'refused' },
+      { outcome: 'sso_required' },
+      { outcome: 'missing' },
+      { outcome: 'ready', accountId: 'account-fixture' },
+    ] as const;
+    for (const answer of answers) {
+      standIn(() => Response.json(answer));
+      const resolve = signInResolver(
+        sts(issued('sts-token-value', futureSeconds())),
+        config,
+        createExecutionContext()
+      );
+      expect(await resolve(input)).toEqual(answer);
+    }
+    expect(errors.mock.calls).toEqual([]);
+  });
 });

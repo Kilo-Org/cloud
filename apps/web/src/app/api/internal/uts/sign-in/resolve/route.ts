@@ -22,6 +22,7 @@ import {
 import {
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInResolveRequestSchema,
+  type UtsOAuthProvider,
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
@@ -56,7 +57,10 @@ import {
   WORKOS_PROOF_ISSUER,
   type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
-import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import {
+  loadWebAccountMirror,
+  type LiveMailbox,
+} from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import {
   advanceUserAuthorityVersion,
   readUserAuthorityVersion,
@@ -71,6 +75,7 @@ const refused = { outcome: 'refused' } as const;
 const retry = { outcome: 'retry' } as const;
 const emailInUse = { outcome: 'email_in_use' } as const;
 const ssoRequired = { outcome: 'sso_required' } as const;
+const mailboxUnverified = { outcome: 'mailbox_unverified' } as const;
 
 function primaryMailboxIndex(email: string) {
   return or(
@@ -489,14 +494,50 @@ async function reconcileWorkosSignIn(
   }
 }
 
+/**
+ * The mailbox this OAuth sign-in just proved, for the exact method the user signed in with, when
+ * that method is the one the account's primary address was linked with. UTS passes an `emailHint`
+ * only for a provider-verified address, so the row carries the primary for this read the way a
+ * stored proof's row does.
+ */
+async function liveMailboxForSignIn(
+  accountId: string,
+  provider: UtsOAuthProvider,
+  subject: string,
+  emailHint: string
+): Promise<LiveMailbox | undefined> {
+  const mailbox = getDeliveredEmailAddress(emailHint);
+  const account = await db.query.kilocode_users.findFirst({
+    where: eq(users.id, accountId),
+    columns: { google_user_email: true },
+  });
+  if (!account || getDeliveredEmailAddress(account.google_user_email) !== mailbox) return undefined;
+  const method = await db.query.user_auth_provider.findFirst({
+    where: and(exactProviderKey(provider, subject), eq(methods.kilo_user_id, accountId)),
+    columns: { provider_account_id: true, email: true },
+  });
+  if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return undefined;
+  return { provider, providerAccountId: method.provider_account_id, verifiedEmail: mailbox };
+}
+
 async function resolve(
   input: UtsSignInResolveRequest,
   environment: WebStsDeployment['environment']
 ): Promise<UtsSignInResolveResponse> {
   // The reason names no account or credential, only which check refused the copy.
-  const refuse = (reason: string, outcome: typeof refused | typeof ssoRequired = refused) => {
+  const refuse = (
+    reason: string,
+    outcome: typeof refused | typeof ssoRequired | typeof mailboxUnverified = refused
+  ) => {
     console.warn(
-      JSON.stringify({ event: 'uts.sign_in_resolve.refused', provider: input.provider, reason })
+      JSON.stringify({
+        event:
+          outcome === mailboxUnverified
+            ? 'uts.sign_in_resolve.mailbox_unverified'
+            : 'uts.sign_in_resolve.refused',
+        provider: input.provider,
+        reason,
+      })
     );
     return outcome;
   };
@@ -554,13 +595,34 @@ async function resolve(
     (await ssoRequiredFor(subject))
   )
     return refuse('sso_required', ssoRequired);
-  const source = await loadWebAccountMirror(subject);
+  const liveMailbox =
+    input.provider !== 'email' &&
+    input.provider !== 'passkey' &&
+    input.provider !== 'workos' &&
+    input.emailHint !== undefined
+      ? await liveMailboxForSignIn(subject, input.provider, input.subject, input.emailHint)
+      : undefined;
+  const source = await loadWebAccountMirror(subject, undefined, liveMailbox);
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome === 'budget_exhausted') return retry;
   // An undelivered session end defers the copy; the drain publishes once that effect settles.
   if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
     return retry;
-  if (source.outcome !== 'snapshot') return refuse(source.reason);
+  if (source.outcome !== 'snapshot') {
+    // This sign-in proves the identity but not the account's primary mailbox (the provider's
+    // address is private or differs from it): one email confirmation finishes the move, so it is
+    // a step, not a refusal.
+    if (
+      input.provider !== 'email' &&
+      input.provider !== 'passkey' &&
+      input.provider !== 'workos' &&
+      (source.outcome === 'unverified_primary_email' ||
+        (source.outcome === 'unsupported_snapshot' &&
+          source.reason === 'mailbox_proof_refresh_required'))
+    )
+      return refuse(source.reason, mailboxUnverified);
+    return refuse(source.reason);
+  }
   // The authority version can mark the account deleted before its row carries the reason.
   if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
   const snapshot = source.snapshot;

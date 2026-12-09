@@ -285,6 +285,10 @@ async function resolvedAccount(
       return retryLater();
     case 'sso_required':
       return refusal('sso_required', 'the account signs in through its organization');
+    case 'mailbox_unverified':
+      // The identity is the account's, but this sign-in does not prove the account's address:
+      // the app's next step is the email sign-in, which moves the account over.
+      return refusal('email_unverified', 'confirm the email address of the account');
     case 'refused':
       return refusal('account_blocked', 'the account cannot sign in');
     case 'email_in_use':

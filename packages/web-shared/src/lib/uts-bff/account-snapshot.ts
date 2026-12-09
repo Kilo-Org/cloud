@@ -164,6 +164,33 @@ function continuityProofFor(stored: unknown): ContinuityProof | null {
   };
 }
 
+/**
+ * A mailbox a live sign-in through one exact method just proved provider-side. The resolve passes
+ * it for the one method the user signed in with, so that row carries the primary address for this
+ * read exactly as a stored proof's row does, without writing a proof of an observation Web did not
+ * make itself.
+ */
+export type LiveMailbox = {
+  provider: string;
+  providerAccountId: string;
+  verifiedEmail: string;
+};
+
+/** The live mailbox, when it belongs to this row and is the account's primary address. */
+function liveMailboxOf(
+  row: Pick<typeof user_auth_provider.$inferSelect, 'provider' | 'provider_account_id' | 'email'>,
+  live: LiveMailbox | undefined,
+  primaryEmail: string
+): string | null {
+  if (live === undefined) return null;
+  if (live.provider !== row.provider || live.providerAccountId !== row.provider_account_id)
+    return null;
+  const mailbox = getDeliveredEmailAddress(live.verifiedEmail);
+  return mailbox === primaryEmail && mailbox === getDeliveredEmailAddress(row.email)
+    ? mailbox
+    : null;
+}
+
 function identityFor(
   row: Pick<
     typeof user_auth_provider.$inferSelect,
@@ -175,7 +202,8 @@ function identityFor(
     | 'uts_import_proof'
   >,
   continuity: ContinuityContext,
-  checks: MethodChecks
+  checks: MethodChecks,
+  liveMailbox?: LiveMailbox
 ): ImportedIdentity | IdentityRefusal {
   const { provider } = row;
   if (
@@ -246,6 +274,11 @@ function identityFor(
     if (verifiedEmail === checks.primaryEmail) checks.refreshesPrimary = true;
     verifiedEmail = null;
   }
+  // This exact method signed the user in on this deployment now, and the provider proved the
+  // address then, so it fills a mailbox the row's own evidence does not carry, including one a
+  // foreign environment's proof withdrew: a live observation is this environment's own.
+  if (verifiedEmail === null)
+    verifiedEmail = liveMailboxOf(row, liveMailbox, checks.primaryEmail);
   if (provider === 'email') {
     subject = getDeliveredEmailAddress(subject);
     if (verifiedEmail !== subject) return 'unverified_email_method';
@@ -281,9 +314,10 @@ export function loadUtsAccountSnapshot(
 
 export function loadWebAccountMirror(
   userId: string,
-  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader()
+  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader(),
+  liveMailbox?: LiveMailbox
 ): Promise<WebMirrorSnapshotResult> {
-  return readQualifiedSnapshot(userId, 'mirror', readContinuity);
+  return readQualifiedSnapshot(userId, 'mirror', readContinuity, liveMailbox);
 }
 
 /** The most accounts one batched mirror read binds into its per-table queries. */
@@ -389,18 +423,20 @@ function readQualifiedSnapshot(
 function readQualifiedSnapshot(
   userId: string,
   mode: 'mirror',
-  read: UtsImportContinuityReader
+  read: UtsImportContinuityReader,
+  liveMailbox?: LiveMailbox
 ): Promise<WebMirrorSnapshotResult>;
 async function readQualifiedSnapshot(
   userId: string,
   mode: SnapshotMode,
-  readContinuity: UtsImportContinuityReader
+  readContinuity: UtsImportContinuityReader,
+  liveMailbox?: LiveMailbox
 ): Promise<AccountSnapshotResult | WebMirrorSnapshotResult> {
   const continuity = continuityContextFromEnv(process.env, {
     openai: OPENAI_ISSUER,
     claude: CLAUDE_OIDC_ISSUER,
   });
-  const first = await readSnapshot(userId, mode, continuity);
+  const first = await readSnapshot(userId, mode, continuity, liveMailbox);
   if (first.outcome !== 'needs_registration') return first;
   const result = await readContinuity();
   if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
@@ -415,7 +451,12 @@ async function readQualifiedSnapshot(
     return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
   }
   // Re-read primary authority after the remote wait; a new hold or withdrawal must still win.
-  const qualified = await readSnapshot(userId, mode, { ...continuity, uts: result.registrations });
+  const qualified = await readSnapshot(
+    userId,
+    mode,
+    { ...continuity, uts: result.registrations },
+    liveMailbox
+  );
   if (qualified.outcome === 'needs_registration')
     throw new Error('Missing continuity qualification');
   return qualified;
@@ -424,7 +465,8 @@ async function readQualifiedSnapshot(
 function readSnapshot(
   userId: string,
   mode: SnapshotMode,
-  continuity: ContinuityContext
+  continuity: ContinuityContext,
+  liveMailbox?: LiveMailbox
 ): Promise<SnapshotRead | MirrorRead> {
   const passkeyRowLimit =
     (mode === 'mirror' ? UTS_WEB_MIRROR_PASSKEY_LIMIT : LEGACY_PASSKEY_CAP) + 1;
@@ -432,7 +474,7 @@ function readSnapshot(
     async (tx): Promise<SnapshotRead | MirrorRead> => {
       const rows = rowsFor(await readSnapshotRows(tx, [userId], passkeyRowLimit), userId);
       return mode === 'mirror'
-        ? buildSnapshot(userId, 'mirror', continuity, rows)
+        ? buildSnapshot(userId, 'mirror', continuity, rows, liveMailbox)
         : buildSnapshot(userId, mode, continuity, rows);
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
@@ -703,19 +745,22 @@ function buildSnapshot(
   userId: string,
   mode: 'mirror',
   continuity: ContinuityContext,
-  rows: SnapshotRows
+  rows: SnapshotRows,
+  liveMailbox?: LiveMailbox
 ): MirrorRead;
 function buildSnapshot(
   userId: string,
   mode: 'manual' | 'bulk',
   continuity: ContinuityContext,
-  rows: SnapshotRows
+  rows: SnapshotRows,
+  liveMailbox?: LiveMailbox
 ): SnapshotRead;
 function buildSnapshot(
   userId: string,
   mode: SnapshotMode,
   continuity: ContinuityContext,
-  rows: SnapshotRows
+  rows: SnapshotRows,
+  liveMailbox?: LiveMailbox
 ): SnapshotRead | MirrorRead {
   const mirror = mode === 'mirror';
   const deletion = (version: number): WebMirrorSnapshotResult => ({
@@ -841,7 +886,7 @@ function buildSnapshot(
       getDeliveredEmailAddress(row.provider_account_id) !== primaryEmail
     )
       continue;
-    const identity = identityFor(row, continuity, checks);
+    const identity = identityFor(row, continuity, checks, liveMailbox);
     if (mirror && identity === 'unverified_email_method') continue;
     // A row linked before Web's current registration stays out of the mirror, as before the
     // registration proof, instead of refusing the whole account.

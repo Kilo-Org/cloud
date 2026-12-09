@@ -1651,3 +1651,117 @@ it('caps provider methods and passkeys per account in one read', async () => {
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
   }
 });
+
+it('carries a live sign-in mailbox on its own exact method, and never on another', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'Live.Mailbox+Fixture@Example.test',
+  });
+  try {
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'github',
+      provider_account_id: '77',
+      email: 'Live.Mailbox+Fixture@Example.test',
+      avatar_url: '',
+    });
+    // A row linked before proof recording proves its subject, never the primary address.
+    expect(await loadWebAccountMirror(user.id)).toEqual({
+      outcome: 'unverified_primary_email',
+      reason: 'unverified_primary_email',
+    });
+    const live = {
+      provider: 'github',
+      providerAccountId: '77',
+      verifiedEmail: 'livemailbox@example.test',
+    };
+    const mirrored = await loadWebAccountMirror(user.id, undefined, live);
+    expect(mirrored).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        mode: 'web_mirror',
+        app_user_id: user.id,
+        primary_email: 'livemailbox@example.test',
+        verified_identities: [
+          expect.objectContaining({
+            provider: 'github',
+            provider_subject: '77',
+            verified_email: 'livemailbox@example.test',
+          }),
+        ],
+      },
+    });
+    // The live mailbox proves only the method that signed in and only the primary address.
+    for (const other of [
+      { ...live, providerAccountId: '78' },
+      { ...live, provider: 'discord' },
+      { ...live, verifiedEmail: 'another@example.test' },
+    ]) {
+      expect(await loadWebAccountMirror(user.id, undefined, other)).toEqual({
+        outcome: 'unverified_primary_email',
+        reason: 'unverified_primary_email',
+      });
+    }
+  } finally {
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});
+
+it('refreshes a foreign-environment proof with the mailbox the live sign-in proved', async () => {
+  const user = await insertTestUser({ google_user_email: 'live-refresh@example.test' });
+  const method = 'live-refresh-subject';
+  const names = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'];
+  const saved = names.map(name => process.env[name]);
+  Object.assign(process.env, { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+  try {
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'github',
+      provider_account_id: method,
+      email: user.google_user_email,
+      avatar_url: '',
+      uts_import_proof: {
+        provider: 'github',
+        providerAccountId: method,
+        subject: method,
+        issuer: 'https://github.com/login/oauth',
+        clientId: 'fixture-app',
+        verifiedEmail: user.google_user_email,
+        observedAt: new Date().toISOString(),
+        sourceEnvironment: 'staging',
+      },
+    });
+    // A production copy does not accept a staging observation, so the account waits for one.
+    expect(await loadWebAccountMirror(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'mailbox_proof_refresh_required',
+    });
+    // The live sign-in on this deployment is that observation.
+    expect(
+      await loadWebAccountMirror(user.id, undefined, {
+        provider: 'github',
+        providerAccountId: method,
+        verifiedEmail: user.google_user_email,
+      })
+    ).toMatchObject({
+      outcome: 'snapshot',
+      snapshot: {
+        verified_identities: [
+          expect.objectContaining({
+            provider: 'github',
+            provider_subject: method,
+            verified_email: user.google_user_email,
+          }),
+        ],
+      },
+    });
+  } finally {
+    for (const [index, name] of names.entries()) {
+      const value = saved[index];
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else Reflect.set(process.env, name, value);
+    }
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});

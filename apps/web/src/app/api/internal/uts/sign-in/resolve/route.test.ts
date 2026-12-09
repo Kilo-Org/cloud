@@ -70,10 +70,14 @@ jest.mock('@/lib/user/deletion-queue/deletion-identity-fence', () => {
 });
 // The route reads the copy snapshot through this one call; the outage cases need it to answer
 // without a live provider-registration lookup.
-const mockMirror = jest.fn<Promise<unknown>, [string]>();
+const mockMirror = jest.fn<
+  Promise<unknown>,
+  Parameters<typeof AccountSnapshotModule.loadWebAccountMirror>
+>();
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-snapshot', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-snapshot'),
-  loadWebAccountMirror: (subject: string) => mockMirror(subject),
+  loadWebAccountMirror: (...args: Parameters<typeof AccountSnapshotModule.loadWebAccountMirror>) =>
+    mockMirror(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
@@ -111,7 +115,9 @@ beforeEach(() => {
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
-  mockMirror.mockReset().mockImplementation(subject => actual.loadWebAccountMirror(subject));
+  mockMirror
+    .mockReset()
+    .mockImplementation((...args) => actual.loadWebAccountMirror(...args));
   const policy = jest.requireActual<{
     resolveSsoAuthorityForDomain: (domain: string, executor?: unknown) => Promise<unknown>;
   }>('@kilocode/web-shared/lib/organizations/organization-sso-policy');
@@ -159,7 +165,7 @@ afterEach(async () => {
   users.length = 0;
 });
 
-async function seed(provider: 'google' | 'linkedin') {
+async function seed(provider: 'google' | 'linkedin' | 'github') {
   const id = randomUUID();
   const email = `${id}@gmail.com`;
   const subject = randomUUID();
@@ -1075,4 +1081,77 @@ it('requires service authorization and enables exact copy at browser cutover', a
     outcome: 'ready',
     accountId: fixture.id,
   });
+});
+
+it('moves a proven GitHub sign-in onto its own unproved method as the primary mailbox', async () => {
+  const fixture = await seed('github');
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(mockSend).toHaveBeenCalledWith(
+    expect.objectContaining({
+      app_user_id: fixture.id,
+      primary_email: fixture.email,
+      verified_identities: [
+        expect.objectContaining({
+          provider: 'github',
+          provider_subject: fixture.subject,
+          verified_email: fixture.email,
+        }),
+      ],
+    })
+  );
+  // The live proof is the read's evidence: no method is added or replaced.
+  expect(
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id))
+  ).toEqual([{ provider: 'github' }]);
+});
+
+it('asks for one email confirmation when the proven address is not the account primary', async () => {
+  const fixture = await seed('github');
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    expect(
+      await (
+        await call({
+          provider: 'github',
+          subject: fixture.subject,
+          emailHint: 'a-different-address@example.test',
+        })
+      ).json()
+    ).toEqual({ outcome: 'mailbox_unverified' });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"uts.sign_in_resolve.mailbox_unverified"')
+    );
+  } finally {
+    warn.mockRestore();
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('asks for one email confirmation when the sign-in proves no address at all', async () => {
+  const fixture = await seed('github');
+  expect(await (await call({ provider: 'github', subject: fixture.subject })).json()).toEqual({
+    outcome: 'mailbox_unverified',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('asks for one email confirmation when a production copy must refresh a foreign proof', async () => {
+  const fixture = await seed('github');
+  mockMirror.mockResolvedValueOnce({
+    outcome: 'unsupported_snapshot',
+    reason: 'mailbox_proof_refresh_required',
+  });
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome: 'mailbox_unverified' });
+  expect(mockSend).not.toHaveBeenCalled();
 });

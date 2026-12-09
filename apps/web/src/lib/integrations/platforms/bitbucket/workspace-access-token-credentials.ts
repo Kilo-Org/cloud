@@ -21,7 +21,7 @@ import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
 } from '@kilocode/db/unattended-work-grants';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { hasForgeGrantMetadataKey } from '../git-forge-grants';
 import {

@@ -42,23 +42,18 @@ import {
   shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import {
+  backfillWorktreeSessionManifest,
   classifyHostedPrecreate,
   emptyReconciliationSummary,
-  mergeWorktreeSessionManifest,
-  sameSessionManifest,
   summarizeHostedReconciliation,
   type HostedReconciliationSummary,
 } from '@kilocode/db/worktree-session-manifest-backfill';
-import { worktreeSessionManifestEntrySchema } from '@kilocode/session-ingest-contracts';
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClient,
 } from '@kilocode/worker-utils/session-sync-internal-client';
 import type { SessionSyncPrincipal } from '@kilocode/worker-utils/session-sync-internal-contract';
-import { and, asc, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
-import { z } from 'zod';
-
-const manifestSchema = z.array(worktreeSessionManifestEntrySchema);
+import { and, asc, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 
 function loadEnvFile(path: string) {
   if (!existsSync(path)) return;
@@ -106,6 +101,7 @@ loadEnvFile(resolve(process.cwd(), '.env'));
 type ManifestSummary = {
   worktreesScanned: number;
   worktreesUpdated: number;
+  worktreesSkipped: number;
   entriesAdded: number;
   unresolved: number;
 };
@@ -151,6 +147,7 @@ async function backfillManifests(
   const summary: ManifestSummary = {
     worktreesScanned: 0,
     worktreesUpdated: 0,
+    worktreesSkipped: 0,
     entriesAdded: 0,
     unresolved: 0,
   };
@@ -159,8 +156,8 @@ async function backfillManifests(
     const worktrees = await db
       .select({
         worktreeId: cloud_agent_worktrees.worktree_id,
-        kiloUserId: cloud_agent_worktrees.kilo_user_id,
-        sessionManifest: cloud_agent_worktrees.session_manifest,
+        deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+        deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
       })
       .from(cloud_agent_worktrees)
       .where(gt(cloud_agent_worktrees.worktree_id, cursor))
@@ -173,76 +170,20 @@ async function backfillManifests(
 
     for (const worktree of worktrees) {
       summary.worktreesScanned += 1;
-      const parsedStored = manifestSchema.safeParse(worktree.sessionManifest);
-      if (!parsedStored.success) {
+      // The per-worktree call re-reads and locks the current state in write mode, so a chat
+      // deleted or a workspace entering deletion after this page was read is never resurrected.
+      const result = await backfillWorktreeSessionManifest(db, {
+        worktreeId: worktree.worktreeId,
+        dryRun,
+      });
+      if (result.status === 'updated') {
+        summary.worktreesUpdated += 1;
+        summary.entriesAdded += result.entriesAdded;
+      } else if (result.status === 'invalid') {
         summary.unresolved += 1;
         if (verbose) console.error(`worktree ${worktree.worktreeId}: stored manifest is not valid`);
-        continue;
-      }
-      const members = await db
-        .select({
-          sessionId: cli_sessions_v2.session_id,
-          cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-          createdAt: cli_sessions_v2.created_at,
-        })
-        .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.cloud_agent_worktree_id, worktree.worktreeId),
-            eq(cli_sessions_v2.kilo_user_id, worktree.kiloUserId),
-            isNull(cli_sessions_v2.parent_session_id),
-            isNotNull(cli_sessions_v2.cloud_agent_session_id)
-          )
-        )
-        .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
-      const candidates = members.flatMap(member => {
-        if (member.cloudAgentSessionId === null) return [];
-        const createdAt = new Date(member.createdAt).toISOString();
-        return [
-          {
-            sessionId: member.sessionId,
-            cloudAgentSessionId: member.cloudAgentSessionId,
-            createdAt: Number.isFinite(Date.parse(createdAt))
-              ? createdAt
-              : new Date(0).toISOString(),
-          },
-        ];
-      });
-
-      let stored = parsedStored.data;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const merged = mergeWorktreeSessionManifest(stored, candidates);
-        if (sameSessionManifest(stored, merged)) break;
-        if (dryRun) {
-          summary.entriesAdded += merged.length - stored.length;
-          summary.worktreesUpdated += 1;
-          break;
-        }
-        // Compare-and-set on the observed manifest: a chat appended after the read survives.
-        const updated = await db.execute<{ worktree_id: string }>(sql`
-          UPDATE ${cloud_agent_worktrees}
-          SET session_manifest = ${JSON.stringify(merged)}::jsonb
-          WHERE worktree_id = ${worktree.worktreeId}
-            AND session_manifest = ${JSON.stringify(stored)}::jsonb
-          RETURNING worktree_id
-        `);
-        if (updated.rows.length > 0) {
-          summary.worktreesUpdated += 1;
-          summary.entriesAdded += merged.length - stored.length;
-          break;
-        }
-        const [current] = await db
-          .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
-          .from(cloud_agent_worktrees)
-          .where(eq(cloud_agent_worktrees.worktree_id, worktree.worktreeId))
-          .limit(1);
-        const reparsed = manifestSchema.safeParse(current?.sessionManifest);
-        if (!reparsed.success) {
-          summary.unresolved += 1;
-          break;
-        }
-        stored = reparsed.data;
-        if (attempt === 2) summary.unresolved += 1;
+      } else if (result.status === 'skipped') {
+        summary.worktreesSkipped += 1;
       }
     }
     if (worktrees.length < batchSize) break;

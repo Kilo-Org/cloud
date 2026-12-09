@@ -295,3 +295,53 @@ export function updateMetadata(
     notification: type === undefined ? undefined : snapshot(db, type, now, next),
   };
 }
+
+/**
+ * The exact-binding tombstone row for an authorized journal deletion that arrives before the
+ * control plane's delayed precreate. The row keeps no user-visible content, holds no tenant
+ * admission (`tenant_lease = -1`), and is never added to the creator index. A later precreate
+ * with the same identity fails closed on `deleted_at`, so the delayed create cannot resurrect a
+ * deleted session as an immortal hosted object.
+ */
+export function fenceMissingHostedSession(
+  db: Db,
+  principal: Principal,
+  sessionID: string,
+  cloudAgentSessionId: string,
+  now: number
+): Meta {
+  db.insert(sessionTable)
+    .values({
+      key: KEY,
+      session_id: sessionID,
+      tenant_type: principal.tenant.type,
+      tenant_id: principal.tenant.id,
+      creator_id: principal.userID,
+      source_id: null,
+      producer_epoch: 0,
+      hosted_allocation_id: null,
+      last_transition_id: null,
+      run_batches: 0,
+      retention_policy: HOSTED_RETENTION,
+      cloud_agent_session_id: cloudAgentSessionId,
+      created_on_platform: null,
+      title_override: null,
+      last_activity_at: now,
+      position: 0,
+      revision: 0,
+      batches: 0,
+      entity_count: 0,
+      inline_bytes: 0,
+      blob_bytes: 0,
+      tenant_lease: -1,
+      created_at: now,
+      updated_at: now,
+      last_write_at: now,
+      deleted_at: now,
+    })
+    .run();
+  db.insert(sessionRoles).values({ principal_id: principal.userID, role: 'owner' }).run();
+  const created = load(db);
+  if (!created) throw new Error('The fenced session row is missing');
+  return created;
+}

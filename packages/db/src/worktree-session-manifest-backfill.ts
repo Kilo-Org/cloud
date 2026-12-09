@@ -1,4 +1,12 @@
-import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
+import {
+  worktreeSessionManifestEntrySchema,
+  type WorktreeSessionManifestEntry,
+} from '@kilocode/session-ingest-contracts';
+import { asc, and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { z } from 'zod';
+
+import type { WorkerDb } from './client';
+import { cli_sessions_v2, cloud_agent_worktrees } from './schema';
 
 /**
  * The pure planning half of `scripts/backfill-worktree-session-manifest.ts`. The script owns the
@@ -105,4 +113,127 @@ export function summarizeHostedReconciliation(
     const code = failureCode ?? 'unknown';
     summary.failures[code] = (summary.failures[code] ?? 0) + 1;
   }
+}
+
+const worktreeManifestSchema = z.array(worktreeSessionManifestEntrySchema);
+
+export type WorktreeManifestBackfillResult =
+  | { status: 'updated'; entriesAdded: number }
+  | { status: 'unchanged' }
+  | { status: 'skipped'; reason: 'deleting' | 'missing' }
+  | { status: 'invalid' };
+
+type WorktreeRow = {
+  kilo_user_id: string;
+  session_manifest: unknown;
+  deletion_started_at: string | null;
+  deletion_completed_at: string | null;
+};
+
+function planManifest(
+  stored: unknown,
+  members: readonly WorktreeManifestCandidate[]
+):
+  | { kind: 'plan'; stored: WorktreeSessionManifestEntry[]; merged: WorktreeSessionManifestEntry[] }
+  | { kind: 'invalid' } {
+  const parsed = worktreeManifestSchema.safeParse(stored);
+  if (!parsed.success) return { kind: 'invalid' };
+  return {
+    kind: 'plan',
+    stored: parsed.data,
+    merged: mergeWorktreeSessionManifest(parsed.data, members),
+  };
+}
+
+/**
+ * Backfills one workspace's membership manifest with the committed state at write time.
+ *
+ * Write mode locks the worktree row in a short transaction (the same lock the registration and
+ * deletion paths take), skips a workspace whose deletion started or completed, and re-reads the
+ * live root chats inside that transaction. A chat deleted after the batch read therefore cannot be
+ * resurrected, and a workspace entering deletion cannot violate `cloud_agent_worktrees_deletion_check`.
+ * Dry-run performs the same reads and skips without locking or writing.
+ */
+export async function backfillWorktreeSessionManifest(
+  db: WorkerDb,
+  input: { worktreeId: string; dryRun: boolean }
+): Promise<WorktreeManifestBackfillResult> {
+  type ReadDb = Pick<WorkerDb, 'select'>;
+  const readMembers = (tx: ReadDb) =>
+    tx
+      .select({
+        sessionId: cli_sessions_v2.session_id,
+        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+        createdAt: cli_sessions_v2.created_at,
+      })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.cloud_agent_worktree_id, input.worktreeId),
+          isNull(cli_sessions_v2.parent_session_id),
+          isNotNull(cli_sessions_v2.cloud_agent_session_id)
+        )
+      )
+      .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
+
+  const candidates = (rows: Awaited<ReturnType<typeof readMembers>>) =>
+    rows.flatMap(row => {
+      if (row.cloudAgentSessionId === null) return [];
+      const parsed = new Date(row.createdAt);
+      return [
+        {
+          sessionId: row.sessionId,
+          cloudAgentSessionId:
+            row.cloudAgentSessionId as WorktreeManifestCandidate['cloudAgentSessionId'],
+          createdAt: Number.isNaN(parsed.getTime())
+            ? new Date(0).toISOString()
+            : parsed.toISOString(),
+        },
+      ];
+    });
+
+  if (input.dryRun) {
+    const [row] = await db
+      .select({
+        kilo_user_id: cloud_agent_worktrees.kilo_user_id,
+        session_manifest: cloud_agent_worktrees.session_manifest,
+        deletion_started_at: cloud_agent_worktrees.deletion_started_at,
+        deletion_completed_at: cloud_agent_worktrees.deletion_completed_at,
+      })
+      .from(cloud_agent_worktrees)
+      .where(eq(cloud_agent_worktrees.worktree_id, input.worktreeId))
+      .limit(1);
+    if (!row) return { status: 'skipped', reason: 'missing' };
+    if (row.deletion_started_at !== null || row.deletion_completed_at !== null)
+      return { status: 'skipped', reason: 'deleting' };
+    const planned = planManifest(row.session_manifest, candidates(await readMembers(db)));
+    if (planned.kind === 'invalid') return { status: 'invalid' };
+    const added = planned.merged.length - planned.stored.length;
+    return added === 0 ? { status: 'unchanged' } : { status: 'updated', entriesAdded: added };
+  }
+
+  return db.transaction(async tx => {
+    const [row] = (await tx
+      .select({
+        kilo_user_id: cloud_agent_worktrees.kilo_user_id,
+        session_manifest: cloud_agent_worktrees.session_manifest,
+        deletion_started_at: cloud_agent_worktrees.deletion_started_at,
+        deletion_completed_at: cloud_agent_worktrees.deletion_completed_at,
+      })
+      .from(cloud_agent_worktrees)
+      .where(eq(cloud_agent_worktrees.worktree_id, input.worktreeId))
+      .limit(1)
+      .for('update')) as unknown as WorktreeRow[];
+    if (!row) return { status: 'skipped', reason: 'missing' };
+    if (row.deletion_started_at !== null || row.deletion_completed_at !== null)
+      return { status: 'skipped', reason: 'deleting' };
+    const planned = planManifest(row.session_manifest, candidates(await readMembers(tx)));
+    if (planned.kind === 'invalid') return { status: 'invalid' };
+    if (sameSessionManifest(planned.stored, planned.merged)) return { status: 'unchanged' };
+    await tx
+      .update(cloud_agent_worktrees)
+      .set({ session_manifest: planned.merged })
+      .where(eq(cloud_agent_worktrees.worktree_id, input.worktreeId));
+    return { status: 'updated', entriesAdded: planned.merged.length - planned.stored.length };
+  });
 }

@@ -143,7 +143,11 @@ function deletionState(row: CloudAgentWorktree): CloudAgentWorktreeDeletionState
   };
 }
 
-async function authorize(
+/**
+ * Live authorization for an initiated action: exact owner and tenant, and a current organization
+ * membership when the workspace is organization-owned. This is the only place membership is read.
+ */
+async function authorizeLive(
   db: WorktreeDb,
   row: CloudAgentWorktree | undefined,
   params: CloudAgentWorktreeDeletionParams
@@ -163,13 +167,55 @@ async function authorize(
   return row;
 }
 
+/**
+ * Authorization for a step that continues an already-started deletion journal. The membership was
+ * checked when the deletion was initiated; a membership that ended since then must not stop the
+ * journal, or its sessions would never be tombstoned. The exact owner, tenant and a started
+ * journal (with its manifest unless the tombstone is already complete) prove the same workspace.
+ */
+function authorizeStartedJournal(
+  row: CloudAgentWorktree | undefined,
+  params: CloudAgentWorktreeDeletionParams
+): CloudAgentWorktree {
+  if (
+    !row ||
+    row.kilo_user_id !== params.kiloUserId ||
+    row.organization_id !== (params.organizationId ?? null) ||
+    row.deletion_started_at === null ||
+    (row.deletion_completed_at === null &&
+      !cloudAgentWorktreeDeletionManifestSchema.safeParse(row.deletion_manifest).success)
+  ) {
+    throw new Error(WORKTREE_ACCESS_DENIED);
+  }
+  return row;
+}
+
+/** Locks a workspace for an initiated action and authorizes it live. */
 async function lockWorktree(db: WorktreeDb, params: CloudAgentWorktreeDeletionParams) {
   const [row] = await db
     .select()
     .from(cloud_agent_worktrees)
     .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId))
     .for('update');
-  return authorize(db, row, params);
+  return authorizeLive(db, row, params);
+}
+
+/**
+ * Locks a workspace for a journal step. A workspace whose journal has started continues with
+ * `authorizeStartedJournal`; a not-yet-started one is still a new action and needs live membership.
+ */
+async function lockWorktreeForJournalStep(
+  db: WorktreeDb,
+  params: CloudAgentWorktreeDeletionParams
+) {
+  const [row] = await db
+    .select()
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId))
+    .for('update');
+  return row !== undefined && row.deletion_started_at !== null
+    ? authorizeStartedJournal(row, params)
+    : authorizeLive(db, row, params);
 }
 
 /**
@@ -463,7 +509,7 @@ async function beginWorktreeDeletionOn(
   tx: WorktreeDb,
   params: BeginCloudAgentWorktreeDeletionParams
 ): Promise<CloudAgentWorktreeDeletionState> {
-  const row = await lockWorktree(tx, params);
+  const row = await lockWorktreeForJournalStep(tx, params);
   if (row.deletion_completed_at !== null) {
     // Only the server-derived scoped replay must prove this tombstone was the
     // same sole root. A legacy caller's retry against a pre-migration tombstone
@@ -722,8 +768,7 @@ export async function recordWorktreeCleanup(
     const db = getWorkerDb(env.HYPERDRIVE.connectionString);
     timing.setStage('sqlTransaction');
     const result = await db.transaction(async tx => {
-      const row = await lockWorktree(tx, params);
-      if (row.deletion_started_at === null) throw new Error('worktree_deletion_not_started');
+      const row = await lockWorktreeForJournalStep(tx, params);
       const state = deletionState(row);
       if (state.completed) return state;
       await lockRoots(tx, params);
@@ -792,8 +837,7 @@ export async function canDestroyWorktreeSandbox(
     .select()
     .from(cloud_agent_worktrees)
     .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId));
-  const worktree = await authorize(db, row, params);
-  if (worktree.deletion_started_at === null) throw new Error('worktree_deletion_not_started');
+  const worktree = authorizeStartedJournal(row, params);
   const targetIds = new Set(
     deletionState(worktree).manifest.sessions.map(session => session.sessionId)
   );
@@ -929,7 +973,7 @@ async function deleteWorktreeContentCore(
       .select()
       .from(cloud_agent_worktrees)
       .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId));
-    const worktree = await authorize(tx, row, params);
+    const worktree = authorizeStartedJournal(row, params);
     if (worktree.deletion_started_at !== null && worktree.deletion_completed_at === null)
       await assertNoUnregisteredChildren(
         tx,
@@ -961,7 +1005,7 @@ async function deleteWorktreeContentCore(
   }
   timing.setStage('sqlTransaction');
   const { deletedSessionIds, deletedSessions } = await db.transaction(async tx => {
-    const current = await lockWorktree(tx, params);
+    const current = await lockWorktreeForJournalStep(tx, params);
     if (current.deletion_completed_at !== null)
       return { deletedSessionIds: current.deleted_session_ids, deletedSessions: [] };
     const currentIds = deletionState(current).manifest.sessions.map(session => session.sessionId);
@@ -1075,7 +1119,7 @@ async function finalizeWorktreeDeletion(
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   timing.setStage('finalize');
   const deletedSessionIds = await db.transaction(async tx => {
-    const current = await lockWorktree(tx, params);
+    const current = await lockWorktreeForJournalStep(tx, params);
     if (current.deletion_completed_at !== null) return current.deleted_session_ids;
     const currentIds = deletionState(current).manifest.sessions.map(session => session.sessionId);
     const cleaned = new Set(sessionIds);

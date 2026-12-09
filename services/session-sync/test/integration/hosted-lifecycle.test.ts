@@ -1122,6 +1122,66 @@ describe('hosted retention and deletion', () => {
     ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
   });
 
+  it('fences a journal delete that arrives before the delayed precreate', async () => {
+    const principal = personal(`hosted-early-delete-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const journal = {
+      version: 1 as const,
+      principal,
+      cleanup: { mode: 'authorized_journal' as const, cloudAgentSessionId: 'cloud-early-delete' },
+    };
+
+    // The workspace is deleted before the delayed precreate reaches this object.
+    expect(await stub.deleteHostedSession({ sessionID, request: journal })).toMatchObject({
+      ok: true,
+      value: { session: { deleted: true, cloudAgentSessionId: 'cloud-early-delete' } },
+    });
+    // The delayed create must not resurrect the deleted session.
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: precreateRequest(principal, { cloudAgentSessionId: 'cloud-early-delete' }),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'session_deleted' } });
+    // An exact replay reports the same tombstone; a mismatched binding cannot.
+    expect(await stub.deleteHostedSession({ sessionID, request: journal })).toMatchObject({
+      ok: true,
+      value: { session: { deleted: true } },
+    });
+    expect(
+      await stub.deleteHostedSession({
+        sessionID,
+        request: {
+          ...journal,
+          cleanup: { mode: 'authorized_journal', cloudAgentSessionId: 'cloud-other-delete' },
+        },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'source_conflict' } });
+
+    // The fence holds no visible summary and no tenant admission.
+    expect(
+      await getTenantStub(testEnv, { type: 'user', id: principal.userID }).getSessionSummaries({
+        tenant: principal.tenant,
+        sessionIds: [sessionID],
+      })
+    ).toMatchObject({ ok: true, value: { summaries: [] } });
+    expect(await tenantUsage(principal)).toEqual({ id: 1, sessions: 0, bytes: 0 });
+
+    // A live broker delete on a missing session keeps answering `session_not_found`.
+    const missingID = newSessionID();
+    const missing = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: missingID,
+    });
+    expect(
+      await missing.deleteHostedSession({
+        sessionID: missingID,
+        request: { version: 1, principal },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'session_not_found' } });
+  });
+
   it('tombstones a hosted session on explicit delete and account erasure only', async () => {
     const principal = personal(`hosted-delete-${crypto.randomUUID()}`);
     const explicit = await precreated(principal);

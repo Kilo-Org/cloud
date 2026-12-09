@@ -1134,9 +1134,13 @@ export class SessionSyncDO extends DurableObject<Env> {
     if (!parsed.ok) return parsed;
     const { sessionID, request } = parsed.value;
     const principal = request.principal;
+    const journal = request.cleanup?.mode === 'authorized_journal' ? request.cleanup : undefined;
+    // A journal deletion can arrive before the control plane's delayed precreate. Fence the exact
+    // binding now, so the later create fails closed instead of resurrecting a deleted session.
+    const fenced = await this.fenceJournalBeforePrecreate(principal, sessionID, journal);
+    if (!fenced.ok) return fenced;
     const missing = this.missingSession();
     if (missing) return missing;
-    const journal = request.cleanup?.mode === 'authorized_journal' ? request.cleanup : undefined;
     const erased = await this.tombstone(principal, sessionID, 'hosted', journal);
     if (!erased.ok) return erased;
     if (erased.value.created) await this.pushSummaryNow(erased.value.meta);
@@ -1145,6 +1149,59 @@ export class SessionSyncDO extends DurableObject<Env> {
     const meta = session.load(this.db);
     if (!meta) return fail('session_not_found', 'The session is not registered');
     return { ...ok({ session: session.binding(this.db, meta) }), r2Ms: finished.value };
+  }
+
+  /**
+   * A journal deletion that arrives before its session row gets an exact-binding tombstone fence
+   * instead of a `session_not_found` answer, so a delayed precreate cannot create an immortal
+   * hosted object for a deleted workspace. An abandoned precreate intent is reconciled first, so
+   * its creator-index row and tenant reservation are released before the fence is written.
+   */
+  private async fenceJournalBeforePrecreate(
+    principal: Principal,
+    sessionID: string,
+    journal: { cloudAgentSessionId: string } | undefined
+  ): Promise<Result<null>> {
+    if (journal === undefined) return ok(null);
+    if (this.hasStoredSchema() && session.load(this.db) !== undefined) return ok(null);
+    return this.serial(async () => {
+      await this.initialize();
+      if (session.load(this.db) !== undefined) return ok(null);
+      const pending = this.pendingRegistration;
+      if (pending !== undefined) {
+        const released = await this.tenantCall(() =>
+          getTenantStub(this.env, pending.tenant).release({
+            tenant: pending.tenant,
+            sessionID: pending.sessionID,
+            bytes: 0,
+          })
+        );
+        if (!released.ok) return released;
+        const creatorID = pending.creatorID;
+        if (creatorID !== undefined) {
+          const forgotten = await this.tenantCall(() =>
+            getTenantStub(this.env, { type: 'user', id: creatorID }).forgetCreatedSession({
+              tenant: pending.tenant,
+              sessionID: pending.sessionID,
+              bytes: 0,
+            })
+          );
+          if (!forgotten.ok) return forgotten;
+        }
+        await this.ctx.storage.delete('pendingRegistration');
+        this.pendingRegistration = undefined;
+      }
+      const fenced = this.tx(() =>
+        hosted.fenceMissingHostedSession(
+          this.db,
+          principal,
+          sessionID,
+          journal.cloudAgentSessionId,
+          Date.now()
+        )
+      );
+      return fenced.ok ? ok(null) : fenced;
+    });
   }
 
   override async alarm(): Promise<void> {

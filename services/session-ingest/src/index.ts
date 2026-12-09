@@ -9,12 +9,22 @@ export { app } from './app';
 import { app } from './app';
 import { queue } from './queue-consumer';
 import type { Env } from './env';
-import { drainSessionErases } from './services/session-erasure';
+import {
+  drainSessionErases,
+  logSessionErasePending,
+  sessionEraseFailureReason,
+} from './services/session-erasure';
 
 export default {
   fetch: app.fetch,
   queue,
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-    await drainSessionErases(env, Date.now() + 20_000);
+    try {
+      await drainSessionErases(env, 'scheduled_sweep', Date.now() + 20_000);
+    } catch (error) {
+      // A scheduled handler must never pass an erase failure to the runtime; the next sweep
+      // retries the worklist.
+      logSessionErasePending('scheduled_sweep', sessionEraseFailureReason(error));
+    }
   },
 };

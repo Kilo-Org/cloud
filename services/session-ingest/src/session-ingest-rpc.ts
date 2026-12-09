@@ -1764,10 +1764,15 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     }
 
     if (parsed.requirePersonalSubtree) {
-      const complete = await drainSessionErases(this.env, Date.now() + 3_000, {
-        kiloUserId: parsed.kiloUserId,
-        rootSessionId: parsed.sessionId,
-      });
+      const complete = await drainSessionErases(
+        this.env,
+        'rpc_session_delete',
+        Date.now() + 3_000,
+        {
+          kiloUserId: parsed.kiloUserId,
+          rootSessionId: parsed.sessionId,
+        }
+      );
       if (!complete) throw new Error('session_erase_pending');
     } else {
       for (const sessionId of outcome.deleted ? outcome.deletedSessionIds : [parsed.sessionId]) {
@@ -1842,7 +1847,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         );
       }
     }
-    await drainSessionErases(this.env, Date.now() + 3_000, {
+    await drainSessionErases(this.env, 'rpc_session_delete', Date.now() + 3_000, {
       kiloUserId,
       rootSessionId: sessionId,
     });

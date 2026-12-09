@@ -63,10 +63,12 @@ jest.mock('./processUsage.shared', () => {
 
 const mockedErrorExceptInTest = jest.fn();
 const mockedLogExceptInTest = jest.fn();
+const mockedWarnExceptInTest = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/utils.server') as Record<string, unknown>),
   errorExceptInTest: (...args: unknown[]) => mockedErrorExceptInTest(...args),
   logExceptInTest: (...args: unknown[]) => mockedLogExceptInTest(...args),
+  warnExceptInTest: (...args: unknown[]) => mockedWarnExceptInTest(...args),
 }));
 
 import {
@@ -2655,6 +2657,7 @@ describe('makeErrorReadable', () => {
 
   it('answers a direct Z.ai coding-plan concurrency refusal with the plan limit and its retry hint', async () => {
     mockedLogExceptInTest.mockClear();
+    mockedWarnExceptInTest.mockClear();
     const result = await makeErrorReadable({
       provider: 'direct-byok',
       requestedModel: 'zai-coding/glm-5.4',
@@ -2673,8 +2676,9 @@ describe('makeErrorReadable', () => {
     expect(result?.headers.get('x-should-retry')).toBeNull();
     expect(mockedLogExceptInTest).toHaveBeenCalledWith(
       '[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal',
-      { status: 429, retryAfterSeconds: 17, retryAfterSource: 'provider' }
+      { status: 429, retryAfter: '17', retryAfterMs: null }
     );
+    expect(mockedWarnExceptInTest).not.toHaveBeenCalled();
     // The pinned runtime retries a 429 only when the body contains a rate-limit phrase.
     expect(expected).toMatch(/rate limit/i);
     await expect(result?.json()).resolves.toEqual({
@@ -2685,20 +2689,20 @@ describe('makeErrorReadable', () => {
   });
 
   it.each([
-    ['absent', undefined],
-    ['malformed', 'soon'],
-    ['zero', '0'],
+    ['absent', {}],
+    ['malformed', { 'Retry-After': 'soon' }],
+    ['a malformed Retry-After-Ms', { 'Retry-After-Ms': 'soon' }],
   ] as const)(
-    'falls back to an 8-12 second wait when the Z.ai retry hint is %s',
-    async (_name, hint) => {
-      mockedLogExceptInTest.mockClear();
+    'falls back to an 8-12 second wait and logs it when the Z.ai retry hint is %s',
+    async (_name, headers) => {
+      mockedWarnExceptInTest.mockClear();
       const result = await makeErrorReadable({
         provider: 'direct-byok',
         requestedModel: 'zai-coding/glm-5.4',
         request,
         response: Response.json(
           { error: { code: '1302', message: 'Rate limit reached for requests' } },
-          { status: 429, headers: hint === undefined ? undefined : { 'Retry-After': hint } }
+          { status: 429, headers }
         ),
         userByokProviderIds: ['zai-coding'],
       });
@@ -2707,26 +2711,63 @@ describe('makeErrorReadable', () => {
       expect(Number.isInteger(retryAfter)).toBe(true);
       expect(retryAfter).toBeGreaterThanOrEqual(8);
       expect(retryAfter).toBeLessThanOrEqual(12);
-      expect(mockedLogExceptInTest).toHaveBeenCalledWith(
-        '[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal',
-        { status: 429, retryAfterSeconds: retryAfter, retryAfterSource: 'fallback' }
+      expect(result?.headers.get('Retry-After-Ms')).toBeNull();
+      expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+        '[zaiCodingConcurrencyResponse] no usable upstream retry hint, answering a fallback Retry-After',
+        {
+          status: 429,
+          retryAfterSeconds: retryAfter,
+          upstreamRetryAfter: 'Retry-After' in headers ? headers['Retry-After'] : null,
+          upstreamRetryAfterMs: 'Retry-After-Ms' in headers ? headers['Retry-After-Ms'] : null,
+        }
       );
     }
   );
 
-  it('caps an oversized Z.ai retry hint at one minute', async () => {
+  it.each([
+    ['an oversized Retry-After', { 'Retry-After': '9999' }],
+    ['a zero Retry-After', { 'Retry-After': '0' }],
+    ['an HTTP-date Retry-After', { 'Retry-After': 'Wed, 09 Dec 2026 12:00:00 GMT' }],
+    ['only Retry-After-Ms', { 'Retry-After-Ms': '2500' }],
+    ['both headers', { 'Retry-After': '3', 'Retry-After-Ms': '2500' }],
+  ] as const)('forwards the Z.ai retry hint unchanged for %s', async (_name, headers) => {
+    mockedWarnExceptInTest.mockClear();
     const result = await makeErrorReadable({
       provider: 'direct-byok',
       requestedModel: 'zai-coding/glm-5.4',
       request,
       response: Response.json(
         { error: { code: '1302', message: 'Rate limit reached for requests' } },
-        { status: 429, headers: { 'Retry-After': '9999' } }
+        { status: 429, headers }
       ),
       userByokProviderIds: ['zai-coding'],
     });
 
-    expect(result?.headers.get('Retry-After')).toBe('60');
+    expect(result?.headers.get('Retry-After')).toBe(
+      'Retry-After' in headers ? headers['Retry-After'] : null
+    );
+    expect(result?.headers.get('Retry-After-Ms')).toBe(
+      'Retry-After-Ms' in headers ? headers['Retry-After-Ms'] : null
+    );
+    expect(mockedWarnExceptInTest).not.toHaveBeenCalled();
+  });
+
+  it('forwards the upstream retry headers on a rewritten BYOK error', async () => {
+    const result = await makeErrorReadable({
+      provider: 'direct-byok',
+      requestedModel: 'synthetic-model',
+      request,
+      response: Response.json(
+        { message: 'Rate limited' },
+        { status: 429, headers: { 'Retry-After': '42', 'Retry-After-Ms': '41500' } }
+      ),
+      userByokProviderIds: ['anthropic'],
+    });
+
+    expect(result?.status).toBe(429);
+    await expect(result?.json()).resolves.toMatchObject({ error_type: 'byok_error' });
+    expect(result?.headers.get('Retry-After')).toBe('42');
+    expect(result?.headers.get('Retry-After-Ms')).toBe('41500');
   });
 
   it.each([

@@ -4,6 +4,7 @@ import {
   UTS_SSO_START_PATH,
 } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
+import { type DeviceRenewalBinding, deviceRenewalReturnTo } from '../device/continuation';
 import { approvalSession } from '../device/verification';
 import {
   type SignInMethods,
@@ -34,8 +35,8 @@ export async function startSso(
   returnTo: string,
   /** The device approval's binding, when this start came from its always-offered SSO recovery. */
   deviceRecoveryApprovalSession: string | null = null,
-  /** The account an automatic device renewal is bound to; null for a form's own start. */
-  renewalAccount: string | null = null,
+  /** The initiating account and session of an automatic device renewal; null for a form's start. */
+  deviceRenewal: DeviceRenewalBinding | null = null,
   /** The page a failed start returns to when the stored path would keep no device continuation. */
   failureReturnTo: string | null = null
 ): Promise<Response> {
@@ -45,13 +46,14 @@ export async function startSso(
     methods,
     'workos',
     {
-      returnTo,
+      // The binding lives only in the flow row, so no browser cookie can drop it.
+      returnTo: deviceRenewal === null ? returnTo : deviceRenewalReturnTo(returnTo, deviceRenewal),
       intent: form.get('intent'),
       gatePass: form.get('gate_pass'),
       ssoDomain: email.split('@')[1],
       answer: 'page',
       deviceRecoveryApprovalSession,
-      renewalAccount,
+      clearDeviceCode: deviceRenewal !== null,
       failureReturnTo,
     },
     ({ state }, connection) =>

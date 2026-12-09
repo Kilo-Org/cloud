@@ -148,6 +148,7 @@ export async function readDeviceEntrySession(
     !live.recent && live.ssoConnectionId !== null ? await approvalContext(tx, live, rpId) : null;
   return {
     accountId: live.accountId,
+    sessionId: live.id,
     accountEmail: live.email,
     recent: live.recent,
     sso: live.ssoConnectionId !== null,

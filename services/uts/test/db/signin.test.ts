@@ -1114,6 +1114,7 @@ describe('device grant', () => {
     // A recent session, and a non-SSO one, read no passkey and no step-up at all.
     expect(await signIn.readDeviceEntrySession(fresh.hash, RP_ID)).toEqual({
       accountId,
+      sessionId: fresh.id,
       accountEmail: account.primary_email,
       recent: true,
       sso: false,

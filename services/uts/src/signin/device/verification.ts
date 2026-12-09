@@ -206,6 +206,7 @@ async function startStaleSso(
   sso: Extract<SsoConfig, { status: 'on' }>,
   accountEmail: string,
   accountId: string,
+  sessionId: string,
   cookie: string,
   failureReturnTo: string | null
 ): Promise<Response> {
@@ -217,7 +218,7 @@ async function startStaleSso(
     accountEmail,
     UTS_DEVICE_VERIFICATION_PATH,
     await approvalSession(cookie),
-    accountId,
+    { accountId, sessionId },
     failureReturnTo
   );
 }
@@ -281,6 +282,7 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
           sso,
           session.accountEmail,
           session.accountId,
+          session.sessionId,
           cookie,
           continuation?.location ?? null
         );
@@ -350,6 +352,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
             sso,
             read.accountEmail,
             read.accountId,
+            read.sessionId,
             cookie,
             null
           );
@@ -414,6 +417,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
             sso,
             read.accountEmail,
             read.accountId,
+            read.sessionId,
             cookie,
             null
           );

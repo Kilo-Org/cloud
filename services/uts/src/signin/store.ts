@@ -239,6 +239,8 @@ export type DeviceCodeRead =
 /** The live session of the device entry page, and the state a sign-in start from it reads. */
 export type DeviceEntrySession = {
   accountId: string;
+  /** The issuer session the entry page was rendered for: an automatic renewal is bound to it. */
+  sessionId: string;
   accountEmail: string;
   /** Whether the session signed in within the last 10 minutes (a typed code passes on it). */
   recent: boolean;

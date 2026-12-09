@@ -129,9 +129,63 @@ function deviceReturnOf(
   };
 }
 
+/** The internal query parameter that binds a device renewal, server-side only. */
+const RENEWAL_PARAM = 'uts_device_renew';
+
+/** The account and issuer session an automatic device renewal started for. */
+export type DeviceRenewalBinding = { accountId: string; sessionId: string };
+
+export type DeviceRenewalRead =
+  | { kind: 'none'; returnTo: string }
+  | { kind: 'bound'; binding: DeviceRenewalBinding; returnTo: string }
+  | { kind: 'invalid'; returnTo: string };
+
+/**
+ * The stored return path that binds a device renewal to its initiating account and session. The
+ * marker lives only in the flow row, never in a page, a `Location` or a cookie, so no browser can
+ * omit it to downgrade the renewal into an ordinary sign-in.
+ */
+export function deviceRenewalReturnTo(returnTo: string, binding: DeviceRenewalBinding): string {
+  const url = new URL(returnTo, 'https://issuer.invalid');
+  url.searchParams.set(
+    RENEWAL_PARAM,
+    Buffer.from(JSON.stringify([binding.accountId, binding.sessionId])).toString('base64url')
+  );
+  return `${url.pathname}?${url.searchParams.toString()}`;
+}
+
+/** The renewal binding a stored return path carries, and that path without the marker. */
+export function readDeviceRenewal(returnTo: string): DeviceRenewalRead {
+  const url = new URL(returnTo, 'https://issuer.invalid');
+  const value = url.searchParams.get(RENEWAL_PARAM);
+  if (value === null) return { kind: 'none', returnTo };
+  url.searchParams.delete(RENEWAL_PARAM);
+  const query = url.searchParams.toString();
+  const plain = `${url.pathname}${query === '' ? '' : `?${query}`}${url.hash}`;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+  } catch {
+    return { kind: 'invalid', returnTo: plain };
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2) return { kind: 'invalid', returnTo: plain };
+  const [accountId, sessionId]: unknown[] = parsed;
+  if (
+    typeof accountId !== 'string' ||
+    typeof sessionId !== 'string' ||
+    accountId.length === 0 ||
+    sessionId.length === 0 ||
+    accountId.length > 320 ||
+    sessionId.length > 64
+  )
+    return { kind: 'invalid', returnTo: plain };
+  return { kind: 'bound', binding: { accountId, sessionId }, returnTo: plain };
+}
+
 /** A return path without any code, for a page's way back: the device page's is the bare `/device`. */
 export function plainReturnPath(path: string): string {
-  return deviceReturnOf(path) === null ? path : UTS_DEVICE_VERIFICATION_PATH;
+  const stored = readDeviceRenewal(path).returnTo;
+  return deviceReturnOf(stored) === null ? stored : UTS_DEVICE_VERIFICATION_PATH;
 }
 
 /**
@@ -154,7 +208,9 @@ export async function emailReturnPath(
  * query-form code becomes a new continuation in this browser, any other device return path the
  * bare `/device`, and any other page returns as stored.
  */
-export function continuedReturnPath(stored: string): { returnTo: string; cookies: string[] } {
+export function continuedReturnPath(path: string): { returnTo: string; cookies: string[] } {
+  // The renewal binding is server-only: every path a browser receives leaves without it.
+  const stored = readDeviceRenewal(path).returnTo;
   const device = deviceReturnOf(stored);
   if (device === null) return { returnTo: stored, cookies: [] };
   // A live continuation (a step-up tile kept the browser's cookie) returns to its own page.

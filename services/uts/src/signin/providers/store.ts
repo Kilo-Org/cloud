@@ -126,6 +126,12 @@ export type CompleteFlowInput = {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   expectedAccount?: string;
+  /**
+   * The hash of the issuer session cookie the callback presented, for an automatic device
+   * renewal: its stored return path names that session, and the settlement refuses unless the
+   * request's session is still the live one of the same account.
+   */
+  currentSessionTokenHash?: Uint8Array;
   cliOrgSso?: CliOrgSsoBinding & { sessionTokenHash: Uint8Array | null };
   /**
    * The live authority of the connection the identity named, resolved by the caller before the

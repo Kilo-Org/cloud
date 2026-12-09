@@ -2,7 +2,7 @@ import { createExecutionContext } from 'cloudflare:test';
 import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
-import { sealedReturnPath } from '../../src/signin/device/continuation';
+import { deviceRenewalReturnTo, sealedReturnPath } from '../../src/signin/device/continuation';
 import { approvalSession, handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
@@ -1149,12 +1149,13 @@ describe('SSO routes', () => {
     ]);
   });
 
-  it('binds an automatic device SSO renewal to the account that started it', async () => {
+  it('binds an automatic device SSO renewal in the stored return path, not a cookie', async () => {
     const appOrganizationId = crypto.randomUUID();
-    const renewalAccount = 'oauth/device-renewal';
+    const binding = { accountId: 'oauth/device-renewal', sessionId: crypto.randomUUID() };
+    const marked = deviceRenewalReturnTo('/device', binding);
     const renewalFlow = {
       intent: 'sign_in' as const,
-      returnTo: '/device',
+      returnTo: marked,
       connection: 'conn_1',
       organization: 'org_1',
       appOrganizationId,
@@ -1171,10 +1172,10 @@ describe('SSO routes', () => {
     };
     const completed: CompleteFlowResult = {
       outcome: 'signed_in',
-      returnTo: '/device',
+      returnTo: marked,
       signedIn: {
         sessionId: crypto.randomUUID(),
-        accountId: renewalAccount,
+        accountId: binding.accountId,
         accountCreated: false,
         methodLinked: false,
       },
@@ -1187,9 +1188,10 @@ describe('SSO routes', () => {
     });
     const sso = methods.settings.sso;
     if (sso.status !== 'on') throw new Error('expected SSO on');
+    const session = 'D'.repeat(43);
     const started = await startSso(
       new Request(`${ISSUER}/device`, {
-        headers: { Cookie: `${SESSION_COOKIE}=${'D'.repeat(43)}` },
+        headers: { Cookie: `${SESSION_COOKIE}=${session}` },
       }),
       methods,
       sso,
@@ -1197,22 +1199,20 @@ describe('SSO routes', () => {
       'person@example.test',
       '/device',
       null,
-      renewalAccount
+      binding
     );
-    const cookies = setCookies(started);
-    const flowCookie = cookies.find(cookie => cookie.startsWith('__Host-uts_flow_'));
-    const renewalCookie = cookies.find(cookie => cookie.startsWith('__Host-uts_renew_'));
-    if (flowCookie === undefined || renewalCookie === undefined)
-      throw new Error('expected the flow and renewal cookies');
-    const target =
-      /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(await started.text())?.[1] ?? '';
+    // The binding is in the stored flow only: no page or URL carries it.
+    expect(calls.find(call => call.method === 'startFlow')?.input).toMatchObject({
+      returnTo: expect.stringContaining('uts_device_renew='),
+    });
+    const html = await started.text();
+    expect(html).not.toContain('uts_device_renew');
+    expect(html).toContain('id="device-code-clear"');
+    const flowCookie = setCookies(started).find(cookie => cookie.startsWith('__Host-uts_flow_'));
+    if (flowCookie === undefined) throw new Error('expected the flow cookie');
+    const target = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1] ?? '';
     const state = new URL(target.replaceAll('&amp;', '&')).searchParams.get('state');
     if (state === null) throw new Error('expected the flow state');
-    const pair = (cookie: string) => cookie.split(';')[0];
-    const callback = (renewal = renewalCookie) =>
-      new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
-        headers: { Cookie: `${pair(flowCookie)}; ${pair(renewal)}` },
-      });
     const identityOfB = async () => ({
       status: 'ok' as const,
       identity: {
@@ -1223,31 +1223,52 @@ describe('SSO routes', () => {
         workosOrganizationId: 'org_1',
       },
     });
+    const callback = (cookie: string | null) =>
+      new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
+        headers: {
+          Cookie:
+            cookie === null ? flowCookie.split(';')[0] : `${flowCookie.split(';')[0]}; ${cookie}`,
+        },
+      });
 
-    // The settlement sees the initiating account even though another account completes SSO, so
-    // the identity store refuses it with `link_required` and opens no session.
-    const finished = await finishFlow(callback(), methods, 'workos', state, identityOfB);
-    expect(finished.status).toBe(303);
-    expect(calls.find(call => call.method === 'completeFlow')?.input).toMatchObject({
-      expectedAccount: renewalAccount,
-    });
-
-    // A binding cookie that does not verify refuses the callback before the provider's code.
-    const [, value] = pair(renewalCookie).split('=');
-    const [encoded, mac] = (value ?? '').split('.');
-    if (encoded === undefined || mac === undefined) throw new Error('expected a signed value');
-    const bad = `${pair(renewalCookie).split('=')[0]}=${encoded}.${
-      mac.startsWith('A') ? 'B' : 'A'
-    }${mac.slice(1)}`;
-    const other = methodsWith({
-      readFlow: async () => renewalFlow,
-      completeFlow: async () => completed,
-    });
+    // Without the initiating session cookie the callback is refused before the settlement.
     const exchange = vi.fn(identityOfB);
-    const refused = await finishFlow(callback(bad), other.methods, 'workos', state, exchange);
+    const refused = await finishFlow(callback(null), methods, 'workos', state, exchange);
     expect(refused.status).toBe(400);
     expect(exchange).not.toHaveBeenCalled();
-    expect(other.calls.some(call => call.method === 'completeFlow')).toBe(false);
+    expect(calls.some(call => call.method === 'completeFlow')).toBe(false);
+
+    // With it, the settlement receives its hash and the completed redirect strips the marker.
+    const finished = await finishFlow(
+      callback(`${SESSION_COOKIE}=${session}`),
+      methods,
+      'workos',
+      state,
+      identityOfB
+    );
+    expect(finished.status).toBe(303);
+    expect(new URL(finished.headers.get('Location') ?? '', ISSUER).pathname).toBe('/device');
+    expect(calls.find(call => call.method === 'completeFlow')?.input).toMatchObject({
+      currentSessionTokenHash: await sha256(session),
+    });
+  });
+
+  it('keeps the tab code on an ordinary WorkOS sign-in that returns to /device', async () => {
+    const { methods } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const response = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/start`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'email=Person%40Corp.Example&return_to=%2Fdevice',
+      }),
+      '/signin/sso/start',
+      methods
+    );
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('data-page="continue"');
+    expect(html).not.toContain('device-code-clear');
   });
 
   it('links a cancelled hinted SSO start back to the SSO form, not the old session confirmation', async () => {
@@ -2971,6 +2992,7 @@ describe('email routes', () => {
     const device = fakeSignIn({
       readDeviceEntrySession: async () => ({
         accountId: 'oauth/person',
+        sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
         accountEmail: 'person@example.com',
         recent: true,
         sso: false,
@@ -3058,6 +3080,7 @@ describe('email routes', () => {
     const device = fakeSignIn({
       readDeviceEntrySession: async () => ({
         accountId: 'oauth/person',
+        sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
         accountEmail: 'person@example.com',
         recent: true,
         sso: false,

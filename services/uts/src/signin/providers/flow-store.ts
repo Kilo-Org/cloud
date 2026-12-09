@@ -10,6 +10,7 @@ import {
 } from '../../sso-authority/ports';
 import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
 import { localSsoActivation, selectedCliOrgAuthority } from '../../subjects/selected-sso';
+import { readDeviceRenewal } from '../device/continuation';
 import {
   addSignInMethod,
   bytes,
@@ -334,8 +335,27 @@ export async function completeFlow(
     });
   if (!flow) return { outcome: 'invalid_state' };
 
-  const { returnTo } = flow;
+  // An automatic device renewal is bound in its own stored return path, so no browser cookie
+  // can drop the binding. The initiating session must still be the request's live one, and the
+  // settlement may only open a session for that account; a sign-out, revocation, expiry or
+  // replacement refuses here without creating a session.
+  const renewal = readDeviceRenewal(flow.returnTo);
+  const returnTo = renewal.returnTo;
+  if (renewal.kind === 'invalid') return { outcome: 'invalid_state' };
   let expectedAccount = input.expectedAccount;
+  if (renewal.kind === 'bound') {
+    const live =
+      input.currentSessionTokenHash === undefined
+        ? undefined
+        : await liveBrowserSession(tx, input.currentSessionTokenHash);
+    if (
+      !live ||
+      live.id !== renewal.binding.sessionId ||
+      live.accountId !== renewal.binding.accountId
+    )
+      return { outcome: 'invalid_state' };
+    expectedAccount = renewal.binding.accountId;
+  }
   if (input.cliOrgSso !== undefined) {
     const source = await cliOrgSsoSource(tx, input.cliOrgSso, cliAuthority);
     if (

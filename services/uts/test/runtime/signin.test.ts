@@ -870,6 +870,7 @@ describe('device verification page', () => {
   /** The live session the entry page finds before a code is entered. */
   const entrySession = (overrides: Partial<DeviceEntrySession> = {}): DeviceEntrySession => ({
     accountId: 'oauth/runtime-user',
+    sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
     accountEmail: 'issuer-account@example.test',
     recent: true,
     sso: false,
@@ -1127,9 +1128,10 @@ describe('device verification page', () => {
     const workos = new URL(workosUrl?.replaceAll('&amp;', '&') ?? 'about:blank');
     expect(workos.searchParams.get('connection')).toBe('conn_1');
     expect(asked).toEqual(['example.test']);
-    expect(starts[0]).toMatchObject({ provider: 'workos', returnTo: '/device' });
-    // The renewal is bound to the session's account, and the tab's code ends before WorkOS.
-    expect(response.headers.get('Set-Cookie')).toContain('__Host-uts_renew_');
+    expect(starts[0]).toMatchObject({ provider: 'workos' });
+    // The renewal binding is stored only in the flow's return path; no page carries it.
+    expect(starts[0]?.returnTo).toContain('uts_device_renew=');
+    expect(html).not.toContain('uts_device_renew');
     expect(html).toContain('id="device-code-clear"');
     // One store read, before the page decided anything.
     expect(store.calls.map(call => call.method)).toEqual(['readDeviceEntrySession']);
@@ -1191,8 +1193,16 @@ describe('device verification page', () => {
     // The continuation stays: its cookie and its `?flow=` back link survive the failure.
     expect(response.headers.get('Set-Cookie')).toBeNull();
     const html = await response.text();
-    expect(html).toContain(`href="${location}" class="back-link"`);
+    const href = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(html)?.[1];
+    const back = new URL(href ?? '', config.endpoints.issuer);
+    expect(back.pathname + back.search).toBe(new URL(location).pathname + new URL(location).search);
     expect(html).not.toContain(ended(flow));
+    // The way back still hands the code over, so the retry needs no second link.
+    const retried = await handleDevicePage(
+      pageNavigation(back.href, 'none', `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(fakeSignIn({ readDeviceEntrySession: async () => entrySession() }).deps)
+    );
+    expect(await retried.text()).toContain('<div id="device-code-handoff" data-code="BCDF-GHJK"');
   });
 
   it('keeps the code field for a cross-site subresource request', async () => {

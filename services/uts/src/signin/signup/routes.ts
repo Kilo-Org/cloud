@@ -52,12 +52,15 @@ function siteKeyOf(methods: SignInMethods): string | null {
 
 /**
  * Whether this card must pass Turnstile before the create: every OAuth identity, and an email
- * identity whose start ran no Turnstile of its own (a native start proves the device instead).
- * The render and the submission read this one predicate, so a card that must verify always
- * renders the widget and a verifier that disappears keeps the card retryable, never skips.
+ * identity whose start ran no Turnstile of its own (a native start proves the device instead)
+ * while Turnstile is configured here at all. An email start on a port with no Turnstile
+ * configured (the development recording port) has no check to run. The render and the
+ * submission read this one predicate, so a card that must verify always renders the widget
+ * and a verifier that disappears keeps the card retryable, never skips.
  */
-function requiresVerification(pending: PendingSignUp): boolean {
-  return pending.provider !== 'email' || !pending.turnstilePassed;
+function requiresVerification(pending: PendingSignUp, methods: SignInMethods): boolean {
+  if (pending.provider !== 'email') return true;
+  return !pending.turnstilePassed && siteKeyOf(methods) !== null;
 }
 
 function expiredPage(): Response {
@@ -155,10 +158,10 @@ function cardPage(
   const origin = new URL(methods.config.endpoints.issuer).origin;
   const returnTo = safeReturnTo(pending.returnTo, origin);
   if (returnTo === null) return expiredPage();
-  const siteKey = requiresVerification(pending) ? siteKeyOf(methods) : null;
+  const siteKey = requiresVerification(pending, methods) ? siteKeyOf(methods) : null;
   // A card whose check cannot render has no usable submit. Keep the row and send the browser
   // back to the same card instead of showing an enabled button with no widget.
-  if (requiresVerification(pending) && siteKey === null) {
+  if (requiresVerification(pending, methods) && siteKey === null) {
     return unavailablePage(true, cardPath(pending));
   }
   return signUpCardPage({
@@ -245,7 +248,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
 
   // A card that must verify passes Turnstile here; only an email start's own passed check,
   // stored on the row, exempts it.
-  if (requiresVerification(pending)) {
+  if (requiresVerification(pending, methods)) {
     const check = methods.turnstile ?? null;
     if (check === null) {
       // The check this card rendered with is gone: keep the row and the binder, and send the

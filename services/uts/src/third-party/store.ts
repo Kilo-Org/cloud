@@ -190,8 +190,8 @@ export type ThirdPartyAccess = <Result>(
 
 export const declaresDeviceGrant = sql<boolean>`${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb`;
 
-/** Refresh stays eligible when the document omits `grant_types`, never when it lists grants without it. A declared device grant counts: its clients must enumerate `grant_types` for the device grant itself, and that grant's token answer carries the refresh token. */
-export const allowsRefreshGrant = sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.refreshToken] })}::jsonb OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb`;
+/** Refresh stays eligible when the document omits `grant_types`, never when it lists grants without it. A declared device grant counts: its clients must enumerate `grant_types` for the device grant itself, and that grant's token answer carries the refresh token. Parenthesized so it can sit inside an AND chain. */
+export const allowsRefreshGrant = sql<boolean>`(NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.refreshToken] })}::jsonb OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb)`;
 
 const clientFields = {
   status: thirdPartyClients.status,

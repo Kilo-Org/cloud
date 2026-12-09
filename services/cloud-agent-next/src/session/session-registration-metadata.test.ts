@@ -81,6 +81,7 @@ describe('session registration repository metadata', () => {
       if (!result.ok) throw new Error(result.error);
       expect(result.metadata.agent?.mode).toBe('foreman');
       expect(result.metadata.profile?.runtimeAgents).toBeUndefined();
+      expect(result.metadata.workspace?.githubAuthorization).toBe('task');
     }
   );
 
@@ -450,5 +451,110 @@ describe('session registration GitLab review identity', () => {
     if (!result.ok) throw new Error(result.error);
     const metadata = parseSessionMetadata(JSON.parse(JSON.stringify(result.metadata)));
     expect(metadata.repository).not.toHaveProperty('mergeRequestIid');
+  });
+});
+
+describe('session registration GitHub task authorization', () => {
+  const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
+  const member = (platform: 'github' | 'gitlab', repoFullName: string) => ({
+    identity:
+      platform === 'github'
+        ? { platform: 'github' as const, repoFullName }
+        : { platform: 'gitlab' as const, cloneUrl: `https://gitlab.example/${repoFullName}.git` },
+    repoFullName,
+    leaf: repoFullName.split('/')[1],
+  });
+  const github = { type: 'github' as const, repo: 'acme/widgets' };
+  const gitlab = { type: 'gitlab' as const, url: 'https://gitlab.example/acme/widgets.git' };
+  const plainGit = { type: 'git' as const, url: 'https://example.com/acme/widgets.git' };
+  const build = async (overrides: Record<string, unknown>) => {
+    const result = await buildSessionMetadataFromRegistration({
+      generatedBranch: GENERATED_BRANCH,
+      identity: { sessionId: 'workspace_task', userId: 'user_fixture' },
+      auth: {},
+      agent: { mode: 'code', model: 'kilo/test-model' },
+      ...overrides,
+    });
+    if (!result.ok) throw new Error(result.error);
+    return result.metadata;
+  };
+
+  it.each([
+    ['a GitHub launch repository', { repository: github }, 'task'],
+    ['a plain git launch repository', { repository: plainGit }, undefined],
+    ['a GitLab launch repository', { repository: gitlab }, undefined],
+    ['no repository', {}, undefined],
+  ])('authorizes %s as %s', async (_name, overrides, expected) => {
+    const metadata = await build(overrides);
+    expect(metadata.workspace?.githubAuthorization).toBe(expected);
+  });
+
+  it('keeps the task policy for a GitHub member of a mixed GitLab environment', async () => {
+    const metadata = await build({
+      repository: gitlab,
+      environment: {
+        environmentId: ENVIRONMENT_ID,
+        owner: { type: 'user', id: 'user_fixture' },
+        configurationRevision: 2,
+        repositories: [member('gitlab', 'acme/widgets'), member('github', 'acme/api')],
+      },
+    });
+    expect(metadata.workspace?.githubAuthorization).toBe('task');
+  });
+
+  it('keeps legacy authorization for an environment with no GitHub repository', async () => {
+    const metadata = await build({
+      repository: gitlab,
+      environment: {
+        environmentId: ENVIRONMENT_ID,
+        owner: { type: 'user', id: 'user_fixture' },
+        configurationRevision: 2,
+        repositories: [member('gitlab', 'acme/widgets'), member('gitlab', 'acme/api')],
+      },
+    });
+    expect(metadata.workspace?.githubAuthorization).toBeUndefined();
+  });
+
+  it('keeps repository-ID authorization for a pinned GitHub repository', async () => {
+    const metadata = await build({
+      repository: {
+        ...github,
+        githubIntegrationId: '12345678-1234-4234-8234-123456789abc',
+        githubRepositoryId: 4242,
+        allowUserAuthorization: false,
+      },
+    });
+    expect(metadata.repository).toMatchObject({ githubRepositoryId: 4242 });
+    expect(metadata.workspace?.githubAuthorization).toBeUndefined();
+  });
+
+  it('keeps legacy authorization for a V1 environment repository alone', async () => {
+    const metadata = await build({
+      repository: plainGit,
+      environment: {
+        environmentId: ENVIRONMENT_ID,
+        owner: { type: 'user', id: 'user_fixture' },
+        configurationRevision: 2,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      },
+    });
+    expect(metadata.workspace?.githubAuthorization).toBeUndefined();
+  });
+
+  it('keeps legacy authorization for hosted and AWS workspaces', async () => {
+    const integrationId = '12345678-1234-4234-8234-123456789abc';
+    const hosted = await build({
+      identity: { sessionId: 'workspace_hosted', userId: 'user_fixture', orgId: 'org-fixture' },
+      repository: { ...github, githubIntegrationId: integrationId, branch: 'release/1' },
+      workspace: { worktreeId: 'worktree_12345678-1234-4123-8123-123456789012' },
+      hostedGitHubRepositories: {
+        integrationId,
+        primary: { id: 100, fullName: 'acme/widgets' },
+        additional: [{ id: 103, fullName: 'acme/docs' }],
+      },
+    });
+    expect(hosted.workspace?.githubAuthorization).toBeUndefined();
+    const aws = await build({ repository: github, workspace: { sandboxProvider: 'aws-ec2' } });
+    expect(aws.workspace?.githubAuthorization).toBeUndefined();
   });
 });

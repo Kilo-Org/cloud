@@ -56,7 +56,7 @@ function context(sandboxId: string): VercelAdmissionContext {
 
 function harness(
   options: {
-    pin?: { egressAllowlist?: string[]; egressAudit?: boolean };
+    pin?: { egressAllowlist?: string[]; egressAudit?: boolean; githubAuthorization?: 'task' };
     recordEgressRequest?: (input: EgressAuditRequest) => Promise<unknown>;
   } = {}
 ) {
@@ -373,6 +373,29 @@ describe('restricted Vercel egress route', () => {
       expect((await h.send({ host: 'example.com' })).status).toBe(200);
     }
     expect(h.admitEgressForward).toHaveBeenCalledTimes(1);
+  });
+
+  it('limits unmanaged GitHub requests to anonymous reads in a task-policy workspace', async () => {
+    const h = harness({
+      pin: { egressAllowlist: ['example.com', 'github.com'], githubAuthorization: 'task' },
+    });
+    const refs = { host: 'github.com', path: '/acme/repo.git/info/refs?service=git-upload-pack' };
+    const write = await h.send(
+      { host: 'github.com', path: '/acme/repo.git/git-receive-pack' },
+      { method: 'POST' }
+    );
+    const guest = await h.send(refs, { headers: { authorization: 'Bearer guest-token' } });
+    expect([write.status, guest.status]).toEqual([401, 401]);
+    expect(h.upstream).not.toHaveBeenCalled();
+
+    expect((await h.send(refs, { headers: { cookie: 'synthetic-cookie' } })).status).toBe(200);
+    expect((await h.send({ host: 'example.com' }, { method: 'POST' })).status).toBe(200);
+    expect(h.upstream).toHaveBeenCalledTimes(2);
+    const read = h.upstream.mock.calls[0][0];
+    expect(read.url).toBe('https://github.com/acme/repo.git/info/refs?service=git-upload-pack');
+    expect(read.headers.has('cookie')).toBe(false);
+    expect(read.redirect).toBe('manual');
+    expect(h.admitScm).not.toHaveBeenCalled();
   });
 
   it('keeps the managed SCM forward of today for a sandbox without an allowlist', async () => {

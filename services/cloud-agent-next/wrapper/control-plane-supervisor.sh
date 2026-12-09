@@ -50,6 +50,13 @@ fi
 # unset and must not gain these lines. The JSON carries closed numeric fields
 # only; never an environment dump.
 NATIVE_LOGS="${CONTROL_PLANE_NATIVE_LOGS:-}"
+native_stop_dir=''
+unset CONTROL_PLANE_NATIVE_STOP_MARKER
+if [ "$NATIVE_LOGS" = "1" ] && native_stop_dir="$(mktemp -d "${TMPDIR:-/tmp}/kilo-native-stop.XXXXXXXX")"; then
+  CONTROL_PLANE_NATIVE_STOP_MARKER="$native_stop_dir/stopping"
+  export CONTROL_PLANE_NATIVE_STOP_MARKER
+  trap 'rm -f "$CONTROL_PLANE_NATIVE_STOP_MARKER"; rmdir "$native_stop_dir"' EXIT
+fi
 native_log() {
   if [ "$NATIVE_LOGS" = "1" ]; then
     printf '%s\n' "$1" >&2
@@ -108,6 +115,9 @@ prune_restarts() {
 
 forward_term() {
   if [ -n "$child" ]; then
+    if [ -n "$native_stop_dir" ]; then
+      : > "$CONTROL_PLANE_NATIVE_STOP_MARKER"
+    fi
     kill -TERM "$child" 2>/dev/null
     wait "$child" 2>/dev/null
   fi

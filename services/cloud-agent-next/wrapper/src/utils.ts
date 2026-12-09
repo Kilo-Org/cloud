@@ -1,3 +1,4 @@
+import { redactLogText } from './log-redaction.js';
 import { spawn, type ChildProcess, type SpawnOptions } from 'child_process';
 import { appendFileSync } from 'fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -467,7 +468,7 @@ export function wrapperLogPath(env: Record<string, string | undefined> = process
 export function logToFile(message: string): void {
   const logPath = wrapperLogPath();
   try {
-    appendFileSync(logPath, `${new Date().toISOString()} ${message}\n`);
+    appendFileSync(logPath, `${new Date().toISOString()} ${redactLogText(message)}\n`);
   } catch {
     // Ignore logging failures to avoid breaking the wrapper
   }

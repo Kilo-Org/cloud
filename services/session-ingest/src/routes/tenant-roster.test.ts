@@ -77,10 +77,12 @@ beforeEach(() => {
   decide.mockReset();
   hasEffectiveOrganizationAccess.mockReset().mockResolvedValue(true);
   findKiloUserPepper.mockReset().mockResolvedValue({ pepper: null, blocked: false });
-  admitsInteractiveOrganizationCredential.mockReset().mockImplementation(
-    async (_db: unknown, params: { ssoOrganizationId?: string }) =>
-      params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
-  );
+  admitsInteractiveOrganizationCredential
+    .mockReset()
+    .mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
 });
 
 describe('tenant roster organization SSO policy', () => {

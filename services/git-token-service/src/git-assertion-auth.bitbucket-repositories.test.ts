@@ -160,9 +160,7 @@ describe('Bitbucket repository reads with an interactive UTS token', () => {
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
     );
 
-    const mismatched = await admit(
-      await interactiveToken({ amr: ['sso'], sso_org: 'org_other' })
-    );
+    const mismatched = await admit(await interactiveToken({ amr: ['sso'], sso_org: 'org_other' }));
     expect(mismatched).toMatchObject({ kind: 'refused' });
     if (mismatched.kind === 'refused') expect(mismatched.response.status).toBe(403);
     expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
@@ -175,9 +173,7 @@ describe('Bitbucket repository reads with an interactive UTS token', () => {
       }
     );
 
-    const matching = await admit(
-      await interactiveToken({ amr: ['sso'], sso_org: 'org_target' })
-    );
+    const matching = await admit(await interactiveToken({ amr: ['sso'], sso_org: 'org_target' }));
     expect(matching).toMatchObject({ kind: 'uts' });
     expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
       expect.anything(),

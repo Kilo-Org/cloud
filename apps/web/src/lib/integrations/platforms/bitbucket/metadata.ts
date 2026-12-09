@@ -7,6 +7,14 @@ export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';
 export const BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY = 'workflowGrantSubjectId';
 export const BITBUCKET_WORKSPACE_DISCONNECTING_KEY = 'disconnecting';
 
+export function hasBitbucketWorkspaceDisconnectingMetadata(metadata: unknown): boolean {
+  return (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    Object.hasOwn(metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY)
+  );
+}
+
 const NonEmptyMetadataStringSchema = z
   .string()
   .min(1)

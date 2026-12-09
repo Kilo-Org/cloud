@@ -299,7 +299,13 @@ export const CustomRouterMode = {
   Cheapest: 'cheapest',
 } as const;
 
+const BitbucketGrantRetirementPlatform = {
+  workspace: 'bitbucketWorkspace',
+  codeReview: 'bitbucketCodeReview',
+} as const;
+
 export const SCHEMA_CHECK_ENUMS = {
+  BitbucketGrantRetirementPlatform,
   StripeServiceFeeFlow,
   StripeServiceFeeOutcome,
   KiloPassTier,
@@ -5788,6 +5794,37 @@ export const bitbucket_code_review_grants = pgTable(
       .where(isNull(table.revoked_at)),
     index('IDX_bitbucket_code_review_grants_organization').on(table.organization_id),
     index('IDX_bitbucket_code_review_grants_user').on(table.kilo_user_id),
+  ]
+);
+
+/** Retirement outlives the binding and its organization; do not cascade these intents. */
+export const bitbucket_grant_retirement_intents = pgTable(
+  'bitbucket_grant_retirement_intents',
+  {
+    grant_id: uuid().primaryKey(),
+    platform: text({
+      enum: [
+        BitbucketGrantRetirementPlatform.workspace,
+        BitbucketGrantRetirementPlatform.codeReview,
+      ],
+    }).notNull(),
+    organization_id: uuid().notNull(),
+    platform_integration_id: uuid().notNull(),
+    attempt: integer().notNull().default(0),
+    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  },
+  table => [
+    enumCheck(
+      'CHK_bitbucket_grant_retirement_intents_platform',
+      table.platform,
+      BitbucketGrantRetirementPlatform
+    ),
+    index('IDX_bitbucket_grant_retirement_intents_due').on(table.next_attempt_at, table.grant_id),
+    index('IDX_bitbucket_grant_retirement_intents_integration').on(
+      table.platform,
+      table.platform_integration_id
+    ),
   ]
 );
 

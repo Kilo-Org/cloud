@@ -4,25 +4,23 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import {
   agent_configs,
   bitbucket_code_review_grants,
-  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
-import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   hasDirectOrganizationManagerRole,
+  lockBitbucketOrganizationRow,
   lockBitbucketWorkspaceAccessTokenOrganization,
   setBitbucketEnrollmentTimeouts,
 } from './workspace-access-token-organization-authorization';
 import {
-  recordBitbucketAutoEnrollOrphan,
+  recordBitbucketGrantRetirementIntentsInTx,
   retireRecordedBitbucketAutoEnrollOrphan,
   settleBitbucketAutoEnrollMint,
-  type BitbucketAutoEnrollOrphanInput,
+  type BitbucketGrantRetirementIntent,
 } from './auto-enroll-orphans';
 import { BITBUCKET_WORKSPACE_DISCONNECTING_KEY } from './metadata';
 
@@ -31,20 +29,11 @@ async function lockCodeReviewEnrollment(
   organizationId: string,
   integrationId: string
 ) {
-  // The credential lock comes first, as on disconnect; disable uses the lifecycle lock alone.
+  // Disable takes only the lifecycle lock; bind takes it after the organization and membership.
   await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(integrationId)}, 0))`
   );
-}
-
-async function lockCodeReviewOrganizationRow(tx: DrizzleTransaction, organizationId: string) {
-  const [organization] = await tx
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .for('update');
-  return organization !== undefined;
 }
 
 /** The Bitbucket workspace a code-review grant or token-service call is bound to. */
@@ -174,7 +163,12 @@ export async function enrollBitbucketCodeReviewGrant(input: {
   keepLive: boolean;
 }): Promise<BitbucketCodeReviewEnrollment> {
   if (input.keepLive && (await liveBitbucketCodeReviewGrant(input))) {
-    return { kind: 'enrolled' };
+    const authorized = await db.transaction(
+      async tx =>
+        (await lockBitbucketOrganizationRow(tx, input.organizationId)) &&
+        (await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))
+    );
+    return { kind: authorized ? 'enrolled' : 'denied' };
   }
   const created = await createGitForgeGrant(input.headers, input.userId, {
     scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
@@ -185,20 +179,22 @@ export async function enrollBitbucketCodeReviewGrant(input: {
     return created.kind === 'unavailable' ? created : { kind: 'denied' };
   }
 
-  const orphan = (grantId: string): BitbucketAutoEnrollOrphanInput => ({
+  const orphan = (grantId: string): BitbucketGrantRetirementIntent => ({
     platform: 'bitbucketCodeReview',
     organizationId: input.organizationId,
     integrationId: input.workspace.integrationId,
-    userId: input.userId,
     grantId,
   });
   let result;
   try {
     result = await db.transaction(async tx => {
-      await lockCodeReviewEnrollment(tx, input.organizationId, input.workspace.integrationId);
-      await lockOrganizationMembershipMutation(tx, input.organizationId, input.userId);
-      if (!(await lockCodeReviewOrganizationRow(tx, input.organizationId)))
+      if (
+        !(await lockBitbucketOrganizationRow(tx, input.organizationId)) ||
+        !(await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))
+      ) {
         return { kind: 'refused' as const };
+      }
+      await lockCodeReviewEnrollment(tx, input.organizationId, input.workspace.integrationId);
       const [integration] = await tx
         .select({ id: platform_integrations.id })
         .from(platform_integrations)
@@ -237,14 +233,8 @@ export async function enrollBitbucketCodeReviewGrant(input: {
       // The database swaps the binding atomically: the live rows become revoked and the new one
       // is inserted in one transaction. UTS retirement runs only after this commits.
       const replaced = live.map(grant => orphan(grant.grantId));
-      const redis = replaced.length === 0 ? null : await getDeferredRedisClient().catch(() => null);
       if (live.length > 0) {
-        // The drain takes this same lock, so it sees the swap commit or roll back first.
-        for (const record of replaced) {
-          if (!(await recordBitbucketAutoEnrollOrphan(redis, record))) {
-            throw new Error('Could not record Bitbucket Code Reviewer grant retirement');
-          }
-        }
+        await recordBitbucketGrantRetirementIntentsInTx(tx, replaced);
         await tx
           .update(bitbucket_code_review_grants)
           .set({ revoked_at: sql`now()` })
@@ -262,26 +252,18 @@ export async function enrollBitbucketCodeReviewGrant(input: {
         workspace_uuid: input.workspace.workspaceUuid,
         kilo_user_id: input.userId,
       });
-      return { kind: 'replaced' as const, replaced, redis };
+      return { kind: 'replaced' as const, replaced };
     });
   } catch (error) {
     // A transaction error does not prove rollback: settle checks for a committed binding.
-    await settleBitbucketAutoEnrollMint({
-      redis: await getDeferredRedisClient().catch(() => null),
-      record: orphan(created.grantId),
-    });
+    await settleBitbucketAutoEnrollMint(orphan(created.grantId));
     throw error;
   }
   if (result.kind !== 'replaced') {
-    await settleBitbucketAutoEnrollMint({
-      redis: await getDeferredRedisClient().catch(() => null),
-      record: orphan(created.grantId),
-    });
+    await settleBitbucketAutoEnrollMint(orphan(created.grantId));
     return { kind: result.kind === 'kept_live' ? 'enrolled' : 'denied' };
   }
-  await Promise.all(
-    result.replaced.map(record => retireRecordedBitbucketAutoEnrollOrphan(result.redis, record))
-  );
+  await Promise.all(result.replaced.map(retireRecordedBitbucketAutoEnrollOrphan));
   return { kind: 'enrolled' };
 }
 
@@ -340,11 +322,11 @@ export async function enrollUnenrolledBitbucketCodeReviewGrant(input: {
     const remainingMs = input.deadlineAt === undefined ? 3_000 : input.deadlineAt - Date.now();
     if (remainingMs <= 0) return 'skipped';
     await setBitbucketEnrollmentTimeouts(tx, remainingMs);
-    await lockCodeReviewEnrollment(tx, input.organizationId, input.integrationId);
+    if (!(await lockBitbucketOrganizationRow(tx, input.organizationId))) return 'skipped';
     if (!(await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))) {
       return 'skipped';
     }
-    if (!(await lockCodeReviewOrganizationRow(tx, input.organizationId))) return 'skipped';
+    await lockCodeReviewEnrollment(tx, input.organizationId, input.integrationId);
     const [config] = await tx
       .select({ id: agent_configs.id })
       .from(agent_configs)

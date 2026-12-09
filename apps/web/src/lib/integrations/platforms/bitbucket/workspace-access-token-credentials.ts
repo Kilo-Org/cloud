@@ -42,6 +42,7 @@ import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
   hasDirectOrganizationManagerRole,
   lockBitbucketWorkspaceAccessTokenOrganization as acquireOrganizationCredentialLock,
+  lockBitbucketOrganizationRow,
   requireBitbucketWorkspaceAccessTokenOrganizationManager,
   setBitbucketEnrollmentTimeouts,
   type BitbucketOrganizationManagerAuthority,
@@ -262,8 +263,8 @@ export async function disconnectBitbucketWorkspaceAccessToken(
 
   // End workspace authority before cleanup can change the connected integration.
   await db.transaction(async tx => {
-    await acquireOrganizationCredentialLock(tx, organizationId);
     await requireOrganizationManager(tx, organizationId, input.actorUserId, input.authority);
+    await acquireOrganizationCredentialLock(tx, organizationId);
     const [integration] = await tx
       .select({
         workflowGrantId: sql`${platform_integrations.metadata}->>${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text`,
@@ -308,13 +309,13 @@ export async function disconnectBitbucketWorkspaceAccessToken(
   await input.beforeDisconnect?.();
 
   return db.transaction(async tx => {
-    await acquireOrganizationCredentialLock(tx, organizationId);
     const actor = await requireOrganizationManager(
       tx,
       organizationId,
       input.actorUserId,
       input.authority
     );
+    await acquireOrganizationCredentialLock(tx, organizationId);
     const [integration] = await tx
       .select({
         id: platform_integrations.id,
@@ -444,13 +445,13 @@ export async function rotateBitbucketWorkspaceAccessToken(
   let result: BitbucketWorkspaceAccessTokenMutationResult;
   try {
     result = await db.transaction(async tx => {
-      await acquireOrganizationCredentialLock(tx, organizationId);
       const actor = await requireOrganizationManager(
         tx,
         organizationId,
         input.actorUserId,
         'member'
       );
+      await acquireOrganizationCredentialLock(tx, organizationId);
       const [current] = await tx
         .select({
           integrationId: platform_integrations.id,
@@ -630,8 +631,8 @@ export async function connectBitbucketWorkspaceAccessToken(
   // never existed, so leaving it live would be consent no connection names.
   let createdWorkflowGrantId: string | undefined;
   const connection = db.transaction(async tx => {
-    await acquireOrganizationCredentialLock(tx, organizationId);
     const actor = await requireOrganizationManager(tx, organizationId, input.actorUserId, 'member');
+    await acquireOrganizationCredentialLock(tx, organizationId);
 
     const [currentBitbucketIntegration] = await tx
       .select({ id: platform_integrations.id })
@@ -747,9 +748,10 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
     const remainingMs = input.deadlineAt === undefined ? 3_000 : input.deadlineAt - Date.now();
     if (remainingMs <= 0) return 'skipped';
     await setBitbucketEnrollmentTimeouts(tx, remainingMs);
-    await acquireOrganizationCredentialLock(tx, organizationId);
+    if (!(await lockBitbucketOrganizationRow(tx, organizationId))) return 'skipped';
     if (!(await hasDirectOrganizationManagerRole(tx, organizationId, input.userId)))
       return 'skipped';
+    await acquireOrganizationCredentialLock(tx, organizationId);
     const [current] = await tx
       .select({ metadata: platform_integrations.metadata })
       .from(platform_integrations)

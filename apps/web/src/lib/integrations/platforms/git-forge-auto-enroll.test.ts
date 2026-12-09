@@ -3,6 +3,7 @@ import { jest as jestGlobals } from '@jest/globals';
 import {
   agent_configs,
   bitbucket_code_review_grants,
+  bitbucket_grant_retirement_intents,
   organization_memberships,
   organizations,
   platform_integrations,
@@ -15,7 +16,6 @@ import {
   addUserToOrganization,
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as GitForgeGrants from './git-forge-grants';
@@ -29,9 +29,8 @@ import {
   enrollUnenrolledBitbucketCodeReviewGrant,
 } from './bitbucket/code-review-grant';
 import {
-  BITBUCKET_AUTO_ENROLL_ORPHANS_KEY,
   drainBitbucketAutoEnrollOrphans,
-  settleBitbucketAutoEnrollMint,
+  recordBitbucketGrantRetirementIntentsInTx,
 } from './bitbucket/auto-enroll-orphans';
 import {
   enrollUnenrolledGitForgeGrants,
@@ -42,7 +41,6 @@ import {
 
 const BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 const BITBUCKET_CODE_REVIEW_SCOPE = Object.values(BITBUCKET_CODE_REVIEW_SCOPES)[0];
-const ORPHANS_KEY = BITBUCKET_AUTO_ENROLL_ORPHANS_KEY;
 
 const mockCreateGrant = jestGlobals.fn<typeof GitForgeGrants.createGitForgeGrant>();
 const mockRetireWorkspaceGrant =
@@ -52,18 +50,10 @@ const mockEndCodeReviewGrant =
 const mockRedisSet =
   jestGlobals.fn<(key: string, value: unknown, options?: unknown) => Promise<'OK' | null>>();
 const mockMget = jestGlobals.fn<(...keys: string[]) => Promise<(string | null)[]>>();
-const mockHset = jestGlobals.fn<(key: string, kv: Record<string, string>) => Promise<number>>();
-const mockHdel = jestGlobals.fn<(key: string, field: string) => Promise<number>>();
-const mockHscan =
-  jestGlobals.fn<
-    (key: string, cursor: string, options: unknown) => Promise<[string, (string | number)[]]>
-  >();
 const mockGetRedis = jestGlobals.fn<() => Promise<unknown>>();
-const mockHget = jestGlobals.fn<(key: string, field: string) => Promise<unknown>>();
 const mockGet = jestGlobals.fn<(key: string) => Promise<unknown>>();
 const mockDel = jestGlobals.fn<(key: string) => Promise<number>>();
 const redisStrings = new Map<string, unknown>();
-const redisHash = new Map<string, string>();
 type WorkspaceBindInput = {
   organizationId: string;
   integrationId: string;
@@ -82,10 +72,6 @@ const mockEnrollWorkspaceBind =
 const redisClient = {
   set: mockRedisSet,
   mget: mockMget,
-  hset: mockHset,
-  hdel: mockHdel,
-  hscan: mockHscan,
-  hget: mockHget,
   get: mockGet,
   del: mockDel,
 };
@@ -130,7 +116,6 @@ beforeEach(() => {
   mockGetRedis.mockResolvedValue(redisClient);
   mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
   redisStrings.clear();
-  redisHash.clear();
   mockRedisSet.mockImplementation(async (key, value) => {
     redisStrings.set(key, value);
     return 'OK';
@@ -143,13 +128,6 @@ beforeEach(() => {
   );
   mockGet.mockImplementation(async key => redisStrings.get(key) ?? null);
   mockDel.mockImplementation(async key => Number(redisStrings.delete(key)));
-  mockHscan.mockImplementation(async () => ['0', [...redisHash].flat()]);
-  mockHset.mockImplementation(async (_key, values) => {
-    for (const [field, value] of Object.entries(values)) redisHash.set(field, value);
-    return 1;
-  });
-  mockHget.mockImplementation(async (_key, field) => redisHash.get(field) ?? null);
-  mockHdel.mockImplementation(async (_key, field) => Number(redisHash.delete(field)));
   mockRetireWorkspaceGrant.mockResolvedValue(undefined);
   mockEndCodeReviewGrant.mockResolvedValue(undefined);
 });
@@ -225,16 +203,9 @@ async function storedMetadata(integrationId: string): Promise<unknown> {
   return row.metadata;
 }
 
-function orphanValue(overrides: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    platform: 'bitbucketWorkspace',
-    organizationId: randomUUID(),
-    integrationId: randomUUID(),
-    userId: 'test-user',
-    grantId: randomUUID(),
-    attempt: 0,
-    nextAttemptAt: 0,
-    ...overrides,
+function storedIntent(grantId: string) {
+  return db.query.bitbucket_grant_retirement_intents.findFirst({
+    where: eq(bitbucket_grant_retirement_intents.grant_id, grantId),
   });
 }
 
@@ -400,15 +371,21 @@ describe('enrollUnenrolledGitForgeGrants', () => {
   it('counts an unrecorded orphan as failed rather than skipped', async () => {
     const { manager } = await workspaceFixture();
     mockEnrollWorkspaceBind.mockResolvedValueOnce('skipped');
-    mockHset.mockRejectedValueOnce(new Error('redis down'));
+    const insert = jest.spyOn(db, 'insert').mockImplementationOnce(() => {
+      throw new Error('primary unavailable');
+    });
     mockRetireWorkspaceGrant.mockRejectedValueOnce(new Error('uts down'));
 
-    const summary = await enrollUnenrolledGitForgeGrants({
-      userId: manager.id,
-      headers: headers(),
-      webSessionId,
-    });
-    expect(summary.bitbucketWorkspace).toEqual({ ...EMPTY, failed: 1 });
+    try {
+      const summary = await enrollUnenrolledGitForgeGrants({
+        userId: manager.id,
+        headers: headers(),
+        webSessionId,
+      });
+      expect(summary.bitbucketWorkspace).toEqual({ ...EMPTY, failed: 1 });
+    } finally {
+      insert.mockRestore();
+    }
   });
 
   it('does not mint when reading backoff uses the remaining budget', async () => {
@@ -624,51 +601,49 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     expect(mockEnrollWorkspaceBind).toHaveBeenCalled();
     expect(summary.bitbucketWorkspace.enrolled).toBe(1);
     expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
-    expect(mockHset).not.toHaveBeenCalled();
+    await expect(storedIntent(minted)).resolves.toBeUndefined();
     await expect(storedMetadata(integrationId)).resolves.toMatchObject({
       [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: minted,
     });
   });
 
-  it('records an unconfirmed retirement and drains it without touching a page load', async () => {
+  it('persists retirement while Redis and UTS are down, blocks reminting, and drains after disconnect', async () => {
     const { manager, organizationId, integrationId } = await workspaceFixture();
-    const minted = randomUUID();
-    mockCreateGrant.mockImplementation(async () => {
-      await db
-        .update(platform_integrations)
-        .set({
-          metadata: {
-            displayName: 'Acme',
-            [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: randomUUID(),
-            [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: manager.id,
-          },
-        })
-        .where(eq(platform_integrations.id, integrationId));
-      return { kind: 'created', grantId: minted };
-    });
+    const grantId = randomUUID();
+    const run = () =>
+      enrollUnenrolledGitForgeGrants({ userId: manager.id, headers: headers(), webSessionId });
+    mockCreateGrant.mockResolvedValue({ kind: 'created', grantId });
+    mockEnrollWorkspaceBind.mockResolvedValueOnce('skipped');
+    mockRedisSet.mockRejectedValue(new Error('redis write failed'));
     mockRetireWorkspaceGrant.mockRejectedValueOnce(new Error('uts down'));
 
-    await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers(), webSessionId });
-
-    const field = `bitbucketWorkspace:${organizationId}:${minted}`;
-    expect(mockHset).toHaveBeenCalledWith(ORPHANS_KEY, { [field]: expect.any(String) });
-    const orphanValueStored = mockHset.mock.calls[0][1][field];
-    expect(JSON.parse(orphanValueStored)).toMatchObject({
+    expect((await run()).bitbucketWorkspace).toEqual({ ...EMPTY, skipped: 1 });
+    await expect(storedIntent(grantId)).resolves.toMatchObject({
+      grant_id: grantId,
+      organization_id: organizationId,
+      platform_integration_id: integrationId,
       platform: 'bitbucketWorkspace',
-      organizationId,
-      integrationId,
-      userId: manager.id,
-      grantId: minted,
     });
+    mockCreateGrant.mockClear();
+    expect((await run()).bitbucketWorkspace).toEqual({ ...EMPTY, skipped: 1 });
+    expect(mockCreateGrant).not.toHaveBeenCalled();
 
-    const drained = await drainBitbucketAutoEnrollOrphans(Date.now() + 5_000);
-
-    expect(mockRetireWorkspaceGrant).toHaveBeenLastCalledWith(minted, organizationId);
-    expect(mockHdel).toHaveBeenCalledWith(ORPHANS_KEY, field);
-    expect(drained.retired).toBe(1);
+    await disconnectBitbucketWorkspaceAccessToken({
+      organizationId,
+      actorUserId: manager.id,
+      integrationId,
+      authority: 'member',
+    });
+    await expect(storedIntent(grantId)).resolves.toMatchObject({ grant_id: grantId });
+    mockGetRedis.mockRejectedValue(new Error('redis down'));
+    await expect(drainBitbucketAutoEnrollOrphans(Date.now() + 5_000)).resolves.toMatchObject({
+      retired: 1,
+    });
+    expect(mockRetireWorkspaceGrant).toHaveBeenLastCalledWith(grantId, organizationId);
+    await expect(storedIntent(grantId)).resolves.toBeUndefined();
   });
 
-  it('keeps a drain record whose grant the database already binds, without retiring it', async () => {
+  it('discards an intent whose grant the database already binds without retiring it', async () => {
     const { manager, organizationId, integrationId } = await workspaceFixture();
     const bound = randomUUID();
     await db
@@ -681,107 +656,53 @@ describe('enrollUnenrolledGitForgeGrants', () => {
         },
       })
       .where(eq(platform_integrations.id, integrationId));
-    const field = `bitbucketWorkspace:${organizationId}:${bound}`;
-    redisHash.set(
-      field,
-      orphanValue({ organizationId, integrationId, userId: manager.id, grantId: bound })
+    await recordBitbucketGrantRetirementIntentsInTx(db, [
+      { platform: 'bitbucketWorkspace', organizationId, integrationId, grantId: bound },
+    ]);
+
+    const drained = await drainBitbucketAutoEnrollOrphans(Date.now() + 5_000);
+
+    await expect(storedIntent(bound)).resolves.toBeUndefined();
+    expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
+    expect(drained.skipped).toBe(1);
+  });
+
+  it('drains at most ten due entries and leaves backed-off entries out of the next pass', async () => {
+    await recordBitbucketGrantRetirementIntentsInTx(
+      db,
+      Array.from({ length: 12 }, () => ({
+        platform: 'bitbucketWorkspace',
+        organizationId: randomUUID(),
+        integrationId: randomUUID(),
+        grantId: randomUUID(),
+      }))
     );
-
-    const drained = await drainBitbucketAutoEnrollOrphans(Date.now() + 5_000);
-
-    expect(mockHdel).toHaveBeenCalledWith(ORPHANS_KEY, field);
-    expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
-    expect(drained.skipped).toBe(1);
-  });
-
-  it('drains at most ten entries and backs off a failed retirement', async () => {
-    const entries = Array.from({ length: 12 }, () => {
-      const field = `bitbucketWorkspace:${randomUUID()}:${randomUUID()}`;
-      return [field, orphanValue()] as const;
-    });
-    for (const [field, value] of entries) redisHash.set(field, value);
     mockRetireWorkspaceGrant.mockRejectedValue(new Error('uts down'));
-
-    const drained = await drainBitbucketAutoEnrollOrphans(Date.now() + 5_000);
-
-    expect(drained.scanned).toBe(10);
+    await expect(drainBitbucketAutoEnrollOrphans(Date.now() + 5_000)).resolves.toEqual({
+      scanned: 10,
+      retired: 0,
+      skipped: 10,
+    });
     expect(mockRetireWorkspaceGrant).toHaveBeenCalledTimes(10);
-    expect(mockHset).toHaveBeenCalledTimes(10);
-    const firstStored = mockHset.mock.calls[0]?.[1] ?? {};
-    const rewoundValue = Object.values(firstStored)[0] ?? '{}';
-    const rewound = JSON.parse(rewoundValue);
-    expect(rewound.attempt).toBe(1);
-    expect(rewound.nextAttemptAt).toBeGreaterThan(Date.now());
-  });
-
-  it('skips a drain record that is still backing off', async () => {
-    const field = 'bitbucketWorkspace:future:grant';
-    redisHash.set(field, orphanValue({ nextAttemptAt: Date.now() + 60_000 }));
-
-    const drained = await drainBitbucketAutoEnrollOrphans(Date.now() + 5_000);
-
-    expect(drained.skipped).toBe(1);
-    expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
-    expect(mockHset).not.toHaveBeenCalled();
-    expect(mockHdel).not.toHaveBeenCalled();
-  });
-
-  it('advances past a backed-off page and resumes the unexamined tail next tick', async () => {
-    const firstPage = Array.from({ length: 12 }, () => {
-      const field = randomUUID();
-      const value = orphanValue({ nextAttemptAt: Date.now() + 60_000 });
-      redisHash.set(field, value);
-      return [field, value];
-    });
-    const ready = Array.from({ length: 11 }, () => {
-      const field = randomUUID();
-      const value = orphanValue();
-      redisHash.set(field, value);
-      return [field, value];
-    });
-    mockHscan
-      .mockResolvedValueOnce(['123', firstPage.flat()])
-      .mockResolvedValueOnce(['0', ready.flat()]);
+    const firstGrant = mockRetireWorkspaceGrant.mock.calls[0][0];
+    const failed = await storedIntent(firstGrant);
+    expect(failed?.attempt).toBe(1);
+    expect(Date.parse(failed?.next_attempt_at ?? '')).toBeGreaterThan(Date.now());
+    mockRetireWorkspaceGrant.mockResolvedValue(undefined);
     await expect(drainBitbucketAutoEnrollOrphans(Date.now() + 5_000)).resolves.toEqual({
-      scanned: 22,
-      skipped: 12,
-      retired: 10,
-    });
-    const last = ready[10][0];
-    expect(redisHash.has(last)).toBe(true);
-
-    await expect(drainBitbucketAutoEnrollOrphans(Date.now() + 5_000)).resolves.toEqual({
-      scanned: 1,
+      scanned: 2,
+      retired: 2,
       skipped: 0,
-      retired: 1,
     });
-    expect(redisHash.has(last)).toBe(false);
-    expect(mockHscan).toHaveBeenCalledTimes(2);
-  });
-
-  it('reports unrecorded when Redis cannot store an unconfirmed retirement', async () => {
-    const record = {
-      platform: 'bitbucketWorkspace' as const,
-      grantId: randomUUID(),
-      organizationId: randomUUID(),
-      integrationId: randomUUID(),
-      userId: 'fixture',
-    };
-    mockHset.mockRejectedValueOnce(new Error('redis down'));
-    mockRetireWorkspaceGrant.mockRejectedValue(new Error('uts down'));
-    const redis = await getDeferredRedisClient();
-    await expect(settleBitbucketAutoEnrollMint({ redis, record })).resolves.toBe('unrecorded');
-    expect(redisHash.size).toBe(0);
+    await expect(storedIntent(firstGrant)).resolves.toMatchObject({ attempt: 1 });
   });
 
   it('keeps an orphan pending when the binding lock times out', async () => {
-    const { manager, organizationId, integrationId } = await workspaceFixture();
+    const { organizationId, integrationId } = await workspaceFixture();
     const grantId = randomUUID();
-    const field = `bitbucketWorkspace:${organizationId}:${grantId}`;
-    redisHash.set(
-      field,
-      orphanValue({ organizationId, integrationId, grantId, userId: manager.id })
-    );
+    await recordBitbucketGrantRetirementIntentsInTx(db, [
+      { platform: 'bitbucketWorkspace', organizationId, integrationId, grantId },
+    ]);
 
     await db.transaction(async tx => {
       await tx.execute(
@@ -790,9 +711,13 @@ describe('enrollUnenrolledGitForgeGrants', () => {
       const drained = await drainBitbucketAutoEnrollOrphans(Date.now() + 5_000);
       expect(drained).toEqual({ scanned: 1, retired: 0, skipped: 1 });
       expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
-      expect(redisHash.has(field)).toBe(true);
+      await expect(storedIntent(grantId)).resolves.toMatchObject({ attempt: 1 });
     });
 
+    await db
+      .update(bitbucket_grant_retirement_intents)
+      .set({ next_attempt_at: sql`now()` })
+      .where(eq(bitbucket_grant_retirement_intents.grant_id, grantId));
     await expect(drainBitbucketAutoEnrollOrphans(Date.now() + 5_000)).resolves.toMatchObject({
       retired: 1,
     });
@@ -1068,11 +993,9 @@ describe('Bitbucket Code Reviewer enrollment serialization', () => {
       let waiting = 0;
       for (let attempt = 0; attempt < 100 && waiting !== 2; attempt += 1) {
         const result = await db.execute<{ waiting: number }>(sql`
-          WITH key AS (SELECT hashtextextended(${buildBitbucketOrganizationCredentialLockKey(organizationId)}, 0) AS value)
-          SELECT count(*)::int AS waiting FROM pg_locks, key
-          WHERE locktype = 'advisory' AND NOT granted
-            AND classid::bigint = ((key.value >> 32) & 4294967295)
-            AND objid::bigint = (key.value & 4294967295)`);
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query LIKE '%from "organizations"%for update%'`);
         waiting = result.rows[0]?.waiting ?? 0;
         if (waiting !== 2) await delay(10);
       }
@@ -1113,14 +1036,15 @@ describe('Bitbucket Code Reviewer enrollment serialization', () => {
     ).resolves.toEqual({ kind: 'enrolled' });
 
     expect(mockEndCodeReviewGrant).toHaveBeenCalledWith(autoEnrolled, organizationId);
-    const field = `bitbucketCodeReview:${organizationId}:${autoEnrolled}`;
-    expect(redisHash.has(field)).toBe(true);
+    await expect(storedIntent(autoEnrolled)).resolves.toMatchObject({
+      platform: 'bitbucketCodeReview',
+    });
     await expect(drainBitbucketAutoEnrollOrphans(Date.now() + 5_000)).resolves.toMatchObject({
       retired: 1,
     });
     expect(mockEndCodeReviewGrant).toHaveBeenCalledTimes(2);
     expect(mockEndCodeReviewGrant).toHaveBeenLastCalledWith(autoEnrolled, organizationId);
-    expect(redisHash.has(field)).toBe(false);
+    await expect(storedIntent(autoEnrolled)).resolves.toBeUndefined();
     const rows = await db
       .select({
         grantId: bitbucket_code_review_grants.grant_id,

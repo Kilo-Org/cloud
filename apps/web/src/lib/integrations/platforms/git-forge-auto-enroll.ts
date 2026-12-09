@@ -25,8 +25,9 @@ import {
 import { enrollUnenrolledBitbucketWorkspaceAccessTokenGrant } from './bitbucket/workspace-access-token-credentials';
 import { enrollUnenrolledBitbucketCodeReviewGrant } from './bitbucket/code-review-grant';
 import {
+  hasPendingBitbucketGrantRetirementIntent,
   settleBitbucketAutoEnrollMint,
-  type BitbucketAutoEnrollOrphanInput,
+  type BitbucketGrantRetirementIntent,
 } from './bitbucket/auto-enroll-orphans';
 
 /** One connection's outcome on one surface. */
@@ -338,9 +339,9 @@ export async function enrollUnenrolledGitForgeGrants(input: {
  */
 async function settleFailedMint(
   context: AutoEnrollContext,
-  record: BitbucketAutoEnrollOrphanInput
+  record: BitbucketGrantRetirementIntent
 ): Promise<'bound' | 'retired' | 'pending' | 'unrecorded'> {
-  const outcome = await settleBitbucketAutoEnrollMint({ redis: context.redis, record });
+  const outcome = await settleBitbucketAutoEnrollMint(record);
   if (outcome !== 'bound') {
     await setBackoff(
       context.redis,
@@ -415,6 +416,11 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
     attempts += 1;
     let mintedGrantId: string | null = null;
     try {
+      if (await hasPendingBitbucketGrantRetirementIntent('bitbucketWorkspace', row.id)) {
+        counts.skipped += 1;
+        continue;
+      }
+      if (Date.now() >= context.deadlineAt) break;
       const created = await createGitForgeGrant(context.headers, context.userId, {
         scopes: [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE],
         org: organizationId,
@@ -446,7 +452,6 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
           platform: 'bitbucketWorkspace',
           organizationId,
           integrationId: row.id,
-          userId: context.userId,
           grantId: mintedGrantId,
         });
         counts.failed += 1;
@@ -469,7 +474,6 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
         platform: 'bitbucketWorkspace',
         organizationId,
         integrationId: row.id,
-        userId: context.userId,
         grantId: mintedGrantId,
       });
       if (settled === 'bound') counts.enrolled += 1;
@@ -483,7 +487,6 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
           platform: 'bitbucketWorkspace',
           organizationId,
           integrationId: row.id,
-          userId: context.userId,
           grantId: mintedGrantId,
         });
         if (settled === 'bound') counts.enrolled += 1;
@@ -588,6 +591,13 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
     attempts += 1;
     let mintedGrantId: string | null = null;
     try {
+      if (
+        await hasPendingBitbucketGrantRetirementIntent('bitbucketCodeReview', row.integrationId)
+      ) {
+        counts.skipped += 1;
+        continue;
+      }
+      if (Date.now() >= context.deadlineAt) break;
       const created = await createGitForgeGrant(context.headers, context.userId, {
         scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
         org: organizationId,
@@ -618,7 +628,6 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
           platform: 'bitbucketCodeReview',
           organizationId,
           integrationId: row.integrationId,
-          userId: context.userId,
           grantId: mintedGrantId,
         });
         counts.failed += 1;
@@ -643,7 +652,6 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
         platform: 'bitbucketCodeReview',
         organizationId,
         integrationId: row.integrationId,
-        userId: context.userId,
         grantId: mintedGrantId,
       });
       if (settled === 'bound') counts.enrolled += 1;
@@ -657,7 +665,6 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
           platform: 'bitbucketCodeReview',
           organizationId,
           integrationId: row.integrationId,
-          userId: context.userId,
           grantId: mintedGrantId,
         });
         if (settled === 'bound') counts.enrolled += 1;

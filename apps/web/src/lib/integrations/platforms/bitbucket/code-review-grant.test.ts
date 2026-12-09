@@ -9,15 +9,20 @@ import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import { createCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  addUserToOrganization,
+  updateUserRoleInOrganization,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   isLiveBitbucketCodeReviewGrant,
   type BitbucketCodeReviewGrantBinding,
 } from '../../../../../../../services/git-token-service/src/bitbucket-code-review-grant';
 import {
   enrollBitbucketCodeReviewGrant,
+  enrollUnenrolledBitbucketCodeReviewGrant,
   liveBitbucketCodeReviewGrant,
   resolveBitbucketCodeReviewGrant,
   revokeBitbucketCodeReviewGrants,
@@ -28,10 +33,6 @@ const mockCreateGrant = jest.fn();
 const mockEndGrant = jest.fn();
 const mockMint = jest.fn();
 const mockRetireWorkspaceGrant = jest.fn().mockResolvedValue(undefined);
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/redis'),
-  getDeferredRedisClient: async () => ({ hset: async () => 1, hdel: async () => 1 }),
-}));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   GIT_TOKEN_SERVICE_API_URL: 'http://127.0.0.1:19999',
@@ -164,6 +165,7 @@ it.each(['denied', 'unavailable'] as const)(
 
 it('replaces the grant on enable, keeps it on a settings save, and ends it on disable', async () => {
   const { bot, manager, other, organization, workspace } = await setup();
+  await addUserToOrganization(organization.id, other.id, 'admin');
   const first = crypto.randomUUID();
   const second = crypto.randomUUID();
   mockCreateGrant
@@ -203,6 +205,94 @@ it('replaces the grant on enable, keeps it on a settings save, and ends it on di
   await expect(
     liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
   ).resolves.toBeNull();
+});
+
+it('refuses both bind paths after a concurrent role demotion commits', async () => {
+  const { manager, other, organization, workspace } = await setup();
+  await addUserToOrganization(organization.id, other.id, 'admin');
+  const [config] = await db
+    .insert(agent_configs)
+    .values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      created_by: manager.id,
+      is_enabled: true,
+    })
+    .returning({ id: agent_configs.id });
+  const interactiveGrantId = crypto.randomUUID();
+  mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId: interactiveGrantId });
+  const changed = Promise.withResolvers<void>();
+  const commit = Promise.withResolvers<void>();
+  const demotion = updateUserRoleInOrganization(organization.id, other.id, 'member', {
+    authorization: { actorId: manager.id, check: async () => {} },
+    afterUpdate: async () => {
+      changed.resolve();
+      await commit.promise;
+    },
+  });
+  await Promise.race([
+    changed.promise,
+    demotion.then(() => {
+      throw new Error('Demotion did not reach its locked update');
+    }),
+  ]);
+  const interactive = enrollBitbucketCodeReviewGrant({
+    headers,
+    userId: other.id,
+    organizationId: organization.id,
+    workspace,
+    keepLive: false,
+  });
+  const background = enrollUnenrolledBitbucketCodeReviewGrant({
+    organizationId: organization.id,
+    configId: config.id,
+    integrationId: workspace.integrationId,
+    workspaceUuid,
+    userId: other.id,
+    grantId: crypto.randomUUID(),
+  });
+  const settled = Promise.allSettled([interactive, background]);
+  try {
+    let waiting = 0;
+    for (let attempt = 0; attempt < 100 && waiting !== 2; attempt += 1) {
+      const result = await db.execute<{ waiting: number }>(sql`
+        SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND query LIKE '%from "organizations"%for update%'`);
+      waiting = result.rows[0]?.waiting ?? 0;
+    }
+    expect(waiting).toBe(2);
+    commit.resolve();
+    await expect(demotion).resolves.toMatchObject({ success: true, updated: 'membership' });
+    await expect(interactive).resolves.toEqual({ kind: 'denied' });
+    await expect(background).resolves.toBe('skipped');
+    await expect(
+      liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toBeNull();
+    expect(mockEndGrant).toHaveBeenCalledWith(interactiveGrantId, organization.id);
+    await db.insert(bitbucket_code_review_grants).values({
+      grant_id: crypto.randomUUID(),
+      organization_id: organization.id,
+      platform_integration_id: workspace.integrationId,
+      workspace_uuid: workspaceUuid,
+      kilo_user_id: manager.id,
+    });
+    await expect(
+      enrollBitbucketCodeReviewGrant({
+        headers,
+        userId: other.id,
+        organizationId: organization.id,
+        workspace,
+        keepLive: true,
+      })
+    ).resolves.toEqual({ kind: 'denied' });
+    expect(mockCreateGrant).toHaveBeenCalledTimes(1);
+  } finally {
+    commit.resolve();
+    await settled;
+    await demotion;
+  }
 });
 
 it.each(['disable', 'disconnect'] as const)(

@@ -53,18 +53,23 @@ export async function setBitbucketEnrollmentTimeouts(tx: DrizzleTransaction, rem
   );
 }
 
+// Organization role changes take this row before the membership advisory lock.
+export async function lockBitbucketOrganizationRow(tx: DrizzleTransaction, organizationId: string) {
+  const [organization] = await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .for('update');
+  return organization !== undefined;
+}
+
 export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
   tx: DrizzleTransaction,
   organizationId: string,
   actorUserId: string,
   authority: BitbucketOrganizationManagerAuthority
 ): Promise<BitbucketWorkspaceAccessTokenAuthorizedActor> {
-  const [organization] = await tx
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .for('update');
-  if (!organization) {
+  if (!(await lockBitbucketOrganizationRow(tx, organizationId))) {
     throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('organization_not_found');
   }
 

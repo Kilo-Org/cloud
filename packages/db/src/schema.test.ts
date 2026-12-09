@@ -2486,6 +2486,7 @@ describe('database schema', () => {
       ],
       CustomRouterBaseRouter: ['efficient', 'frontier'],
       CustomRouterMode: ['cost_per_accuracy', 'best_accuracy', 'cheapest'],
+      BitbucketGrantRetirementPlatform: ['bitbucketWorkspace', 'bitbucketCodeReview'],
     };
 
     const actualEnumValues: Record<string, string[]> = {};

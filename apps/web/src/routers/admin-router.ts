@@ -44,7 +44,6 @@ import {
   modelsByProvider,
   ai_gateway_sync_providers_state,
   ai_gateway_metadata_cache,
-  api_request_log_2,
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
@@ -131,7 +130,6 @@ import {
   sql,
   isNull,
   inArray,
-  count,
   min,
   max,
 } from 'drizzle-orm';
@@ -3003,19 +3001,7 @@ export const adminRouter = createTRPCRouter({
   }),
 
   apiRequestLog: createTRPCRouter({
-    getSummary: apiRequestLogExporterProcedure.query(async () => {
-      const [summary] = await db
-        .select({
-          recordCount: count(),
-          sizeBytes: sql<number>`pg_total_relation_size('api_request_log_2'::regclass)`.mapWith(
-            Number
-          ),
-          oldestCreatedAt: min(api_request_log_2.created_at),
-        })
-        .from(api_request_log_2);
-
-      return summary;
-    }),
+    checkAccess: apiRequestLogExporterProcedure.query(() => ({ ok: true as const })),
   }),
 
   alerting: adminAlertingRouter,

@@ -5161,89 +5161,23 @@
     "statusFailed": "Akukwazekanga ukugcina.",
     "inputTitle": "Izivikelo zokufaka",
     "inputDescription": "Ihlola konke okufakwayo nge-Enkrypt AI, kuhlanganise nemiphumela yamathuluzi. Uma i-Enkrypt AI ingatholakali, izicelo zithunyelwa zingahloliwe esikhundleni sokwenqatshwa.",
-    "outputTitle": "Izivikelo zokuphuma",
-    "outputDescription": "Ihlola izimpendulo nge-Enkrypt AI ngaphambi kokuba amalungu azithole. Icishiwe ngaphandle uma uyivula.",
     "detectorsHint": "Ukukhetha Vimba kunqaba isicelo esimakwe. Ukubhala kuphela kubhala isicelo ngaphandle kokusilibazisa.",
-    "detectorsHintOutput": "Ukukhetha Vimba kwenza impendulo emakwe yehluleke. Ukubhala kuphela kubhala impendulo ngaphandle kokuyilibazisa.",
+    "blockingDelayNotice": "I-Enkrypt inemikhawulo yesivinini nomthamo, ngakho ukuhlola okuvimbayo kungabambezela izicelo ezinkulu noma ezithunyelwa ngezikhathi ezimatasa.",
     "choiceLog": "Bhala kuphela",
     "applyTo": "Kusebenza ku",
     "applyToAllMembers": "Wonke amalungu",
-    "applyKiloDefault": "Sebenzisa okumisiwe kwe-Kilo",
-    "applyKiloDefaultEnglishNote": "Umbhalo wenqubomgomo okumisiwe we-Kilo usesiNgisini, ngoba i-Kilo Gateway iwusebenzisa ngqo njengoba ubhaliwe.",
-    "applyKiloDefaultReplaceMessage": "Inqubomgomo okumisiwe ye-Kilo ibhalwe ngesiNgisi futhi ithatha isikhundla salokho okusethe ku-Ukwephulwa kwenqubomgomo. Umbhalo owufake enkambini yombhalo wenqubomgomo awukwazi ukubuyiswa.",
     "invalidSavedTitle": "Izilungiselelo zomhloli wokufaka ezigciniwe azikwazeki ukufundwa",
-    "invalidSavedBody": "Izicelo ziyavinjwa kuze kugcinwe kabusha imihloli yokufaka. Imihloli engezansi iqala kokumisiwe kwe-Kilo.",
-    "invalidSavedOutputTitle": "Izilungiselelo zomhloli wokuphuma ezigciniwe azikwazeki ukufundwa",
-    "invalidSavedOutputBody": "Izimpendulo ziyagcinwa zingakhishwa kuze kugcinwe kabusha imihloli yokuphuma. Khetha imihloli yokuphuma engezansi.",
-    "blockingOutputNote": "Umhloli wokuphuma ovimbayo ubamba impendulo kuze i-Enkrypt AI ihlole yonke. Sebenzisa ukubhala kuphela ukugwema ukulibaziseka.",
+    "invalidSavedBody": "Izicelo ziyavinjwa kuze kugcinwe kabusha imihloli yokufaka.",
     "inputDetectorRequired": "Vula okungenani umhloli oyedwa wokufaka.",
-    "outputDetectorRequired": "Vula okungenani umhloli oyedwa wokuphuma.",
-    "rulesTooMany": "Engeza imithetho engafika ku-{{max}}.",
-    "ruleIdRequired": "Faka i-ID yomthetho.",
-    "ruleIdInvalid": "I-ID yomthetho ingasebenzisa kuphela izinhlamvu, izinombolo, amachashazi, amadishi namaphansi.",
-    "ruleTextRequired": "Chaza lokho umthetho okwenqabelayo noma okudingayo.",
-    "keywordTooLong": "Igama ngalinye elingukhiye lingaba nezinhlamvu ezingafika ku-{{max}}.",
-    "topicTooLong": "Isihloko ngasinye singaba nezinhlamvu ezingafika ku-{{max}}.",
-    "keywordsTooMany": "Engeza amagama angukhiye angafika ku-{{max}}.",
-    "topicsTooMany": "Engeza izihloko ezingafika ku-{{max}}.",
     "piiEntityRequired": "Khetha okungenani uhlobo olulodwa lwedatha okufanele itholwe.",
-    "keywordRequired": "Engeza okungenani igama elingukhiye elilodwa.",
-    "topicRequired": "Engeza okungenani isihloko esisodwa.",
-    "policyTextRequired": "Faka umbhalo wenqubomgomo.",
-    "ruleRequired": "Engeza okungenani umthetho owodwa.",
-    "ruleIdDuplicate": "Umthetho ngamunye udinga i-ID yawo yomthetho.",
     "piiEntities": "Idatha okufanele itholwe",
-    "keywordsLabel": "Amagama angukhiye",
-    "keywordsHint": "Igama elingukhiye elilodwa emugqeni ngamunye.",
-    "topicsHint": "Isihloko esisodwa emugqeni ngamunye.",
-    "policyFormat": "Ifomethi yenqubomgomo",
-    "policyFormatRules": "Imithetho ehlelekile",
-    "policyFormatRulesDescription": "Umthetho owodwa esidingweni ngasinye, onesigaba nobukhulu. Kunconyiwe.",
-    "policyFormatText": "Umbhalo wenqubomgomo",
-    "policyFormatTextDescription": "Namathisela inqubomgomo ekhona njengombhalo ojwayelekile.",
-    "rulesEmpty": "Ayikho imithetho okwamanje. Umthetho ngamunye uchaza into eyodwa okufakwayo okungamele kuyiqukethe noma kuyicele.",
-    "addRule": "Engeza umthetho",
-    "ruleNumber": "Umthetho {{number}}",
-    "ruleRemove": "Susa umthetho {{number}}",
-    "ruleIdLabel": "I-ID yomthetho",
-    "ruleNameLabel": "Igama (okuzikhethela)",
-    "ruleTextLabel": "Umthetho",
-    "ruleRiskCategory": "Isigaba sengcuphe",
-    "ruleApplicability": "Ububanzi",
-    "ruleFrameworks": "Izinhlaka",
     "detector": {
       "promptInjection": {
         "label": "Ukujova komyalezo",
         "description": "Ithola imizamo yokushitsha imiyalelo noma yokukhulula imodeli."
       },
-      "policyViolation": {
-        "label": "Ukwephulwa kwenqubomgomo",
-        "description": "Iqhwaya okufakwayo okwephula inqubomgomo yenhlangano yakho, ebhalwe njengombhalo noma imithetho.",
-        "descriptionOutput": "Iqhwaya izimpendulo eziphula inqubomgomo yenhlangano yakho, ebhalwe njengombhalo noma imithetho."
-      },
       "pii": {
-        "label": "I-PII nezimfihlo",
-        "description": "Ithola idatha yomuntu siqu, imininingwane yokungena, amakheli e-IP kanye nama-URL."
-      },
-      "keywords": {
-        "label": "Amagama angukhiye anqatshiwe",
-        "descriptionOutput": "Ithola izimpendulo eziqukethe noma yiliphi igama elingukhiye okubalile."
-      },
-      "topics": {
-        "label": "Izihloko",
-        "descriptionOutput": "Iqhwaya izimpendulo eziphathelene nanoma isiphi isihloko osibhalile."
-      },
-      "toxicity": {
-        "label": "Ubuthi",
-        "description": "Ithola ulimi olunobuthi, oluhlambalazayo, olusabisa noma olunenzondo."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Ithola okuqukethwe kocansi noma okunye okungaphephile emsebenzini."
-      },
-      "bias": {
-        "label": "Ukuchema",
-        "description": "Ithola ulimi olunokuchema noma olubandlululayo."
+        "label": "I-PII nezimfihlo"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "Izimfihlo",
         "description": "Okhiye be-API, amathokheni, amaphasiwedi."
-      },
-      "ipAddress": {
-        "label": "Amakheli e-IP",
-        "description": "Amakheli e-IPv4 ne-IPv6."
-      },
-      "url": {
-        "label": "Ama-URL",
-        "description": "Amakheli ewebhu."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Ukuvikeleka nokukhwabanisa",
-      "safetyHarm": "Ukuphepha nokulimala",
-      "privacyDataProtection": "Ubumfihlo nokuvikelwa kwedatha",
-      "brandReputationTrust": "Uphawu nedumela",
-      "biasFairnessEthical": "Ukuchema nokungakhethi",
-      "legalIpLiability": "Isibopho sezomthetho ne-IP",
-      "productMisuse": "Ukusetshenziswa kabi komkhiqizo",
-      "performanceQuality": "Ukusebenza nekhwalithi"
-    },
-    "applicability": {
-      "user": "Okokufaka komsebenzisi",
-      "userAssistant": "Okokufaka komsebenzisi nezimpendulo"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Eziyishumi Eziphezulu (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Umthetho we-AI wase-EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

@@ -35,23 +35,29 @@ import {
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
-  accountFreeModelLimitResponse,
-  anonymousFreeModelLimitResponse,
-  creditsBlockedResponse,
+  invalidTokenResponse,
+  paidModelAuthRequiredResponse,
+  temporarilyUnavailableResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { creditsBlockedResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
+import {
   dataCollectionRequiredResponse,
   zeroDataRetentionUnavailableResponse,
+  inferenceRegionRefusedResponse,
+  managedGatewayDisabledResponse,
+  modelNotAllowedResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  accountFreeModelLimitResponse,
+  anonymousFreeModelLimitResponse,
+  gatewayAccountRateLimitResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/access-limit-responses';
+import {
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
   extractParentSessionId,
-  gatewayAccountRateLimitResponse,
-  getOrganizationProviderPrivacy,
-  inferenceRegionRefusedResponse,
-  invalidTokenResponse,
-  managedGatewayDisabledResponse,
-  modelNotAllowedResponse,
-  paidModelAuthRequiredResponse,
-  temporarilyUnavailableResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,

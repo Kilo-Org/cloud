@@ -15,10 +15,8 @@ import {
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
-import {
-  INVALID_TOKEN_CODE,
-  countAndStoreTranscriptionUsage,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { countAndStoreTranscriptionUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { ByokKeyState } from '@kilocode/web-shared/lib/ai-gateway/byok';
@@ -87,8 +85,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/ai-gateway/byok'),
   getStoredByokKeys: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/usage-accounting');
   return {
     ...actual,
     countAndStoreTranscriptionUsage: jest.fn(),

@@ -5161,89 +5161,23 @@
     "statusFailed": "Ekki tókst að vista.",
     "inputTitle": "Inntaksvarnir",
     "inputDescription": "Skannar hvert inntak með Enkrypt AI, þar á meðal niðurstöður verkfæra. Þegar Enkrypt er ekki tiltækt eru beiðnir sendar óskannaðar í stað þess að þeim sé hafnað.",
-    "outputTitle": "Úttaksvarnir",
-    "outputDescription": "Skannar svör með Enkrypt AI áður en meðlimir fá þau. Slökkt nema þú kveikir á því.",
     "detectorsHint": "Blokkun hafnar merktri beiðni. Einungis skráning skráir hana án þess að tefja beiðnina.",
-    "detectorsHintOutput": "Blokkun lætur merkt svar mistakast. Einungis skráning skráir það án þess að tefja svarið.",
+    "blockingDelayNotice": "Enkrypt hefur takmarkaðan hraða og afkastagetu, svo skönnun með blokkun getur tafið stórar beiðnir eða beiðnir sem sendar eru á álagstímum.",
     "choiceLog": "Einungis skráning",
     "applyTo": "Beita á",
     "applyToAllMembers": "Alla meðlimi",
-    "applyKiloDefault": "Beita Kilo-sjálfgefnu",
-    "applyKiloDefaultEnglishNote": "Texti sjálfgefnu stefnu Kilo er á ensku, því Kilo Gateway beitir henni nákvæmlega eins og hún er skrifuð.",
-    "applyKiloDefaultReplaceMessage": "Sjálfgefna stefna Kilo er skrifuð á ensku og kemur í stað þess sem þú stilltir í Brot á stefnu. Ekki er hægt að endurheimta textann sem þú settir inn í stefnutextareitinn.",
     "invalidSavedTitle": "Ekki er hægt að lesa vistaðar stillingar inntaksskynjara",
-    "invalidSavedBody": "Beiðnum er lokað þar til inntaksskynjarar eru vistaðir aftur. Skynjararnir hér fyrir neðan byrja frá Kilo-sjálfgefnu.",
-    "invalidSavedOutputTitle": "Ekki er hægt að lesa vistaðar stillingar úttaksskynjara",
-    "invalidSavedOutputBody": "Svörum er haldið eftir þar til úttaksskynjarar eru vistaðir aftur. Veldu úttaksskynjara hér fyrir neðan.",
-    "blockingOutputNote": "Blokkunarskynjari fyrir úttak heldur svari þar til Enkrypt hefur kannað það allt. Notaðu Einungis skráningu til að forðast töfina.",
+    "invalidSavedBody": "Beiðnum er lokað þar til inntaksskynjarar eru vistaðir aftur.",
     "inputDetectorRequired": "Kveiktu á að minnsta kosti einum inntaksskynjara.",
-    "outputDetectorRequired": "Kveiktu á að minnsta kosti einum úttaksskynjara.",
-    "rulesTooMany": "Bættu við allt að {{max}} reglum.",
-    "ruleIdRequired": "Sláðu inn regluauðkenni.",
-    "ruleIdInvalid": "Regluauðkenni má aðeins nota bókstafi, tölur, punkta, bandstrik og undirstrik.",
-    "ruleTextRequired": "Lýstu því sem reglan bannar eða krefst.",
-    "keywordTooLong": "Hvert lykilorð má vera að hámarki {{max}} stafir.",
-    "topicTooLong": "Hvert umræðuefni má vera að hámarki {{max}} stafir.",
-    "keywordsTooMany": "Bættu við allt að {{max}} lykilorðum.",
-    "topicsTooMany": "Bættu við allt að {{max}} umræðuefnum.",
     "piiEntityRequired": "Veldu að minnsta kosti eina tegund gagna til að greina.",
-    "keywordRequired": "Bættu við að minnsta kosti einu lykilorði.",
-    "topicRequired": "Bættu við að minnsta kosti einu umræðuefni.",
-    "policyTextRequired": "Sláðu inn stefnutexta.",
-    "ruleRequired": "Bættu við að minnsta kosti einni reglu.",
-    "ruleIdDuplicate": "Hver regla þarf sitt eigið reglu-ID.",
     "piiEntities": "Gögn til að greina",
-    "keywordsLabel": "Lykilorð",
-    "keywordsHint": "Eitt lykilorð í hverri línu.",
-    "topicsHint": "Eitt umræðuefni í hverri línu.",
-    "policyFormat": "Snið stefnu",
-    "policyFormatRules": "Skipulagðar reglur",
-    "policyFormatRulesDescription": "Ein regla fyrir hverja kröfu, með flokki og alvarleika. Mælt með.",
-    "policyFormatText": "Stefnutexti",
-    "policyFormatTextDescription": "Límdu fyrirliggjandi stefnu sem venjulegan texta.",
-    "rulesEmpty": "Engar reglur ennþá. Hver regla lýsir einu sem inntak má ekki innihalda eða biðja um.",
-    "addRule": "Bæta við reglu",
-    "ruleNumber": "Regla {{number}}",
-    "ruleRemove": "Fjarlægja reglu {{number}}",
-    "ruleIdLabel": "Regluauðkenni",
-    "ruleNameLabel": "Heiti (valfrjálst)",
-    "ruleTextLabel": "Regla",
-    "ruleRiskCategory": "Áhættuflokkur",
-    "ruleApplicability": "Gildissvið",
-    "ruleFrameworks": "Rammar",
     "detector": {
       "promptInjection": {
         "label": "Innspýting í fyrirmæli",
         "description": "Greinir tilraunir til að hnekkja fyrirmælum eða komast fram hjá vernd líkansins."
       },
-      "policyViolation": {
-        "label": "Brot á stefnu",
-        "description": "Finnur og merkir inntak sem brýtur stefnu samtakanna þinna, hvort sem hún er skrifuð sem texti eða reglur.",
-        "descriptionOutput": "Finnur og merkir svör sem brjóta stefnu samtakanna þinna, hvort sem hún er skrifuð sem texti eða reglur."
-      },
       "pii": {
-        "label": "PII og leyndarmál",
-        "description": "Greinir persónugögn, auðkenni, IP-tölur og URL-slóðir."
-      },
-      "keywords": {
-        "label": "Bönnuð lykilorð",
-        "descriptionOutput": "Greinir svör sem innihalda eitthvað af þeim lykilorðum sem þú skráir."
-      },
-      "topics": {
-        "label": "Umræðuefni",
-        "descriptionOutput": "Finnur og merkir svör um hvert það umræðuefni sem þú skráir."
-      },
-      "toxicity": {
-        "label": "Eituráhrif",
-        "description": "Greinir eitrað, móðgandi, ógnandi eða hatursfullt tungumál."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Greinir kynferðislegt eða annað efni sem er ekki öruggt fyrir vinnustað."
-      },
-      "bias": {
-        "label": "Hlutdrægni",
-        "description": "Greinir hlutdrægt eða fordómafullt tungumál."
+        "label": "PII og leyndarmál"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "Leyndarmál",
         "description": "API-lyklar, auðkennistákn og lykilorð."
-      },
-      "ipAddress": {
-        "label": "IP-tölur",
-        "description": "IPv4- og IPv6-tölur."
-      },
-      "url": {
-        "label": "URL-slóðir",
-        "description": "Vefslóðir."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Öryggi og svik",
-      "safetyHarm": "Öryggi og skaði",
-      "privacyDataProtection": "Persónuvernd og gagnavernd",
-      "brandReputationTrust": "Vörumerki og orðspor",
-      "biasFairnessEthical": "Hlutdrægni og sanngirni",
-      "legalIpLiability": "Lagaleg og hugverkaábyrgð",
-      "productMisuse": "Misnotkun vöru",
-      "performanceQuality": "Afköst og gæði"
-    },
-    "applicability": {
-      "user": "Inntak notanda",
-      "userAssistant": "Inntak notanda og svör"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM topp 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Lög ESB um gervigreind",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

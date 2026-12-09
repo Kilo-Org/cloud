@@ -5075,89 +5075,23 @@
     "statusFailed": "Tidak dapat menyimpan.",
     "inputTitle": "Pagar keselamatan input",
     "inputDescription": "Mengimbas setiap input dengan Enkrypt AI, termasuk hasil alat. Apabila Enkrypt tidak tersedia, permintaan dihantar tanpa diimbas dan bukannya ditolak.",
-    "outputTitle": "Pagar keselamatan output",
-    "outputDescription": "Mengimbas respons dengan Enkrypt AI sebelum ahli menerimanya. Dimatikan kecuali anda menghidupkannya.",
     "detectorsHint": "Sekat menolak permintaan yang ditandakan. Rekod sahaja merekodkannya tanpa melengahkan permintaan.",
-    "detectorsHintOutput": "Sekat menggagalkan respons yang ditandakan. Rekod sahaja merekodkannya tanpa melengahkan respons.",
+    "blockingDelayNotice": "Enkrypt mempunyai had kelajuan dan kapasiti, jadi imbasan dengan mod Sekat boleh melengahkan permintaan yang besar atau dihantar pada waktu sibuk.",
     "choiceLog": "Rekod sahaja",
     "applyTo": "Gunakan pada",
     "applyToAllMembers": "Semua ahli",
-    "applyKiloDefault": "Gunakan Lalai Kilo",
-    "applyKiloDefaultEnglishNote": "Teks dasar lalai Kilo adalah dalam bahasa Inggeris, kerana Kilo Gateway menggunakannya tepat seperti yang ditulis.",
-    "applyKiloDefaultReplaceMessage": "Dasar lalai Kilo ditulis dalam bahasa Inggeris dan menggantikan apa yang anda tetapkan dalam Pelanggaran dasar. Teks yang anda masukkan dalam medan teks dasar tidak boleh dipulihkan.",
     "invalidSavedTitle": "Tetapan pengesan input yang disimpan tidak dapat dibaca",
-    "invalidSavedBody": "Permintaan disekat sehingga pengesan input disimpan semula. Pengesan di bawah bermula daripada Lalai Kilo.",
-    "invalidSavedOutputTitle": "Tetapan pengesan output yang disimpan tidak dapat dibaca",
-    "invalidSavedOutputBody": "Respons ditahan sehingga pengesan output disimpan semula. Pilih pengesan output di bawah.",
-    "blockingOutputNote": "Pengesan output yang menyekat menahan respons sehingga Enkrypt telah menyemak keseluruhannya. Gunakan Rekod sahaja untuk mengelakkan kelewatan.",
+    "invalidSavedBody": "Permintaan disekat sehingga pengesan input disimpan semula.",
     "inputDetectorRequired": "Hidupkan sekurang-kurangnya satu pengesan input.",
-    "outputDetectorRequired": "Hidupkan sekurang-kurangnya satu pengesan output.",
-    "rulesTooMany": "Tambah sehingga {{max}} peraturan.",
-    "ruleIdRequired": "Masukkan ID peraturan.",
-    "ruleIdInvalid": "ID peraturan hanya boleh menggunakan huruf, nombor, titik, sengkang, dan garis bawah.",
-    "ruleTextRequired": "Terangkan perkara yang dilarang atau diwajibkan oleh peraturan.",
-    "keywordTooLong": "Setiap kata kunci boleh sehingga {{max}} aksara.",
-    "topicTooLong": "Setiap topik boleh sehingga {{max}} aksara.",
-    "keywordsTooMany": "Tambah sehingga {{max}} kata kunci.",
-    "topicsTooMany": "Tambah sehingga {{max}} topik.",
     "piiEntityRequired": "Pilih sekurang-kurangnya satu jenis data untuk dikesan.",
-    "keywordRequired": "Tambah sekurang-kurangnya satu kata kunci.",
-    "topicRequired": "Tambah sekurang-kurangnya satu topik.",
-    "policyTextRequired": "Masukkan teks dasar.",
-    "ruleRequired": "Tambah sekurang-kurangnya satu peraturan.",
-    "ruleIdDuplicate": "Setiap peraturan memerlukan ID peraturan tersendiri.",
     "piiEntities": "Data untuk dikesan",
-    "keywordsLabel": "Kata kunci",
-    "keywordsHint": "Satu kata kunci setiap baris.",
-    "topicsHint": "Satu topik setiap baris.",
-    "policyFormat": "Format dasar",
-    "policyFormatRules": "Peraturan berstruktur",
-    "policyFormatRulesDescription": "Satu peraturan bagi setiap keperluan, dengan kategori dan keterukan. Disyorkan.",
-    "policyFormatText": "Teks dasar",
-    "policyFormatTextDescription": "Tampal dasar sedia ada sebagai teks biasa.",
-    "rulesEmpty": "Tiada peraturan lagi. Setiap peraturan menerangkan satu perkara yang input tidak boleh mengandungi atau meminta.",
-    "addRule": "Tambah peraturan",
-    "ruleNumber": "Peraturan {{number}}",
-    "ruleRemove": "Buang peraturan {{number}}",
-    "ruleIdLabel": "ID peraturan",
-    "ruleNameLabel": "Nama (pilihan)",
-    "ruleTextLabel": "Peraturan",
-    "ruleRiskCategory": "Kategori risiko",
-    "ruleApplicability": "Skop",
-    "ruleFrameworks": "Rangka kerja",
     "detector": {
       "promptInjection": {
         "label": "Suntikan gesaan",
         "description": "Mengesan percubaan untuk mengatasi arahan atau membebaskan model daripada kekangan."
       },
-      "policyViolation": {
-        "label": "Pelanggaran dasar",
-        "description": "Menandakan input yang melanggar dasar organisasi anda, yang ditulis sebagai teks atau peraturan.",
-        "descriptionOutput": "Menandakan respons yang melanggar dasar organisasi anda, yang ditulis sebagai teks atau peraturan."
-      },
       "pii": {
-        "label": "PII dan rahsia",
-        "description": "Mengesan data peribadi, kelayakan, alamat IP, dan URL."
-      },
-      "keywords": {
-        "label": "Kata kunci terlarang",
-        "descriptionOutput": "Mengesan respons yang mengandungi mana-mana kata kunci yang anda senaraikan."
-      },
-      "topics": {
-        "label": "Topik",
-        "descriptionOutput": "Menandakan respons tentang mana-mana topik yang anda senaraikan."
-      },
-      "toxicity": {
-        "label": "Ketoksikan",
-        "description": "Mengesan bahasa toksik, menghina, mengancam, atau penuh kebencian."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Mengesan kandungan seksual atau kandungan lain yang tidak selamat untuk tempat kerja."
-      },
-      "bias": {
-        "label": "Kecenderungan",
-        "description": "Mengesan bahasa yang berat sebelah atau mendiskriminasi."
+        "label": "PII dan rahsia"
       }
     },
     "pii": {
@@ -5168,39 +5102,7 @@
       "secrets": {
         "label": "Rahsia",
         "description": "Kunci API, token, kata laluan."
-      },
-      "ipAddress": {
-        "label": "Alamat IP",
-        "description": "Alamat IPv4 dan IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Alamat sesawang."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Keselamatan dan penipuan",
-      "safetyHarm": "Keselamatan dan kemudaratan",
-      "privacyDataProtection": "Privasi dan perlindungan data",
-      "brandReputationTrust": "Jenama dan reputasi",
-      "biasFairnessEthical": "Kecenderungan dan keadilan",
-      "legalIpLiability": "Liabiliti perundangan dan harta intelek",
-      "productMisuse": "Penyalahgunaan produk",
-      "performanceQuality": "Prestasi dan kualiti"
-    },
-    "applicability": {
-      "user": "Input pengguna",
-      "userAssistant": "Input pengguna dan respons"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 Teratas (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akta AI EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

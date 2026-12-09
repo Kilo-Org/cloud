@@ -7,16 +7,16 @@ import {
   resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   credentialUnreadableResponse,
   byokKiloCreditsFallbackRefusedResponse,
   kiloCreditsFallbackHint,
-  extractHeaderAndLimitLength,
-  inferenceProvidersNotAllowedResponse,
-  makeErrorReadable,
-  providerOptionsNotSupportedResponse,
-  wrapInSafeNextResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   isOrganizationBot,

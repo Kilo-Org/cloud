@@ -5,22 +5,22 @@ import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailsConfig, GuardrailGroup } from './enkrypt-guardrails-draft';
 import type { OrganizationGuardrailsPage as PageComponent } from './OrganizationGuardrailsPage';
 
 type GuardrailsResponse = EnkryptGuardrailsConfig & {
   groups: GuardrailGroup[];
-  output_available: true;
+  output: { enabled: false; detectors: ReturnType<typeof createEmptyEnkryptOutputDetectors> };
+  output_available: false;
   invalid_saved_detectors: boolean;
-  invalid_saved_output_detectors: boolean;
+  invalid_saved_output_detectors: false;
 };
-type GuardrailsUpdate = Omit<EnkryptGuardrailsConfig, 'output'> & {
-  organizationId: string;
-  output?: EnkryptGuardrailsConfig['output'];
-};
+type GuardrailsUpdate = EnkryptGuardrailsConfig & { organizationId: string };
 
+const BLOCKING_DELAY_NOTICE =
+  'Enkrypt has speed and capacity limits, so blocking scans can delay requests that are large or sent during busy periods.';
 const organizationId = 'aaaaaaaa-1111-4111-8111-111111111111';
 const engineering = { id: 'bbbbbbbb-2222-4222-8222-222222222222', name: 'Engineering' };
 const support = { id: 'cccccccc-3333-4333-8333-333333333333', name: 'Support' };
@@ -123,10 +123,10 @@ describe('OrganizationGuardrailsPage', () => {
     mockConfig = {
       enabled: true,
       group_id: null,
-      detectors: createKiloDefaultEnkryptInputDetectors(),
+      detectors: createDefaultEnkryptInputDetectors(),
       output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
       groups: [],
-      output_available: true,
+      output_available: false,
       invalid_saved_detectors: false,
       invalid_saved_output_detectors: false,
     };
@@ -137,7 +137,6 @@ describe('OrganizationGuardrailsPage', () => {
         group_id: input.group_id,
         detectors: input.detectors,
         invalid_saved_detectors: false,
-        ...(input.output ? { output: input.output, invalid_saved_output_detectors: false } : {}),
       };
       return mockConfig;
     });
@@ -277,23 +276,23 @@ describe('OrganizationGuardrailsPage', () => {
     });
   }
 
-  it('shows output controls with the saved-output error and a recovery path', () => {
-    mockConfig.output.enabled = true;
-    mockConfig.invalid_saved_output_detectors = true;
+  it('shows input guardrails with the configurable detectors and no output guardrails', () => {
+    mockConfig.invalid_saved_output_detectors = false;
     render();
 
-    expect(container.textContent).toContain('Output guardrails');
-    expect(container.textContent).toContain("Saved output detector settings can't be read");
-    expect(container.textContent).toContain('Responses are withheld');
-    expect(container.textContent).toContain(
-      'Choose output detectors below. Your changes save automatically.'
-    );
-    expect(container.textContent).not.toContain('Contact Kilo support');
-    expect(button('Save detector settings').disabled).toBe(true);
+    expect(container.textContent).toContain('Input guardrails');
+    expect(container.textContent).not.toContain('Output guardrails');
+    expect(container.textContent).not.toContain('output detector');
+    expect(container.textContent).not.toContain('Policy violation');
     expect(switchControl('Input guardrails').getAttribute('aria-checked')).toBe('true');
-    expect(switchControl('Output guardrails').getAttribute('aria-checked')).toBe('true');
     expect(checkedChoice('Prompt injection')).toBe('Log only');
-    expect(checkedChoice('Policy violation')).toBe('Off');
+    expect(checkedChoice('Personal data and credentials')).toBe('Off');
+    expect(
+      Array.from(container.querySelectorAll('[role="radiogroup"]')).map(group => {
+        const id = group.getAttribute('aria-labelledby');
+        return id ? document.getElementById(id)?.textContent : null;
+      })
+    ).toEqual(['Prompt injection', 'Personal data and credentials']);
     expect(container.textContent).toContain(
       'If Enkrypt is unavailable, requests are sent unscanned rather than rejected.'
     );
@@ -301,17 +300,13 @@ describe('OrganizationGuardrailsPage', () => {
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
-  it('shows input and output guardrails as sections of one Enkrypt AI guardrails card', () => {
+  it('shows the input guardrail as the only section of the Enkrypt AI guardrails card', () => {
     render();
 
     const card = textElement('Enkrypt AI guardrails').closest('.bg-card');
     const sections = Array.from(card?.querySelectorAll('section > div > div > h3') ?? []);
-    expect(sections.map(heading => heading.textContent)).toEqual([
-      'Input guardrails',
-      'Output guardrails',
-    ]);
+    expect(sections.map(heading => heading.textContent)).toEqual(['Input guardrails']);
     expect(container.querySelectorAll('.bg-card')).toHaveLength(1);
-    expect(switchControl('Output guardrails').getAttribute('aria-checked')).toBe('false');
   });
 
   it('saves Block, Off, and Log only choices for input detectors', async () => {
@@ -378,7 +373,6 @@ describe('OrganizationGuardrailsPage', () => {
       enabled: true,
       group_id: support.id,
       detectors: mockConfig.detectors,
-      output: mockConfig.output,
     });
     expect(container.textContent).toContain('All changes saved.');
 
@@ -401,110 +395,158 @@ describe('OrganizationGuardrailsPage', () => {
     expect(groupSelect()).toBeUndefined();
   });
 
-  it('shows and saves output controls and warnings independently of input guardrails', async () => {
-    mockConfig.enabled = false;
-    mockConfig.output.enabled = true;
-    mockConfig.output.detectors.toxicity.enabled = true;
-    mockConfig.invalid_saved_output_detectors = true;
-    render();
+  function entityCheckbox(label: string) {
+    const labelElement = Array.from(container.querySelectorAll('label')).find(
+      candidate => candidate.textContent === label
+    );
+    const input = document.getElementById(labelElement?.getAttribute('for') ?? '');
+    if (!input) throw new Error(`Checkbox missing: ${label}`);
+    return input as HTMLInputElement;
+  }
 
-    expect(container.textContent).toContain('Output guardrails');
-    expect(container.textContent).toContain("Saved output detector settings can't be read");
-    expect(labelledBy('[role="radiogroup"]', 'Prompt injection')).toBeUndefined();
-    expect(checkedChoice('Toxicity')).toBe('Block');
-
-    act(() => switchControl('Output guardrails').click());
-    await advance();
-    expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(mockUpdate).toHaveBeenLastCalledWith({
-      organizationId,
-      enabled: false,
-      group_id: null,
-      detectors: mockConfig.detectors,
-      output: { ...mockConfig.output, enabled: false },
-    });
-    expect(container.textContent).toContain('All changes saved.');
-    await advance();
-    expect(mockUpdate).toHaveBeenCalledTimes(1);
-  });
-
-  it('includes the saved output in debounced input autosaves', async () => {
-    mockConfig.output.enabled = true;
-    mockConfig.output.detectors.toxicity.enabled = true;
-    const savedOutput = structuredClone(mockConfig.output);
-    render();
-
-    act(() => switchControl('Input guardrails').click());
-    await advance(799);
-    expect(mockUpdate).not.toHaveBeenCalled();
-    await advance(1);
-
-    expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(mockUpdate).toHaveBeenLastCalledWith({
-      organizationId,
-      enabled: false,
-      group_id: null,
-      detectors: mockConfig.detectors,
-      output: savedOutput,
-    });
-    expect(container.textContent).toContain('All changes saved.');
-    await advance();
-    expect(mockUpdate).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(['no enabled detector', 'invalid topic'])(
-    'does not autosave input edits while saved output settings have %s',
-    async outputCase => {
-      mockConfig.output.enabled = true;
-      if (outputCase === 'invalid topic') {
-        mockConfig.output.detectors.topic_detector.enabled = true;
-      }
-      mockConfig.invalid_saved_output_detectors = true;
-      render();
-
-      act(() => switchControl('Input guardrails').click());
-      await advance();
-
-      expect(mockUpdate).not.toHaveBeenCalled();
-      expect(container.textContent).toContain('Not saved yet.');
-    }
-  );
-
-  it('saves dirty edits once when output changes remotely', async () => {
-    render();
-    act(() => switchControl('Input guardrails').click());
-    await advance(400);
-
-    const remoteOutput = {
-      enabled: true,
-      detectors: {
-        ...mockConfig.output.detectors,
-        toxicity: { enabled: true, action: 'log' as const },
-      },
-    };
-    mockConfig = { ...mockConfig, output: remoteOutput };
+  function toggle(label: string) {
+    const input = entityCheckbox(label);
     act(() => {
-      queryClient.setQueryData(queryKey, mockConfig);
+      if (input.checked) input.removeAttribute('checked');
+      else input.setAttribute('checked', '');
+      input.dispatchEvent(new Event('click', { bubbles: true }));
     });
-    await advance(400);
+  }
+
+  it('turns on PII detection with Block and both entities, and saves the choice', async () => {
+    render();
+
+    expect(container.textContent).not.toContain('Data to detect');
+    choose('Personal data and credentials', 'Block');
+    expect(checkedChoice('Personal data and credentials')).toBe('Block');
+    expect(container.textContent).toContain('Data to detect');
+    expect(entityCheckbox('Personal data').checked).toBe(true);
+    expect(entityCheckbox('Credentials and secrets').checked).toBe(true);
+    expect(container.textContent).toContain(
+      'Detection is best effort: Enkrypt misses some personal data and credentials, and can flag identifiers in source code, so Block may reject ordinary coding requests. Try Log only first.'
+    );
+    expect(container.textContent).toContain(
+      'Once Enkrypt detects credentials, for example in a tool result that read a .env file, Block stops every request that still carries them until that message is reverted.'
+    );
+    await advance();
 
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(mockUpdate).toHaveBeenLastCalledWith({
-      organizationId,
-      enabled: false,
-      group_id: null,
-      detectors: mockConfig.detectors,
-      output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
+    expect(mockUpdate.mock.calls[0][0]).not.toHaveProperty('output');
+    expect(mockUpdate.mock.calls[0][0].detectors.pii).toEqual({
+      enabled: true,
+      action: 'block',
+      entities: ['pii', 'secrets'],
     });
     expect(container.textContent).toContain('All changes saved.');
-    for (let cycle = 0; cycle < 3; cycle++) await advance();
-    expect(mockUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it('includes output in input repair saves', async () => {
+  it('saves PII detection as Log only for credentials alone', async () => {
+    render();
+
+    choose('Personal data and credentials', 'Log only');
+    toggle('Personal data');
+    expect(entityCheckbox('Personal data').checked).toBe(false);
+    expect(container.textContent).not.toContain('until that message is reverted');
+    await advance();
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate.mock.calls[0][0].detectors.pii).toEqual({
+      enabled: true,
+      action: 'log',
+      entities: ['secrets'],
+    });
+  });
+
+  it('keeps PII detection unsaved with an error on its entities until one is selected', async () => {
+    render();
+
+    choose('Personal data and credentials', 'Block');
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+
+    toggle('Personal data');
+    toggle('Credentials and secrets');
+    await advance();
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    const fieldset = entityCheckbox('Personal data').closest('fieldset');
+    expect(fieldset?.textContent).toContain('Select at least one type of data to detect.');
+    expect(container.textContent).toContain(
+      'Not saved yet. Select at least one type of data to detect.'
+    );
+
+    toggle('Credentials and secrets');
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(2);
+    expect(mockUpdate.mock.calls[1][0].detectors.pii.entities).toEqual(['secrets']);
+  });
+
+  it('counts PII detection as a turned-on detector', async () => {
+    render();
+
+    choose('Personal data and credentials', 'Block');
+    choose('Prompt injection', 'Off');
+    await advance();
+
+    expect(container.textContent).not.toContain('Turn on at least one input detector.');
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdate.mock.calls[0][0].detectors.injection_attack.enabled).toBe(false);
+    expect(mockUpdate.mock.calls[0][0].detectors.pii.enabled).toBe(true);
+  });
+
+  it('has no preset action for the detectors', () => {
+    render();
+
+    expect(container.textContent).not.toContain('Kilo Default');
+    expect(Array.from(container.querySelectorAll('button')).map(b => b.textContent)).not.toContain(
+      'Apply Kilo Default'
+    );
+  });
+
+  it('warns that blocking scans can delay requests only while a detector is set to Block', () => {
+    render();
+    expect(container.textContent).not.toContain(BLOCKING_DELAY_NOTICE);
+
+    choose('Prompt injection', 'Block');
+    expect(textElement(BLOCKING_DELAY_NOTICE).tagName).toBe('P');
+
+    choose('Prompt injection', 'Log only');
+    expect(container.textContent).not.toContain(BLOCKING_DELAY_NOTICE);
+
+    choose('Personal data and credentials', 'Block');
+    expect(container.textContent).toContain(BLOCKING_DELAY_NOTICE);
+
+    choose('Personal data and credentials', 'Log only');
+    expect(container.textContent).not.toContain(BLOCKING_DELAY_NOTICE);
+  });
+
+  it('places the blocking delay notice after the PII note, below the detector list', () => {
+    render();
+    choose('Personal data and credentials', 'Block');
+
+    const notice = textElement(BLOCKING_DELAY_NOTICE);
+    const list = notice.previousElementSibling;
+    expect(list?.tagName).toBe('UL');
+    expect(list?.textContent).toContain('Try Log only first.');
+  });
+
+  it('hides the blocking delay notice while input guardrails are off', () => {
+    mockConfig.enabled = false;
+    mockConfig.detectors.injection_attack = { enabled: true, action: 'block' };
+    render();
+
+    expect(container.textContent).not.toContain(BLOCKING_DELAY_NOTICE);
+    act(() => switchControl('Input guardrails').click());
+    expect(container.textContent).toContain(BLOCKING_DELAY_NOTICE);
+  });
+
+  it('saves input repairs without an output guardrail', async () => {
     mockConfig.invalid_saved_detectors = true;
     render();
 
+    expect(container.textContent).toContain(
+      'Review the input detectors below. Your changes save automatically.'
+    );
     expect(button('Save detector settings').disabled).toBe(false);
     await act(async () => button('Save detector settings').click());
     await advance(0);
@@ -515,7 +557,6 @@ describe('OrganizationGuardrailsPage', () => {
       enabled: true,
       group_id: null,
       detectors: mockConfig.detectors,
-      output: mockConfig.output,
     });
     expect(container.textContent).not.toContain("Saved input detector settings can't be read");
   });
@@ -534,7 +575,7 @@ describe('OrganizationGuardrailsPage', () => {
     await act(async () => button('Try again').click());
     await advance(0);
     expect(mockUpdate).toHaveBeenCalledTimes(2);
-    expect(mockUpdate.mock.calls.every(([input]) => 'output' in input)).toBe(true);
+    expect(mockUpdate.mock.calls.every(([input]) => !('output' in input))).toBe(true);
     expect(container.textContent).toContain('All changes saved.');
   });
 });

@@ -5255,89 +5255,23 @@
     "statusFailed": "No s'ha pogut desar.",
     "inputTitle": "Salvaguardes d'entrada",
     "inputDescription": "Analitza cada entrada amb Enkrypt AI, inclosos els resultats de les eines. Quan Enkrypt no està disponible, les sol·licituds s'envien sense analitzar en lloc de ser rebutjades.",
-    "outputTitle": "Salvaguardes de sortida",
-    "outputDescription": "Analitza les respostes amb Enkrypt AI abans que les rebin els membres. Està desactivat tret que l'activis.",
     "detectorsHint": "«Bloqueig» rebutja una sol·licitud marcada. «Només registre» la registra sense endarrerir la sol·licitud.",
-    "detectorsHintOutput": "«Bloqueig» fa fallar una resposta marcada. «Només registre» la registra sense endarrerir la resposta.",
+    "blockingDelayNotice": "Enkrypt té límits de velocitat i capacitat, de manera que les anàlisis amb bloqueig poden endarrerir les sol·licituds grans o enviades en moments de molta activitat.",
     "choiceLog": "Només registre",
     "applyTo": "Aplica a",
     "applyToAllMembers": "Tots els membres",
-    "applyKiloDefault": "Aplica el valor per defecte de Kilo",
-    "applyKiloDefaultEnglishNote": "El text de la política predeterminada de Kilo és en anglès, perquè Kilo Gateway l'aplica exactament tal com està escrit.",
-    "applyKiloDefaultReplaceMessage": "La política predeterminada de Kilo està escrita en anglès i substitueix el que has definit a Infracció de la política. El text que has introduït al camp de text de la política no es pot recuperar.",
     "invalidSavedTitle": "No es pot llegir la configuració desada dels detectors d'entrada",
-    "invalidSavedBody": "Les sol·licituds es bloquegen fins que es tornin a desar els detectors d'entrada. Els detectors següents parteixen del valor per defecte de Kilo.",
-    "invalidSavedOutputTitle": "No es pot llegir la configuració desada dels detectors de sortida",
-    "invalidSavedOutputBody": "Les respostes es retenen fins que es tornin a desar els detectors de sortida. Tria els detectors de sortida a continuació.",
-    "blockingOutputNote": "Un detector de sortida de bloqueig reté la resposta fins que Enkrypt l'ha comprovada sencera. Fes servir «Només registre» per evitar el retard.",
+    "invalidSavedBody": "Les sol·licituds es bloquegen fins que es tornin a desar els detectors d'entrada.",
     "inputDetectorRequired": "Activa almenys un detector d'entrada.",
-    "outputDetectorRequired": "Activa almenys un detector de sortida.",
-    "rulesTooMany": "Afegeix fins a {{max}} regles.",
-    "ruleIdRequired": "Introdueix un ID de regla.",
-    "ruleIdInvalid": "Un ID de regla només pot contenir lletres, números, punts, guions i guions baixos.",
-    "ruleTextRequired": "Descriu què prohibeix o exigeix la regla.",
-    "keywordTooLong": "Cada paraula clau pot tenir fins a {{max}} caràcters.",
-    "topicTooLong": "Cada tema pot tenir fins a {{max}} caràcters.",
-    "keywordsTooMany": "Afegeix fins a {{max}} paraules clau.",
-    "topicsTooMany": "Afegeix fins a {{max}} temes.",
     "piiEntityRequired": "Selecciona com a mínim un tipus de dades que cal detectar.",
-    "keywordRequired": "Afegeix com a mínim una paraula clau.",
-    "topicRequired": "Afegeix com a mínim un tema.",
-    "policyTextRequired": "Introdueix el text de la política.",
-    "ruleRequired": "Afegeix com a mínim una regla.",
-    "ruleIdDuplicate": "Cada regla ha de tenir el seu propi ID de regla.",
     "piiEntities": "Dades que cal detectar",
-    "keywordsLabel": "Paraules clau",
-    "keywordsHint": "Una paraula clau per línia.",
-    "topicsHint": "Un tema per línia.",
-    "policyFormat": "Format de la política",
-    "policyFormatRules": "Regles estructurades",
-    "policyFormatRulesDescription": "Una regla per requisit, amb una categoria i una gravetat. Recomanat.",
-    "policyFormatText": "Text de la política",
-    "policyFormatTextDescription": "Enganxa una política existent com a text sense format.",
-    "rulesEmpty": "Encara no hi ha regles. Cada regla descriu una cosa que les entrades no poden contenir ni demanar.",
-    "addRule": "Afegeix una regla",
-    "ruleNumber": "Regla {{number}}",
-    "ruleRemove": "Elimina la regla {{number}}",
-    "ruleIdLabel": "ID de la regla",
-    "ruleNameLabel": "Nom (opcional)",
-    "ruleTextLabel": "Regla",
-    "ruleRiskCategory": "Categoria de risc",
-    "ruleApplicability": "Abast",
-    "ruleFrameworks": "Marcs normatius",
     "detector": {
       "promptInjection": {
         "label": "Injecció de prompts",
         "description": "Detecta intents d'anul·lar les instruccions o de fer jailbreak al model."
       },
-      "policyViolation": {
-        "label": "Infracció de la política",
-        "description": "Marca les entrades que incompleixen la política de la teva organització, escrita com a text o com a regles.",
-        "descriptionOutput": "Marca les respostes que incompleixen la política de la teva organització, escrita com a text o com a regles."
-      },
       "pii": {
-        "label": "Dades personals i secrets",
-        "description": "Detecta dades personals, credencials, adreces IP i URL."
-      },
-      "keywords": {
-        "label": "Paraules clau prohibides",
-        "descriptionOutput": "Detecta les respostes que contenen qualsevol paraula clau de la teva llista."
-      },
-      "topics": {
-        "label": "Temes",
-        "descriptionOutput": "Marca les respostes sobre qualsevol tema de la teva llista."
-      },
-      "toxicity": {
-        "label": "Toxicitat",
-        "description": "Detecta llenguatge tòxic, insultant, amenaçador o d'odi."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detecta contingut sexual o no apte per a entorns de feina."
-      },
-      "bias": {
-        "label": "Biaix",
-        "description": "Detecta llenguatge esbiaixat o discriminatori."
+        "label": "Dades personals i secrets"
       }
     },
     "pii": {
@@ -5348,39 +5282,7 @@
       "secrets": {
         "label": "Secrets",
         "description": "Claus d'API, tokens, contrasenyes."
-      },
-      "ipAddress": {
-        "label": "Adreces IP",
-        "description": "Adreces IPv4 i IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Adreces web."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Seguretat i frau",
-      "safetyHarm": "Protecció i danys",
-      "privacyDataProtection": "Privadesa i protecció de dades",
-      "brandReputationTrust": "Marca i reputació",
-      "biasFairnessEthical": "Biaix i equitat",
-      "legalIpLiability": "Responsabilitat legal i de propietat intel·lectual",
-      "productMisuse": "Ús indegut del producte",
-      "performanceQuality": "Rendiment i qualitat"
-    },
-    "applicability": {
-      "user": "Entrada de l'usuari",
-      "userAssistant": "Entrada de l'usuari i respostes"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Llei d'IA de la UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
-import { modelNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { modelNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {

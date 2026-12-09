@@ -27,16 +27,20 @@ import {
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { creditsBlockedResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
+import { modelNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import {
-  creditsBlockedResponse,
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
-  getOrganizationProviderPrivacy,
-  INVALID_TOKEN_CODE,
-  modelNotAllowedResponse,
-  wrapInSafeNextResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
-import type * as LlmProxyHelpers from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import type * as CreditsBlockedResponses from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
+import type * as ModelRoutingResponses from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import type * as UpstreamResponseHeaders from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import type * as RequestHeaders from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import type * as ProviderPrivacy from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import type * as UpstreamRequest from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type * as UpstreamUrlPolicy from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
 import {
@@ -143,15 +147,35 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
   ),
   isFreeModelRateLimited: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
-  ...jest.requireActual<typeof LlmProxyHelpers>(
-    '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'
+jest.mock('@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses', () => ({
+  ...jest.requireActual<typeof CreditsBlockedResponses>(
+    '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses'
   ),
   creditsBlockedResponse: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/request-headers', () => ({
+  ...jest.requireActual<typeof RequestHeaders>(
+    '@kilocode/web-shared/lib/ai-gateway/request-headers'
+  ),
   extractFraudAndProjectHeaders: jest.fn(),
   extractHeaderAndLimitLength: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/provider-privacy', () => ({
+  ...jest.requireActual<typeof ProviderPrivacy>(
+    '@kilocode/web-shared/lib/ai-gateway/provider-privacy'
+  ),
   getOrganizationProviderPrivacy: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/model-routing-responses', () => ({
+  ...jest.requireActual<typeof ModelRoutingResponses>(
+    '@kilocode/web-shared/lib/ai-gateway/model-routing-responses'
+  ),
   modelNotAllowedResponse: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/upstream-response-headers', () => ({
+  ...jest.requireActual<typeof UpstreamResponseHeaders>(
+    '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers'
+  ),
   wrapInSafeNextResponse: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter', () => ({

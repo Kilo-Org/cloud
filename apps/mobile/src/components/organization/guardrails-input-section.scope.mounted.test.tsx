@@ -1,8 +1,8 @@
-// The input guardrail's scope line and its preset button. The scope row states
-// who the guardrail covers even when there is no group to pick, so the reader
-// always learns it is everyone; the preset button hands the preset to the form
-// (which asks before overwriting anything) and says the text it applies is
-// English.
+// The input guardrail's scope line, its detectors and the Block notice. The
+// scope row states who the guardrail covers even when there is no group to
+// pick, so the reader always learns it is everyone; the PII detector offers its
+// entity choice only while it is on; the notice that blocking scans can delay
+// requests shows only while a detector is set to Block.
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +14,6 @@ import { renderWithProviders, type RenderWithProvidersResult } from '@/test/rend
 
 const h = vi.hoisted(() => ({
   sheetVisible: false,
-  applyKiloDefault: vi.fn<(afterApply: () => void) => void>(),
 }));
 
 vi.mock('react-native', () => ({
@@ -49,15 +48,23 @@ vi.mock('@/components/ui/text', async () => {
   return { Text: 'Text', TextClassContext: create(undefined) };
 });
 // The detector editors have their own suite; this one reads the section around
-// them, so each renders its label and its children and nothing more.
+// them, so each renders its label, its description and, while it is on, its
+// children, and nothing more.
 vi.mock('@/components/organization/guardrails-detector-editor', () => ({
-  DetectorCard: (props: { label: string; children?: ReactNode }) =>
-    createElement('DetectorCard', null, props.label, props.children),
-  PolicyFormatField: 'PolicyFormatField',
-  PolicyTextField: 'PolicyTextField',
-}));
-vi.mock('@/components/organization/guardrails-policy-rules', () => ({
-  PolicyRulesEditor: 'PolicyRulesEditor',
+  DetectorCard: (props: {
+    label: string;
+    description: string;
+    choice: string;
+    children?: ReactNode;
+  }) =>
+    createElement(
+      'DetectorCard',
+      null,
+      props.label,
+      props.description,
+      props.choice === 'off' ? null : props.children
+    ),
+  PiiEntitiesField: 'PiiEntitiesField',
 }));
 
 type WidgetProps = Record<string, unknown>;
@@ -69,36 +76,20 @@ type TestNode = {
   findAll(predicate: (node: TestNode) => boolean): TestNode[];
 };
 
-/** The draft the section edits: input on by default, one policy text, output off. */
-function draftFor(groupId: string | null, inputEnabled = true): GuardrailsDraft {
+/** The draft the section edits: input on by default, prompt injection logged, PII off. */
+function draftFor(
+  groupId: string | null,
+  inputEnabled = true,
+  piiEnabled = false
+): GuardrailsDraft {
   return {
     inputEnabled,
     groupId,
     detectors: {
       injection_attack: { enabled: true, action: 'log' },
-      pii: { enabled: false, action: 'log', entities: ['secrets'] },
+      pii: { enabled: piiEnabled, action: 'block', entities: ['secrets'] },
       keyword_detector: { enabled: false, action: 'block', banned_keywords: [] },
       topic_detector: { enabled: false, topic: [] },
-      policy_violation: {
-        enabled: true,
-        action: 'log',
-        format: 'policy_text',
-        policy_text: 'Our policy.',
-        rules: [],
-      },
-      toxicity: { enabled: false },
-      nsfw: { enabled: false },
-      bias: { enabled: false, action: 'log' },
-      sponge_attack: { enabled: false },
-    },
-    outputEnabled: false,
-    outputDetectors: {
-      pii: { enabled: false, action: 'block', entities: ['secrets'] },
-      toxicity: { enabled: false, action: 'block' },
-      nsfw: { enabled: false, action: 'block' },
-      bias: { enabled: false, action: 'log' },
-      keyword_detector: { enabled: false, action: 'block', banned_keywords: '' },
-      topic_detector: { enabled: false, action: 'block', topic: '' },
       policy_violation: {
         enabled: false,
         action: 'block',
@@ -106,6 +97,10 @@ function draftFor(groupId: string | null, inputEnabled = true): GuardrailsDraft 
         policy_text: '',
         rules: [],
       },
+      toxicity: { enabled: false },
+      nsfw: { enabled: false },
+      bias: { enabled: false, action: 'log' },
+      sponge_attack: { enabled: false },
     },
   };
 }
@@ -135,15 +130,6 @@ function findAll(root: TestNode, type: string): TestNode[] {
 /** The pressables whose own text mentions `text`: a pressable row, if any. */
 function pressableMentioning(root: TestNode, text: string): TestNode | undefined {
   return findAll(root, 'Pressable').find(candidate => textOf(candidate).includes(text));
-}
-
-/** The one pressable that renders exactly `label`, which is how an action is pressed. */
-function pressableLabelled(root: TestNode, label: string): TestNode {
-  const button = findAll(root, 'Pressable').find(candidate => textOf(candidate) === label);
-  if (!button) {
-    throw new TypeError(`no pressable labelled ${label}`);
-  }
-  return button;
 }
 
 function findOne(root: TestNode, type: string): TestNode {
@@ -188,7 +174,6 @@ async function mountSection(
       groups,
       disabled: false,
       onChange: () => undefined,
-      applyKiloDefault: h.applyKiloDefault,
     })
   );
   openUnmounts.push(unmount);
@@ -249,32 +234,71 @@ describe('InputGuardrailsSection scope row', () => {
   });
 });
 
-describe('InputGuardrailsSection apply Kilo Default', () => {
-  it('says the default policy text is English and hands the preset to the form', async () => {
-    h.applyKiloDefault.mockReset();
+describe('InputGuardrailsSection detectors', () => {
+  it('lists prompt injection and PII, and no policy violation', async () => {
     const renderer = await mountSection(draftFor(null), []);
 
-    expect(renderedText(renderer.root)).toContain(
-      i18n.t('organizationGuardrails.applyKiloDefaultEnglishNote')
-    );
+    const detectors = findAll(renderer.root, 'DetectorCard').map(node => textOf(node));
+    expect(detectors).toHaveLength(2);
+    expect(detectors[0]).toContain(i18n.t('organizationGuardrails.detector.promptInjection.label'));
+    expect(detectors[1]).toContain(i18n.t('organizationGuardrails.detector.pii.label'));
+    expect(detectors[1]).toContain(i18n.t('organizationGuardrails.pii.personalData.description'));
+    expect(detectors[1]).toContain(i18n.t('organizationGuardrails.pii.secrets.description'));
+  });
 
-    const button = pressableLabelled(
-      renderer.root,
-      i18n.t('organizationGuardrails.applyKiloDefault')
-    );
-    press(button);
+  it('offers the entity choice only while PII detection is on', async () => {
+    const off = await mountSection(draftFor(null), []);
+    expect(findAll(off.root, 'PiiEntitiesField')).toEqual([]);
 
-    expect(h.applyKiloDefault).toHaveBeenCalledTimes(1);
-    const [call] = h.applyKiloDefault.mock.calls;
-    if (!call) {
-      throw new TypeError('the preset was not requested');
-    }
-    const [afterApply] = call;
-    expect(typeof afterApply).toBe('function');
-    // The section no longer writes the preset itself: the form owns the write,
-    // so the callback only remounts the policy field.
-    expect(() => {
-      afterApply();
-    }).not.toThrow();
+    const on = await mountSection(draftFor(null, true, true), []);
+    expect(findAll(on.root, 'PiiEntitiesField')).toHaveLength(1);
+  });
+});
+
+describe('InputGuardrailsSection Block notice', () => {
+  const notice = () => i18n.t('organizationGuardrails.blockingDelayNotice');
+
+  it('stays hidden while no detector blocks', async () => {
+    const logOnly = await mountSection(draftFor(null, true, false), []);
+    expect(renderedText(logOnly.root)).not.toContain(notice());
+
+    const draft = draftFor(null);
+    draft.detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
+    const piiLogged = await mountSection(draft, []);
+    expect(renderedText(piiLogged.root)).not.toContain(notice());
+  });
+
+  it('shows under the detectors while prompt injection blocks', async () => {
+    const draft = draftFor(null);
+    draft.detectors.injection_attack = { enabled: true, action: 'block' };
+    const renderer = await mountSection(draft, []);
+
+    // After the cards, so choosing Block never moves the control just pressed.
+    const text = textOf(renderer.root);
+    expect(text).toContain(notice());
+    expect(text.indexOf(notice())).toBeGreaterThan(
+      text.indexOf(i18n.t('organizationGuardrails.pii.secrets.description'))
+    );
+  });
+
+  it('shows while PII detection blocks', async () => {
+    const renderer = await mountSection(draftFor(null, true, true), []);
+
+    expect(renderedText(renderer.root)).toContain(notice());
+  });
+
+  it('stays hidden with the detectors while the input guardrail is off', async () => {
+    const draft = draftFor(null, false, true);
+    const renderer = await mountSection(draft, []);
+
+    expect(renderedText(renderer.root)).not.toContain(notice());
+  });
+
+  it('offers no preset action', async () => {
+    const renderer = await mountSection(draftFor(null), []);
+
+    expect(findAll(renderer.root, 'Pressable').map(node => textOf(node))).not.toContain(
+      'Apply Kilo Default'
+    );
   });
 });

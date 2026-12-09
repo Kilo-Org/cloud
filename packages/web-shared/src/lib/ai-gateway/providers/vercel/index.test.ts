@@ -391,6 +391,11 @@ describe('shouldRouteToVercel', () => {
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => openRouterModels),
+      // Like the real check, an unavailable OpenRouter model list counts every id as served.
+      isValidOpenRouterModelId: jest.fn(
+        async (modelId: string) =>
+          Object.keys(openRouterModels).length === 0 || Object.hasOwn(openRouterModels, modelId)
+      ),
       resolveOpenRouterModelAlias: jest.fn(
         async (modelId: string) => storedOpenRouterModels?.[modelId]?.aliasTarget ?? modelId
       ),
@@ -509,6 +514,26 @@ describe('shouldRouteToVercel', () => {
       await expect(
         shouldRouteToVercel(routing, async () => ({ ignore: ['deepseek', 'deepinfra'] }))
       ).resolves.toBe(true);
+    });
+
+    it('routes to Vercel when OpenRouter does not serve the model', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({
+        ...providerData,
+        optOut: true,
+        openRouterModels: { 'vendor/other-model': { endpoints: [{ tag: 'vendor' }] } },
+      });
+
+      await expect(shouldRouteToVercel(routing, async () => undefined)).resolves.toBe(true);
+    });
+
+    it('stays on OpenRouter when its model list is unavailable', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({
+        ...providerData,
+        optOut: true,
+        openRouterEndpointTags: null,
+      });
+
+      await expect(shouldRouteToVercel(routing, async () => undefined)).resolves.toBe(false);
     });
 
     it('stays on OpenRouter when its endpoints for the model are unknown', async () => {

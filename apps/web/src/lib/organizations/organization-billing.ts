@@ -7,7 +7,8 @@ import {
   getOrganizationById,
   getOrganizationMembers,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { createStripeCustomer } from '@kilocode/web-shared/lib/stripe-client';
+import { createStripeCustomer, getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 import { resolveStripeReceiptUrl, type StripeConfig } from '@kilocode/web-shared/lib/credits';
@@ -28,11 +29,56 @@ import {
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 
+/**
+ * The Stripe metadata that ties an organization customer or checkout to its payer family: the
+ * root organization. Bouncer reads it to see that a sub-organization paying with the family's card
+ * belongs to an established organization.
+ */
+export type OrganizationPaymentTrustMetadata = {
+  rootOrganizationId: string;
+};
+
+export async function getOrganizationPaymentTrustMetadata(
+  organizationId: Organization['id']
+): Promise<OrganizationPaymentTrustMetadata> {
+  const family = await findOrganizationPayerFamily(db, organizationId);
+  return { rootOrganizationId: family?.payerRootOrganizationId ?? organizationId };
+}
+
+/**
+ * Rewrites an organization customer's `rootOrganizationId` after a hierarchy change moves it to a
+ * different family root. Best-effort: a failure is logged and never fails the change, and the
+ * backfill repairs any customer left stale.
+ */
+export async function syncOrganizationStripeRootMetadata(
+  organizationId: Organization['id']
+): Promise<void> {
+  try {
+    const [org] = await db
+      .select({ stripeCustomerId: organizations.stripe_customer_id })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    if (!org?.stripeCustomerId) return;
+    const family = await findOrganizationPayerFamily(db, organizationId);
+    const client = await getStripeClient();
+    await client.customers.update(org.stripeCustomerId, {
+      metadata: { rootOrganizationId: family?.payerRootOrganizationId ?? organizationId },
+    });
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'organization_stripe_root_metadata' },
+      extra: { organizationId },
+    });
+    logExceptInTest(`Could not update the Stripe root metadata for organization ${organizationId}`);
+  }
+}
+
 export async function getOrCreateStripeCustomerIdForOrganization(
   organizationId: Organization['id'],
   mockCreateStripeCustomer?: (params: {
     name: string;
-    metadata: { organizationId: string };
+    metadata: { organizationId: string; rootOrganizationId?: string };
   }) => Promise<Stripe.Customer>
 ): Promise<string> {
   const org = await getOrganizationById(organizationId);
@@ -45,6 +91,8 @@ export async function getOrCreateStripeCustomerIdForOrganization(
     );
     return org.stripe_customer_id;
   }
+
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId);
 
   // Serialize customer creation per organization using an advisory lock
   // to prevent concurrent requests from creating duplicate Stripe customers.
@@ -64,7 +112,7 @@ export async function getOrCreateStripeCustomerIdForOrganization(
     const stripeCustomerFn = mockCreateStripeCustomer || createStripeCustomer;
     const customer = await stripeCustomerFn({
       name: org.name,
-      metadata: { organizationId },
+      metadata: { organizationId, ...trustMetadata },
     });
 
     try {

@@ -3034,6 +3034,37 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
+const hourlyUsageColumns = () => ({
+  hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  input_tokens: bigint({ mode: 'number' }).notNull(),
+  output_tokens: bigint({ mode: 'number' }).notNull(),
+  cache_write_tokens: bigint({ mode: 'number' }).notNull(),
+  cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+  cost_microdollars: bigint({ mode: 'number' }).notNull(),
+  market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
+  latency_ms_sum: bigint({ mode: 'number' }).notNull(),
+  generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
+  // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
+  // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
+  // `auto_routing_usage_hourly` also nulls it when the user is erased.
+  user_numeric_id: integer(),
+  // NULL is personal usage.
+  organization_numeric_id: integer(),
+  model_id: integer(),
+  requested_model_id: integer(),
+  auto_model_id: integer(),
+  provider_id: integer(),
+  inference_provider_id: integer(),
+  feature_id: integer(),
+  mode_id: integer(),
+  project_id: integer(),
+  request_count: integer().notNull(),
+  error_count: integer().notNull(),
+  cancelled_count: integer().notNull(),
+  latency_count: integer().notNull(),
+  generation_time_count: integer().notNull(),
+});
+
 // One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
 // organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
 // hour holds roughly 80k rows, about 40-45M rows a month.
@@ -3052,33 +3083,7 @@ export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs
 export const usage_hourly = pgTable(
   'usage_hourly',
   {
-    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    input_tokens: bigint({ mode: 'number' }).notNull(),
-    output_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_write_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    market_cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    latency_ms_sum: bigint({ mode: 'number' }).notNull(),
-    generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
-    // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
-    // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
-    user_numeric_id: integer(),
-    // NULL is personal usage.
-    organization_numeric_id: integer(),
-    model_id: integer(),
-    requested_model_id: integer(),
-    auto_model_id: integer(),
-    provider_id: integer(),
-    inference_provider_id: integer(),
-    feature_id: integer(),
-    mode_id: integer(),
-    project_id: integer(),
-    request_count: integer().notNull(),
-    error_count: integer().notNull(),
-    cancelled_count: integer().notNull(),
-    latency_count: integer().notNull(),
-    generation_time_count: integer().notNull(),
+    ...hourlyUsageColumns(),
     is_user_byok: boolean().notNull(),
     is_free: boolean().notNull(),
   },
@@ -3101,6 +3106,32 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
   hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
   rows: integer().notNull(),
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
+// Auto-routing usage with task labels, which have their own grain and rebuild lifecycle.
+export const auto_routing_usage_hourly = pgTable(
+  'auto_routing_usage_hourly',
+  {
+    ...hourlyUsageColumns(),
+    task_type: smallint(),
+    subtask_type: smallint(),
+  },
+  table => [
+    index('IDX_auto_routing_usage_hourly_hour').using('brin', table.hour),
+    index('IDX_auto_routing_usage_hourly_user_hour').on(table.user_numeric_id, table.hour),
+    index('IDX_auto_routing_usage_hourly_org_hour')
+      .on(table.organization_numeric_id, table.hour)
+      .where(sql`${table.organization_numeric_id} IS NOT NULL`),
+  ]
+);
+
+export const auto_routing_usage_hourly_hours = pgTable('auto_routing_usage_hourly_hours', {
+  hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+  rows: integer().notNull(),
+  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  // The general generation compared with this routing build, if one existed.
+  general_usage_built_at: timestamp({ withTimezone: true, mode: 'string' }),
+  general_usage_matches: boolean().notNull().default(false),
 });
 
 // `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from
@@ -6103,8 +6134,12 @@ export const webhook_events_v2 = pgTable(
     platform: text().notNull(),
     event_type: text().notNull(),
     event_action: text(),
-    payload: jsonb().notNull(),
-    headers: jsonb().notNull(),
+    // NULL for GitHub and GitLab, whose payload and headers are stored in R2
+    // (apps/web/src/lib/r2/webhook-events.ts), unless that bucket or its key is
+    // not configured yet. Bitbucket stores its identity and observation here,
+    // and readers filter on it.
+    payload: jsonb(),
+    headers: jsonb(),
     processed: boolean().notNull().default(false),
     processed_at: timestamp({ withTimezone: true, mode: 'string' }),
     handlers_triggered: text().array().default([]).notNull(),

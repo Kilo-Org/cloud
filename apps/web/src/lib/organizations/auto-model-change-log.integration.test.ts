@@ -86,7 +86,6 @@ describe('logAutoModelChangesForAllOrgs', () => {
   test('writes null-actor audit log per enterprise org when new model becomes available', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('Enterprise GLM Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['z-ai'],
     });
 
@@ -110,7 +109,6 @@ describe('logAutoModelChangesForAllOrgs', () => {
   test('writes catalog-removal audit log when upstream catalog drops a previously-allowed model', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('Enterprise Removal Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['z-ai'],
     });
 
@@ -127,7 +125,6 @@ describe('logAutoModelChangesForAllOrgs', () => {
   test('writes allowed-provider-removal audit log when model still in catalog but only via non-allowed providers', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('Openai-only Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['openai'],
     });
 
@@ -233,7 +230,6 @@ describe('logAutoModelChangesForAllOrgs', () => {
   test('skips enterprise orgs whose effective availability did not change', async () => {
     const owner = await insertTestUser();
     const restrictedOrg = await createTestOrganization('Restricted to openai only', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['openai'],
     });
 
@@ -255,7 +251,6 @@ describe('logAutoModelChangesForAllOrgs', () => {
   test('skips writing logs when snapshot has no diff', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('No diff Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['z-ai'],
     });
 
@@ -270,7 +265,6 @@ describe('logAutoModelChangesForAllOrgs', () => {
   test('skips writing logs on first run (no previous snapshot)', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('First run Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['z-ai'],
     });
 
@@ -285,7 +279,6 @@ describe('logAutoModelChangesForAllOrgs', () => {
   test('aggregates multiple changes into a single audit log entry per org', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('Multi-change Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['anthropic', 'z-ai'],
     });
 
@@ -603,7 +596,6 @@ describe('logAutoModelChangesForAllOrgs with disable_new_models', () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Flag Off Org', owner.id, 0, {
       disable_new_models: false,
-      provider_policy_mode: 'allow',
       provider_allow_list: ['z-ai'],
       model_deny_list: ['openai/gpt-4o'],
     });
@@ -1086,7 +1078,6 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
   test('reads the stored previous snapshot, replaces it with the new one, and emits audit logs based on the diff', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('Wiring Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['z-ai'],
     });
 
@@ -1115,7 +1106,6 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
   test('no previous snapshot row → previousSnapshot null → no audit logs emitted', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('First-run Wiring Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['z-ai'],
     });
 
@@ -1131,7 +1121,6 @@ describe('applySnapshotChangesAndAudit (wiring)', () => {
   test('advisory lock serializes concurrent calls: second call sees first call’s commit as its previousSnapshot', async () => {
     const owner = await insertTestUser();
     const enterpriseOrg = await createTestOrganization('Concurrent Wiring Org', owner.id, 0, {
-      provider_policy_mode: 'allow',
       provider_allow_list: ['z-ai'],
     });
 

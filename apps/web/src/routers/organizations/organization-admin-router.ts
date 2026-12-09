@@ -52,7 +52,10 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { OrganizationRoleSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { hasVisibleText } from '@kilocode/app-shared/text';
-import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
+import {
+  getOrCreateStripeCustomerIdForOrganization,
+  syncOrganizationStripeRootMetadata,
+} from '@/lib/organizations/organization-billing';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { TRPCError } from '@trpc/server';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -497,6 +500,10 @@ export const organizationAdminRouter = createTRPCRouter({
       if (leftFamily) {
         await disconnectLeavingFamilyReviewLinks(leftFamily);
       }
+
+      // The customer's family root changed with the hierarchy; best-effort, the backfill repairs it.
+      await syncOrganizationStripeRootMetadata(input.organizationId);
+
       await recordAdminAction(ctx, {
         action: 'organization.parent.set',
         target: organizationActionTarget(input.organizationId),
@@ -708,7 +715,6 @@ export const organizationAdminRouter = createTRPCRouter({
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, userId } = input;
 
-      // Validate that the organization exists
       const organization = await db.query.organizations.findFirst({
         where: eq(organizations.id, organizationId),
       });
@@ -759,7 +765,6 @@ export const organizationAdminRouter = createTRPCRouter({
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, free_trial_end_at } = input;
 
-      // Validate that the organization exists
       const organization = await db.query.organizations.findFirst({
         where: eq(organizations.id, organizationId),
       });
@@ -792,7 +797,6 @@ export const organizationAdminRouter = createTRPCRouter({
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, suppress_trial_messaging } = input;
 
-      // Validate that the organization exists
       const organization = await db.query.organizations.findFirst({
         where: eq(organizations.id, organizationId),
       });
@@ -800,7 +804,6 @@ export const organizationAdminRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
 
-      // Update the settings JSONB column
       const updatedSettings = {
         ...organization.settings,
         suppress_trial_messaging,

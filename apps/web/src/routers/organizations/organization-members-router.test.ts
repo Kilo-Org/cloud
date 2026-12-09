@@ -149,7 +149,6 @@ let testOrganization: Organization;
 
 describe('organizations members trpc router', () => {
   beforeAll(async () => {
-    // Create test users using the helper function
     regularUser = await insertTestUser({
       google_user_email: 'regular-members@example.com',
       google_user_name: 'Regular Members User',
@@ -186,7 +185,6 @@ describe('organizations members trpc router', () => {
       is_admin: false,
     });
 
-    // Create test organization using the CRUD method
     testOrganization = await createOrganization('Test Members Organization', regularUser.id);
     // The invite procedure refuses a seat-consuming invitation when the
     // organization has no free seat, so the fixture buys enough for the invite
@@ -196,7 +194,6 @@ describe('organizations members trpc router', () => {
       .set({ seat_count: 50 })
       .where(eq(organizations.id, testOrganization.id));
 
-    // Add member user to organization using CRUD method
     await addUserToOrganization(testOrganization.id, memberUser.id, 'member');
     await addUserToOrganization(testOrganization.id, billingManagerUser.id, 'billing_manager');
     await addUserToOrganization(testOrganization.id, orgAdminUser.id, 'admin');
@@ -938,7 +935,6 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw FORBIDDEN error when non-owner tries to assign owner role', async () => {
-      // Create a test user to be the target of the role update
       const targetUser = await insertTestUser({
         google_user_email: 'target-role-update@example.com',
         google_user_name: 'Target Role Update User',
@@ -2644,14 +2640,12 @@ describe('organizations members trpc router', () => {
     });
 
     beforeAll(async () => {
-      // Create dedicated test users for remove tests to avoid conflicts
       testMemberUser = await insertTestUser({
         google_user_email: 'test-member-remove@example.com',
         google_user_name: 'Test Member Remove User',
         is_admin: false,
       });
 
-      // Add them to the organization
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
@@ -2672,7 +2666,6 @@ describe('organizations members trpc router', () => {
         testOrganization.id
       );
 
-      // Add the user back for other tests
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
@@ -2721,7 +2714,6 @@ describe('organizations members trpc router', () => {
         updated: testMemberUser.id,
       });
 
-      // Add the user back for other tests
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 

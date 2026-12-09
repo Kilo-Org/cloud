@@ -396,6 +396,7 @@ describe.each(['personal', 'organization'] as const)('%s locked credit expiratio
                 createdAt: account.org.created_at,
                 microdollarsUsed: 900,
                 totalMicrodollarsAcquired: 1_900,
+                trustedOrganization: false,
               },
             }
           : {}),

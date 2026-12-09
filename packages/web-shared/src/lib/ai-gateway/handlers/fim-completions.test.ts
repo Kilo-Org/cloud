@@ -23,7 +23,7 @@ import {
   type DecideResponse,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { after, NextResponse } from 'next/server';
-import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
   UPSTREAM_DURATION_BUDGET_MS,
   UpstreamTimeoutError,

@@ -410,8 +410,11 @@ function memberBalanceRow(overrides: Partial<OrganizationMemberBalanceRow> = {})
     created_at: '2026-01-01T00:00:00.000Z',
     payerRootOrganizationId: 'org-1',
     payerRootCreatedAt: '2026-01-01T00:00:00.000Z',
+    payerRootFreeTrialEndAt: null,
+    payerRootSsoDomain: null,
     payerMicrodollarsUsed: 0,
     payerTotalMicrodollarsAcquired: 10_000_000,
+    payerTrustedOrganization: false,
     ...overrides,
   } satisfies OrganizationMemberBalanceRow;
 }

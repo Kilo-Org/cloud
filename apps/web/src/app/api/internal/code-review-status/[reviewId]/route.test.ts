@@ -2655,6 +2655,63 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('allows one infra retry for a zero-cost rate-limited failure over the token bound', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        failedAttemptId: '00000000-0000-0000-0000-000000000213',
+        retryAttemptId: '00000000-0000-0000-0000-000000000214',
+        sessionId: 'agent-zero-cost-rate-limited',
+        cliSessionId: 'ses_zero_cost_rate_limited',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'anthropic/claude-sonnet-4.6',
+        totalTokensIn: 100_001,
+        totalTokensOut: 0,
+        tokensIn: 100_001,
+        tokensOut: 0,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Assistant request was rate limited',
+          failure: {
+            stage: 'agent_activity',
+            code: 'assistant_error',
+            assistantReason: 'rate_limited',
+            providerOwnership: 'unknown',
+            message: 'Assistant request was rate limited',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+        'ses_zero_cost_rate_limited',
+        '2025-01-01T00:00:00Z'
+      );
+      expect(mockCreateInfraRetryAttemptIfMissing).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        retryOfAttemptId: retryFlow.failedAttemptId,
+        retryReason: 'infra_failure',
+      });
+      expect(mockRetryReviewFresh).toHaveBeenCalledWith(REVIEW_ID, {
+        sessionId: retryFlow.sessionId,
+        reason: 'Assistant request was rate limited',
+        failedAttemptId: retryFlow.failedAttemptId,
+        retryAttemptId: retryFlow.retryAttemptId,
+      });
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+    });
+
     it('allows one fresh retry for a pre-dispatch sandbox connection failure when usage is unavailable', async () => {
       const retryFlow = mockCreatedInfraRetryFlow({
         sessionId: 'agent-sandbox-connect-failed',

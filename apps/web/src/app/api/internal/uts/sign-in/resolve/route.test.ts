@@ -106,7 +106,13 @@ const workerHeaders = {
   'x-uts-resolve-capabilities': 'mailbox_unverified',
   'x-uts-provider-client': 'fixture-uts-client',
 };
-const call = (body: object, headers: Record<string, string> = workerHeaders) =>
+const call = (
+  body: object,
+  headers: Record<string, string> = {
+    ...workerHeaders,
+    'x-uts-provider-observed-at': new Date().toISOString(),
+  }
+) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/sign-in/resolve', {
       method: 'POST',
@@ -1221,6 +1227,84 @@ it('asks for one email confirmation when the sign-in proves no address at all', 
     outcome: 'mailbox_unverified',
   });
   expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('records the provider observation instant the Worker sent', async () => {
+  const fixture = await seed('github');
+  const observedAt = new Date(Date.now() - 30_000).toISOString();
+  expect(
+    await (
+      await call(
+        { provider: 'github', subject: fixture.subject, emailHint: fixture.email },
+        { ...workerHeaders, 'x-uts-provider-observed-at': observedAt }
+      )
+    ).json()
+  ).toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(await proofOf(fixture.id)).toMatchObject({ observedAt });
+});
+
+it.each([
+  ['a missing', undefined],
+  ['a stale', new Date(Date.now() - 11 * 60_000).toISOString()],
+  ['a future', new Date(Date.now() + 2 * 60_000).toISOString()],
+  ['an unparsable', 'yesterday-ish'],
+])('records nothing from %s observation instant', async (_label, observedAt) => {
+  const fixture = await seed('github');
+  expect(
+    await (
+      await call(
+        { provider: 'github', subject: fixture.subject, emailHint: fixture.email },
+        {
+          ...workerHeaders,
+          ...(observedAt === undefined ? {} : { 'x-uts-provider-observed-at': observedAt }),
+        }
+      )
+    ).json()
+  ).toEqual({ outcome: 'mailbox_unverified' });
+  expect(await proofOf(fixture.id)).toBeNull();
+});
+
+it('never rewrites a receipt-only production withdrawal', async () => {
+  const fixture = await seed('github');
+  const receipt = {
+    observedAt: new Date().toISOString(),
+    receiptOrder: '17',
+    sourceEnvironment: 'production',
+  };
+  await db
+    .update(user_auth_provider)
+    .set({ uts_import_proof: receipt })
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome: 'mailbox_unverified' });
+  expect(await proofOf(fixture.id)).toEqual(receipt);
+});
+
+it('leaves a hold-enrolled account alone when the copy already accepts it', async () => {
+  const fixture = await seed('github');
+  await db.insert(uts_web_authority_versions).values({
+    stream: 'user',
+    subject: fixture.id,
+    source_version: 3,
+    hold_required: true,
+  });
+  // An independent email method proves the primary, so the copy is ready before any proof write.
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: fixture.email,
+    kilo_user_id: fixture.id,
+    email: fixture.email,
+    avatar_url: '',
+  });
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome: 'ready', accountId: fixture.id });
+  expect(await proofOf(fixture.id)).toBeNull();
 });
 
 it('keeps the refusal for a Worker that does not name the mailbox step', async () => {

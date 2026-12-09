@@ -427,7 +427,7 @@ export function lazyImportRefusal(
       );
     return emailRecoveryPage(
       'This sign-in does not prove the email address of your Kilo account. Enter the address your account uses once to finish signing in; we email you a link, and the account moves over.',
-      back
+      ssoReturnPath(returnTo)
     );
   }
   if (outcome === 'email_in_use') {
@@ -949,6 +949,8 @@ export async function finishFlow(
   }
   let expectedAccount: string | undefined;
   const proved = identity.identity;
+  // The provider answered now: a proof Web records carries this instant, not its own lock time.
+  const observedAt = new Date().toISOString();
   const email = proved.emailProven ? (proved.email ?? undefined) : undefined;
   if (flow.intent === 'sign_in' && cliOrgSso === null && resolve !== undefined) {
     try {
@@ -986,7 +988,7 @@ export async function finishFlow(
         } else {
           result = await resolve(
             { provider, subject: proved.subject, emailHint: email },
-            { providerClientId: proved.profile?.clientId }
+            { providerClientId: proved.profile?.clientId, observedAt }
           );
         }
         if (result.outcome !== 'ready') {

@@ -46,6 +46,7 @@ type Recorded = {
   authorization: string | null;
   capabilities: string | null;
   client: string | null;
+  observedAt: string | null;
 };
 
 /** Answers `fetch` with `answer` and records the one request. */
@@ -58,6 +59,7 @@ function standIn(answer: () => Promise<Response> | Response): Recorded[] {
       authorization: headers.get('authorization'),
       capabilities: headers.get('x-uts-resolve-capabilities'),
       client: headers.get('x-uts-provider-client'),
+      observedAt: headers.get('x-uts-provider-observed-at'),
     });
     return await answer();
   });
@@ -123,6 +125,7 @@ describe('lazy import failures', () => {
         authorization: 'Bearer sts-token-value',
         capabilities: 'mailbox_unverified',
         client: null,
+        observedAt: null,
       },
     ]);
     const [line] = logged(errors);
@@ -294,13 +297,15 @@ describe('lazy import failures', () => {
       config,
       createExecutionContext()
     );
-    expect(await resolve(input, { providerClientId: 'client-fixture' })).toEqual({
-      outcome: 'missing',
-    });
+    const observedAt = new Date(Date.now() - 5_000).toISOString();
+    expect(
+      await resolve(input, { providerClientId: 'client-fixture', observedAt })
+    ).toEqual({ outcome: 'missing' });
     expect(fetches).toEqual([
       expect.objectContaining({
         capabilities: 'mailbox_unverified',
         client: 'client-fixture',
+        observedAt,
       }),
     ]);
   });

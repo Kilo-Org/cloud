@@ -20,7 +20,11 @@ import type { PrincipalMintBinding } from '../workflow-grants/security-principal
  * body: the OAuth client it authenticated with (for a proof Web may record) and the answers this
  * Worker understands.
  */
-export type SignInResolveContext = { providerClientId?: string };
+export type SignInResolveContext = {
+  providerClientId?: string;
+  /** When UTS's provider exchange completed, so Web records the real observation instant. */
+  observedAt?: string;
+};
 
 export type SignInResolver = (
   input: UtsSignInResolveRequest,
@@ -128,6 +132,9 @@ export function signInResolver(
           ...(signIn?.providerClientId === undefined
             ? {}
             : { 'x-uts-provider-client': signIn.providerClientId }),
+          ...(signIn?.observedAt === undefined
+            ? {}
+            : { 'x-uts-provider-observed-at': signIn.observedAt }),
         },
         redirect: 'manual',
         signal: AbortSignal.timeout(8_000),

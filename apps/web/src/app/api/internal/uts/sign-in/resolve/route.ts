@@ -18,6 +18,7 @@ import {
   user_auth_provider as methods,
   uts_auth_import_handoffs,
   uts_mailbox_proof_corrections,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
   UTS_SIGN_IN_RESOLVE_SCOPE,
@@ -53,6 +54,7 @@ import {
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import {
+  utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
   WORKOS_PROOF_ISSUER,
   type UtsAuthMethodProof,
@@ -83,6 +85,20 @@ const RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
 const MAILBOX_UNVERIFIED_CAPABILITY = 'mailbox_unverified';
 /** The OAuth client UTS authenticated the provider sign-in with, for the proof it may record. */
 const PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
+/** When UTS's provider exchange completed: the proof records that instant, not Web's lock time. */
+const PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
+
+/**
+ * The instant UTS's provider exchange completed, from its header. A value more than a minute ahead
+ * or ten minutes old cannot order a receipt window, so the resolve records nothing instead.
+ */
+function observedAtOf(value: string | null): string | undefined {
+  if (value === null) return undefined;
+  const parsed = Date.parse(value);
+  const now = Date.now();
+  if (!Number.isFinite(parsed) || parsed > now + 60_000 || parsed < now - 600_000) return undefined;
+  return new Date(parsed).toISOString();
+}
 
 function primaryMailboxIndex(email: string) {
   return or(
@@ -526,14 +542,17 @@ async function persistLiveMailboxProof(
   subject: string,
   emailHint: string,
   providerClientId: string | undefined,
+  providerObservedAt: string | undefined,
   environment: WebStsDeployment['environment']
-): Promise<void> {
+): Promise<boolean> {
   // Only these two are legacy providers whose row proves its subject but never its mailbox.
-  if (provider !== 'github' && provider !== 'discord') return;
+  if (provider !== 'github' && provider !== 'discord') return false;
   const issuer = LIVE_PROOF_ISSUERS[provider];
-  if (issuer === undefined || providerClientId === undefined) return;
+  // A proof records when the provider said so; without that instant there is nothing to record.
+  if (issuer === undefined || providerClientId === undefined || providerObservedAt === undefined)
+    return false;
   const mailbox = getDeliveredEmailAddress(emailHint);
-  await withWebAuthorityWriter(async tx => {
+  return await withWebAuthorityWriter(async tx => {
     const [account] = await tx
       .select({
         email: users.google_user_email,
@@ -544,17 +563,29 @@ async function persistLiveMailboxProof(
       .from(users)
       .where(eq(users.id, accountId))
       .for('update');
-    if (!account) return;
-    if (isBlockedAccount(account) || hasPendingDeletionRequest(account)) return;
-    if (getDeliveredEmailAddress(account.email) !== mailbox) return;
+    if (!account) return false;
+    if (isBlockedAccount(account) || hasPendingDeletionRequest(account)) return false;
+    if (getDeliveredEmailAddress(account.email) !== mailbox) return false;
     const version = await readUserAuthorityVersion(tx, accountId);
-    if (version?.deleted || version?.mailboxUnconfirmed) return;
-    if (await pendingAuthority(tx, accountId)) return;
+    if (version?.deleted || version?.mailboxUnconfirmed) return false;
+    // A held account is enrolled on purpose; a proof would only churn its authority version.
+    const [hold] = await tx
+      .select({ held: uts_web_authority_versions.hold_required })
+      .from(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'user'),
+          eq(uts_web_authority_versions.subject, accountId)
+        )
+      )
+      .limit(1);
+    if (hold?.held === true) return false;
+    if (await pendingAuthority(tx, accountId)) return false;
     const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
       where: eq(uts_mailbox_proof_corrections.user_id, accountId),
       columns: { id: true },
     });
-    if (correction) return;
+    if (correction) return false;
     const [method] = await tx
       .select({
         providerAccountId: methods.provider_account_id,
@@ -565,11 +596,15 @@ async function persistLiveMailboxProof(
       .where(and(eq(methods.kilo_user_id, accountId), exactProviderKey(provider, subject)))
       .limit(1)
       .for('update');
-    if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return;
-    // A production record of this method is authoritative: refreshing it would rewrite what
-    // production observed, and a negative one must keep refusing the copy.
-    if (utsAuthMethodProofSchema.safeParse(method.proof).data?.sourceEnvironment === 'production')
-      return;
+    if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return false;
+    // A production observation of this method is authoritative, whatever shape it has: a full
+    // proof, a negative one, or a receipt-only withdrawal. Refreshing any would rewrite what
+    // production saw.
+    if (
+      utsAuthMethodObservationSchema.safeParse(method.proof).data?.sourceEnvironment ===
+      'production'
+    )
+      return false;
     await persistUtsSignInProof(
       tx,
       accountId,
@@ -581,11 +616,12 @@ async function persistLiveMailboxProof(
         issuer,
         clientId: providerClientId,
         verifiedEmail: mailbox,
-        observedAt: new Date().toISOString(),
+        observedAt: providerObservedAt,
         sourceEnvironment: environment,
       })
     );
     await advanceUserAuthorityVersion(tx, accountId);
+    return true;
   });
 }
 
@@ -593,7 +629,8 @@ async function resolve(
   input: UtsSignInResolveRequest,
   environment: WebStsDeployment['environment'],
   capabilities: ReadonlySet<string>,
-  providerClientId: string | undefined
+  providerClientId: string | undefined,
+  providerObservedAt: string | undefined
 ): Promise<UtsSignInResolveResponse> {
   // The reason names no account or credential, only which check refused the copy.
   const refuse = (
@@ -666,21 +703,29 @@ async function resolve(
     (await ssoRequiredFor(subject))
   )
     return refuse('sso_required', ssoRequired);
+  let source = await loadWebAccountMirror(subject);
+  // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
+  // refusal this live sign-in can improve is worth the write and the second read.
   if (
     input.provider !== 'email' &&
     input.provider !== 'passkey' &&
     input.provider !== 'workos' &&
-    input.emailHint !== undefined
-  )
-    await persistLiveMailboxProof(
+    input.emailHint !== undefined &&
+    (source.outcome === 'unverified_primary_email' ||
+      (source.outcome === 'unsupported_snapshot' &&
+        source.reason === 'mailbox_proof_refresh_required'))
+  ) {
+    const recorded = await persistLiveMailboxProof(
       subject,
       input.provider,
       input.subject,
       input.emailHint,
       providerClientId,
+      providerObservedAt,
       environment
     );
-  const source = await loadWebAccountMirror(subject);
+    if (recorded) source = await loadWebAccountMirror(subject);
+  }
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome === 'budget_exhausted') return retry;
   // An undelivered session end defers the copy; the drain publishes once that effect settles.
@@ -761,9 +806,16 @@ export async function POST(request: Request): Promise<Response> {
       .filter(entry => entry !== '')
   );
   const providerClientId = request.headers.get(PROVIDER_CLIENT_HEADER) ?? undefined;
+  const providerObservedAt = observedAtOf(request.headers.get(PROVIDER_OBSERVED_AT_HEADER));
   try {
     return Response.json(
-      await resolve(parsed.data, deployment.environment, capabilities, providerClientId),
+      await resolve(
+        parsed.data,
+        deployment.environment,
+        capabilities,
+        providerClientId,
+        providerObservedAt
+      ),
       { headers }
     );
   } catch {

@@ -411,7 +411,15 @@ async function fetchRange(
   pageByOffset: boolean
 ): Promise<RangeResult> {
   const pageAt = (offset: number) =>
-    fetchInfisicalAuditPage(baseUrl, token, new Date(fromMs), new Date(queryEndMs), offset, http, budget);
+    fetchInfisicalAuditPage(
+      baseUrl,
+      token,
+      new Date(fromMs),
+      new Date(queryEndMs),
+      offset,
+      http,
+      budget
+    );
   if (!pageByOffset) {
     const result = await pageAt(0);
     if (result.more) throw new InfisicalAuditFetchError('split');

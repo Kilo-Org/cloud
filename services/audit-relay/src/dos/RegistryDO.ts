@@ -27,7 +27,6 @@ export type DailyProgress = {
   hourSlices?: Record<string, HourlyProgress>;
 };
 
-
 /** How far the scheduled Infisical audit exporter has written, as ISO window starts. */
 export type InfisicalAuditCursor = {
   /** Last hourly window fully delivered (contiguous R2 + Axiom receipt). */

@@ -225,9 +225,6 @@ export async function containCredentialRecovery(
   // millisecond and the feed could merge them either way. The final state is blocked, so the
   // unblock row this transaction wrote is deleted before the block lands; an unblock from an
   // earlier transaction keeps its own (strictly earlier) stamp and stays.
-  await tx.execute(sql`
-    DELETE FROM uts.revocations
-    WHERE kind = 'unblocked_account' AND subject_id = ${subject} AND revoked_at = now()
-  `);
+  await tx.execute(sql`SELECT uts.retire_same_tx_unblock(${subject})`);
   await blockInFeed(tx, subject, 70);
 }

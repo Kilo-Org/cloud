@@ -249,10 +249,10 @@ export class StreamDO extends DurableObject<Env> {
       // already consumed, and a kill mid-run must not strand custody.
       if (await this.hasLegacyWork()) {
         await this.armAt(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
-      // Any work held only in this object must be visible to the delete-gate sweep: register
-      // the stream(s) its rows name (registry inventory only, nothing stored here) before the
-      // lanes run, so invalid or parked rows that no lane ever delivers still register.
-      await this.registerCustodyStreams();
+        // Any work held only in this object must be visible to the delete-gate sweep: register
+        // the stream(s) its rows name (registry inventory only, nothing stored here) before the
+        // lanes run, so invalid or parked rows that no lane ever delivers still register.
+        await this.registerCustodyStreams();
       }
 
       try {

@@ -606,7 +606,9 @@ async function fetchSlicedHour(
         if ((await digestOf(logs)) !== recorded.digest) {
           throw new Error('hourly_slice_digest_mismatch');
         }
-        if ((await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) === 'ok')
+        if (
+          (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) === 'ok'
+        )
           axiom = 'ok';
         recorded.posted = true;
         await checkpoint();
@@ -649,7 +651,12 @@ async function fetchSlicedHour(
   }
   const entries = Object.entries(progress.slices)
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([label, entry]) => ({ label, key: entry.key, digest: entry.digest, events: entry.events }));
+    .map(([label, entry]) => ({
+      label,
+      key: entry.key,
+      digest: entry.digest,
+      events: entry.events,
+    }));
   return {
     events: entries.reduce((total, entry) => total + entry.events, 0),
     bytes,

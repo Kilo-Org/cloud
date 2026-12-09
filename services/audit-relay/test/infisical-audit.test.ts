@@ -478,7 +478,7 @@ describe('runInfisicalAuditExport', () => {
       const text = await new Response(
         object.body.pipeThrough(new DecompressionStream('gzip'))
       ).text();
-      lines += text.trim().split('\n').length;
+      if (text.trim() !== '') lines += text.trim().split('\n').length;
     }
     expect(lines).toBe(TOTAL);
   }, 120_000);
@@ -609,7 +609,7 @@ describe('runInfisicalAuditExport', () => {
         object.body.pipeThrough(new DecompressionStream('gzip'))
       ).text();
       expanded += new TextEncoder().encode(text).byteLength;
-      lines += text.trim().split('\n').length;
+      if (text.trim() !== '') lines += text.trim().split('\n').length;
     }
     expect(lines).toBe(TOTAL);
     expect(expanded).toBeGreaterThan(32 * 1024 * 1024);

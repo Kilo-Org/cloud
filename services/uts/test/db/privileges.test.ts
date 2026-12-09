@@ -1653,6 +1653,7 @@ describe('functions', () => {
       'uts.require_live_device_code_for_token_rotation()',
       'uts.require_refresh_rotation_tombstone()',
       'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
+      'uts.retire_same_tx_unblock(text)',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',
       'uts.tier_b_checks(text,uuid,uuid)',

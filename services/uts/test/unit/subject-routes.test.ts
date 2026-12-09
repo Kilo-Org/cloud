@@ -228,7 +228,7 @@ describe('admission', () => {
     expect((await call(post(path, body, 'web uts:browser-sessions.end'), deps())).status).toBe(200);
   });
 
-  it('lets the web workload end browser sessions for a user sign out and its outbox reasons only', async () => {
+  it('lets the web workload end browser sessions for a user sign out, its outbox reasons and a mailbox move only', async () => {
     const path = '/internal/subjects/end-browser-sessions';
     const scope = 'web uts:browser-sessions.end';
     for (const allowed of [
@@ -236,6 +236,7 @@ describe('admission', () => {
       operationBody({ reason: 'apple_consent_revoked', actor: 'system:apple-notification' }),
       operationBody({ reason: 'workos_relink', actor: 'admin:staff-1' }),
       operationBody({ reason: 'staff_signout', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'scim_mailbox_move', actor: 'system:scim-mailbox-move' }),
     ]) {
       expect({
         reason: allowed.reason,
@@ -244,6 +245,7 @@ describe('admission', () => {
     }
     for (const refused of [
       operationBody({ reason: 'scim_mailbox_move', actor: 'system:scim' }),
+      operationBody({ reason: 'scim_mailbox_move', actor: 'admin:staff-1' }),
       operationBody({ reason: 'staff_signout', actor: 'user:user-1' }),
       operationBody({ reason: 'staff_signout', actor: 'system:web' }),
       operationBody({ reason: 'sign_out', actor: 'user:user-2' }),

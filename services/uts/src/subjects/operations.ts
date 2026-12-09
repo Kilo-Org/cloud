@@ -77,8 +77,9 @@ export async function runSubjectOperation(
   }
   // The Web workload ends browser sessions for a user's own sign out everywhere (`sign_out`, asked
   // as that same user), for an administrator's staff sign out (`staff_signout`, asked as that
-  // administrator), and for its authority outbox's two reasons. `actor` narrows the shape only:
-  // the trust boundary is the Web workload itself, not a proof from the end user.
+  // administrator), for its authority outbox's two reasons, and for a directory mailbox move
+  // (`scim_mailbox_move`, asked as the directory sync's system actor). `actor` narrows the shape
+  // only: the trust boundary is the Web workload itself, not a proof from the end user.
   if (
     workload === 'web' &&
     operation === 'end-browser-sessions' &&
@@ -86,7 +87,9 @@ export async function runSubjectOperation(
       ? request.actor === `user:${request.subject}`
       : request.reason === 'staff_signout'
         ? request.actor.startsWith('admin:') && request.actor.length > 'admin:'.length
-        : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
+        : request.reason === 'scim_mailbox_move'
+          ? request.actor === 'system:scim-mailbox-move'
+          : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
   ) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }

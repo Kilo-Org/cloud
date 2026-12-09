@@ -9,9 +9,12 @@ import {
   UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
   UtsPublicJwkSchema,
+  UtsTokenKidSchema,
+  type SignerKeysRead,
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   ACCESS_TOKEN_KEYS_FRESH_MS,
   ACCESS_TOKEN_KEYS_RECHECK_MS,
@@ -45,10 +48,10 @@ const ACCOUNT = 'oauth/account-runtime';
 const GRANT = crypto.randomUUID();
 const ORG = crypto.randomUUID();
 
-/** An access token for the `uts` audience, signed by signer 3. */
-async function accessToken(overrides: Partial<SignableClaims> = {}): Promise<string> {
+/** An access token for the `uts` audience, signed by `signer` (signer 3 by default). */
+async function accessToken(overrides: Partial<SignableClaims> = {}, signer = 3): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
-  const result = await getSignerStub(env, config, 3).sign(
+  const result = await getSignerStub(env, config, signer).sign(
     claims({
       aud: 'uts',
       scope: UTS_PATS_MANAGE_SCOPE,
@@ -61,6 +64,13 @@ async function accessToken(overrides: Partial<SignableClaims> = {}): Promise<str
   );
   if (result.status !== 'signed') throw new Error(`signing failed: ${result.status}`);
   return result.token;
+}
+
+/** The `kid` a signed access token's header names. */
+const TokenHeaderSchema = z.looseObject({ kid: UtsTokenKidSchema });
+function tokenKidOf(token: string): string {
+  const encoded = token.split('.')[0] ?? '';
+  return TokenHeaderSchema.parse(JSON.parse(Buffer.from(encoded, 'base64url').toString())).kid;
 }
 
 type Call = { method: keyof AccountStore; input: unknown };
@@ -253,12 +263,9 @@ describe('account API authentication', () => {
       listPats: async () => ({ outcome: 'listed', pats: [] }),
       listBotKeys: async () => ({ outcome: 'listed', botKeys: [] }),
     });
-    const pats = await call(
-      request('/account/pats', {
-        token: await accessToken({ client_id: 'kilo-web', sid: webSession }),
-      }),
-      deps(store.access)
-    );
+    const token = await accessToken({ client_id: 'kilo-web', sid: webSession });
+    const kid = tokenKidOf(token);
+    const pats = await call(request('/account/pats', { token }), deps(store.access));
     expect(pats.status).toBe(200);
     const keys = await call(
       request(`/account/orgs/${ORG}/bot-keys`, {
@@ -273,8 +280,12 @@ describe('account API authentication', () => {
     );
     expect(keys.status).toBe(200);
     expect(store.calls).toEqual([
-      { method: 'listPats', input: { accountId: ACCOUNT, grantId: webSession, orgId: null } },
-      { method: 'listBotKeys', input: { accountId: ACCOUNT, grantId: webSession, orgId: ORG } },
+      { method: 'listPats', input: { accountId: ACCOUNT, grantId: webSession, orgId: null, kid } },
+      // The statements read the full token header's kid, so both calls name the token's key.
+      {
+        method: 'listBotKeys',
+        input: { accountId: ACCOUNT, grantId: webSession, orgId: ORG, kid },
+      },
     ]);
   });
 
@@ -370,7 +381,7 @@ describe('account API authentication', () => {
         expect(await keys(unknownKid)).toEqual({ status: 'unknown' });
       }
       const token = await accessToken();
-      const kid = String(JSON.parse(atob(token.split('.')[0])).kid);
+      const kid = tokenKidOf(token);
       expect(await keys(kid)).toMatchObject({ status: 'found' });
       expect(reads).toBe(1);
       // An unknown kid reads again once the copy is past the recheck time, since a signer key
@@ -397,6 +408,128 @@ describe('account API authentication', () => {
     expect(await keys('uts-token-03-x')).toEqual({ status: 'unavailable' });
     expect(await keys('uts-token-03-x')).toEqual({ status: 'unavailable' });
     expect(reads).toBe(2);
+  });
+
+  it('answers 503 for a token of a signer the key-set read did not answer for, never 401', async () => {
+    const real = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (real.status !== 'answered') throw new Error(`key-set read answered ${real.status}`);
+    // Signer 5's call failed and it holds no copy: the shard answers every other signer.
+    const signers = real.answer.signers.map(entry =>
+      entry.signer === 5 ? { signer: 5, status: 'unavailable' as const } : entry
+    );
+    let reads = 0;
+    const keys = shardAccessTokenKeys(env, config, { copy: null }, async () => {
+      reads += 1;
+      return { status: 'answered', answer: { signers } } satisfies SignerKeysRead;
+    });
+    const listing = fakeAccount({ listPats: async () => ({ outcome: 'listed', pats: [] }) });
+
+    // The signing key exists, so the token is genuine; its signer's outage is a retry, not a sign-out.
+    const outage = await call(
+      request('/account/pats', { token: await accessToken({}, 5) }),
+      deps(listing.access, { keys })
+    );
+    expect(outage.status).toBe(503);
+    expect(outage.headers.get('Retry-After')).toBe('2');
+    // The copy remembers the silent signer: no second read, and still a retry.
+    expect(
+      (
+        await call(
+          request('/account/pats', { token: await accessToken({}, 5) }),
+          deps(listing.access, { keys })
+        )
+      ).status
+    ).toBe(503);
+    expect(reads).toBe(1);
+
+    // A made-up kid of a signer that answered is unknown: that token is invalid, not a retry.
+    const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+    const jwk = await exportJWK(publicKey);
+    const kid = `uts-token-03-${await calculateJwkThumbprint(jwk, 'sha256')}`;
+    const now = Math.floor(Date.now() / 1000);
+    const forged = await new SignJWT({
+      aud: 'uts',
+      sub: ACCOUNT,
+      client_id: 'kilo-cli',
+      jti: crypto.randomUUID(),
+      scope: UTS_PATS_MANAGE_SCOPE,
+      sid: GRANT,
+      env: 'development',
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+      .setIssuer(config.endpoints.issuer)
+      .setIssuedAt(now)
+      .setExpirationTime(now + 600)
+      .sign(privateKey);
+    expect(
+      (await call(request('/account/pats', { token: forged }), deps(listing.access, { keys })))
+        .status
+    ).toBe(401);
+
+    // The valid token of a signer that answered still serves.
+    expect(
+      (
+        await call(
+          request('/account/pats', { token: await accessToken() }),
+          deps(listing.access, { keys })
+        )
+      ).status
+    ).toBe(200);
+    expect(listing.calls.map(entry => entry.method)).toEqual(['listPats']);
+  });
+
+  it('answers 401 on every account route for the kid a revoked-key store refuses', async () => {
+    const token = await accessToken({ client_id: 'kilo-web' });
+    const kid = tokenKidOf(token);
+    const botToken = await accessToken({
+      client_id: 'kilo-web',
+      org: ORG,
+      scope: UTS_BOT_KEYS_MANAGE_SCOPE,
+    });
+    let seen = 0;
+    // The identity store's statements refuse a session whose token kid is revoked (test/db): the
+    // route must pass that kid and answer 401, never falling through to another answer.
+    const refuse = async (input: { kid: string }) => {
+      expect(input.kid).toBe(kid);
+      seen += 1;
+      return { outcome: 'invalid_session' as const };
+    };
+    const refuseRevoke = async (input: { kid: string }) => {
+      expect(input.kid).toBe(kid);
+      seen += 1;
+      return { outcome: 'invalid_session' as const, feedEntries: [] };
+    };
+    const store = fakeAccount({
+      listPats: refuse,
+      createPat: refuse,
+      revokePat: refuseRevoke,
+      listBotKeys: refuse,
+      createBotKey: refuse,
+      revokeBotKey: refuseRevoke,
+    });
+    const route = (path: string, init: RequestInit & { token?: string; json?: unknown }) =>
+      call(request(path, init), deps(store.access));
+    const responses = [
+      await route('/account/pats', { token }),
+      await route('/account/pats', {
+        method: 'POST',
+        token,
+        json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+      }),
+      await route(`/account/pats/${crypto.randomUUID()}`, { method: 'DELETE', token }),
+      await route(`/account/orgs/${ORG}/bot-keys`, { token: botToken }),
+      await route(`/account/orgs/${ORG}/bot-keys`, {
+        method: 'POST',
+        token: botToken,
+        json: { name: 'bot', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+      }),
+      await route(`/account/orgs/${ORG}/bot-keys/${crypto.randomUUID()}`, {
+        method: 'DELETE',
+        token: botToken,
+      }),
+    ];
+    expect(responses.map(response => response.status)).toEqual([401, 401, 401, 401, 401, 401]);
+    expect(seen).toBe(6);
   });
 
   it('answers 503 when no key-set shard answers', async () => {

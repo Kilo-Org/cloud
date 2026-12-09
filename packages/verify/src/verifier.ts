@@ -642,6 +642,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
+    // The feed read may have waited for a refresh: decide on the token as it is now, as the PAT
+    // and bot-key paths do after their lookups, so a token past its expiry never verifies late.
+    const lateAfterFeed = timeFailure(claims);
+    if (lateAfterFeed !== null) return lateAfterFeed;
     const list = read.list;
     const revokedBefore = list.revokedBefore.get(claims.sub);
     if (revokedBefore !== undefined && claims.iat <= revokedBefore) {

@@ -3,6 +3,7 @@ import { generateSigningKey } from '../../src/keys/ed25519';
 import {
   advance,
   bootstrapState,
+  KID_REMOVAL_RECEIPT_MS,
   NEXT_KEY_MIN_LEAD_MS,
   nextChangeAt,
   publishedKeys,
@@ -149,6 +150,7 @@ describe('removeKey', () => {
       signer: SIGNER,
       removedAt: T0 + DAY,
       revokeUntil: T0 + DAY + RETIRED_KEY_PUBLISHED_MS,
+      retainUntil: T0 + DAY + KID_REMOVAL_RECEIPT_MS,
     });
     expect(result.state.removed).toEqual([result.removal]);
     expect(result.event).toEqual({
@@ -215,17 +217,33 @@ describe('removeKey', () => {
     });
   });
 
-  it('keeps a removal receipt until its revokeUntil, and wakes then to drop it', async () => {
+  it('keeps a removal receipt for the key-set hold, and wakes then to drop it', async () => {
     const start = await bootstrapState(SIGNER, T0, generate);
     const { state, removal } = await removed(start, start.next.kid, T0 + DAY);
-    expect(nextChangeAt(state)).toBe(removal.revokeUntil);
-    const before = await advance(state, removal.revokeUntil - 1, generate);
+    expect(KID_REMOVAL_RECEIPT_MS).toBe(24 * 60 * 60 * 1000 + 5_000);
+    expect(removal.retainUntil).toBe(removal.removedAt + KID_REMOVAL_RECEIPT_MS);
+    expect(nextChangeAt(state)).toBe(removal.retainUntil);
+    const before = await advance(state, (removal.retainUntil ?? 0) - 1, generate);
     expect(before.state).toBe(state);
-    const after = await advance(state, removal.revokeUntil, generate);
+    const after = await advance(state, removal.retainUntil ?? 0, generate);
     expect(after.state.removed).toEqual([]);
     expect(after.events).toEqual([]);
-    expect(await removeKey(after.state, start.next.kid, removal.revokeUntil, generate)).toEqual({
-      status: 'unknown_kid',
+    expect(
+      await removeKey(after.state, start.next.kid, removal.retainUntil ?? 0, generate)
+    ).toEqual({ status: 'unknown_kid' });
+  });
+
+  it('answers a retry 71 minutes after the removal with the original receipt', async () => {
+    const start = await bootstrapState(SIGNER, T0, generate);
+    const { state, removal } = await removed(start, start.current.kid, T0 + DAY);
+    // The feed entry's own window ends after 70 minutes; the receipt must still be there.
+    const later = T0 + DAY + 71 * 60 * 1000;
+    expect(later).toBeGreaterThan(removal.revokeUntil);
+    const advanced = await advance(state, later, generate);
+    expect(advanced.state).toBe(state);
+    expect(await removeKey(advanced.state, start.current.kid, later, generate)).toEqual({
+      status: 'already_removed',
+      removal,
     });
   });
 });

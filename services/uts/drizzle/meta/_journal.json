@@ -414,6 +414,13 @@
       "when": 1796789450927,
       "tag": "0058_workflow_grant_migration_access_and_recovery_idempotency",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796797844346,
+      "tag": "0059_recovery_lock_version_and_long_tx",
+      "breakpoints": true
     }
   ]
 }

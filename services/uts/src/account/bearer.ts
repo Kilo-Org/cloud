@@ -4,6 +4,7 @@ import {
   UTS_ACCOUNT_AUDIENCE,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
+  signerOfTokenKid,
   type SignerKeysRead,
   type UtsPublicJwk,
   utsScopeEntry,
@@ -46,6 +47,11 @@ export type AccountCaller = {
   grantId: string;
   /** The organization the token is bound to, when it is. */
   orgId: string | null;
+  /**
+   * The token's signing `kid`. Every account statement refuses this token while the key is
+   * revoked, so a token minted under a key removed in an emergency stops working on this API too.
+   */
+  kid: string;
 };
 
 export type BearerCheck =
@@ -78,7 +84,16 @@ export const ACCESS_TOKEN_KEYS_RECHECK_MS = 2 * 1000;
  * late never replaces a newer copy.
  */
 export type AccessTokenKeyCopy = {
-  copy: { environment: UtsConfig['environment']; keys: UtsPublicJwk[]; readAt: number } | null;
+  copy: {
+    environment: UtsConfig['environment'];
+    keys: UtsPublicJwk[];
+    /**
+     * The signers the read could not answer for, whose keys it does not hold. A `kid` of one of
+     * them is `unavailable` (503), never `unknown` (401): an outage must not sign a user out.
+     */
+    unavailableSigners: number[];
+    readAt: number;
+  } | null;
 };
 
 const ISOLATE_KEY_COPY: AccessTokenKeyCopy = { copy: null };
@@ -92,7 +107,8 @@ export type KeySetRead = () => Promise<SignerKeysRead>;
  * only when the copy is over 10 seconds old, or over 2 seconds old and lacks `kid`. The check runs
  * before the token's signature is verified, so without the copy every request with any token
  * under a well-formed kid would cost a call. A failed shard call or a refused shard is
- * `unavailable` and leaves the copy as it was.
+ * `unavailable` and leaves the copy as it was. A `kid` a signer did not answer for is
+ * `unavailable` too, so a token of an outage-affected signer gets a retry, not a sign-out.
  */
 export function shardAccessTokenKeys(
   env: Env,
@@ -100,16 +116,24 @@ export function shardAccessTokenKeys(
   held: AccessTokenKeyCopy = ISOLATE_KEY_COPY,
   read: KeySetRead = () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard))
 ): AccessTokenKeys {
-  const find = (keys: readonly UtsPublicJwk[], kid: string): KeyLookup => {
+  const find = (
+    keys: readonly UtsPublicJwk[],
+    unavailableSigners: readonly number[],
+    kid: string
+  ): KeyLookup => {
     const key = keys.find(candidate => candidate.kid === kid);
-    return key === undefined ? { status: 'unknown' } : { status: 'found', key };
+    if (key !== undefined) return { status: 'found', key };
+    const signer = signerOfTokenKid(kid);
+    return signer !== null && unavailableSigners.includes(signer)
+      ? { status: 'unavailable' }
+      : { status: 'unknown' };
   };
   return async kid => {
     const startedAt = Date.now();
     const copy = held.copy?.environment === config.environment ? held.copy : null;
     if (copy !== null) {
       const age = startedAt - copy.readAt;
-      const found = find(copy.keys, kid);
+      const found = find(copy.keys, copy.unavailableSigners, kid);
       if (age < ACCESS_TOKEN_KEYS_FRESH_MS && found.status === 'found') return found;
       if (age < ACCESS_TOKEN_KEYS_RECHECK_MS) return found;
     }
@@ -121,11 +145,14 @@ export function shardAccessTokenKeys(
       return { status: 'unavailable' };
     }
     if (result.status !== 'answered') return { status: 'unavailable' };
+    const unavailableSigners = result.answer.signers.flatMap(entry =>
+      entry.status === 'ok' ? [] : [entry.signer]
+    );
     const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
     if (held.copy === null || held.copy.readAt <= startedAt) {
-      held.copy = { environment: config.environment, keys, readAt: startedAt };
+      held.copy = { environment: config.environment, keys, unavailableSigners, readAt: startedAt };
     }
-    return find(keys, kid);
+    return find(keys, unavailableSigners, kid);
   };
 }
 
@@ -219,6 +246,6 @@ export async function checkAccountBearer(
   }
   return {
     status: 'ok',
-    caller: { accountId: claims.data.sub, grantId, orgId: claims.data.org ?? null },
+    caller: { accountId: claims.data.sub, grantId, orgId: claims.data.org ?? null, kid: kid.data },
   };
 }

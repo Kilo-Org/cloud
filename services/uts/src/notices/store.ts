@@ -113,7 +113,8 @@ const ClaimedRowSchema = z
 const pending = sql`delivery = 'pending' AND next_attempt_at <= now()
   AND created_at >= now() - interval '24 hours'`;
 const expiredClaim = sql`delivery = 'sending' AND claimed_at < now() - interval '5 minutes'`;
-const retry = sql`${expiredClaim} AND rounds < 3`;
+const retry = sql`${expiredClaim} AND rounds < 3
+  AND created_at >= now() - interval '24 hours'`;
 
 function requireBatchSize(size: number, maximum: number) {
   if (!Number.isInteger(size) || size < 1 || size > maximum) {
@@ -195,6 +196,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
             WHERE (delivery = 'pending' AND next_attempt_at <= now()
                 AND created_at < now() - interval '24 hours')
               OR (${expiredClaim} AND rounds = 3)
+              OR (${expiredClaim} AND created_at < now() - interval '24 hours')
             LIMIT 500
             FOR UPDATE SKIP LOCKED
           )

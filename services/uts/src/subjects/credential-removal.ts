@@ -12,7 +12,7 @@ import {
   subjectTombstones,
 } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockAccount, lockSubject } from './authority-locks';
+import { lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
@@ -106,7 +106,14 @@ export async function syncCredentialRemoval(
   }
   if (account) {
     await lockCredentialMailbox(tx, account.email);
-    await lockAccount(tx, subject, 'update');
+    // The pre-lock read may predate a concurrent settle, so the quarantine decision reads the
+    // recovery flag from the locked row itself.
+    const [locked] = await tx
+      .select({ recovery: a.credentialRecoveryRequired })
+      .from(a)
+      .where(eq(a.id, subject))
+      .for('update');
+    account.recovery = locked?.recovery ?? account.recovery;
   }
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
   const t = subjectTombstones;

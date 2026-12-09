@@ -100,10 +100,11 @@ isolates while it recovers.
 **Added latency in an outage.** Each refresh attempt is bounded: a hanging UTS issuer delays
 requests that hold a last good set by at most 1 s per attempt (`JWKS_STALE_WAIT_MS`), once per
 retry wait, then the last good set serves; a hanging feed delays requests (only once the head is
-over 30 s old) by at most 1 s per attempt (`FEED_FETCH_TIMEOUT_MS`), once per retry wait; a PAT
-request reads the feed on each side of its lookup, so it can wait for two such attempts (at most
-2 s). A request with no usable set (cold, or an STS set past 5 minutes) waits up to the 5 s
-key-set or bootstrap timeout, then gets 503.
+over 30 s old) by at most 2.5 s per attempt (`FEED_FETCH_TIMEOUT_MS`, wide enough for the feed
+Worker's fail-over between its two objects), once per retry wait; a PAT request reads the feed on
+each side of its lookup, so it can wait for two such attempts (at most 5 s). A request with no
+usable set (cold, or an STS set past 5 minutes) waits up to the 5 s key-set or bootstrap timeout,
+then gets 503.
 
 ## 5. Vercel function time
 

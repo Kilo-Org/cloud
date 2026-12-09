@@ -1,4 +1,5 @@
 import {
+  UTS_SIGNER_KEYS_HOLD_MS,
   UtsPublicJwkSchema,
   UtsSignerIndexSchema,
   type UtsPublicJwk,
@@ -35,6 +36,13 @@ const KeyMaterialShape = {
 };
 
 /**
+ * The tombstone floor of an emergency removal (design 5.7), shared with the revocation row: a
+ * verifier may hold a key set for `UTS_SIGNER_KEYS_HOLD_MS` (24 hours) after its read, so the
+ * removal receipt must answer a retry for at least that long, plus the head's 5-second skew.
+ */
+export const KID_REMOVAL_RECEIPT_MS = UTS_SIGNER_KEYS_HOLD_MS + 5_000;
+
+/**
  * What an emergency removal leaves for the revocation feed (design 5.7): verifiers must reject
  * tokens under `kid` until `revokeUntil`, the time the last token it can have signed has been
  * expired for 10 minutes. The revocation feed writes this entry; until it exists, removal takes
@@ -45,8 +53,19 @@ const KidRemovalSchema = z.strictObject({
   signer: UtsSignerIndexSchema,
   removedAt: TimestampSchema,
   revokeUntil: TimestampSchema,
+  /**
+   * When the receipt leaves the signer object. It is longer than `revokeUntil`, because a caller
+   * that retries a removal long after the feed entry's own window must still get the same receipt.
+   * A receipt stored before this field existed falls back to `removedAt` plus its length.
+   */
+  retainUntil: TimestampSchema.optional(),
 });
 export type KidRemoval = z.infer<typeof KidRemovalSchema>;
+
+/** When the receipt of `removal` may leave the signer object. */
+export function removalReceiptUntil(removal: KidRemoval): number {
+  return removal.retainUntil ?? removal.removedAt + KID_REMOVAL_RECEIPT_MS;
+}
 
 /** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
 export const SignerStateSchema = z.strictObject({
@@ -70,7 +89,8 @@ export const SignerStateSchema = z.strictObject({
   ),
   /**
    * The receipt of each emergency removal, stored with the key change it made and kept until its
-   * `revokeUntil`, so a repeated removal of that `kid` answers the same entry. A state without a
+   * `retainUntil` (24 hours and 5 seconds after the removal), so a repeated removal of that `kid`
+   * answers the same entry long after the feed entry's own `revokeUntil`. A state without a
    * removal may leave the list out.
    */
   removed: z.array(KidRemovalSchema).default([]),
@@ -136,14 +156,15 @@ export function nextChangeAt(state: SignerState): number {
   return Math.min(
     state.next.activatesAt,
     ...state.retired.map(key => key.publishedUntil),
-    ...state.removed.map(removal => removal.revokeUntil)
+    ...state.removed.map(removal => removalReceiptUntil(removal))
   );
 }
 
 /**
  * Applies every change due at `now`, in order: retired keys past their window and removal
- * receipts past their `revokeUntil` leave, and a due next key becomes current while a new next
- * key is created to sign 30 days later. Returns the same state object when nothing is due.
+ * receipts past the window a retry can still read leave, and a due next key becomes current while
+ * a new next key is created to sign 30 days later. Returns the same state object when nothing is
+ * due.
  */
 export async function advance(
   state: SignerState,
@@ -155,8 +176,11 @@ export async function advance(
   if (result.retired.some(key => key.publishedUntil <= now)) {
     result = { ...result, retired: result.retired.filter(key => key.publishedUntil > now) };
   }
-  if (result.removed.some(removal => removal.revokeUntil <= now)) {
-    result = { ...result, removed: result.removed.filter(removal => removal.revokeUntil > now) };
+  if (result.removed.some(removal => removalReceiptUntil(removal) <= now)) {
+    result = {
+      ...result,
+      removed: result.removed.filter(removal => removalReceiptUntil(removal) > now),
+    };
   }
   if (now >= result.next.activatesAt) {
     const { kid, publicJwk, privateJwk } = result.next;
@@ -247,6 +271,7 @@ export async function removeKey(
     signer: state.signer,
     removedAt: now,
     revokeUntil: now + RETIRED_KEY_PUBLISHED_MS,
+    retainUntil: now + KID_REMOVAL_RECEIPT_MS,
   };
   return {
     status: 'removed',

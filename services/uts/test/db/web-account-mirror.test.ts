@@ -1155,3 +1155,96 @@ it('republishes the same recovery feed when its first publication fails', async 
   );
   expect(published[1]).toEqual(published[0]);
 });
+
+it('refuses a first enrollment that drops the passkey a removal fence recorded', async () => {
+  const subject = randomUUID();
+  expect(
+    await app.syncCredentialRemoval({
+      workload: 'web',
+      environment: 'development',
+      request: {
+        operation_id: randomUUID(),
+        subject,
+        actor: 'system:web',
+        source_version: 90,
+        credential: { kind: 'passkey', credential_id: randomBytes(32).toString('base64url') },
+        assurance: { kind: 'not_attested' },
+      },
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const first = account();
+  const emailOnly: Snapshot = { ...first, app_user_id: subject, source_version: 100 };
+  expect(await write(emailOnly)).toEqual({
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+  });
+  expect((await owner.query('select 1 from uts.accounts where id = $1', [subject])).rows).toEqual(
+    []
+  );
+  // A passkey carries the strength the fence recorded, so the same enrollment admits.
+  expect(
+    await write({
+      ...emailOnly,
+      passkeys: [
+        {
+          credential_id: randomBytes(32).toString('base64url'),
+          public_key: 'AQID',
+          sign_count: 0,
+          transports: ['internal'],
+          backup_eligible: false,
+          backed_up: false,
+          aaguid: null,
+          name: 'Restored passkey',
+          user_handle: Buffer.alloc(32, 1).toString('base64url'),
+          created_at: linkedAt,
+        },
+      ],
+    })
+  ).toMatchObject({ outcome: 'imported' });
+  expect(
+    (await owner.query('select status::text from uts.accounts where id = $1', [subject])).rows
+  ).toEqual([{ status: 'active' }]);
+});
+
+it('refuses a first enrollment that drops the SSO strength a removal fence recorded', async () => {
+  const subject = randomUUID();
+  expect(
+    await app.syncCredentialRemoval({
+      workload: 'web',
+      environment: 'development',
+      request: {
+        operation_id: randomUUID(),
+        subject,
+        actor: 'system:web',
+        source_version: 90,
+        credential: { kind: 'identity', provider: 'workos', provider_subject: randomUUID() },
+        assurance: { kind: 'not_attested' },
+      },
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const first = account();
+  const emailOnly: Snapshot = { ...first, app_user_id: subject, source_version: 100 };
+  expect(await write(emailOnly)).toEqual({
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+  });
+  expect(
+    await write({
+      ...emailOnly,
+      passkeys: [
+        {
+          credential_id: randomBytes(32).toString('base64url'),
+          public_key: 'AQID',
+          sign_count: 0,
+          transports: ['internal'],
+          backup_eligible: false,
+          backed_up: false,
+          aaguid: null,
+          name: 'Restored passkey',
+          user_handle: Buffer.alloc(32, 1).toString('base64url'),
+          created_at: linkedAt,
+        },
+      ],
+    })
+  ).toMatchObject({ outcome: 'imported' });
+});

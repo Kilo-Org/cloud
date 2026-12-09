@@ -478,6 +478,36 @@ describe('role attributes', () => {
     expect(read.rows.map(item => item.id)).not.toContain(row.id);
   }, 25_000);
 
+  it.each(['uts_import', 'uts_kid_revoker_a'] as const)(
+    'end a long %s transaction',
+    async login => {
+      // These logins joined after 0000: the import login in 0032 and the operator pair in 0048.
+      // Each is granted to `uts_owner` like the original six, so the bound must cover them too;
+      // before 0059 a stuck transaction of theirs held the relay's horizon until it timed out.
+      const stuck = await db.connect(login);
+      const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
+      stuck.on('error', resolve);
+      await stuck.query(
+        `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0;
+         SET transaction_timeout = 0`
+      );
+      await stuck.query('BEGIN');
+      await stuck.query('SELECT 1');
+      const { rows } = await stuck.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const pid = rows[0]?.pid;
+      // The limit is measured on the server's clock, so the wait is real time.
+      await sleep(11_500);
+      const owner = await db.connectAsOwner();
+      const ended = await owner.query<{ pid: number; login: string }>(
+        `SELECT pid, login FROM uts.end_long_transactions_after(interval '11 seconds')`
+      );
+      expect(ended.rows).toContainEqual({ pid, login });
+      const error = await terminated;
+      expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('57P01');
+    },
+    25_000
+  );
+
   it.each(['uts_reader_a', 'uts_reader_b'] as const)(
     'start %s in read-only transactions',
     async login => {
@@ -1389,6 +1419,7 @@ describe('relation privileges', () => {
       ...['environment', 'generation'].map(col =>
         app(`uts.runtime_delegation_pepper_generations(${col})`, 'SELECT')
       ),
+      app('uts.runtime_delegation_revoked_keys', 'SELECT'),
       app('uts.runtime_delegation_revoked_keys(kid)', 'SELECT'),
       app('uts.worktree_runtime_grants', 'SELECT'),
       app('uts.worktree_runtime_grants', 'INSERT'),

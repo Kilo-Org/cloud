@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import {
   clearCredentialRecovery,
   type ClearCredentialRecoveryOutcome,
 } from '../../src/recovery/store';
-import { TestDatabase, sqlStateOf, waitForLockWaiters } from './harness';
+import { TestDatabase, randomHash, sqlStateOf, waitForLockWaiters } from './harness';
 
 /** The credential-recovery clear (0051): the one write that lifts an account's quarantine.
  *
@@ -431,6 +432,102 @@ describe('the credential-recovery clear', () => {
       [account.subject]
     );
     expect(rows[0]?.credential_recovery_required).toBe(true);
+  });
+
+  it('waits on the subject lock before it locks the account row', async () => {
+    const account = await insertQuarantined();
+    // What `syncCredentialRemoval` holds while it rewrites the subject's authority.
+    const subjectLock = await db.connect();
+    await subjectLock.query('BEGIN');
+    await subjectLock.query('SELECT uts.lock_subject($1)', [account.subject]);
+    const { rows } = await subjectLock.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    const blockerPid = rows[0]?.pid;
+    if (blockerPid === undefined) throw new Error('the lock session returned no pid');
+
+    const clearing = clear(account.subject, account.statusVersion + 1);
+    // A failed wait must not leave the blocked clear unhandled.
+    void clearing.catch(() => undefined);
+    const owner = await db.connectAsOwner();
+    try {
+      await waitForLockWaiters(owner, blockerPid, 1);
+      // The clear may not hold the account row while it waits: every other authority writer takes
+      // the subject lock and then the row, so a row lock taken first would invert that order and
+      // could deadlock. This transaction proves the row is still free.
+      const row = await owner.query('SELECT id FROM uts.accounts WHERE id = $1 FOR UPDATE NOWAIT', [
+        account.subject,
+      ]);
+      expect(row.rowCount).toBe(1);
+    } finally {
+      await subjectLock.query('COMMIT');
+    }
+    expect((await clearing).status).toBe('cleared');
+  });
+
+  const raiseAuthority = {
+    'the email fence': async (owner: pg.Client, subject: string, version: number) => {
+      await owner.query('UPDATE uts.accounts SET email_version = $2 WHERE id = $1', [
+        subject,
+        version,
+      ]);
+    },
+    'a credential-removal fence': async (owner: pg.Client, subject: string, version: number) => {
+      await owner.query(
+        `INSERT INTO uts.credential_removal_fences (subject, target_ref, source_version)
+         VALUES ($1, $2, $3)`,
+        [subject, randomHash(), version]
+      );
+    },
+    'a web invalidation floor': async (owner: pg.Client, subject: string, version: number) => {
+      const operationId = randomUUID();
+      await owner.query('BEGIN');
+      try {
+        // The floor's guard accepts only the invalidation receipt committed with it.
+        await owner.query(
+          `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version,
+             feed_entries, expires_at)
+           VALUES ($1, 'revoke', $2, $3, '[]'::jsonb, now() + interval '7 days')`,
+          [operationId, subject, version]
+        );
+        await owner.query(
+          `INSERT INTO uts.web_invalidation_floors (subject, source_version, operation_id)
+           VALUES ($1, $2, $3)`,
+          [subject, version, operationId]
+        );
+        await owner.query('COMMIT');
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+
+  it.each(Object.entries(raiseAuthority))(
+    'refuses a clear below %s even when the status fence is older',
+    async (_source, raise) => {
+      const account = await insertQuarantined();
+      const owner = await db.connectAsOwner();
+      // The account's own status fence would read as settled at +1: a clear that checked only it
+      // would lift the quarantine the newer authority state must keep.
+      await raise(owner, account.subject, account.statusVersion + 5);
+      const outcome = await clear(account.subject, account.statusVersion + 1);
+      expect(outcome).toEqual({ status: 'refused', error: 'stale_version' });
+      const { rows } = await owner.query<{ credential_recovery_required: boolean }>(
+        'SELECT credential_recovery_required FROM uts.accounts WHERE id = $1',
+        [account.subject]
+      );
+      expect(rows[0]?.credential_recovery_required).toBe(true);
+    }
+  );
+
+  it('clears at the newest authority version', async () => {
+    const account = await insertQuarantined();
+    const owner = await db.connectAsOwner();
+    await owner.query('UPDATE uts.accounts SET email_version = $2 WHERE id = $1', [
+      account.subject,
+      account.statusVersion + 5,
+    ]);
+    const outcome = await clear(account.subject, account.statusVersion + 5);
+    expect(outcome.status).toBe('cleared');
   });
 
   it('keeps the quarantine while the app role clears the flag directly', async () => {

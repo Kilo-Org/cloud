@@ -162,6 +162,18 @@ describe('request-driven revalidation', () => {
     });
   });
 
+  it('re-checks the token time after a wait for the feed, so a token past its skew never passes', async () => {
+    const now = nowSeconds();
+    // Valid by 1 s when the request starts (the 60 s skew), expired after the 2 s wait below.
+    const token = await sign(h.uts, utsClaims({ iat: now - 300, exp: now - 59 }));
+    h.feed.gate = gate();
+    const pending = h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE }, h.ctx);
+    await vi.waitFor(() => expect(h.feed.calls).toBe(1));
+    advance(2_000);
+    h.feed.gate.release();
+    expect(await pending).toMatchObject({ ok: false, status: 401, reason: 'expired' });
+  });
+
   it('merges concurrent cold reads into one fetch', async () => {
     h.feed.gate = gate();
     const pending = Array.from({ length: 10 }, () => verify());
@@ -211,12 +223,29 @@ describe('heads and lists that do not count', () => {
     expect(await verify()).toMatchObject({ ok: true });
   });
 
-  it('answers 503 once a hung first fetch passes its 1 s timeout', async () => {
+  it('answers 503 once a hung first fetch passes its timeout', async () => {
     h.feed.mode = 'hang';
     const pending = verify();
     await vi.waitFor(() => expect(h.feed.calls).toBe(1));
     advance(FEED_FETCH_TIMEOUT_MS);
     expect(await pending).toMatchObject(unavailable);
+  });
+
+  it('outlasts the feed Worker fail-over, so a head after the first object’s 1 s still counts', async () => {
+    // The feed Worker reads its second object when the first misses 1 s; a 1 s verifier budget
+    // would turn that normal fail-over into 503. Advance the fake clock past 1 s before resolving
+    // the stubbed head fetch to prove the 2.5 s fetch deadline stays open.
+    const gate = Promise.withResolvers<void>();
+    const head = h.feed.source.head.bind(h.feed.source);
+    vi.spyOn(h.feed.source, 'head').mockImplementation(async signal => {
+      await gate.promise;
+      return await head(signal);
+    });
+    const pending = verify();
+    await vi.waitFor(() => expect(h.feed.calls).toBe(0));
+    advance(1_100);
+    gate.resolve();
+    expect(await pending).toMatchObject({ ok: true });
   });
 
   it.each<[string, (h: Harness) => Promise<void> | void]>([

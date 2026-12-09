@@ -358,11 +358,19 @@ async function finishDay(
   }
   if (!capacityReached) {
     cursor.dailyScannedThrough = maxIso(cursor.dailyScannedThrough, dayIso);
+    const gapDays = cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`);
+    // The two-day lookback can discover a permanent gap on a day the delivered boundary already
+    // crossed. The boundary must fall back before the earliest such day instead of claiming a
+    // gapped day delivered; `dailyScannedThrough` still points past it, so later days keep
+    // scanning forward.
+    const previousThrough = cursor.dailyThrough;
+    const crossedGap =
+      previousThrough !== null && gapDays.some(gapDay => gapDay <= previousThrough);
     cursor.dailyThrough = coalesceThrough(
       cursor.dailyAnchor,
-      cursor.dailyThrough,
+      crossedGap ? null : previousThrough,
       cursor.dailyScannedThrough,
-      cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`),
+      gapDays,
       stepDay
     );
     cursor.dailyProgress = null;

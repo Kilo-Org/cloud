@@ -35,9 +35,12 @@ export const FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS = 55_000;
 export const SHORT_CREDENTIAL_MAX_LIFETIME_SECONDS = 10 * 60;
 /**
  * A feed refresh (the head, then the list when its hash changed) that has not answered by then
- * counts as a failure. It matches the feed Worker's 1-second fail-over to the second feed object.
+ * counts as a failure. It must outlast the feed Worker's own fail-over: a feed object gets 1 s
+ * before the second one is read, and the feed's HTTPS read deadline is 2 x 1 s + 0.5 s, so a
+ * verifier that gave up at 1 s would turn the Worker's normal failover into a 503. 2.5 s covers
+ * both objects and a changed-list read under one bounded budget, still far inside the 30 s wait.
  */
-export const FEED_FETCH_TIMEOUT_MS = 1_000;
+export const FEED_FETCH_TIMEOUT_MS = 2_500;
 /** After a failed fetch, the next fetch waits this long. */
 export const FEED_RETRY_MS = 5_000;
 /** While the held copy still serves short tokens, each further failure doubles the wait, up to this. */

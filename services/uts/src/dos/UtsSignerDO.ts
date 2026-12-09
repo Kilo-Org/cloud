@@ -303,7 +303,8 @@ export class UtsSignerDO extends DurableObject<Env> {
    * the mint Worker binds this namespace, and the mint Worker's stepped-up staff route
    * `POST /internal/keys/revoke-kid` is its one caller (src/keys/revoke-kid.ts). The result is the
    * entry the revocation feed carries. The entry is stored with the key change, so a caller whose
-   * answer was lost gets the same entry when it calls again, until the entry's `revokeUntil`.
+   * answer was lost gets the same entry when it calls again, for 24 hours and 5 seconds: long
+   * after the feed entry's own `revokeUntil`, so a late retry still records and publishes it.
    */
   async removeKid(kid: string): Promise<RemoveKidResult> {
     const target = KidSchema.parse(kid);

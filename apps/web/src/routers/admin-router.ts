@@ -49,7 +49,12 @@ import {
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
-import { fetchSessionTranscript } from '@/lib/session-transcript';
+import {
+  fetchSessionIngestHistory,
+  fetchSessionTranscript,
+  type SessionTranscript,
+} from '@/lib/session-transcript';
+import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
 import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
@@ -3133,6 +3138,7 @@ export const adminRouter = createTRPCRouter({
               userId: cli_sessions_v2.kilo_user_id,
               organizationId: cli_sessions_v2.organization_id,
               version: cli_sessions_v2.version,
+              cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
             })
             .from(cli_sessions_v2)
             .where(eq(cli_sessions_v2.session_id, input.session_id))
@@ -3151,25 +3157,96 @@ export const adminRouter = createTRPCRouter({
             reason: input.reason,
           });
 
+          let transcript: SessionTranscript | null | undefined;
+          let transcriptError: unknown;
           try {
-            const transcript = await fetchSessionTranscript(session);
-            return {
-              messages:
-                transcript?.source === 'ingest'
-                  ? sortSessionMessagesForDisplay(transcript.messages)
-                  : (transcript?.messages ?? []),
-              ...(transcript?.source === 'sync' && transcript.incompleteMessageCount > 0
-                ? { incompleteMessageCount: transcript.incompleteMessageCount }
-                : {}),
-              format: 'v2' as const,
-            };
+            transcript = await fetchSessionTranscript(session);
           } catch (error) {
+            transcriptError = error;
             console.error('[SessionTraces] Failed to fetch v2 session snapshot', {
               sessionId: input.session_id,
               error,
             });
-            return { messages: [], format: 'v2' as const };
           }
+
+          // A mirror with no record, no messages, or an error is not proof of
+          // an empty session: read the bounded source the transcript UI uses.
+          // `null` is a Session Sync tombstone and is left empty.
+          if (transcript && transcript.source !== 'missing' && transcript.messages.length > 0) {
+            return {
+              messages:
+                transcript.source === 'ingest'
+                  ? sortSessionMessagesForDisplay(transcript.messages)
+                  : transcript.messages,
+              ...(transcript.source === 'sync' && transcript.incompleteMessageCount > 0
+                ? { incompleteMessageCount: transcript.incompleteMessageCount }
+                : {}),
+              format: 'v2' as const,
+            };
+          }
+
+          if (transcript !== null || transcriptError !== undefined) {
+            try {
+              if (session.cloudAgentSessionId?.startsWith('workspace_')) {
+                const cloudAgentHistory = await fetchCloudAgentSessionHistory({
+                  ownerUserId: session.userId,
+                  organizationId: session.organizationId,
+                  cloudAgentSessionId: session.cloudAgentSessionId,
+                  kiloSessionId: session.sessionId,
+                });
+                if (
+                  cloudAgentHistory &&
+                  (cloudAgentHistory.messages.length > 0 || cloudAgentHistory.omittedItemCount > 0)
+                ) {
+                  return {
+                    messages: cloudAgentHistory.messages,
+                    ...(cloudAgentHistory.omittedItemCount > 0
+                      ? { incompleteMessageCount: cloudAgentHistory.omittedItemCount }
+                      : {}),
+                    format: 'v2' as const,
+                  };
+                }
+              } else {
+                const ingestHistory = await fetchSessionIngestHistory(
+                  session.sessionId,
+                  session.userId
+                );
+                if (
+                  ingestHistory &&
+                  (ingestHistory.messages.length > 0 || ingestHistory.omittedItemCount > 0)
+                ) {
+                  return {
+                    messages: sortSessionMessagesForDisplay(ingestHistory.messages),
+                    ...(ingestHistory.omittedItemCount > 0
+                      ? { incompleteMessageCount: ingestHistory.omittedItemCount }
+                      : {}),
+                    format: 'v2' as const,
+                  };
+                }
+              }
+            } catch (error) {
+              console.error('[SessionTraces] Failed to fetch v2 session history', {
+                sessionId: input.session_id,
+                error,
+              });
+              transcriptError ??= error;
+            }
+          }
+
+          if (transcriptError !== undefined) {
+            throw new TRPCError({
+              code: 'BAD_GATEWAY',
+              message: 'Failed to load the session transcript',
+            });
+          }
+
+          return {
+            messages: [],
+            ...(transcript?.source === 'sync' && transcript.incompleteMessageCount > 0
+              ? { incompleteMessageCount: transcript.incompleteMessageCount }
+              : {}),
+            format: 'v2' as const,
+          };
         }
 
         // V1 session — original logic

@@ -3,6 +3,7 @@ import 'server-only';
 import {
   fetchNativeSnapshot,
   projectNativeSnapshot,
+  type NativeSnapshotProjection,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -15,7 +16,13 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { SignJWT } from 'jose';
 import { z } from 'zod';
-import { fetchSessionSnapshot } from '@/lib/session-ingest-client';
+import {
+  fetchSessionMessagesPage,
+  fetchSessionSnapshot,
+  type SessionMessage,
+  type SessionSnapshot,
+} from '@/lib/session-ingest-client';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 
 type TranscriptSession = {
@@ -24,6 +31,20 @@ type TranscriptSession = {
   organizationId: string | null;
   version: number;
 };
+
+/**
+ * A transcript read from one of its two mirrors. `null` is a tombstone
+ * (deleted in Session Sync); `missing` means this mirror has no record, which
+ * does not prove the session is gone, so the caller may read another source.
+ */
+export type SessionTranscript =
+  | {
+      source: 'sync';
+      messages: NativeSnapshotProjection['messages'];
+      incompleteMessageCount: number;
+    }
+  | { source: 'ingest'; messages: SessionSnapshot['messages'] }
+  | { source: 'missing' };
 
 const syncErrorSchema = z.object({ error: z.object({ code: z.string() }) });
 
@@ -74,11 +95,13 @@ async function fetchSyncedTranscript({ sessionId, userId, organizationId }: Tran
   );
 }
 
-export async function fetchSessionTranscript(session: TranscriptSession) {
+export async function fetchSessionTranscript(
+  session: TranscriptSession
+): Promise<SessionTranscript | null> {
   if (session.version === CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2 && SESSION_SYNC_WORKER_URL) {
     try {
       const snapshot = await fetchSyncedTranscript(session);
-      if (!snapshot.session) return null;
+      if (!snapshot.session) return { source: 'missing' as const };
       const { messages, incompleteMessageIDs } = projectNativeSnapshot(snapshot);
       return {
         source: 'sync' as const,
@@ -93,5 +116,57 @@ export async function fetchSessionTranscript(session: TranscriptSession) {
   }
 
   const snapshot = await fetchSessionSnapshot(session.sessionId, session.userId);
-  return snapshot ? { source: 'ingest' as const, messages: snapshot.messages } : null;
+  return snapshot
+    ? { source: 'ingest' as const, messages: snapshot.messages }
+    : { source: 'missing' as const };
+}
+
+const INGEST_HISTORY_MAX_PAGES = 20;
+const INGEST_HISTORY_PAGE_LIMIT = 100;
+
+export type SessionIngestHistory = {
+  messages: SessionMessage[];
+  omittedItemCount: number;
+};
+
+/**
+ * Read the bounded paged Session Ingest history the web and mobile transcripts
+ * use. The admin trace's export snapshot is unbounded and can fail or return
+ * no rows for a session this read still serves, so it is the fallback.
+ * Pages are newest-first and rows inside a page are oldest-first.
+ */
+export async function fetchSessionIngestHistory(
+  sessionId: string,
+  userId: string
+): Promise<SessionIngestHistory | null> {
+  const pages: SessionMessage[][] = [];
+  let omittedItemCount = 0;
+  let before: string | undefined;
+  let complete = false;
+  const deadlineAt = Date.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  for (let pageIndex = 0; pageIndex < INGEST_HISTORY_MAX_PAGES; pageIndex += 1) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new Error('Session Ingest history exceeded the admin read budget');
+    const result = await fetchSessionMessagesPage(sessionId, userId, {
+      limit: INGEST_HISTORY_PAGE_LIMIT,
+      budgetMs: remaining,
+      ...(before === undefined ? {} : { before }),
+    });
+    if (result === null || result.history === null) {
+      if (pageIndex === 0) return null;
+      throw new Error('Session Ingest history disappeared mid-read');
+    }
+    if ('kind' in result.history) {
+      throw new Error(`Session Ingest history read failed: ${result.history.kind}`);
+    }
+    pages.push(result.history.messages);
+    omittedItemCount += result.history.omittedItemCount;
+    if (result.history.nextCursor === null) {
+      complete = true;
+      break;
+    }
+    before = result.history.nextCursor;
+  }
+  if (!complete) throw new Error('Session Ingest history exceeds the admin read cap');
+  return { messages: pages.reverse().flat(), omittedItemCount };
 }

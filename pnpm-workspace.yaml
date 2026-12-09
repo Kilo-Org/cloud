@@ -277,7 +277,7 @@ overrides:
   yaml: 'catalog:'
   undici@^7: 'catalog:'
   path-to-regexp: 8.4.2
-  ip-address: 10.7.1
+  ip-address: 10.7.4
   image-size@^1: npm:image-size-next@1.2.2
   image-size@^2: npm:image-size-next@2.1.1
   drizzle-orm: 'catalog:'

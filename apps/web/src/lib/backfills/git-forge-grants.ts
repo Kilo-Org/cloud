@@ -38,6 +38,7 @@ import {
 import { z } from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
@@ -51,6 +52,7 @@ import { GITHUB_USER_TOKEN_SCOPE } from '@/lib/integrations/platforms/github/for
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
 import { BITBUCKET_WORKSPACE_DISCONNECTING_KEY } from '@/lib/integrations/platforms/bitbucket/metadata';
 import {
+  lockBitbucketEnrollmentUser,
   lockBitbucketOrganizationRow,
   lockBitbucketWorkspaceAccessTokenOrganization,
 } from '@/lib/integrations/platforms/bitbucket/workspace-access-token-organization-authorization';
@@ -1640,6 +1642,13 @@ async function runBitbucketWorkspaceBackfill(input: {
       mintedGrantId = created.grantId;
 
       const outcome = await db.transaction(async (tx): Promise<ForgeGrantBindOutcome> => {
+        if (
+          !(await lockBitbucketEnrollmentUser(tx, prepared.userId)) ||
+          !(await lockBitbucketOrganizationRow(tx, organizationId))
+        )
+          return 'retire';
+        await lockOrganizationMembershipMutation(tx, organizationId, prepared.userId);
+        await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
         // Serializes this bind against the same grant's retirement, and the durable `retire`
         // state written before any revocation decides which of the two wins.
         await lockMigrationGrant(tx, prepared.grantId);
@@ -1870,7 +1879,12 @@ async function runBitbucketCodeReviewBackfill(input: {
       // so a disable serializes with this commit instead of racing it. It is held only here,
       // never across the UTS mint above.
       const outcome = await db.transaction(async (tx): Promise<ForgeGrantBindOutcome> => {
-        if (!(await lockBitbucketOrganizationRow(tx, organizationId))) return 'retire';
+        if (
+          !(await lockBitbucketEnrollmentUser(tx, prepared.userId)) ||
+          !(await lockBitbucketOrganizationRow(tx, organizationId))
+        )
+          return 'retire';
+        await lockOrganizationMembershipMutation(tx, organizationId, prepared.userId);
         await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
         await tx.execute(
           sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(row.integrationId)}, 0))`

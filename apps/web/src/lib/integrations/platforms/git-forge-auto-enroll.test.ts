@@ -29,6 +29,7 @@ import {
   enrollUnenrolledBitbucketCodeReviewGrant,
 } from './bitbucket/code-review-grant';
 import {
+  BITBUCKET_AUTO_ENROLL_ORPHANS_KEY,
   drainBitbucketAutoEnrollOrphans,
   recordBitbucketGrantRetirementIntentsInTx,
 } from './bitbucket/auto-enroll-orphans';
@@ -54,6 +55,8 @@ const mockGetRedis = jestGlobals.fn<() => Promise<unknown>>();
 const mockGet = jestGlobals.fn<(key: string) => Promise<unknown>>();
 const mockDel = jestGlobals.fn<(key: string) => Promise<number>>();
 const redisStrings = new Map<string, unknown>();
+const redisHashes = new Map<string, Map<string, unknown>>();
+const mockRedisCommit = jestGlobals.fn<() => Promise<void>>();
 type WorkspaceBindInput = {
   organizationId: string;
   integrationId: string;
@@ -74,6 +77,32 @@ const redisClient = {
   mget: mockMget,
   get: mockGet,
   del: mockDel,
+  hlen: async (key: string) => redisHashes.get(key)?.size ?? 0,
+  hscan: async (key: string) => ['0', [...(redisHashes.get(key) ?? [])].flat()],
+  multi: () => {
+    const commands: (() => void)[] = [];
+    const transaction = {
+      hset(key: string, entries: Record<string, unknown>) {
+        commands.push(() => {
+          const hash = redisHashes.get(key) ?? new Map<string, unknown>();
+          for (const [field, value] of Object.entries(entries)) hash.set(field, value);
+          redisHashes.set(key, hash);
+        });
+        return transaction;
+      },
+      hdel(key: string, field: string) {
+        commands.push(() => {
+          redisHashes.get(key)?.delete(field);
+        });
+        return transaction;
+      },
+      async exec() {
+        await mockRedisCommit();
+        for (const command of commands) command();
+      },
+    };
+    return transaction;
+  },
 };
 
 jest.mock('./git-forge-grants', () => ({
@@ -116,6 +145,8 @@ beforeEach(() => {
   mockGetRedis.mockResolvedValue(redisClient);
   mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
   redisStrings.clear();
+  redisHashes.clear();
+  mockRedisCommit.mockResolvedValue(undefined);
   mockRedisSet.mockImplementation(async (key, value) => {
     redisStrings.set(key, value);
     return 'OK';
@@ -374,6 +405,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     const insert = jest.spyOn(db, 'insert').mockImplementationOnce(() => {
       throw new Error('primary unavailable');
     });
+    mockRedisCommit.mockRejectedValueOnce(new Error('redis down'));
     mockRetireWorkspaceGrant.mockRejectedValueOnce(new Error('uts down'));
 
     try {
@@ -386,6 +418,88 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     } finally {
       insert.mockRestore();
     }
+  });
+
+  it('preserves the mint in Redis after a failed Postgres write and UTS retirement, then promotes and drains it', async () => {
+    const { manager, organizationId, integrationId } = await workspaceFixture();
+    const grantId = randomUUID();
+    mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+    mockEnrollWorkspaceBind.mockResolvedValueOnce('skipped');
+    mockRetireWorkspaceGrant.mockRejectedValueOnce(new Error('uts down'));
+    const insert = jest.spyOn(db, 'insert').mockImplementationOnce(() => {
+      throw new Error('primary unavailable');
+    });
+    const run = () =>
+      enrollUnenrolledGitForgeGrants({ userId: manager.id, headers: headers(), webSessionId });
+    try {
+      expect((await run()).bitbucketWorkspace).toEqual({ ...EMPTY, skipped: 1 });
+    } finally {
+      insert.mockRestore();
+    }
+    await expect(storedIntent(grantId)).resolves.toBeUndefined();
+    expect(redisHashes.get(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY)?.get(grantId)).toEqual(
+      JSON.stringify({ platform: 'bitbucketWorkspace', organizationId, integrationId, grantId })
+    );
+    // Redis backoff can expire while the orphan is still pending.
+    redisStrings.clear();
+    mockCreateGrant.mockClear();
+    expect((await run()).bitbucketWorkspace).toEqual({ ...EMPTY, skipped: 1 });
+    expect(mockCreateGrant).not.toHaveBeenCalled();
+
+    await expect(drainBitbucketAutoEnrollOrphans(Date.now() + 5_000)).resolves.toEqual({
+      scanned: 1,
+      retired: 1,
+      skipped: 0,
+    });
+    expect(mockRetireWorkspaceGrant).toHaveBeenCalledTimes(2);
+    expect(mockRetireWorkspaceGrant).toHaveBeenLastCalledWith(grantId, organizationId);
+    expect(redisHashes.get(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY)?.has(grantId)).toBe(false);
+    await expect(storedIntent(grantId)).resolves.toBeUndefined();
+    expect((await run()).bitbucketWorkspace).toEqual({ ...EMPTY, enrolled: 1 });
+  });
+
+  it('preserves a grant when Postgres cannot confirm its bind and never revokes a live binding after recovery', async () => {
+    const { manager, organizationId, integrationId } = await workspaceFixture();
+    const grantId = randomUUID();
+    mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+    mockEnrollWorkspaceBind.mockRejectedValueOnce(new Error('bind outcome unknown'));
+    const transaction = jest
+      .spyOn(db, 'transaction')
+      .mockRejectedValueOnce(new Error('primary unavailable'));
+    const insert = jest.spyOn(db, 'insert').mockImplementationOnce(() => {
+      throw new Error('primary unavailable');
+    });
+    try {
+      const result = await enrollUnenrolledGitForgeGrants({
+        userId: manager.id,
+        headers: headers(),
+        webSessionId,
+      });
+      expect(result.bitbucketWorkspace).toEqual({ ...EMPTY, failed: 1 });
+    } finally {
+      transaction.mockRestore();
+      insert.mockRestore();
+    }
+    expect(redisHashes.get(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY)?.has(grantId)).toBe(true);
+    expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
+
+    await db
+      .update(platform_integrations)
+      .set({ metadata: { displayName: 'Acme', workflowGrantId: grantId } })
+      .where(
+        and(
+          eq(platform_integrations.id, integrationId),
+          eq(platform_integrations.owned_by_organization_id, organizationId)
+        )
+      );
+    await expect(drainBitbucketAutoEnrollOrphans(Date.now() + 5_000)).resolves.toEqual({
+      scanned: 1,
+      retired: 0,
+      skipped: 1,
+    });
+    expect(mockRetireWorkspaceGrant).not.toHaveBeenCalled();
+    expect(redisHashes.get(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY)?.has(grantId)).toBe(false);
+    await expect(storedIntent(grantId)).resolves.toBeUndefined();
   });
 
   it('does not mint when reading backoff uses the remaining budget', async () => {
@@ -995,7 +1109,7 @@ describe('Bitbucket Code Reviewer enrollment serialization', () => {
         const result = await db.execute<{ waiting: number }>(sql`
           SELECT count(*)::int AS waiting FROM pg_stat_activity
           WHERE datname = current_database() AND wait_event_type = 'Lock'
-            AND query LIKE '%from "organizations"%for update%'`);
+            AND query LIKE '%from "kilocode_users"%for key share%'`);
         waiting = result.rows[0]?.waiting ?? 0;
         if (waiting !== 2) await delay(10);
       }

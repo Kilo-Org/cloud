@@ -42,7 +42,6 @@ import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
   hasDirectOrganizationManagerRole,
   lockBitbucketWorkspaceAccessTokenOrganization as acquireOrganizationCredentialLock,
-  lockBitbucketOrganizationRow,
   requireBitbucketWorkspaceAccessTokenOrganizationManager,
   setBitbucketEnrollmentTimeouts,
   type BitbucketOrganizationManagerAuthority,
@@ -748,7 +747,6 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
     const remainingMs = input.deadlineAt === undefined ? 3_000 : input.deadlineAt - Date.now();
     if (remainingMs <= 0) return 'skipped';
     await setBitbucketEnrollmentTimeouts(tx, remainingMs);
-    if (!(await lockBitbucketOrganizationRow(tx, organizationId))) return 'skipped';
     if (!(await hasDirectOrganizationManagerRole(tx, organizationId, input.userId)))
       return 'skipped';
     await acquireOrganizationCredentialLock(tx, organizationId);

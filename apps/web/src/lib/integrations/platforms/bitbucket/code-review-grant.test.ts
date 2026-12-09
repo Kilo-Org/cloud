@@ -2,7 +2,9 @@ import { computeDatabaseUrl } from '@kilocode/db';
 import {
   agent_configs,
   bitbucket_code_review_grants,
+  kilocode_users,
   organization_memberships,
+  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
@@ -11,11 +13,12 @@ import { createCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addUserToOrganization,
+  lockOrganizationMembershipMutation,
   updateUserRoleInOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   isLiveBitbucketCodeReviewGrant,
   type BitbucketCodeReviewGrantBinding,
@@ -205,6 +208,142 @@ it('replaces the grant on enable, keeps it on a settings save, and ends it on di
   await expect(
     liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
   ).resolves.toBeNull();
+});
+
+it('keeps and replaces child reviewer grants for an inherited manager, but not after demotion', async () => {
+  const { manager, other, organization, workspace } = await setup();
+  const parent = await createTestOrganization('Parent of Code Reviewer workspace', manager.id, 0);
+  await addUserToOrganization(parent.id, other.id, 'owner');
+  await db
+    .update(organizations)
+    .set({ parent_organization_id: parent.id })
+    .where(eq(organizations.id, organization.id));
+  await expect(
+    db.query.organization_memberships.findFirst({
+      where: and(
+        eq(organization_memberships.organization_id, organization.id),
+        eq(organization_memberships.kilo_user_id, other.id)
+      ),
+    })
+  ).resolves.toBeUndefined();
+
+  const grantId = crypto.randomUUID();
+  mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+  const enroll = (keepLive: boolean) =>
+    enrollBitbucketCodeReviewGrant({
+      headers,
+      userId: other.id,
+      organizationId: organization.id,
+      workspace,
+      keepLive,
+    });
+  await expect(enroll(false)).resolves.toEqual({ kind: 'enrolled' });
+  await expect(enroll(true)).resolves.toEqual({ kind: 'enrolled' });
+  expect(mockCreateGrant).toHaveBeenCalledTimes(1);
+  expect(mockEndGrant).not.toHaveBeenCalled();
+
+  await expect(updateUserRoleInOrganization(parent.id, other.id, 'member')).resolves.toMatchObject({
+    success: true,
+  });
+  await expect(enroll(true)).resolves.toEqual({ kind: 'denied' });
+  expect(mockCreateGrant).toHaveBeenCalledTimes(1);
+  const unused = crypto.randomUUID();
+  mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId: unused });
+  await expect(enroll(false)).resolves.toEqual({ kind: 'denied' });
+  expect(mockEndGrant).toHaveBeenCalledWith(unused, organization.id);
+  await expect(
+    liveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+  ).resolves.toEqual({ grantId });
+});
+
+it('waits on the user before organization locks in both binds during SCIM-style demotion', async () => {
+  const { manager, other, organization, workspace } = await setup();
+  await addUserToOrganization(organization.id, other.id, 'admin');
+  const parent = await createTestOrganization('SCIM parent', manager.id, 0);
+  await db
+    .update(organizations)
+    .set({ parent_organization_id: parent.id })
+    .where(eq(organizations.id, organization.id));
+  const [config] = await db
+    .insert(agent_configs)
+    .values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'bitbucket',
+      created_by: manager.id,
+      is_enabled: true,
+    })
+    .returning({ id: agent_configs.id });
+  mockCreateGrant.mockResolvedValueOnce({ kind: 'created', grantId: crypto.randomUUID() });
+  const userLocked = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const scim = db.transaction(async tx => {
+    await tx
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, other.id))
+      .for('update');
+    userLocked.resolve();
+    await proceed.promise;
+    const ids = [organization.id, parent.id].sort();
+    await tx
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(inArray(organizations.id, ids))
+      .orderBy(organizations.id)
+      .for('update');
+    for (const id of ids) await lockOrganizationMembershipMutation(tx, id, other.id);
+    await tx
+      .update(organization_memberships)
+      .set({ role: 'member' })
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organization.id),
+          eq(organization_memberships.kilo_user_id, other.id)
+        )
+      );
+  });
+  await Promise.race([
+    userLocked.promise,
+    scim.then(() => {
+      throw new Error('SCIM fixture released before locking the user');
+    }),
+  ]);
+  const interactive = enrollBitbucketCodeReviewGrant({
+    headers,
+    userId: other.id,
+    organizationId: organization.id,
+    workspace,
+    keepLive: false,
+  });
+  const background = enrollUnenrolledBitbucketCodeReviewGrant({
+    organizationId: organization.id,
+    configId: config.id,
+    integrationId: workspace.integrationId,
+    workspaceUuid,
+    userId: other.id,
+    grantId: crypto.randomUUID(),
+  });
+  const settled = Promise.allSettled([interactive, background]);
+  try {
+    let waiting = 0;
+    for (let attempt = 0; attempt < 100 && waiting !== 2; attempt += 1) {
+      const result = await db.execute<{ waiting: number }>(sql`
+        SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND query LIKE '%from "kilocode_users"%for key share%'`);
+      waiting = result.rows[0]?.waiting ?? 0;
+    }
+    expect(waiting).toBe(2);
+    proceed.resolve();
+    await scim;
+    await expect(interactive).resolves.toEqual({ kind: 'denied' });
+    await expect(background).resolves.toBe('skipped');
+  } finally {
+    proceed.resolve();
+    await settled;
+    await scim;
+  }
 });
 
 it('refuses both bind paths after a concurrent role demotion commits', async () => {

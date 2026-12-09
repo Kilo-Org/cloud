@@ -1,12 +1,14 @@
 import 'server-only';
 
 import { and, eq, isNull, lte, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   bitbucket_code_review_grants,
   bitbucket_grant_retirement_intents,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import {
@@ -16,14 +18,62 @@ import {
 import { BITBUCKET_WORKSPACE_GRANT_ID_KEY } from './metadata';
 import { lockBitbucketWorkspaceAccessTokenOrganization } from './workspace-access-token-organization-authorization';
 
-type RetirementPlatform = (typeof bitbucket_grant_retirement_intents.$inferSelect)['platform'];
+const retirementIntentSchema = z.object({
+  platform: z.enum(['bitbucketWorkspace', 'bitbucketCodeReview']),
+  organizationId: z.uuid(),
+  integrationId: z.uuid(),
+  grantId: z.uuid(),
+});
 
-export type BitbucketGrantRetirementIntent = {
-  platform: RetirementPlatform;
-  organizationId: string;
-  integrationId: string;
-  grantId: string;
-};
+export type BitbucketGrantRetirementIntent = z.infer<typeof retirementIntentSchema>;
+type RetirementPlatform = BitbucketGrantRetirementIntent['platform'];
+
+export const BITBUCKET_AUTO_ENROLL_ORPHANS_KEY = 'git-forge-auto-enroll:orphans';
+
+function redisResourceKey(platform: RetirementPlatform, integrationId: string) {
+  // The hash tag keeps the queue and resource lookup in the same Redis slot.
+  return `{${BITBUCKET_AUTO_ENROLL_ORPHANS_KEY}}:pending:${platform}:${integrationId.toLowerCase()}`;
+}
+
+async function forgetRedisFallback(redis: RedisClient, record: BitbucketGrantRetirementIntent) {
+  await redis
+    .multi()
+    .hdel(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, record.grantId)
+    .hdel(redisResourceKey(record.platform, record.integrationId), record.grantId)
+    .exec();
+}
+
+async function promoteRedisFallbackIntents(redis: RedisClient, deadlineAt: number) {
+  let cursor = '0';
+  let promoted = 0;
+  for (let page = 0; page < MAX_ORPHANS_PER_TICK && Date.now() < deadlineAt; page += 1) {
+    const [next, fields] = await redis.hscan(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, cursor, {
+      count: MAX_ORPHANS_PER_TICK,
+    });
+    const records: BitbucketGrantRetirementIntent[] = [];
+    for (
+      let i = 0;
+      i + 1 < fields.length && promoted + records.length < MAX_ORPHANS_PER_TICK;
+      i += 2
+    ) {
+      const raw = fields[i + 1];
+      if (typeof raw !== 'string') continue;
+      try {
+        const result = retirementIntentSchema.safeParse(JSON.parse(raw));
+        if (result.success && result.data.grantId === fields[i]) records.push(result.data);
+      } catch {
+        // Do not act on a malformed queue entry.
+      }
+    }
+    if (records.length > 0) {
+      await recordBitbucketGrantRetirementIntentsInTx(db, records);
+      for (const record of records) await forgetRedisFallback(redis, record);
+      promoted += records.length;
+    }
+    if (next === '0' || promoted >= MAX_ORPHANS_PER_TICK) break;
+    cursor = next;
+  }
+}
 
 const MAX_ORPHANS_PER_TICK = 10;
 const BACKOFF_BASE_MS = 60_000;
@@ -53,9 +103,13 @@ export async function recordBitbucketGrantRetirementIntentsInTx(
 }
 
 export async function hasPendingBitbucketGrantRetirementIntent(
+  redis: RedisClient,
   platform: RetirementPlatform,
   integrationId: string
 ): Promise<boolean> {
+  // Check Redis first: an intent being promoted cannot slip between the reads, because promotion
+  // writes Postgres before deleting Redis. A failed read throws, preventing a new mint.
+  if ((await redis.hlen(redisResourceKey(platform, integrationId))) > 0) return true;
   const [pending] = await db
     .select({ id: bitbucket_grant_retirement_intents.grant_id })
     .from(bitbucket_grant_retirement_intents)
@@ -120,19 +174,36 @@ async function grantIsBound(
 }
 
 export async function settleBitbucketAutoEnrollMint(
-  record: BitbucketGrantRetirementIntent
+  record: BitbucketGrantRetirementIntent,
+  redisInput?: RedisClient
 ): Promise<'bound' | 'retired' | 'pending' | 'unrecorded'> {
   const binding = await grantIsBound(record);
   if (binding === 'bound') return 'bound';
-  let recorded = false;
+  let fallback: RedisClient | undefined;
+  let recorded = true;
   try {
     await recordBitbucketGrantRetirementIntentsInTx(db, [record]);
-    recorded = true;
   } catch {
-    logOrphanEvent('git_forge_auto_enroll.orphan_unrecorded', record);
+    try {
+      const redis = redisInput ?? (await getDeferredRedisClient());
+      await redis
+        .multi()
+        .hset(BITBUCKET_AUTO_ENROLL_ORPHANS_KEY, { [record.grantId]: JSON.stringify(record) })
+        .hset(redisResourceKey(record.platform, record.integrationId), { [record.grantId]: 1 })
+        .exec();
+      fallback = redis;
+    } catch {
+      recorded = false;
+      logOrphanEvent('git_forge_auto_enroll.orphan_unrecorded', record);
+    }
   }
-  if (binding === 'unbound' && (await retireRecordedBitbucketAutoEnrollOrphan(record)))
+  if (binding === 'unbound' && (await retireRecordedBitbucketAutoEnrollOrphan(record))) {
+    if (fallback)
+      await forgetRedisFallback(fallback, record).catch(() =>
+        logOrphanEvent('git_forge_auto_enroll.orphan_forget_failed', record)
+      );
     return 'retired';
+  }
   return recorded ? 'pending' : 'unrecorded';
 }
 
@@ -164,6 +235,15 @@ export async function drainBitbucketAutoEnrollOrphans(
   deadlineAt: number
 ): Promise<{ scanned: number; retired: number; skipped: number }> {
   const counts = { scanned: 0, retired: 0, skipped: 0 };
+  if (Date.now() >= deadlineAt) return counts;
+  try {
+    await promoteRedisFallbackIntents(await getDeferredRedisClient(), deadlineAt);
+  } catch {
+    // A cache outage does not stop the primary queue; a Postgres outage leaves Redis intact.
+    logExceptInTest(
+      JSON.stringify({ event: 'git_forge_auto_enroll.orphan_promotion_unavailable' })
+    );
+  }
   if (Date.now() >= deadlineAt) return counts;
   const due = await db
     .select({

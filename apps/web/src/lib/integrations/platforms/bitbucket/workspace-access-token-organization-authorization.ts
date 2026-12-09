@@ -5,6 +5,7 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { buildBitbucketOrganizationCredentialLockKey } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 
 export type BitbucketWorkspaceAccessTokenAuthorizedActor = {
@@ -45,6 +46,25 @@ export async function lockBitbucketWorkspaceAccessTokenOrganization(
   );
 }
 
+function liveBitbucketActor(userId: string) {
+  return and(
+    eq(kilocode_users.id, userId),
+    isNull(kilocode_users.blocked_at),
+    isNull(kilocode_users.blocked_reason)
+  );
+}
+
+// SCIM takes FOR UPDATE on these users before locking any organization. Match the FK's
+// weaker lock on enrollment, before taking an organization or membership lock.
+export async function lockBitbucketEnrollmentUser(tx: DrizzleTransaction, userId: string) {
+  const [actor] = await tx
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(liveBitbucketActor(userId))
+    .for('key share');
+  return actor !== undefined;
+}
+
 /** Limit each bind statement, including a contended advisory or row lock. */
 export async function setBitbucketEnrollmentTimeouts(tx: DrizzleTransaction, remainingMs: number) {
   const timeout = `${Math.max(100, Math.min(3_000, remainingMs))}ms`;
@@ -58,7 +78,7 @@ export async function lockBitbucketOrganizationRow(tx: DrizzleTransaction, organ
   const [organization] = await tx
     .select({ id: organizations.id })
     .from(organizations)
-    .where(eq(organizations.id, organizationId))
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
     .for('update');
   return organization !== undefined;
 }
@@ -69,10 +89,6 @@ export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
   actorUserId: string,
   authority: BitbucketOrganizationManagerAuthority
 ): Promise<BitbucketWorkspaceAccessTokenAuthorizedActor> {
-  if (!(await lockBitbucketOrganizationRow(tx, organizationId))) {
-    throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('organization_not_found');
-  }
-
   const [actor] = await tx
     .select({
       id: kilocode_users.id,
@@ -81,16 +97,13 @@ export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
       isAdmin: kilocode_users.is_admin,
     })
     .from(kilocode_users)
-    .where(
-      and(
-        eq(kilocode_users.id, actorUserId),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
-    )
+    .where(liveBitbucketActor(actorUserId))
     .for('update');
   if (!actor) {
     throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('unauthorized');
+  }
+  if (!(await lockBitbucketOrganizationRow(tx, organizationId))) {
+    throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('organization_not_found');
   }
 
   if (authority === 'staff') {
@@ -98,6 +111,7 @@ export async function requireBitbucketWorkspaceAccessTokenOrganizationManager(
       throw new BitbucketWorkspaceAccessTokenOrganizationAuthorizationError('unauthorized');
     }
   } else {
+    await lockOrganizationMembershipMutation(tx, organizationId, actorUserId);
     const [membership] = await tx
       .select({ id: organization_memberships.id })
       .from(organization_memberships)
@@ -127,6 +141,8 @@ export async function hasDirectOrganizationManagerRole(
   organizationId: string,
   userId: string
 ): Promise<boolean> {
+  if (!(await lockBitbucketEnrollmentUser(tx, userId))) return false;
+  if (!(await lockBitbucketOrganizationRow(tx, organizationId))) return false;
   // The canonical membership-mutation lock: a concurrent demotion serializes with this read.
   await lockOrganizationMembershipMutation(tx, organizationId, userId);
   const [row] = await tx
@@ -140,4 +156,35 @@ export async function hasDirectOrganizationManagerRole(
     )
     .limit(1);
   return row !== undefined && ORGANIZATION_BILLING_ROLES.some(role => role === row.role);
+}
+
+export async function hasEffectiveBitbucketCodeReviewManagerRole(
+  tx: DrizzleTransaction,
+  organizationId: string,
+  userId: string
+): Promise<boolean> {
+  if (!(await lockBitbucketEnrollmentUser(tx, userId))) return false;
+  const id = organizationId.toLowerCase();
+  const fields = {
+    id: organizations.id,
+    parent: organizations.parent_organization_id,
+    deletedAt: organizations.deleted_at,
+  };
+  const [before] = await tx.select(fields).from(organizations).where(eq(organizations.id, id));
+  if (!before || before.deletedAt !== null) return false;
+
+  // Role changes and SCIM lock the same organization rows and membership keys in ID order.
+  const ids = before.parent === null ? [id] : [id, before.parent].sort();
+  const locked = await tx
+    .select(fields)
+    .from(organizations)
+    .where(inArray(organizations.id, ids))
+    .orderBy(organizations.id)
+    .for('update');
+  const child = locked.find(row => row.id === id);
+  if (!child || child.deletedAt !== null || child.parent !== before.parent) return false;
+  for (const memberOrg of ids) await lockOrganizationMembershipMutation(tx, memberOrg, userId);
+  // The shared membership query excludes deleted parents and applies the route's inheritance rules.
+  const rows = await loadEffectiveMembershipRows(userId, id, tx);
+  return rows.some(row => ORGANIZATION_BILLING_ROLES.some(role => role === row.role));
 }

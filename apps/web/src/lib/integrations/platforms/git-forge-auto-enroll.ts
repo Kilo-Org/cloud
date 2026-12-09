@@ -341,7 +341,7 @@ async function settleFailedMint(
   context: AutoEnrollContext,
   record: BitbucketGrantRetirementIntent
 ): Promise<'bound' | 'retired' | 'pending' | 'unrecorded'> {
-  const outcome = await settleBitbucketAutoEnrollMint(record);
+  const outcome = await settleBitbucketAutoEnrollMint(record, context.redis);
   if (outcome !== 'bound') {
     await setBackoff(
       context.redis,
@@ -416,7 +416,9 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
     attempts += 1;
     let mintedGrantId: string | null = null;
     try {
-      if (await hasPendingBitbucketGrantRetirementIntent('bitbucketWorkspace', row.id)) {
+      if (
+        await hasPendingBitbucketGrantRetirementIntent(context.redis, 'bitbucketWorkspace', row.id)
+      ) {
         counts.skipped += 1;
         continue;
       }
@@ -592,7 +594,11 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
     let mintedGrantId: string | null = null;
     try {
       if (
-        await hasPendingBitbucketGrantRetirementIntent('bitbucketCodeReview', row.integrationId)
+        await hasPendingBitbucketGrantRetirementIntent(
+          context.redis,
+          'bitbucketCodeReview',
+          row.integrationId
+        )
       ) {
         counts.skipped += 1;
         continue;

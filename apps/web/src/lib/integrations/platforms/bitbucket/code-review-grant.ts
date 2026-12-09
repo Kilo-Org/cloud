@@ -12,7 +12,7 @@ import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/cod
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
 import {
   hasDirectOrganizationManagerRole,
-  lockBitbucketOrganizationRow,
+  hasEffectiveBitbucketCodeReviewManagerRole,
   lockBitbucketWorkspaceAccessTokenOrganization,
   setBitbucketEnrollmentTimeouts,
 } from './workspace-access-token-organization-authorization';
@@ -163,10 +163,8 @@ export async function enrollBitbucketCodeReviewGrant(input: {
   keepLive: boolean;
 }): Promise<BitbucketCodeReviewEnrollment> {
   if (input.keepLive && (await liveBitbucketCodeReviewGrant(input))) {
-    const authorized = await db.transaction(
-      async tx =>
-        (await lockBitbucketOrganizationRow(tx, input.organizationId)) &&
-        (await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))
+    const authorized = await db.transaction(tx =>
+      hasEffectiveBitbucketCodeReviewManagerRole(tx, input.organizationId, input.userId)
     );
     return { kind: authorized ? 'enrolled' : 'denied' };
   }
@@ -189,8 +187,7 @@ export async function enrollBitbucketCodeReviewGrant(input: {
   try {
     result = await db.transaction(async tx => {
       if (
-        !(await lockBitbucketOrganizationRow(tx, input.organizationId)) ||
-        !(await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))
+        !(await hasEffectiveBitbucketCodeReviewManagerRole(tx, input.organizationId, input.userId))
       ) {
         return { kind: 'refused' as const };
       }
@@ -322,7 +319,6 @@ export async function enrollUnenrolledBitbucketCodeReviewGrant(input: {
     const remainingMs = input.deadlineAt === undefined ? 3_000 : input.deadlineAt - Date.now();
     if (remainingMs <= 0) return 'skipped';
     await setBitbucketEnrollmentTimeouts(tx, remainingMs);
-    if (!(await lockBitbucketOrganizationRow(tx, input.organizationId))) return 'skipped';
     if (!(await hasDirectOrganizationManagerRole(tx, input.organizationId, input.userId))) {
       return 'skipped';
     }

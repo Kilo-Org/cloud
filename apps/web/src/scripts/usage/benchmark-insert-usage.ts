@@ -168,6 +168,7 @@ function generateRandomRecord(
       50
     ),
     session_id: maybeNull(`session-${randomUUID().slice(0, 8)}`, 60),
+    client_request_id: null,
     mode: maybeNull(
       pickRandom(['code', 'build', 'architect', 'ask', 'debug', 'plan', 'general'], Math.random()),
       50

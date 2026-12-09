@@ -281,6 +281,12 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     }),
   };
   let credential = scoped ? undefined : await serviceSenderHeaders(erasureCredential);
+  // The share table is the anonymous-share authority, and a hosted workspace
+  // share needs no cli_sessions_v2 row. Remove the user's share rows before the
+  // leaf loop so a rowless account cannot leave a public link live.
+  await db
+    .delete(shared_cloud_agent_sessions)
+    .where(eq(shared_cloud_agent_sessions.kilo_user_id, userId));
   while (true) {
     const stop = continueIfLowTime(context, progress);
     if (stop) return stop;

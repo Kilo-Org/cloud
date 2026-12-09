@@ -1,5 +1,6 @@
 import { UTS_DEVICE_VERIFICATION_PATH } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
+import { z } from 'zod';
 import { base64url, sha256 } from '../../token/credentials';
 import { formatUserCode, normalizeUserCode } from './user-code';
 
@@ -133,6 +134,9 @@ function deviceReturnOf(
 /** The internal query parameter that binds a device renewal, server-side only. */
 const RENEWAL_PARAM = 'uts_device_renew';
 
+/** The account and session pair a renewal marker encodes, as `[accountId, sessionId]`. */
+const RENEWAL_BINDING = z.tuple([z.string().min(1).max(320), z.string().min(1).max(64)]);
+
 /**
  * The proof an approval page or a recovery form was rendered for a browser session, without the
  * cookie or its store hash leaving the server.
@@ -176,23 +180,15 @@ export function readDeviceRenewal(returnTo: string): DeviceRenewalRead | null {
   url.searchParams.delete(RENEWAL_PARAM);
   const query = url.searchParams.toString();
   const plain = `${url.pathname}${query === '' ? '' : `?${query}`}${url.hash}`;
-  let parsed: unknown;
+  let decoded: unknown;
   try {
-    parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    decoded = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
   } catch {
     return { kind: 'invalid', returnTo: plain };
   }
-  if (!Array.isArray(parsed) || parsed.length !== 2) return { kind: 'invalid', returnTo: plain };
-  const [accountId, sessionId]: unknown[] = parsed;
-  if (
-    typeof accountId !== 'string' ||
-    typeof sessionId !== 'string' ||
-    accountId.length === 0 ||
-    sessionId.length === 0 ||
-    accountId.length > 320 ||
-    sessionId.length > 64
-  )
-    return { kind: 'invalid', returnTo: plain };
+  const parsed = RENEWAL_BINDING.safeParse(decoded);
+  if (!parsed.success) return { kind: 'invalid', returnTo: plain };
+  const [accountId, sessionId] = parsed.data;
   return { kind: 'bound', binding: { accountId, sessionId }, returnTo: plain };
 }
 

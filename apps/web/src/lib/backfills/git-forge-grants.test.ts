@@ -128,9 +128,7 @@ function testIntentStore() {
       return intent === undefined ? { kind: 'missing' } : { kind: 'found', intent };
     },
     listByPrefix: async (prefix, limit) => {
-      const matches = [...entries.values()].filter(entry =>
-        entry.connectionKey.startsWith(prefix)
-      );
+      const matches = [...entries.values()].filter(entry => entry.connectionKey.startsWith(prefix));
       if (matches.length > limit) return { kind: 'overflow' };
       return { kind: 'found', intents: matches };
     },
@@ -1199,7 +1197,16 @@ describe('runGitForgeGrantsBackfill — pre-deploy GitLab OAuth intents', () => 
         return created?.kind === 'created' ? 'enrolled' : 'unavailable';
       }
     );
-    return { user, connection, oauthCredentialId, legacyKey, idempotencyKey, grantId, store, entries };
+    return {
+      user,
+      connection,
+      oauthCredentialId,
+      legacyKey,
+      idempotencyKey,
+      grantId,
+      store,
+      entries,
+    };
   }
 
   it('adopts a pre-deploy in-flight intent across a credential refresh', async () => {

@@ -374,11 +374,7 @@ export async function settleManagedPersonalSessionErase(
     .returning({ id: ledger.id });
   if (completed.length > 0) return;
   // A repeated authorized erase after the first settle is a no-op, not a race.
-  const [existing] = await db
-    .select({ status: ledger.status })
-    .from(ledger)
-    .where(owned)
-    .limit(1);
+  const [existing] = await db.select({ status: ledger.status }).from(ledger).where(owned).limit(1);
   if (existing?.status === 'completed') return;
   throw new SessionDeleteRaceError();
 }

@@ -206,9 +206,7 @@ export async function runHostedReconciliation(input: {
   maxRows?: number;
   startAfter?: HostedRootCursor | null;
   readPage: (after: HostedRootCursor | null, limit: number) => Promise<HostedRootCandidate[]>;
-  reconcile: (
-    root: HostedRootCandidate
-  ) => Promise<{
+  reconcile: (root: HostedRootCandidate) => Promise<{
     outcome: HostedReconciliationOutcome;
     failureCode?: string;
     authRefused?: boolean;

@@ -23,6 +23,7 @@ import {
   type SessionSnapshot,
 } from '@/lib/session-ingest-client';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import { pauseBeforeReplay, readPageWithRetry } from '@/lib/control-plane-page-retry';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 
 type TranscriptSession = {
@@ -123,6 +124,8 @@ export async function fetchSessionTranscript(
 
 const INGEST_HISTORY_MAX_PAGES = 20;
 const INGEST_HISTORY_PAGE_LIMIT = 100;
+/** A typed retryable page refusal names an over-budget DO read; halve toward this floor. */
+const INGEST_HISTORY_MIN_PAGE_LIMIT = 10;
 
 export type SessionIngestHistory = {
   messages: SessionMessage[];
@@ -143,15 +146,36 @@ export async function fetchSessionIngestHistory(
   let omittedItemCount = 0;
   let before: string | undefined;
   let complete = false;
+  let pageLimit = INGEST_HISTORY_PAGE_LIMIT;
   const deadlineAt = Date.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   for (let pageIndex = 0; pageIndex < INGEST_HISTORY_MAX_PAGES; pageIndex += 1) {
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error('Session Ingest history exceeded the admin read budget');
-    const result = await fetchSessionMessagesPage(sessionId, userId, {
-      limit: INGEST_HISTORY_PAGE_LIMIT,
-      budgetMs: remaining,
-      ...(before === undefined ? {} : { before }),
-    });
+    let pageReads = 0;
+    const readPage = (limit: number) => {
+      pageReads += 1;
+      return fetchSessionMessagesPage(sessionId, userId, {
+        limit,
+        budgetMs: Math.max(0, deadlineAt - Date.now()),
+        ...(before === undefined ? {} : { before }),
+      });
+    };
+    let result = await readPageWithRetry(() => readPage(pageLimit), deadlineAt, 'session-ingest');
+    // A typed retryable answer is the worker's own single-observation refusal,
+    // not a verdict on the stored page; replay it once while the deadline holds.
+    // The page read ran over the DO's budget, so a smaller page is the retry
+    // that can actually succeed. One page gets one replay: when the thrown read
+    // already used it, this answer must not buy a third read.
+    if (
+      result?.history != null &&
+      'kind' in result.history &&
+      result.history.kind === 'retryable_failure' &&
+      pageReads === 1 &&
+      (await pauseBeforeReplay(deadlineAt))
+    ) {
+      pageLimit = Math.max(INGEST_HISTORY_MIN_PAGE_LIMIT, Math.floor(pageLimit / 2));
+      result = await readPage(pageLimit);
+    }
     if (result === null || result.history === null) {
       if (pageIndex === 0) return null;
       throw new Error('Session Ingest history disappeared mid-read');

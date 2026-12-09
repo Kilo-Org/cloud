@@ -10,10 +10,12 @@ import {
 } from '../../sso-authority/ports';
 import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
 import { localSsoActivation, selectedCliOrgAuthority } from '../../subjects/selected-sso';
+import { readDeviceRenewal } from '../device/continuation';
 import {
   addSignInMethod,
   bytes,
   col,
+  lockAccount,
   requireInputs,
   signInWithMethod,
   ssoDomain,
@@ -334,8 +336,40 @@ export async function completeFlow(
     });
   if (!flow) return { outcome: 'invalid_state' };
 
-  const { returnTo } = flow;
+  // An automatic device renewal is bound in its own stored return path, so no browser cookie
+  // can drop the binding. The initiating session must still be the request's live one, and the
+  // settlement may only open a session for that account; a sign-out, revocation, expiry or
+  // replacement refuses here without creating a session.
+  const renewal = readDeviceRenewal(flow.returnTo);
+  const returnTo = renewal?.returnTo ?? flow.returnTo;
+  if (renewal?.kind === 'invalid') return { outcome: 'invalid_state' };
   let expectedAccount = input.expectedAccount;
+  if (renewal?.kind === 'bound') {
+    if (input.currentSessionTokenHash === undefined) return { outcome: 'invalid_state' };
+    // Account first, then the initiating session: the same order every sign-in statement takes
+    // (`lockAccount` before touching a session), so a concurrent sign-out serializes before or
+    // after this renewal instead of slipping between the check and the new session.
+    if (!(await lockAccount(tx, renewal.binding.accountId))) return { outcome: 'invalid_state' };
+    const [source] = await tx
+      .select({ id: browserSessions.id, accountId: browserSessions.accountId })
+      .from(browserSessions)
+      .where(
+        and(
+          eq(browserSessions.tokenHash, bytes(input.currentSessionTokenHash)),
+          eq(browserSessions.status, 'active'),
+          gt(browserSessions.idleExpiresAt, now),
+          gt(browserSessions.expiresAt, now)
+        )
+      )
+      .for('update');
+    if (
+      !source ||
+      source.id !== renewal.binding.sessionId ||
+      source.accountId !== renewal.binding.accountId
+    )
+      return { outcome: 'invalid_state' };
+    expectedAccount = renewal.binding.accountId;
+  }
   if (input.cliOrgSso !== undefined) {
     const source = await cliOrgSsoSource(tx, input.cliOrgSso, cliAuthority);
     if (

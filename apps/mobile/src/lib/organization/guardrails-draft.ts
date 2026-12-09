@@ -206,26 +206,11 @@ export function withInputDetectorChoice(
 }
 
 /**
- * Kilo Default's detector selection and actions: prompt injection on and
- * logged, PII off and resuming at Log only. Every detector the page does not configure is turned off,
- * and the reader's keywords, topics and policy survive; the preset only turns
- * them off.
+ * Whether a configured detector blocks flagged requests. A blocking scan holds
+ * the request until Enkrypt answers, so the screen warns that it can delay them.
  */
-export function applyKiloDefaultPreset(
-  detectors: OrgGuardrailsInputDetectors
-): OrgGuardrailsInputDetectors {
-  return {
-    ...detectors,
-    injection_attack: { enabled: true, action: 'log' },
-    pii: { ...detectors.pii, enabled: false, action: 'log' },
-    keyword_detector: { ...detectors.keyword_detector, enabled: false },
-    topic_detector: { ...detectors.topic_detector, enabled: false },
-    policy_violation: { ...detectors.policy_violation, enabled: false, action: 'log' },
-    toxicity: { enabled: false },
-    nsfw: { enabled: false },
-    bias: { ...detectors.bias, enabled: false, action: 'log' },
-    sponge_attack: { enabled: false },
-  };
+export function hasBlockingDetector(detectors: OrgGuardrailsInputDetectors): boolean {
+  return INPUT_DETECTOR_IDS.some(id => detectorChoice(detectors[id]) === 'block');
 }
 
 /** The mutation input a draft saves. It never carries an `output` guardrail. */

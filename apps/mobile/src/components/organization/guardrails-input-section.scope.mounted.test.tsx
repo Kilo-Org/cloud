@@ -1,8 +1,8 @@
-// The input guardrail's scope line, its detectors and its preset button. The
+// The input guardrail's scope line, its detectors and the Block notice. The
 // scope row states who the guardrail covers even when there is no group to
 // pick, so the reader always learns it is everyone; the PII detector offers its
-// entity choice only while it is on; the preset button hands the preset to the
-// form.
+// entity choice only while it is on; the notice that blocking scans can delay
+// requests shows only while a detector is set to Block.
 import { createElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +14,6 @@ import { renderWithProviders, type RenderWithProvidersResult } from '@/test/rend
 
 const h = vi.hoisted(() => ({
   sheetVisible: false,
-  applyKiloDefault: vi.fn<() => void>(),
 }));
 
 vi.mock('react-native', () => ({
@@ -133,15 +132,6 @@ function pressableMentioning(root: TestNode, text: string): TestNode | undefined
   return findAll(root, 'Pressable').find(candidate => textOf(candidate).includes(text));
 }
 
-/** The one pressable that renders exactly `label`, which is how an action is pressed. */
-function pressableLabelled(root: TestNode, label: string): TestNode {
-  const button = findAll(root, 'Pressable').find(candidate => textOf(candidate) === label);
-  if (!button) {
-    throw new TypeError(`no pressable labelled ${label}`);
-  }
-  return button;
-}
-
 function findOne(root: TestNode, type: string): TestNode {
   const [node] = findAll(root, type);
   if (!node) {
@@ -184,7 +174,6 @@ async function mountSection(
       groups,
       disabled: false,
       onChange: () => undefined,
-      applyKiloDefault: h.applyKiloDefault,
     })
   );
   openUnmounts.push(unmount);
@@ -266,17 +255,50 @@ describe('InputGuardrailsSection detectors', () => {
   });
 });
 
-describe('InputGuardrailsSection apply Kilo Default', () => {
-  it('hands the preset to the form', async () => {
-    h.applyKiloDefault.mockReset();
+describe('InputGuardrailsSection Block notice', () => {
+  const notice = () => i18n.t('organizationGuardrails.blockingDelayNotice');
+
+  it('stays hidden while no detector blocks', async () => {
+    const logOnly = await mountSection(draftFor(null, true, false), []);
+    expect(renderedText(logOnly.root)).not.toContain(notice());
+
+    const draft = draftFor(null);
+    draft.detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
+    const piiLogged = await mountSection(draft, []);
+    expect(renderedText(piiLogged.root)).not.toContain(notice());
+  });
+
+  it('shows under the detectors while prompt injection blocks', async () => {
+    const draft = draftFor(null);
+    draft.detectors.injection_attack = { enabled: true, action: 'block' };
+    const renderer = await mountSection(draft, []);
+
+    // After the cards, so choosing Block never moves the control just pressed.
+    const text = textOf(renderer.root);
+    expect(text).toContain(notice());
+    expect(text.indexOf(notice())).toBeGreaterThan(
+      text.indexOf(i18n.t('organizationGuardrails.pii.secrets.description'))
+    );
+  });
+
+  it('shows while PII detection blocks', async () => {
+    const renderer = await mountSection(draftFor(null, true, true), []);
+
+    expect(renderedText(renderer.root)).toContain(notice());
+  });
+
+  it('stays hidden with the detectors while the input guardrail is off', async () => {
+    const draft = draftFor(null, false, true);
+    const renderer = await mountSection(draft, []);
+
+    expect(renderedText(renderer.root)).not.toContain(notice());
+  });
+
+  it('offers no preset action', async () => {
     const renderer = await mountSection(draftFor(null), []);
 
-    const button = pressableLabelled(
-      renderer.root,
-      i18n.t('organizationGuardrails.applyKiloDefault')
+    expect(findAll(renderer.root, 'Pressable').map(node => textOf(node))).not.toContain(
+      'Apply Kilo Default'
     );
-    press(button);
-
-    expect(h.applyKiloDefault).toHaveBeenCalledTimes(1);
   });
 });

@@ -4,7 +4,11 @@ import {
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
-import { deviceFamilyBinding, sessionAccountIdByToken } from '../sso-authority/prefetch';
+import {
+  deviceCodeAuthorityTarget,
+  deviceFamilyBinding,
+  sessionAccountIdByToken,
+} from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
   type OrgAuthorityAnswer,
@@ -24,7 +28,12 @@ import {
 } from '../subjects/selected-sso';
 import { ssoRequiredForSignIn } from './identity-settlement';
 import { DeviceAuthorityPrefetchMissing, exchangeDeviceCode } from './device/exchange-store';
-import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
+import {
+  createDeviceCode,
+  decideDeviceCode,
+  readDeviceCode,
+  readDeviceEntrySession,
+} from './device/store';
 import { consumeEmailChallenge, createEmailChallenge } from './native/email-challenge';
 import {
   completeSignIn,
@@ -192,6 +201,8 @@ export type DeviceCodeInput = {
   clientId: string;
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
+  /** The organization a first-party client asked for (`org`), or null for a personal sign-in. */
+  orgId: string | null;
   network: NetworkContext;
 };
 
@@ -200,10 +211,29 @@ export type DeviceCodeCreated =
   | { outcome: 'user_code_taken' }
   | { outcome: 'too_many_pending' };
 
+/** What the approval page shows of a first-party code's organization (`org`). */
+export type DeviceOrganization = {
+  id: string;
+  /** The organization's display name, where the live authority answered with one. */
+  name: string | null;
+  /** Whether the session's account is an active member of the organization. */
+  member: boolean;
+  /** Whether the member's role is excluded from the requested scopes. */
+  roleDenied: boolean;
+  /** Whether the organization's policy requires SSO. */
+  ssoRequired: boolean;
+  /** Whether this session may approve the code: member, and its required SSO is satisfied. */
+  eligible: boolean;
+  /** Whether the refusal can offer the organization's SSO as the one recovery. */
+  canStartSso: boolean;
+};
+
 /** What the approval page shows of a pending device sign-in (design 5.4). */
 export type PendingDevice = {
   /** The row this page names; its decision must match this id and the user code. */
   deviceCodeId: string;
+  /** The live session's account: an automatic SSO renewal is bound to it. */
+  accountId: string;
   accountEmail: string;
   clientId: string;
   scopes: string[];
@@ -222,12 +252,32 @@ export type PendingDevice = {
   hasFreshStepUp: boolean;
   /** The issuer session this page was rendered for; its decision and step-up are bound to it. */
   sessionId: string;
+  /** The organization a first-party code is bound to; absent for a personal sign-in. */
+  organization?: DeviceOrganization;
 };
 
 export type DeviceCodeRead =
   | ({ outcome: 'pending' } & PendingDevice)
-  | ({ outcome: 'pending_third_party'; accountId: string } & PendingDevice)
+  | ({ outcome: 'pending_third_party' } & PendingDevice)
   | { outcome: 'no_session' | 'unknown_code' | 'too_many_attempts' };
+
+/** The live session of the device entry page, and the state a sign-in start from it reads. */
+export type DeviceEntrySession = {
+  accountId: string;
+  /** The issuer session the entry page was rendered for: an automatic renewal is bound to it. */
+  sessionId: string;
+  accountEmail: string;
+  /** Whether the session signed in within the last 10 minutes (a typed code passes on it). */
+  recent: boolean;
+  /** Whether the session signed in through an SSO connection. */
+  sso: boolean;
+  /**
+   * The approval state of a stale SSO session: read only for one, which is the only session the
+   * entry page can start SSO for, so an ordinary entry page reads no passkey and no step-up.
+   * Null for every other session.
+   */
+  approval: { hasPasskey: boolean; hasFreshStepUp: boolean } | null;
+};
 
 /**
  * Where the user code on the device page came from: typed by the user, or filled in from the
@@ -363,6 +413,11 @@ export type SignInStore = {
   ): Promise<void>;
   registerPasskey(input: RegistrationInput): Promise<RegistrationResult>;
   createDeviceCode(input: DeviceCodeInput): Promise<DeviceCodeCreated>;
+  /** The device entry page's live session and sign-in state, in one store read. */
+  readDeviceEntrySession(
+    sessionTokenHash: Uint8Array,
+    rpId: string
+  ): Promise<DeviceEntrySession | null>;
   readDeviceCode(entry: UserCodeEntry): Promise<DeviceCodeRead>;
   decideDeviceCode(input: DeviceDecisionInput): Promise<DeviceDecision>;
   exchangeDeviceCode(input: DeviceExchangeInput): Promise<DeviceExchangeResult>;
@@ -491,14 +546,41 @@ export function identityStoreSignIn(
     registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
-    readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
+    readDeviceEntrySession: (sessionTokenHash, rpId) =>
+      store.transaction(tx => readDeviceEntrySession(tx, sessionTokenHash, rpId)),
+    readDeviceCode: async entry => {
+      // A live page needs the code's organization; a terminal lookup (no session, expired,
+      // unknown or attempt-limited) is decided by the statement without a Web authority read.
+      const target = await store.drizzle(db => deviceCodeAuthorityTarget(db, entry));
+      let authority =
+        target === null ? null : await authorityOf(entry.sessionTokenHash, target.orgId);
+      try {
+        return await store.transaction(tx => readDeviceCode(tx, entry, authority));
+      } catch (error) {
+        if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
+        authority = await authorityOf(entry.sessionTokenHash, error.orgId);
+        return store.transaction(tx => readDeviceCode(tx, entry, authority));
+      }
+    },
     decideDeviceCode: async input => {
-      const authority = await authorityOf(
+      // A first-party decision reads the organization off the code it may still act on; a
+      // third-party code names the organization the page selected, which the consent checks.
+      const orgId =
+        input.thirdParty !== undefined
+          ? input.thirdParty.orgId
+          : ((await store.drizzle(db => deviceCodeAuthorityTarget(db, input)))?.orgId ?? null);
+      let authority = await authorityOf(
         input.sessionTokenHash,
-        input.thirdParty?.orgId ?? null,
+        orgId,
         input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true
       );
-      return store.transaction(tx => decideDeviceCode(tx, input, authority));
+      try {
+        return await store.transaction(tx => decideDeviceCode(tx, input, authority));
+      } catch (error) {
+        if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
+        authority = await authorityOf(input.sessionTokenHash, error.orgId);
+        return store.transaction(tx => decideDeviceCode(tx, input, authority));
+      }
     },
     exchangeDeviceCode: async input => {
       // The pre-read names the family of an approval that already committed. An approval that
@@ -515,7 +597,9 @@ export function identityStoreSignIn(
           requireSsoAuthority,
         });
       };
-      const binding = await store.drizzle(db => deviceFamilyBinding(db, input.deviceCodeHash));
+      const binding = await store.drizzle(db =>
+        deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
+      );
       let authority =
         binding === null
           ? null

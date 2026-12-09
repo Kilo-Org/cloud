@@ -60,6 +60,7 @@ import {
 import {
   payment_methods,
   kilocode_users,
+  auto_routing_usage_hourly,
   user_affiliate_attributions,
   user_affiliate_events,
   user_admin_notes,
@@ -188,6 +189,7 @@ import {
   cli_sessions_v2,
   cli_session_retirements,
 } from '@kilocode/db/schema';
+import { lockAccountErasure } from '@/lib/usage-analytics/routing-usage-lock';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -1579,6 +1581,7 @@ export async function anonymizeCloudUserData(
   userId: string,
   captureAuthority = true
 ): Promise<void> {
+  await lockAccountErasure(tx);
   // GitHub identity writers take this lock before the user row. Keep the same order.
   await lockGitHubIdentityWrites(tx, userId);
   const [user] = await tx
@@ -2665,6 +2668,10 @@ export async function anonymizeCloudUserData(
     .set({ kilo_user_id: 'deleted', public_ip: null })
     .where(eq(security_advisor_scans.kilo_user_id, userId));
   if (captureAuthority) await captureDeletedUserAuthority(tx, userId, 'system:account-deletion');
+  await tx.execute(sql`
+    UPDATE ${auto_routing_usage_hourly} SET user_numeric_id = NULL
+    WHERE user_numeric_id = ${user.user_numeric_id}
+  `);
 }
 
 export async function softDeleteUser(userId: string) {
@@ -2680,6 +2687,7 @@ export async function softDeleteUser(userId: string) {
       subject: userId,
       beforeApply: () => deleteUserClaudeProfiles(userId),
       async plan(tx) {
+        await lockAccountErasure(tx);
         await lockGitHubIdentityWrites(tx, userId);
         const [current] = await tx
           .select({

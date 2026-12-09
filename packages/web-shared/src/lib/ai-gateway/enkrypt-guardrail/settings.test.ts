@@ -5,7 +5,7 @@ import { captureMessage } from '@sentry/nextjs';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
   type EnkryptDetectRequestDetectors,
 } from './detectors';
 import {
@@ -52,7 +52,7 @@ describe('resolveEnkryptInputGuardrail', () => {
     expect(resolve(settings)).toBeNull();
   });
 
-  it('applies Kilo Default, logging prompt injection, and scans tool results when no detectors were saved', () => {
+  it('applies the defaults, logging prompt injection, and scans tool results when no detectors were saved', () => {
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true } } })).toEqual({
       status: 'ready',
       detectors: {
@@ -63,7 +63,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('uses the saved configurable detectors and scans tool results even if a save turned them off', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.action = 'block';
     detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
 
@@ -82,7 +82,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('blocks on PII detection set to block, sending only the selectable entities', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.pii = { enabled: true, action: 'block', entities: ['secrets', 'ip_address', 'url'] };
 
     const config = resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
@@ -110,7 +110,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('does not scan for PII when only entities that are no longer offered were saved', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'url'] };
 
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toEqual({
@@ -121,7 +121,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('keeps blocking prompt injection saved before it had an action', () => {
-    const { injection_attack, ...others } = createKiloDefaultEnkryptInputDetectors();
+    const { injection_attack, ...others } = createDefaultEnkryptInputDetectors();
     const detectors = { ...others, injection_attack: { enabled: injection_attack.enabled } };
 
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toMatchObject({
@@ -131,7 +131,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('scans log only PII detection in the log only call, never the blocking one', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.action = 'block';
     detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
     const config = resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
@@ -151,7 +151,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('ignores saved detectors that are not configurable, including policy violation', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.action = 'block';
     detectors.policy_violation = {
       enabled: true,
@@ -172,7 +172,7 @@ describe('resolveEnkryptInputGuardrail', () => {
   });
 
   it('is off when only detectors that are not configurable were saved as enabled', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.injection_attack.enabled = false;
     detectors.policy_violation = {
       enabled: true,
@@ -194,8 +194,8 @@ describe('resolveEnkryptInputGuardrail', () => {
     ).toEqual({ status: 'invalid' });
   });
 
-  it('logs prompt injection without blocking when Kilo Default was saved', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+  it('logs prompt injection without blocking when the defaults were saved', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
 
     expect(resolve({ enkrypt: { input_guardrail: { enabled: true, detectors } } })).toEqual({
       status: 'ready',

@@ -54,6 +54,7 @@ export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null
       ssoOrganizationId: b.ssoOrganizationId,
       selectedSsoActivation: b.selectedSsoActivation,
       recent: sql<boolean>`${b.authTime} > now() - interval '10 minutes' and ${b.authTime} <= now()`,
+      refresh: sql<boolean>`${b.lastSeenAt} < now() - interval '5 minutes'`,
     })
     .from(b)
     .innerJoin(accounts, eq(accounts.id, b.accountId))

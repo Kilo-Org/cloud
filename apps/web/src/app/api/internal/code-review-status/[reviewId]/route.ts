@@ -555,10 +555,16 @@ function failedSessionTokenCount(usage: FailedSessionUsage): number {
 }
 
 function canRetryFailedSessionUsage(usage: FailedSessionUsage): boolean {
-  return (
-    usage.totalCostMusd < MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY &&
-    failedSessionTokenCount(usage) < MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY
-  );
+  if (usage.totalCostMusd >= MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY) {
+    return false;
+  }
+  // A session that billed nothing spent nothing the retry cap has to protect,
+  // so the token bound alone must not skip its single retry. This covers runs
+  // on a free model or a run the provider rate limited before it could bill.
+  if (usage.totalCostMusd === 0) {
+    return true;
+  }
+  return failedSessionTokenCount(usage) < MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY;
 }
 
 /**

@@ -560,13 +560,35 @@ export async function runDecision(
       c.executionCtx.waitUntil(speculative.promise);
     }
     const cacheReadStartedAt = performance.now();
-    const { classification: cached, sticky } = await readConversationState(
+    const cacheReadPromise = readConversationState(
       c.env,
       ctx.conversationKey,
       hashes.exact,
       classifierModel,
       scope
     );
+    let cached: ClassifierOutput | null = null;
+    let sticky: StickyDecision | null = null;
+    if (speculative) {
+      // A cold DO read costs more than the classifier on new sessions and
+      // almost always returns nothing. A speculative error still waits below,
+      // so a warm cached classification or sticky incumbent can rescue it.
+      const first = await Promise.race([
+        cacheReadPromise.then(state => ({ kind: 'cache' as const, state })),
+        speculative.promise.then(outcome => ({ kind: 'speculative' as const, outcome })),
+      ]);
+      if (first.kind === 'speculative' && first.outcome.kind === 'model') {
+        timings.cacheReadMs = performance.now() - cacheReadStartedAt;
+        c.executionCtx.waitUntil(
+          cacheReadPromise.then(
+            () => undefined,
+            () => undefined
+          )
+        );
+        return { ctx, sticky: null, speculative, outcome: first.outcome };
+      }
+    }
+    ({ classification: cached, sticky } = await cacheReadPromise);
     timings.cacheReadMs = performance.now() - cacheReadStartedAt;
     if (cached) {
       return {

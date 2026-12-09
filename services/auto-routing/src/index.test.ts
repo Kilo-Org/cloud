@@ -1643,7 +1643,7 @@ describe('auto routing worker', () => {
 
     describe.each([1, 2, null])('messageCount=%s', messageCount => {
       it.each(['classifier', 'cache'] as const)(
-        'overlaps the DO read and classifier when %s settles first',
+        'races the DO read against the classifier when %s settles first',
         async first => {
           const cache = Promise.withResolvers<TestConversationState>();
           const classifier = Promise.withResolvers<ClassifierRunResult>();
@@ -1667,13 +1667,16 @@ describe('auto routing worker', () => {
             });
             expect(finished).toBe(false);
             now = 30;
-            if (first === 'classifier') classifier.resolve(classifierResult);
-            else cache.resolve(conversationState());
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(finished).toBe(false);
-            now = 70;
-            if (first === 'classifier') cache.resolve(conversationState());
-            else classifier.resolve(classifierResult);
+            if (first === 'classifier') {
+              classifier.resolve(classifierResult);
+              await vi.waitFor(() => expect(finished).toBe(true));
+            } else {
+              cache.resolve(conversationState());
+              await new Promise<void>(resolve => setImmediate(resolve));
+              expect(finished).toBe(false);
+              now = 70;
+              classifier.resolve(classifierResult);
+            }
             const response = await pending;
             await expect(response.json()).resolves.toMatchObject({
               cost: 0,
@@ -1688,8 +1691,8 @@ describe('auto routing worker', () => {
               classifierCostCredits: classifierResult.cost,
               timings: {
                 classifierMs: first === 'classifier' ? 20 : 60,
-                cacheReadMs: first === 'cache' ? 20 : 60,
-                totalMs: 60,
+                cacheReadMs: 20,
+                totalMs: first === 'classifier' ? 20 : 60,
               },
             });
             expect(cachePutEntry).toHaveBeenCalledWith(
@@ -1737,6 +1740,7 @@ describe('auto routing worker', () => {
               );
             }
           };
+          const speculativeWins = order === 'before' && result === 'success';
           let response: Response | undefined;
           const pending = Promise.resolve(decideRequest(mirrorPayload({ input }))).then(value => {
             response = value;
@@ -1750,6 +1754,7 @@ describe('auto routing worker', () => {
             if (order === 'before') {
               settleClassifier();
               await new Promise<void>(resolve => setImmediate(resolve));
+              if (speculativeWins) await vi.waitFor(() => expect(response).toBeDefined());
             }
             cache.resolve(conversationState(mockClassification));
             await vi.waitFor(() => expect(response).toBeDefined());
@@ -1760,7 +1765,9 @@ describe('auto routing worker', () => {
             if (order === 'after') expect(cacheRecordClassifierUsage).not.toHaveBeenCalled();
             if (order === 'before') {
               expect(logSpy).toHaveBeenCalledWith(
-                expect.stringContaining('"classification":"cache"')
+                expect.stringContaining(
+                  speculativeWins ? '"classification":"speculative"' : '"classification":"cache"'
+                )
               );
             } else {
               expect(logSpy).not.toHaveBeenCalled();
@@ -1777,8 +1784,8 @@ describe('auto routing worker', () => {
           const loggedDecision = JSON.parse(String(logMessage));
           expect(loggedDecision).toMatchObject({
             event: 'auto_routing_decision',
-            classification: 'cache',
-            cacheHit: true,
+            classification: speculativeWins ? 'speculative' : 'cache',
+            cacheHit: !speculativeWins,
             classifierCostCredits: classifierResult.cost,
             sampled: false,
             timings: { classifierMs: expect.any(Number) },
@@ -1787,7 +1794,12 @@ describe('auto routing worker', () => {
           expect(writeDataPoint).toHaveBeenCalledTimes(1);
           expect(writeDataPoint).toHaveBeenCalledWith(
             expect.objectContaining({
-              doubles: [0, classifierResult.cost, mockClassification.confidence, 1],
+              doubles: [
+                0,
+                classifierResult.cost,
+                mockClassification.confidence,
+                speculativeWins ? 0 : 1,
+              ],
             })
           );
           await expectClassifierUsage(

@@ -493,9 +493,9 @@ async function main() {
   );
   await shot(page, 'device-desktop-filled');
   await page.setViewportSize({ width: 360, height: 800 });
-  const mobile = await deviceLayout(page);
+  const mobileLayout = await deviceLayout(page);
   check(
-    mobile.rows === 1 && !mobile.overflow && mobile.narrowest >= 20,
+    mobileLayout.rows === 1 && !mobileLayout.overflow && mobileLayout.narrowest >= 20,
     'the boxes fit on one row at 360px'
   );
   await shot(page, 'device-mobile-filled');
@@ -508,7 +508,7 @@ async function main() {
   check(pastedSource === 'typed', 'a pasted code posts as typed');
   await page.getByRole('button', { name: 'Approve' }).click();
   await page.getByText('Device approved.', { exact: false }).waitFor({ timeout: 20_000 });
-  log('4 pasted code', { source: pastedSource, desktop, mobile, phone });
+  log('4 pasted code', { source: pastedSource, desktop, mobile: mobileLayout, phone });
 
   // A well-formed code that no device asked for answers the retry page: every box carries the
   // error, and the first typed character clears it.

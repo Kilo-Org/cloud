@@ -1479,7 +1479,7 @@ describe('device code boxes', () => {
     const page = await atDevice();
     await paste(page, 5, 'gh');
     expect(boxes(page).join('')).toBe('GH');
-    expect(boxes(page).slice(4)).toEqual(['G', 'H', '', '', '']);
+    expect(boxes(page).slice(4)).toEqual(['G', 'H', '', '']);
     expect(page.element('user-code').value).toBe('GH');
   });
 
@@ -1494,6 +1494,7 @@ describe('device code boxes', () => {
   it('clears with Backspace and Delete and steps back only from an empty box', async () => {
     const page = await atDevice();
     await complete(page);
+    page.element('user-code-4').focus();
     await key(page, 4, 'Backspace');
     expect(boxes(page).join('')).toBe('BCDGHJK');
     expect(page.focused()).toBe('user-code-4');

@@ -865,11 +865,13 @@ export function isEligibleFirstWorktreeSession(
     return false;
   }
   // A continuation first session is a clone-only create placed in the
-  // workspace worktree. The marker is server-only: only the continuation
-  // handler sets it, so mobile and web clone creates stay standalone.
+  // workspace worktree. Only the hosted continuation handler and the
+  // internal browser prepare path set the marker.
   if (input.options?.workspaceContinuation === true) {
     return (
-      input.options.clientProvenance === 'agent-manager' &&
+      (input.options.clientProvenance === 'agent-manager' ||
+        (input.options.clientProvenance === 'browser' &&
+          input.parentCloudAgentSessionId === undefined)) &&
       input.options.createdOnPlatform === 'cloud-agent-web' &&
       input.initialTurn === undefined &&
       input.clone !== undefined
@@ -1868,8 +1870,15 @@ function buildSessionRegistrationCommand(
             : {}),
         }
       : undefined,
-    // Server-only continuation marker, set only by the continuation handler.
-    continuation: input.options?.workspaceContinuation === true ? true : undefined,
+    // A hosted continuation's pushed branch is the source of truth, so the
+    // wrapper skips ingest file restoration. A browser continuation clones a
+    // read-only session, whose file state exists only in the cloned snapshot,
+    // so it must restore.
+    continuation:
+      input.options?.workspaceContinuation === true &&
+      input.options.clientProvenance === 'agent-manager'
+        ? true
+        : undefined,
     ...(allocation.initialTurn
       ? {
           message: {
@@ -2328,7 +2337,9 @@ async function registerAllocatedSession(
   options: { billingOrigin?: string } | undefined,
   allocation: NewSessionAllocation,
   ledger: SessionCreationLedgerHooks | undefined
-): Promise<{ cloudAgentSessionId: string; kiloSessionId: string }> {
+): Promise<
+  Pick<LedgerSessionCreateResult, 'cloudAgentSessionId' | 'kiloSessionId' | 'worktreeId'>
+> {
   const command = buildSessionRegistrationCommand(input, ctx, allocation, options);
   let registerResult: ControlPlaneRegisterOutcome;
   try {
@@ -2390,6 +2401,7 @@ async function registerAllocatedSession(
   const result = {
     cloudAgentSessionId: allocation.cloudAgentSessionId,
     kiloSessionId: allocation.kiloSessionId,
+    ...(allocation.worktreeId === undefined ? {} : { worktreeId: allocation.worktreeId }),
   };
   if (ledger) {
     await ledger.onSuccess(result);
@@ -2693,6 +2705,9 @@ export async function sessionCreateIntentFingerprint(
                 ? input.options.clientProvenance
                 : undefined,
             shallow: input.options.shallow === true ? true : undefined,
+            ...(input.options.clientProvenance === 'browser' && input.options.workspaceContinuation
+              ? { workspaceContinuation: true }
+              : {}),
           }
         : undefined,
       profile: profileCreateIntent(input.profile),

@@ -355,8 +355,6 @@ export type SandboxFilesOptions = {
   afterParentPinned?: (relativePath: string) => void | Promise<void>;
 };
 
-type ResolvedPath = { segments: string[]; relative: string };
-
 type Pinned = { rootFd: number; parentFd: number };
 
 type WriteState = Pinned & {
@@ -403,25 +401,8 @@ export class SandboxFiles {
   }
 
   /** Normalizes a caller path to segments beneath the workspace root. */
-  resolve(input: string): ResolvedPath {
-    if (input.length > 1024) throw new SandboxFileError('EINVAL', 'Invalid workspace path');
-    if (input.includes('\0') || input.includes('\\'))
-      throw new SandboxFileError('EINVAL', 'Invalid workspace path');
-    let value = input;
-    if (value.startsWith('/')) {
-      if (value === WORKSPACE_ROOT_ALIAS || value === '/') value = '';
-      else if (value.startsWith(`${WORKSPACE_ROOT_ALIAS}/`))
-        value = value.slice(WORKSPACE_ROOT_ALIAS.length + 1);
-      else throw new SandboxFileError('EACCES', 'The path is outside the workspace');
-    }
-    const segments = value.split('/').filter(segment => segment !== '');
-    for (const segment of segments) {
-      if (segment === '.' || segment === '..')
-        throw new SandboxFileError('EACCES', 'The path is outside the workspace');
-    }
-    if (segments.length > (this.options.maxDepth ?? 64))
-      throw new SandboxFileError('EACCES', 'The path is too deep');
-    return { segments, relative: segments.join('/') };
+  resolve(input: string): ResolvedWorkspacePath {
+    return resolveWorkspacePath(input, this.options.maxDepth);
   }
 
   private openRoot(): number {
@@ -471,7 +452,7 @@ export class SandboxFiles {
   }
 
   /** Pins the parent directory of a resolved path. */
-  private pinParent(resolved: ResolvedPath): Pinned {
+  private pinParent(resolved: ResolvedWorkspacePath): Pinned {
     const rootFd = this.openRoot();
     let current = rootFd;
     try {
@@ -576,7 +557,7 @@ export class SandboxFiles {
     }
   }
 
-  private async waitHook(resolved: ResolvedPath): Promise<void> {
+  private async waitHook(resolved: ResolvedWorkspacePath): Promise<void> {
     await this.options.afterParentPinned?.(resolved.relative);
   }
 
@@ -908,7 +889,7 @@ export class SandboxFiles {
         message: 'Files are at most 10 MiB',
         retryable: false,
       });
-    let resolved: ResolvedPath;
+    let resolved: ResolvedWorkspacePath;
     try {
       resolved = this.resolve(frame.path);
     } catch (error) {

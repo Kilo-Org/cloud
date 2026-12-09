@@ -386,11 +386,13 @@ describe('hosted workspace catalog PostgreSQL queries', () => {
       });
     await expect(status(otherOrganizationId)).resolves.toMatchObject({
       organizationId: otherOrganizationId,
+      sandboxId: null,
       activeSessionCount: 2,
       deletion: { started: false, phase: 'not_started' },
     });
     await expect(status(organizationId)).resolves.toMatchObject({
       organizationId,
+      sandboxId: 'sandbox-1',
       activeSessionCount: 0,
       deletion: { started: true },
     });

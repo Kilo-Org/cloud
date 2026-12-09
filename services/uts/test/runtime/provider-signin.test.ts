@@ -2868,11 +2868,11 @@ describe('email routes', () => {
 
     // B's device page gives the code to the tab and ends the cookie.
     const device = fakeSignIn({
-      readSession: async () => ({
-        sessionId: crypto.randomUUID(),
-        accountId: 'a',
-        authTime: new Date(),
-        amr: ['passkey'],
+      readDeviceEntrySession: async () => ({
+        accountEmail: 'person@example.com',
+        recent: true,
+        sso: false,
+        approval: null,
       }),
     });
     const page = await handleDevicePage(
@@ -2954,11 +2954,11 @@ describe('email routes', () => {
     const cookies = setCookies(confirmed ?? new Response());
     expect(cookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
     const device = fakeSignIn({
-      readSession: async () => ({
-        sessionId: crypto.randomUUID(),
-        accountId: 'a',
-        authTime: new Date(),
-        amr: ['passkey'],
+      readDeviceEntrySession: async () => ({
+        accountEmail: 'person@example.com',
+        recent: true,
+        sso: false,
+        approval: null,
       }),
     });
     const page = await handleDevicePage(

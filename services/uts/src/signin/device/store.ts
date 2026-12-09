@@ -31,6 +31,7 @@ import type {
   DeviceCodeRead,
   DeviceDecision,
   DeviceDecisionInput,
+  DeviceEntrySession,
   UserCodeEntry,
 } from '../store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
@@ -96,6 +97,53 @@ function freshGateStepUp(accountId: string, browserSessionId: string) {
     and ${s.expiresAt} > now()`;
 }
 
+/**
+ * The two facts the approval page and the entry page read of the account and its session: a
+ * passkey for this relying party, and a gate step-up of this session inside the decision's window.
+ */
+async function approvalContext(
+  tx: UtsDb,
+  session: { accountId: string; id: string },
+  rpId: string
+): Promise<{ hasPasskey: boolean; hasFreshStepUp: boolean }> {
+  const p = passkeyCredentials;
+  const s = stepUps;
+  const {
+    rows: [context],
+  } = await tx.execute<{ has_passkey: boolean; has_fresh_step_up: boolean }>(sql`
+    select exists (select 1 from ${p} where ${p.accountId} = ${session.accountId} and ${p.rpId} = ${rpId}) as has_passkey,
+      exists (select 1 from ${s} where ${freshGateStepUp(session.accountId, session.id)}) as has_fresh_step_up
+  `);
+  return { hasPasskey: context.has_passkey, hasFreshStepUp: context.has_fresh_step_up };
+}
+
+/**
+ * The live session of `/device`'s entry page, with what a sign-in start from it needs before a
+ * code is entered: the address whose domain SSO signs in, and, for a stale SSO session only, the
+ * passkey and step-up state. An ordinary entry page costs the session read alone.
+ */
+export async function readDeviceEntrySession(
+  tx: UtsDb,
+  sessionTokenHash: Uint8Array,
+  rpId: string
+): Promise<DeviceEntrySession | null> {
+  const live = await liveBrowserSession(tx, sessionTokenHash);
+  if (!live) return null;
+  if (live.email === null) throw new Error('live browser session has no account email');
+  // Only a stale SSO session can start SSO from the entry page, so only it reads the approval
+  // state: an ordinary page costs the session read alone.
+  const approval =
+    !live.recent && live.ssoConnectionId !== null
+      ? await approvalContext(tx, live, rpId)
+      : null;
+  return {
+    accountEmail: live.email,
+    recent: live.recent,
+    sso: live.ssoConnectionId !== null,
+    approval,
+  };
+}
+
 export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<DeviceCodeRead> {
   const live = await liveBrowserSession(tx, entry.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
@@ -119,14 +167,7 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
   if (result.outcome !== 'found') return { outcome: result.outcome };
   const { id: deviceCodeId, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
-  const p = passkeyCredentials;
-  const s = stepUps;
-  const {
-    rows: [context],
-  } = await tx.execute<{ has_passkey: boolean; has_fresh_step_up: boolean }>(sql`
-    select exists (select 1 from ${p} where ${p.accountId} = ${live.accountId} and ${p.rpId} = ${entry.rpId}) as has_passkey,
-      exists (select 1 from ${s} where ${freshGateStepUp(live.accountId, live.id)}) as has_fresh_step_up
-  `);
+  const context = await approvalContext(tx, live, entry.rpId);
   const view = {
     ...code,
     deviceCodeId,
@@ -135,8 +176,8 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
     expiresAt: new Date(code.expiresAt),
     recent: live.recent,
     sso: live.ssoConnectionId !== null,
-    hasPasskey: context.has_passkey,
-    hasFreshStepUp: context.has_fresh_step_up,
+    hasPasskey: context.hasPasskey,
+    hasFreshStepUp: context.hasFreshStepUp,
     sessionId: live.id,
   };
   return identifyClient(code.clientId).kind === 'third_party'

@@ -17,6 +17,7 @@ import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { PERSONAL_ORG_VALUE } from '../../src/signin/pages';
 import { readSignInConfig } from '../../src/signin/providers/config';
+import type { StartFlowInput } from '../../src/signin/providers/store';
 import { authorizationFormBinding } from '../../src/signin/requests';
 import type { BrowserSession } from '../../src/signin/store';
 import type { ScopeRegistry } from '../../src/scopes/policy';
@@ -36,7 +37,14 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/
 import { signerAccess } from '../../src/token/mint';
 import { signInInput } from '../secrets-support';
 import { recordingPublisher, storeFailure, testScopes } from './oauth-support';
-import { ORIGIN, deviceDeps, fakeSignIn, pageForm, pageJson } from './signin-support';
+import {
+  ORIGIN,
+  deviceDeps,
+  fakeSignIn,
+  pageForm,
+  pageJson,
+  ssoStartMethods,
+} from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
 
 /**
@@ -669,6 +677,78 @@ it('reads no SSO authority for a device page with no organization to approve', a
   expect(html).toContain('id="device-no-organization"');
   expect(html).not.toContain('id="device-approve"');
   expect(asked).toBe(0);
+});
+
+it('starts the domain SSO for a stale third-party device sign-in with no passkey', async () => {
+  const deviceClient = {
+    ...metadataDocument,
+    client_name: 'Terminal',
+    grant_types: [UTS_GRANT_TYPES.deviceCode],
+    redirect_uris: [],
+  };
+  const signIn = fakeSignIn({
+    readDeviceCode: async () => ({
+      outcome: 'pending_third_party',
+      accountId: session.accountId,
+      deviceCodeId: crypto.randomUUID(),
+      accountEmail: 'device-user@example.test',
+      clientId: CLIENT_ID,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+      createdAt: new Date(),
+      expiresAt: new Date(),
+      userAgent: null,
+      country: null,
+      city: null,
+      recent: false,
+      sso: true,
+      hasPasskey: false,
+      hasFreshStepUp: false,
+      sessionId: crypto.randomUUID(),
+    }),
+  });
+  const store = fakeStore({
+    readClient: async () => null,
+    saveClient: async ({ metadata }) => ({
+      ...activeClient(true),
+      record: {
+        ...activeClient(true).record,
+        name: metadata.client_name,
+        deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
+      },
+    }),
+    consentOrganizations: async () => [],
+  });
+  const starts: StartFlowInput[] = [];
+  const deps = {
+    ...deviceDeps(signIn.deps),
+    methods: ssoStartMethods(
+      async () => true,
+      async input => {
+        starts.push(input);
+        return { outcome: 'started', workosConnectionId: 'conn_1' };
+      }
+    ),
+    thirdParty: {
+      clients: thirdPartyClients(
+        resolverDeps(store.access, async () => Response.json(deviceClient))
+      ),
+      store: store.access,
+    },
+  };
+  const html = await (
+    await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+      deps
+    )
+  ).text();
+  expect(html).toContain('data-page="continue"');
+  expect(html).not.toContain('device-no-passkey-notice');
+  expect(html).not.toContain('id="device-no-organization"');
+  expect(starts[0]).toMatchObject({
+    provider: 'workos',
+    returnTo: '/device',
+    ssoDomain: 'example.test',
+  });
 });
 
 const authorizeUrl = `${config.endpoints.issuer}/authorize?client_id=${encodeURIComponent(CLIENT_ID)}`;

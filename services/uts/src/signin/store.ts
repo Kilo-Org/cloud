@@ -24,7 +24,12 @@ import {
 } from '../subjects/selected-sso';
 import { ssoRequiredForSignIn } from './identity-settlement';
 import { DeviceAuthorityPrefetchMissing, exchangeDeviceCode } from './device/exchange-store';
-import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
+import {
+  createDeviceCode,
+  decideDeviceCode,
+  readDeviceCode,
+  readDeviceEntrySession,
+} from './device/store';
 import { consumeEmailChallenge, createEmailChallenge } from './native/email-challenge';
 import {
   completeSignIn,
@@ -229,6 +234,21 @@ export type DeviceCodeRead =
   | ({ outcome: 'pending_third_party'; accountId: string } & PendingDevice)
   | { outcome: 'no_session' | 'unknown_code' | 'too_many_attempts' };
 
+/** The live session of the device entry page, and the state a sign-in start from it reads. */
+export type DeviceEntrySession = {
+  accountEmail: string;
+  /** Whether the session signed in within the last 10 minutes (a typed code passes on it). */
+  recent: boolean;
+  /** Whether the session signed in through an SSO connection. */
+  sso: boolean;
+  /**
+   * The approval state of a stale SSO session: read only for one, which is the only session the
+   * entry page can start SSO for, so an ordinary entry page reads no passkey and no step-up.
+   * Null for every other session.
+   */
+  approval: { hasPasskey: boolean; hasFreshStepUp: boolean } | null;
+};
+
 /**
  * Where the user code on the device page came from: typed by the user, or filled in from the
  * verification URL (RFC 8628 `verification_uri_complete`), which someone else may have sent.
@@ -363,6 +383,11 @@ export type SignInStore = {
   ): Promise<void>;
   registerPasskey(input: RegistrationInput): Promise<RegistrationResult>;
   createDeviceCode(input: DeviceCodeInput): Promise<DeviceCodeCreated>;
+  /** The device entry page's live session and sign-in state, in one store read. */
+  readDeviceEntrySession(
+    sessionTokenHash: Uint8Array,
+    rpId: string
+  ): Promise<DeviceEntrySession | null>;
   readDeviceCode(entry: UserCodeEntry): Promise<DeviceCodeRead>;
   decideDeviceCode(input: DeviceDecisionInput): Promise<DeviceDecision>;
   exchangeDeviceCode(input: DeviceExchangeInput): Promise<DeviceExchangeResult>;
@@ -491,6 +516,8 @@ export function identityStoreSignIn(
     registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
+    readDeviceEntrySession: (sessionTokenHash, rpId) =>
+      store.transaction(tx => readDeviceEntrySession(tx, sessionTokenHash, rpId)),
     readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
     decideDeviceCode: async input => {
       const authority = await authorityOf(

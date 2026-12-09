@@ -122,9 +122,11 @@ import {
   HostedLeaseUnavailableError,
   SESSION_SYNC_LEASE_KEY,
   uploadLeaseAction,
+  uploadLeaseFromBind,
   uploadLeaseOwner,
   type HostedLeaseDecision,
   type HostedLeaseRead,
+  type SessionSyncLeaseBindResult,
 } from '../../session-sync-hosted-lease.js';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
@@ -807,7 +809,7 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
    * returns whether it did. The upload authorization asks for this when no lease is bound yet, so
    * the caller never supplies the incarnation.
    */
-  ensureSessionSyncLeaseForSession(sessionId: string): Promise<boolean>;
+  ensureSessionSyncLeaseForSession(sessionId: string): Promise<SessionSyncLeaseBindResult>;
   /** The locator a wiped issuer uses to keep resolving through a survivor. */
   getAcceptedHandleIssuerLocator(issuerSessionId: string): Promise<{
     scopeId: string;
@@ -2758,20 +2760,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             ownerCloudAgentSessionId,
             input.verified
           );
-    let lease = await read();
-    if (uploadLeaseAction(lease).kind === 'ensure') {
-      await this.ensureHostedLeaseFromSandbox(input.peer, ownerCloudAgentSessionId);
-      lease = await read();
-    }
+    const lease = await read();
     const action = uploadLeaseAction(lease);
     if (action.kind === 'attach')
       return { allocationID: input.verified.allocationID, producerEpoch: action.producerEpoch };
-    if (action.kind === 'omit') return undefined;
     if (action.kind === 'deny') return 'deny';
-    // No lease could be bound. A deployment with no Session Sync or STS binding (local tests, a
-    // closed staging profile) keeps the pre-cutover behavior; a configured deployment must retry,
-    // so its upload is not answered with a non-retryable 403.
-    if (this.env.SESSION_SYNC === undefined || this.env.STS === undefined) return undefined;
+    if (action.kind === 'omit') return undefined;
+    // Nothing is bound for this incarnation yet: the Sandbox DO checks with its own current
+    // incarnation. A confirmed non-hosted session uploads without a producer; a stale caller is
+    // denied; a configured deployment retries instead of answering a non-retryable 403.
+    const bind = await this.ensureHostedLeaseFromSandbox(input.peer, ownerCloudAgentSessionId);
+    const bound = uploadLeaseFromBind({
+      verified: input.verified,
+      result: bind,
+      leaseConfigured: this.env.SESSION_SYNC !== undefined && this.env.STS !== undefined,
+    });
+    if (bound.kind === 'attach')
+      return { allocationID: input.verified.allocationID, producerEpoch: bound.producerEpoch };
+    if (bound.kind === 'omit') return undefined;
+    if (bound.kind === 'deny') return 'deny';
     throw new HostedLeaseUnavailableError('lease_unbound');
   }
 
@@ -2830,17 +2837,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async ensureHostedLeaseFromSandbox(
     peer: ControlPlaneSandboxPeer | null,
     cloudAgentSessionId: string
-  ): Promise<void> {
-    if (peer === null) throw new HostedLeaseUnavailableError('lease_peer_unavailable');
+  ): Promise<SessionSyncLeaseBindResult> {
+    if (peer === null) return { kind: 'unavailable' };
     try {
-      await withTimeout(
+      return await withTimeout(
         peer.ensureSessionSyncLeaseForSession(cloudAgentSessionId),
         HOSTED_LEASE_BIND_MS,
         'Session Sync lease bind timed out'
       );
-    } catch (error) {
-      if (error instanceof HostedLeaseUnavailableError) throw error;
-      throw new HostedLeaseUnavailableError('lease_bind_failed');
+    } catch {
+      return { kind: 'unavailable' };
     }
   }
 

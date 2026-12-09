@@ -70,6 +70,26 @@ describe('Session Sync hosted lease reads', () => {
     });
   });
 
+  it('treats a confirmed non-hosted record as unbound, then reads the adopted epoch without a restart', async () => {
+    // A pre-adoption idle_90d session keeps only the incarnation watermark. The upload
+    // resolution must see no lease (so it asks the Sandbox DO) instead of reporting not_hosted,
+    // and the next bind after the backfill adoption commits epoch 1 for the same incarnation.
+    const stub = await stubWithBinding({ ...W2, producerEpoch: null, incarnationSeq: 2 });
+    await expect(stub.readHostedProducer(W2)).resolves.toEqual({ kind: 'none' });
+    // A newer wrapper still fences the older one while the watermark has no epoch.
+    await expect(stub.readHostedProducer(W1)).resolves.toEqual({ kind: 'stale' });
+
+    // The backfill adopts the session; the very next bind for the same wrapper answers epoch 1
+    // (a live adoption, no wrapper restart), and every later read is bound.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, { ...W2, producerEpoch: 1, incarnationSeq: 2 });
+    });
+    await expect(stub.readHostedProducer(W2)).resolves.toEqual({
+      kind: 'bound',
+      producerEpoch: 1,
+    });
+  });
+
   it('reports no binding for a session that was never bound', async () => {
     const stub = sessions.getByName(sessionDoName(OWNER, UNBOUND_WORKSPACE_ID));
     await expect(stub.readHostedProducer(W1)).resolves.toEqual({ kind: 'none' });

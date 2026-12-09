@@ -31,7 +31,7 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
     return { kind: 'unavailable' as const, code: 'not_configured' };
   }
   async ensureSessionSyncLeaseForSession() {
-    return false;
+    return { kind: 'unavailable' as const };
   }
   async getWorktreeChanges() {
     return { snapshot: null };

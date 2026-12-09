@@ -234,7 +234,10 @@ import {
   type SandboxKind,
 } from '../../sandbox-placement.js';
 import { sessionDoName } from '../../session-identity.js';
-import type { HostedLeaseDecision } from '../../session-sync-hosted-lease.js';
+import type {
+  HostedLeaseDecision,
+  SessionSyncLeaseBindResult,
+} from '../../session-sync-hosted-lease.js';
 import { logger } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import {
@@ -6980,9 +6983,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ownerId: string,
     sessionId: string,
     incarnation: SessionSyncIncarnation
-  ): Promise<void> {
+  ): Promise<HostedLeaseDecision> {
     const peer = this.sessionPeerFor(ownerId, sessionId);
-    if (peer === null) return;
+    if (peer === null) return { kind: 'unavailable', code: 'peer_unavailable' };
     try {
       const decision = await withTimeout(
         peer.ensureHostedLease(incarnation),
@@ -6999,6 +7002,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           })
           .warn('Session Sync lease bind failed; the next attempt retries');
       }
+      return decision;
     } catch (error) {
       logger
         .withFields({
@@ -7008,6 +7012,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           errorClass: error instanceof Error ? error.name : typeof error,
         })
         .warn('Session Sync lease bind failed; the next attempt retries');
+      return { kind: 'unavailable', code: 'bind_failed' };
     }
   }
 
@@ -7016,15 +7021,29 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * authorization asks for this when no lease is bound yet, so a paused caller can never name the
    * incarnation that gets committed.
    */
-  async ensureSessionSyncLeaseForSession(sessionId: string): Promise<boolean> {
+  async ensureSessionSyncLeaseForSession(sessionId: string): Promise<SessionSyncLeaseBindResult> {
     await this.initialized;
-    if (!SESSION_SYNC_SESSION_ID.test(sessionId)) return false;
+    if (!SESSION_SYNC_SESSION_ID.test(sessionId)) return { kind: 'unavailable' };
     const ownerId = await this.requireOwner();
-    if (ownerId === null) return false;
+    if (ownerId === null) return { kind: 'unavailable' };
     const incarnation = this.sessionSyncIncarnation(await this.readAllocation());
-    if (incarnation === null) return false;
-    await this.bindSessionLease(ownerId, sessionId, incarnation);
-    return true;
+    if (incarnation === null) return { kind: 'unavailable' };
+    const decision = await this.bindSessionLease(ownerId, sessionId, incarnation);
+    if (decision.kind === 'unavailable') return { kind: 'unavailable' };
+    if (decision.kind === 'stale_incarnation') return { kind: 'stale_incarnation' };
+    if (decision.kind === 'not_hosted') {
+      return {
+        kind: 'not_hosted',
+        allocationID: incarnation.allocationID,
+        wrapperInstanceID: incarnation.wrapperInstanceID,
+      };
+    }
+    return {
+      kind: 'bound',
+      allocationID: incarnation.allocationID,
+      wrapperInstanceID: incarnation.wrapperInstanceID,
+      producerEpoch: decision.producerEpoch,
+    };
   }
 
   private async notifySession(

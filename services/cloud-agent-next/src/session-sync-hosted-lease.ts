@@ -14,11 +14,13 @@ export const SESSION_SYNC_LEASE_KEY = 'session_sync_hosted_lease';
 export type HostedLeaseBinding = {
   allocationID: string;
   wrapperInstanceID: string;
-  /** Session Sync's committed epoch; null records a confirmed non-hosted (pre-cutover) session. */
+  /**
+   * Session Sync's committed epoch; null records a confirmed non-hosted (pre-cutover) session.
+   * That record is only the monotonic incarnation watermark: every later bind for the same
+   * incarnation retries, so a live adoption is picked up on the next upload.
+   */
   producerEpoch: number | null;
   incarnationSeq: number;
-  /** When a confirmed non-hosted record stops suppressing the next bind attempt. */
-  notHostedUntil?: number;
 };
 
 export type HostedLeaseIncoming = {
@@ -43,9 +45,6 @@ export type HostedLeaseAdvanceOutcome =
   | { ok: true; producerEpoch: number }
   | { ok: false; kind: 'not_hosted' | 'unavailable'; code: string };
 
-/** A confirmed non-hosted session is retried after this long, so an adoption is picked up. */
-export const HOSTED_LEASE_NOT_HOSTED_RETRY_MS = 60_000;
-
 type Storage = {
   get<T>(key: string): T | undefined;
   put(key: string, value: unknown): void;
@@ -69,16 +68,12 @@ function parseBinding(value: unknown): HostedLeaseBinding | null {
     wrapperInstanceID: binding.wrapperInstanceID,
     producerEpoch: producerEpoch ?? null,
     incarnationSeq: binding.incarnationSeq,
-    ...(typeof binding.notHostedUntil === 'number'
-      ? { notHostedUntil: binding.notHostedUntil }
-      : {}),
   };
 }
 
 export function createHostedLeaseCoordinator(input: {
   key: string;
   storage: Storage;
-  now?: () => number;
   transitionId: (allocationID: string, wrapperInstanceID: string) => Promise<string>;
   advance: (input: {
     allocationID: string;
@@ -87,7 +82,6 @@ export function createHostedLeaseCoordinator(input: {
     transitionId: string;
   }) => Promise<HostedLeaseAdvanceOutcome>;
 }) {
-  const now = input.now ?? Date.now;
   let tail: Promise<unknown> = Promise.resolve();
   /** One advance at a time, in call order, across every interleaved DO event. */
   const serialize = <T>(work: () => Promise<T>): Promise<T> => {
@@ -112,10 +106,9 @@ export function createHostedLeaseCoordinator(input: {
     ) {
       return { kind: 'stale' };
     }
-    if (stored.producerEpoch === null) {
-      if ((stored.notHostedUntil ?? 0) > now()) return { kind: 'not_hosted' };
-      return { kind: 'none' };
-    }
+    // A confirmed non-hosted record is the incarnation watermark only; the upload resolution asks
+    // the Sandbox DO to check for an adoption rather than trusting a negative cache.
+    if (stored.producerEpoch === null) return { kind: 'none' };
     return { kind: 'bound', producerEpoch: stored.producerEpoch };
   };
 
@@ -131,8 +124,11 @@ export function createHostedLeaseCoordinator(input: {
           stored.wrapperInstanceID === incoming.wrapperInstanceID;
         if (incoming.incarnationSeq === stored.incarnationSeq) {
           if (!samePair) return { kind: 'stale_incarnation' };
-          if (stored.producerEpoch === null) return { kind: 'not_hosted' };
-          return { kind: 'bound', producerEpoch: stored.producerEpoch };
+          // A committed epoch replays; a confirmed non-hosted record retries the advance now, so
+          // a live backfill adoption is bound on the next upload without a wrapper restart.
+          if (stored.producerEpoch !== null) {
+            return { kind: 'bound', producerEpoch: stored.producerEpoch };
+          }
         }
       }
       const transitionId = await input.transitionId(
@@ -152,7 +148,6 @@ export function createHostedLeaseCoordinator(input: {
             wrapperInstanceID: incoming.wrapperInstanceID,
             producerEpoch: null,
             incarnationSeq: incoming.incarnationSeq,
-            notHostedUntil: now() + HOSTED_LEASE_NOT_HOSTED_RETRY_MS,
           };
           input.storage.put(input.key, next);
           return { kind: 'not_hosted' };
@@ -233,4 +228,46 @@ export class HostedLeaseUnavailableError extends Error {
     super('Session Sync lease unavailable');
     this.name = 'HostedLeaseUnavailableError';
   }
+}
+
+/**
+ * The Sandbox DO's answer to a bind request from an upload authorization. It always names the
+ * Sandbox DO's own current active incarnation when one exists, so the caller can prove the answer
+ * is for the runtime incarnation that verified the presented handle.
+ */
+export type SessionSyncLeaseBindResult =
+  | { kind: 'bound'; allocationID: string; wrapperInstanceID: string; producerEpoch: number }
+  | { kind: 'not_hosted'; allocationID: string; wrapperInstanceID: string }
+  | { kind: 'stale_incarnation' }
+  | { kind: 'unavailable' };
+
+export type UploadLeaseBindAction =
+  | { kind: 'attach'; producerEpoch: number }
+  | { kind: 'omit' }
+  | { kind: 'deny' }
+  | { kind: 'retry' };
+
+/**
+ * Maps one bind answer to the upload decision. The caller's verified pair is authoritative: an
+ * answer for another incarnation is a stale paused caller and is denied. A matching `not_hosted`
+ * means a pre-adoption `idle_90d` session uploads cleanly without a producer, and a matching
+ * `bound` attaches the epoch that was just committed. An unavailable bind is retried when the
+ * deployment is configured and omitted only when it has no Session Sync or STS binding.
+ */
+export function uploadLeaseFromBind(input: {
+  verified: { allocationID: string; wrapperInstanceID: string };
+  result: SessionSyncLeaseBindResult;
+  leaseConfigured: boolean;
+}): UploadLeaseBindAction {
+  if (input.result.kind === 'stale_incarnation') return { kind: 'deny' };
+  if (input.result.kind === 'unavailable') {
+    return input.leaseConfigured ? { kind: 'retry' } : { kind: 'omit' };
+  }
+  const sameIncarnation =
+    input.result.allocationID === input.verified.allocationID &&
+    input.result.wrapperInstanceID === input.verified.wrapperInstanceID;
+  if (!sameIncarnation) return { kind: 'deny' };
+  return input.result.kind === 'bound'
+    ? { kind: 'attach', producerEpoch: input.result.producerEpoch }
+    : { kind: 'omit' };
 }

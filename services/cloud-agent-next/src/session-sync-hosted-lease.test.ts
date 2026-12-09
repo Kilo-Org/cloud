@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   createHostedLeaseCoordinator,
-  HOSTED_LEASE_NOT_HOSTED_RETRY_MS,
   uploadLeaseAction,
+  uploadLeaseFromBind,
   uploadLeaseOwner,
   type HostedLeaseAdvanceOutcome,
+  type SessionSyncLeaseBindResult,
 } from './session-sync-hosted-lease';
 
 const KEY = 'session_sync_hosted_lease';
@@ -12,19 +13,16 @@ const W1 = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1' };
 const W2 = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-2' };
 
 function fixture(input?: {
-  now?: number;
   answer?: (call: {
     allocationID: string;
     expectedEpoch: number | null;
   }) => HostedLeaseAdvanceOutcome;
 }) {
   const values = new Map<string, unknown>();
-  let clock = input?.now ?? 1_000;
   const advances: { allocationID: string; expectedEpoch: number | null; transitionId: string }[] =
     [];
   const coordinator = createHostedLeaseCoordinator({
     key: KEY,
-    now: () => clock,
     storage: {
       get: <T>(key: string) => values.get(key) as T | undefined,
       put: (key: string, value: unknown) => {
@@ -47,14 +45,7 @@ function fixture(input?: {
       );
     },
   });
-  return {
-    coordinator,
-    advances,
-    values,
-    setNow: (value: number) => {
-      clock = value;
-    },
-  };
+  return { coordinator, advances, values };
 }
 
 describe('hosted lease coordinator', () => {
@@ -114,20 +105,42 @@ describe('hosted lease coordinator', () => {
     expect(advances).toHaveLength(1);
   });
 
-  it('records a confirmed non-hosted session briefly and retries the bind after it lapses', async () => {
-    const { coordinator, advances, setNow } = fixture({
-      answer: () => ({ ok: false, kind: 'not_hosted', code: '200:session_type_conflict' }),
+  it('retries a confirmed non-hosted session immediately, so a live adoption binds at once', async () => {
+    let adopted = false;
+    const { coordinator, advances, values } = fixture({
+      answer: () =>
+        adopted
+          ? { ok: true, producerEpoch: 1 }
+          : { ok: false, kind: 'not_hosted', code: '200:session_type_conflict' },
     });
     await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
       kind: 'not_hosted',
     });
-    expect(coordinator.readVerified(W1)).toEqual({ kind: 'not_hosted' });
-    await coordinator.bind({ ...W1, incarnationSeq: 1 });
-    expect(advances).toHaveLength(1);
-
-    // After the retry window an adopted session is discovered instead of staying suppressed.
-    setNow(1_000 + HOSTED_LEASE_NOT_HOSTED_RETRY_MS + 1);
+    // The watermark is kept, but it never suppresses a later bind for the same incarnation.
+    expect(values.get(KEY)).toMatchObject({ ...W1, producerEpoch: null, incarnationSeq: 1 });
     expect(coordinator.readVerified(W1)).toEqual({ kind: 'none' });
+
+    // The backfill adopts the session; the very next bind retries and commits epoch 1 with no
+    // wait and no wrapper restart.
+    adopted = true;
+    await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
+      kind: 'bound',
+      producerEpoch: 1,
+    });
+    expect(advances).toHaveLength(2);
+    expect(coordinator.readVerified(W1)).toEqual({ kind: 'bound', producerEpoch: 1 });
+  });
+
+  it('still fences a resumed older incarnation after a confirmed non-hosted record', async () => {
+    const { coordinator, advances } = fixture({
+      answer: () => ({ ok: false, kind: 'not_hosted', code: '200:session_type_conflict' }),
+    });
+    await coordinator.bind({ ...W1, incarnationSeq: 1 });
+    await coordinator.bind({ ...W2, incarnationSeq: 2 });
+    await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
+      kind: 'stale_incarnation',
+    });
+    expect(advances).toHaveLength(2);
   });
 
   it('reports an unavailable dependency without recording a decision', async () => {
@@ -200,5 +213,70 @@ describe('upload lease ownership', () => {
     expect(uploadLeaseAction({ kind: 'not_hosted' })).toEqual({ kind: 'omit' });
     expect(uploadLeaseAction({ kind: 'stale' })).toEqual({ kind: 'deny' });
     expect(uploadLeaseAction({ kind: 'none' })).toEqual({ kind: 'ensure' });
+  });
+});
+
+describe('upload lease bind decision', () => {
+  const verified = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1' };
+  const bound = (producerEpoch: number): SessionSyncLeaseBindResult => ({
+    kind: 'bound',
+    ...verified,
+    producerEpoch,
+  });
+  const notHosted: SessionSyncLeaseBindResult = { kind: 'not_hosted', ...verified };
+
+  it('attaches a matching committed epoch', () => {
+    expect(uploadLeaseFromBind({ verified, result: bound(1), leaseConfigured: true })).toEqual({
+      kind: 'attach',
+      producerEpoch: 1,
+    });
+  });
+
+  it('omits the producer for a matching non-hosted session instead of failing the upload', () => {
+    expect(uploadLeaseFromBind({ verified, result: notHosted, leaseConfigured: true })).toEqual({
+      kind: 'omit',
+    });
+  });
+
+  it('denies an answer for another incarnation', () => {
+    expect(
+      uploadLeaseFromBind({
+        verified,
+        result: {
+          kind: 'bound',
+          allocationID: 'alloc-a',
+          wrapperInstanceID: 'wrapper-2',
+          producerEpoch: 2,
+        },
+        leaseConfigured: true,
+      })
+    ).toEqual({ kind: 'deny' });
+    expect(
+      uploadLeaseFromBind({
+        verified,
+        result: {
+          kind: 'not_hosted',
+          allocationID: 'alloc-a',
+          wrapperInstanceID: 'wrapper-2',
+        },
+        leaseConfigured: true,
+      })
+    ).toEqual({ kind: 'deny' });
+    expect(
+      uploadLeaseFromBind({
+        verified,
+        result: { kind: 'stale_incarnation' },
+        leaseConfigured: true,
+      })
+    ).toEqual({ kind: 'deny' });
+  });
+
+  it('retries an unavailable bind only when the deployment is configured', () => {
+    expect(
+      uploadLeaseFromBind({ verified, result: { kind: 'unavailable' }, leaseConfigured: true })
+    ).toEqual({ kind: 'retry' });
+    expect(
+      uploadLeaseFromBind({ verified, result: { kind: 'unavailable' }, leaseConfigured: false })
+    ).toEqual({ kind: 'omit' });
   });
 });

@@ -74,4 +74,29 @@ describe('auto-model-preview contracts', () => {
     expect(parsed.attributes.reasoningComplexity).toBeNull();
     expect(parsed.candidates[1]?.estimatedCostUsd).toBeNull();
   });
+
+  it('allows a null selection and empty candidates when the live gateway returns no eligible pick', () => {
+    const parsed = AutoModelPreviewResultSchema.parse({
+      profile: 'frontier',
+      task: {
+        category: 'Planning & Design · Technical Planning',
+        summary: 'Producing an implementation plan before editing code.',
+      },
+      attributes: {
+        contextComplexity: 'Medium',
+        reasoningComplexity: 'High',
+        risk: { level: 'medium' },
+        executionMode: 'Answer only',
+        toolsRequired: false,
+      },
+      selection: null,
+      candidates: [],
+      recommendation: null,
+      illustrative: false,
+    });
+
+    expect(parsed.selection).toBeNull();
+    expect(parsed.candidates).toEqual([]);
+    expect(parsed.illustrative).toBe(false);
+  });
 });

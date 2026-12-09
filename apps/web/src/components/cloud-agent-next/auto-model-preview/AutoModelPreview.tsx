@@ -331,7 +331,7 @@ export function AutoModelPreviewCard({
             className="text-muted-foreground flex items-center justify-between gap-3 py-2 text-xs"
             role="alert"
           >
-            <span>Could not preview Auto Model selection.</span>
+            <span>{error || 'Could not preview Auto Model selection.'}</span>
             {onRetry && (
               <Button type="button" size="sm" variant="secondary" onClick={onRetry}>
                 Try again
@@ -362,7 +362,9 @@ export function AutoModelPreviewCard({
               >
                 {result.task.category}
               </div>
-              <div className="text-muted-foreground text-xs">{result.task.summary}</div>
+              {result.task.summary && (
+                <div className="text-muted-foreground text-xs">{result.task.summary}</div>
+              )}
             </div>
 
             <AttributesSection attributes={result.attributes} defaultOpen={defaultAttributesOpen} />
@@ -371,18 +373,37 @@ export function AutoModelPreviewCard({
               <div className="text-muted-foreground text-[11px] font-medium">
                 Predicted selection · {profileLabel(result.profile)}
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-foreground text-[15px] leading-tight font-semibold">
-                  {result.selection.modelName}
-                </span>
-                <Badge variant="new">Predicted</Badge>
-              </div>
-              <p className="text-muted-foreground text-xs leading-relaxed">
-                {result.selection.rationale}
-              </p>
+              {result.selection ? (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-foreground text-[15px] leading-tight font-semibold">
+                      {result.selection.modelName}
+                    </span>
+                    <Badge variant="new">Predicted</Badge>
+                  </div>
+                  {result.selection.rationale && (
+                    <p className="text-muted-foreground text-xs leading-relaxed">
+                      {result.selection.rationale}
+                    </p>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground text-[15px] leading-tight font-semibold">
+                      Unavailable
+                    </span>
+                    <Badge variant="secondary">Unavailable</Badge>
+                  </div>
+                  <p className="text-muted-foreground text-xs leading-relaxed">
+                    No eligible model is available for your current account or organization routing
+                    policy.
+                  </p>
+                </>
+              )}
             </div>
 
-            <CandidatesTable candidates={result.candidates} />
+            {result.candidates.length > 0 && <CandidatesTable candidates={result.candidates} />}
 
             {result.recommendation && (
               <div className="border-border border-l-link bg-surface-inset/70 text-muted-foreground rounded-md border border-l-[3px] px-3 py-2 text-xs leading-relaxed">

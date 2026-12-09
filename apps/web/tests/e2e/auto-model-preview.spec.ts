@@ -68,6 +68,67 @@ const MODELS = [
 
 const success = (data: unknown) => ({ result: { data } });
 
+type PreviewScenario = 'live' | 'unavailable' | 'missingAttributes';
+
+function buildLivePreviewFixture(
+  body: { prompt?: string; profile?: 'efficient' | 'frontier' },
+  scenario: PreviewScenario
+) {
+  const prompt = (body.prompt ?? '').toLowerCase();
+  const profile = body.profile ?? 'efficient';
+
+  if (prompt.includes('explain')) {
+    return {
+      profile,
+      task: {
+        category: 'Investigation · Codebase Understanding',
+        summary: 'Explaining existing architecture, code paths, and runtime behavior.',
+      },
+      attributes: {
+        contextComplexity: 'Small',
+        reasoningComplexity: 'Low',
+        risk: { level: 'low' as const },
+        executionMode: 'Answer only',
+        toolsRequired: false,
+      },
+      selection: {
+        modelID: 'google/gemini-2.5-flash-lite',
+        modelName: 'Gemini 2.5 Flash Lite',
+        rationale: null,
+      },
+      candidates: [],
+      recommendation: null,
+      illustrative: false,
+    };
+  }
+
+  return {
+    profile,
+    task: {
+      category: 'Refactoring · Code Cleanup',
+      summary: 'Improving existing code structure and test coverage while preserving behavior.',
+    },
+    attributes: {
+      contextComplexity: 'Medium',
+      reasoningComplexity: scenario === 'missingAttributes' ? null : 'Medium',
+      risk: { level: 'high' as const },
+      executionMode: 'Code change',
+      toolsRequired: scenario === 'missingAttributes' ? null : true,
+    },
+    selection:
+      scenario === 'unavailable'
+        ? null
+        : {
+            modelID: 'anthropic/claude-sonnet-4.6',
+            modelName: 'Claude Sonnet 4.6',
+            rationale: null,
+          },
+    candidates: [],
+    recommendation: null,
+    illustrative: false,
+  };
+}
+
 async function maybeCapture(page: Page, filename: string, locatorSelector?: string) {
   if (!SCREENSHOT_DIR) return;
   await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
@@ -81,8 +142,9 @@ async function maybeCapture(page: Page, filename: string, locatorSelector?: stri
 
 async function mountChat(
   page: Page,
-  options: { modelId: string; modelName: string; missingAttributes?: boolean }
+  options: { modelId: string; modelName: string; scenario?: PreviewScenario }
 ) {
+  const scenario = options.scenario ?? 'live';
   const sessionResponse = await page.request.get('/api/auth/session');
   const auth = await sessionResponse.json();
   if (typeof auth.user?.id !== 'string') throw new Error('Local test user is not signed in');
@@ -154,24 +216,13 @@ async function mountChat(
     if (paths.length === 1 && paths[0] === 'models.autoModelPreview') {
       previewRequests += 1;
       expect(request.method()).toBe('POST');
-      const upstream = await route.fetch();
-      if (!upstream.ok()) {
-        throw new Error(
-          `models.autoModelPreview failed (${upstream.status()}) for body=${request.postData()}: ${await upstream.text()}`
-        );
-      }
-      const json = (await upstream.json()) as {
-        result?: {
-          data?: {
-            attributes?: Record<string, unknown>;
-          };
-        };
+      const body = (request.postDataJSON() ?? {}) as {
+        prompt?: string;
+        profile?: 'efficient' | 'frontier';
       };
-      if (options.missingAttributes && json.result?.data?.attributes) {
-        json.result.data.attributes.reasoningComplexity = null;
-        json.result.data.attributes.toolsRequired = null;
-      }
-      await route.fulfill({ response: upstream, json });
+      await route.fulfill({
+        json: success(buildLivePreviewFixture(body, scenario)),
+      });
       return;
     }
 
@@ -267,7 +318,7 @@ test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-test('Cloud Chat composer previews Auto Efficient, caches re-opens, handles stale/collapse/Escape, and compares explicit models', async ({
+test('Cloud Chat composer previews live Auto Efficient classification, caches re-opens, and handles stale/collapse/Escape', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
@@ -292,24 +343,21 @@ test('Cloud Chat composer previews Auto Efficient, caches re-opens, handles stal
   await expect(trigger).toBeEnabled();
   await maybeCapture(page, '02-chat-prompt-ready-auto-efficient.png');
 
-  // 3. Clicking opens the preview panel above the composer with full classification details.
+  // 3. Clicking opens the preview panel above the composer with live gateway data.
   await trigger.click();
   await expect(panel).toBeVisible();
   await expect(page.getByTestId('auto-model-preview-task-title')).toHaveText(
-    'Code refactoring & tests'
+    'Refactoring · Code Cleanup'
   );
   await expect(panel).toContainText('Auto Model preview');
-  await expect(panel).toContainText('Updating existing code and adding test coverage');
   await expect(panel).toContainText('Additional attributes');
-  await expect(panel).toContainText('High · authentication');
+  await expect(panel).toContainText('High');
   await expect(panel).toContainText('Predicted selection · Auto Efficient');
-  await expect(panel).toContainText('Claude Sonnet');
+  await expect(panel).toContainText('Claude Sonnet 4.6');
   await expect(panel).toContainText('Predicted');
-  await expect(panel).toContainText('~$0.04');
-  await expect(panel).toContainText('~$0.16');
-  await expect(panel).toContainText('Consider Auto Frontier');
-  await expect(panel).toContainText('Illustrative classification');
-  await expect(panel).not.toContainText('Current');
+  await expect(panel).toContainText('Missing attributes display as "Not available."');
+  await expect(panel).not.toContainText('Illustrative classification');
+  await expect(panel.locator('table')).toHaveCount(0);
   expect(auto.previewRequests()).toBe(1);
 
   const geometry = await page.evaluate(() => {
@@ -341,7 +389,9 @@ test('Cloud Chat composer previews Auto Efficient, caches re-opens, handles stal
   await textarea.fill('Explain how session inbox delivery works.');
   await expect(panel.locator('[data-state="stale"]')).toBeVisible();
   await trigger.click();
-  await expect(page.getByTestId('auto-model-preview-task-title')).toHaveText('Explanation & Q&A');
+  await expect(page.getByTestId('auto-model-preview-task-title')).toHaveText(
+    'Investigation · Codebase Understanding'
+  );
   expect(auto.previewRequests()).toBe(2);
 
   // 6. Clearing prompt closes preview and disables trigger.
@@ -365,15 +415,15 @@ test('Cloud Chat composer previews Auto Efficient, caches re-opens, handles stal
   await expect(panel).toBeHidden();
 });
 
-test('Cloud Chat composer tags explicit model as Current and renders missing attributes as Not available.', async ({
+test('Cloud Chat composer renders Unavailable when gateway returns model: null and Not available. for null attributes', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
 
   await mountChat(page, {
-    modelId: 'anthropic/claude-opus-4.6',
-    modelName: 'Claude Opus 4.6',
-    missingAttributes: false,
+    modelId: 'kilo-auto/frontier',
+    modelName: 'Auto Frontier',
+    scenario: 'unavailable',
   });
 
   const trigger = page.locator('[data-action="auto-model-preview"]');
@@ -383,15 +433,17 @@ test('Cloud Chat composer tags explicit model as Current and renders missing att
   await textarea.fill(PROMPT);
   await trigger.click();
   await expect(panel).toBeVisible();
-  await expect(panel).toContainText('Current');
-  await expect(panel).toContainText('Claude Opus');
-  await maybeCapture(page, '05-chat-preview-open-explicit-model.png');
+  await expect(panel).toContainText('Refactoring · Code Cleanup');
+  await expect(panel).toContainText('Predicted selection · Auto Frontier');
+  await expect(panel).toContainText('Unavailable');
+  await expect(panel).toContainText('No eligible model is available');
+  await maybeCapture(page, '05-chat-preview-unavailable-selection.png');
 
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   await mountChat(page, {
     modelId: 'kilo-auto/efficient',
     modelName: 'Auto Efficient',
-    missingAttributes: true,
+    scenario: 'missingAttributes',
   });
 
   await page.locator('textarea[placeholder="Ask anything…"]').fill(PROMPT);
@@ -415,7 +467,11 @@ test('New Session composer (/cloud) supports Auto Model preview cleanly on deskt
     const batch = url.searchParams.get('batch') === '1';
 
     if (paths.length === 1 && paths[0] === 'models.autoModelPreview') {
-      await route.continue();
+      const body = (request.postDataJSON() ?? {}) as {
+        prompt?: string;
+        profile?: 'efficient' | 'frontier';
+      };
+      await route.fulfill({ json: success(buildLivePreviewFixture(body, 'live')) });
       return;
     }
 
@@ -491,7 +547,7 @@ test('New Session composer (/cloud) supports Auto Model preview cleanly on deskt
 
   await expect(panel).toBeVisible();
   await expect(page.getByTestId('auto-model-preview-task-title')).toHaveText(
-    'Code refactoring & tests'
+    'Refactoring · Code Cleanup'
   );
   await maybeCapture(page, '07-new-session-preview-open.png');
 

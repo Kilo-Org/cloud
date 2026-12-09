@@ -56,6 +56,13 @@ export const AutoModelPreviewRecommendationSchema = z.object({
 });
 export type AutoModelPreviewRecommendation = z.infer<typeof AutoModelPreviewRecommendationSchema>;
 
+export const AutoModelPreviewSelectionSchema = z.object({
+  modelID: z.string(),
+  modelName: z.string(),
+  rationale: z.string().nullable().optional(),
+});
+export type AutoModelPreviewSelection = z.infer<typeof AutoModelPreviewSelectionSchema>;
+
 export const AutoModelPreviewResultSchema = z.object({
   profile: AutoModelPreviewProfileSchema,
   task: z.object({
@@ -63,11 +70,7 @@ export const AutoModelPreviewResultSchema = z.object({
     summary: z.string(),
   }),
   attributes: AutoModelPreviewAttributesSchema,
-  selection: z.object({
-    modelID: z.string(),
-    modelName: z.string(),
-    rationale: z.string(),
-  }),
+  selection: AutoModelPreviewSelectionSchema.nullable(),
   candidates: z.array(AutoModelPreviewCandidateSchema),
   recommendation: AutoModelPreviewRecommendationSchema.nullable(),
   illustrative: z.boolean(),

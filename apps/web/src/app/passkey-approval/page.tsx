@@ -123,7 +123,7 @@ function nonReadyState(
         <Frame>
           <Heading>Sign in again to approve</Heading>
           <Body>
-            A passkey change needs a fresh sign-in. Sign in again with SSO, then approve.
+            A passkey change needs a fresh sign-in. Sign in again with SSO, then approve the change.
           </Body>
           <ActionLink href={reauthHref(requestId, reauthRef)}>Sign in with SSO</ActionLink>
         </Frame>
@@ -244,8 +244,8 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
   }
 
   if (state.status !== 'ready') {
-    const reauthRef =
-      state.status === 'stale' && auth.user ? await getCredentialCardReference(auth.user.id) : null;
+    const userId = state.status === 'stale' ? auth.user?.id : undefined;
+    const reauthRef = userId ? await getCredentialCardReference(userId) : null;
     return nonReadyState(state, requestId, auth.user?.google_user_email, reauthRef);
   }
 

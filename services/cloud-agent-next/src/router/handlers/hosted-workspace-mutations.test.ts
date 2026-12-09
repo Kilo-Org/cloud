@@ -948,7 +948,12 @@ describe('deleteHostedWorkspaceSession partial-failure recovery', () => {
     });
     expect(deleteSession).toHaveBeenCalledOnce();
     expect(mocks.markReconcilePending).not.toHaveBeenCalled();
-    expect(mocks.settleOperation).not.toHaveBeenCalled();
+    // Runtime teardown succeeded, so the Cloud Agent operation still settles; only Session
+    // Ingest's hosted tombstone remains pending.
+    expect(mocks.settleOperation).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ rowId: 'ledger-live', status: 'completed' })
+    );
   });
 
   it('does not reach runtime teardown when the ingest delete rolled back', async () => {

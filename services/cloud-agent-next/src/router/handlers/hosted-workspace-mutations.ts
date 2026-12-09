@@ -633,18 +633,18 @@ async function finishHostedWorkspaceDeletion(
     personalOnly: input.generation === undefined ? undefined : true,
   });
   const cleanup = await teardownHostedWorkspaceSession(input);
-  if (cleanup === 'pending' || ingest.hostedCleanupPending) {
-    // A pending hosted tombstone is retried by the scheduled Session Ingest sweep; a pending
-    // runtime teardown keeps the operation unsettled as before. Either way the response reports
-    // pending cleanup and no new state is added.
+  if (cleanup === 'pending') {
     return {
       success: true as const,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
-      cleanup: 'pending' as const,
+      cleanup,
     };
   }
-  return settleHostedWorkspaceDeletion(input);
+  // Runtime teardown is complete, so the Cloud Agent operation settles even when Session Ingest
+  // still owns the pending hosted tombstone. The response still reports that pending cleanup.
+  const settled = await settleHostedWorkspaceDeletion(input);
+  return ingest.hostedCleanupPending ? { ...settled, cleanup: 'pending' as const } : settled;
 }
 
 export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {

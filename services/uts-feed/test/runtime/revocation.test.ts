@@ -2,6 +2,7 @@ import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from '
 import {
   decodeBase64Url,
   encodeBase64Url,
+  feedKid,
   feedListHash,
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
@@ -36,6 +37,14 @@ const readers = poolEnv as unknown as {
 const LIST =
   '{"revoked_before":{},"revoked_sids":["g-1"],"revoked_kids":[],"revoked_pat_ids":[],"blocked_accounts":[]}';
 let listHash: string;
+
+/** Feed object `feed`'s two keys: without them a key set verifies no head. */
+function feedKeysOf(feed: number) {
+  return [0, 1].map(slot => {
+    const x = `${String(feed)}${String(slot)}${'D'.repeat(41)}`;
+    return { kty: 'OKP', crv: 'Ed25519', x, kid: feedKid(feed, x), alg: 'EdDSA', use: 'sig' };
+  });
+}
 
 type Answer = () => Promise<unknown>;
 
@@ -301,13 +310,17 @@ describe('routes', () => {
     const signer = { signer: 0, status: 'ok', readAt: Date.now() };
     const kid = `uts-token-00-${'A'.repeat(43)}`;
     const keys = [{ kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43), kid, alg: 'EdDSA', use: 'sig' }];
+    const feedKeys = feedKeysOf(0);
     const answer = {
       status: 'answered',
       answer: {
         signers: Array.from({ length: 16 }, (_, index) =>
           index === 0 ? { ...signer, keys } : { signer: index, status: 'unavailable' }
         ),
-        feeds: [0, 1].map(feed => ({ feed, status: 'unavailable' })),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: Date.now(), keys: feedKeys },
+          { feed: 1, status: 'unavailable' },
+        ],
       },
     };
     const response = await send('/revocation/bootstrap', {
@@ -320,8 +333,8 @@ describe('routes', () => {
     expect(response.status).toBe(200);
     const body = UtsBootstrapWireSchema.parse(await response.json());
     expect(body.head).toEqual(named('abc'));
-    expect(body.jwks).toEqual({ keys });
-    // Signer 0 was read now and no other signer has keys: both ages are 0, and the headers agree.
+    expect(body.jwks).toEqual({ keys: [...keys, ...feedKeys] });
+    // Signer 0 and feed 0 were read now and no other object has keys: both ages are 0.
     expect(body.key_ages).toEqual({ newest: 0, oldest: 0 });
     expect(response.headers.get('Age')).toBe('0');
     expect(response.headers.get('Kilo-Key-Set-Oldest-Age')).toBe('0');
@@ -345,6 +358,10 @@ describe('routes', () => {
           keys: keysOf(signer),
           readAt: signer === 3 ? now - 3_600_000 : now,
         })),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: now, keys: feedKeysOf(0) },
+          { feed: 1, status: 'unavailable' },
+        ],
       },
     };
     const response = await send('/revocation/bootstrap', {
@@ -512,6 +529,7 @@ describe('FeedReader entrypoint', () => {
     const keys = [
       { kty: 'OKP', crv: 'Ed25519', x, kid: `uts-token-00-${x}`, alg: 'EdDSA', use: 'sig' },
     ];
+    const feedKeys = feedKeysOf(0);
     const answer = {
       status: 'answered',
       answer: {
@@ -520,6 +538,10 @@ describe('FeedReader entrypoint', () => {
             ? { signer, status: 'ok', keys, readAt: now - 120_000 }
             : { signer, status: 'unavailable' }
         ),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: now - 120_000, keys: feedKeys },
+          { feed: 1, status: 'unavailable' },
+        ],
       },
     };
     const objects = feedReads([], []);
@@ -532,7 +554,11 @@ describe('FeedReader entrypoint', () => {
     const ctx = createExecutionContext();
     const read = FeedReaderJwksSchema.parse(await readerJwks(env, ctx));
     await waitOnExecutionContext(ctx);
-    expect(read).toEqual({ status: 'ok', jwks: { keys }, keyAges: { newest: 120, oldest: 120 } });
+    expect(read).toEqual({
+      status: 'ok',
+      jwks: { keys: [...keys, ...feedKeys] },
+      keyAges: { newest: 120, oldest: 120 },
+    });
     expect(objects.calls).toEqual([]);
   });
 

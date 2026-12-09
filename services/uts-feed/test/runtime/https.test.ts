@@ -2,6 +2,7 @@ import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from '
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   encodeBase64Url,
+  feedKid,
   feedListHash,
   UTS_FEED_HTTPS_WORKLOADS,
   type FeedReadsBinding,
@@ -45,8 +46,13 @@ const KID = `uts-token-00-${'A'.repeat(43)}`;
 const KEYS = [
   { kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43), kid: KID, alg: 'EdDSA', use: 'sig' },
 ];
+/** Feed object 0's keys: a key set that verifies the feed head, without which it is no set. */
+const FEED_KEYS = [0, 1].map(slot => {
+  const x = `B${String(slot).padStart(2, '0')}${'C'.repeat(40)}`;
+  return { kty: 'OKP', crv: 'Ed25519', x, kid: feedKid(0, x), alg: 'EdDSA', use: 'sig' };
+});
 
-/** The mint Worker's signer-keys answer: signer 0 keyed, read now; every other one unavailable. */
+/** The mint Worker's signer-keys answer: signer 0 and feed object 0 keyed, read now. */
 function signerAnswer() {
   return {
     status: 'answered',
@@ -56,7 +62,10 @@ function signerAnswer() {
           ? { signer, status: 'ok', readAt: Date.now(), keys: KEYS }
           : { signer, status: 'unavailable' }
       ),
-      feeds: [0, 1].map(feed => ({ feed, status: 'unavailable' })),
+      feeds: [
+        { feed: 0, status: 'ok', readAt: Date.now(), keys: FEED_KEYS },
+        { feed: 1, status: 'unavailable' },
+      ],
     },
   };
 }
@@ -171,7 +180,7 @@ describe('the HTTPS feed without an STS issuer', () => {
     const env = envOf({ UTS_ENVIRONMENT: 'production' }, feedReads().binding);
     const response = await get('/.well-known/jwks.json', env);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ keys: KEYS });
+    expect(await response.json()).toEqual({ keys: [...KEYS, ...FEED_KEYS] });
   });
 });
 
@@ -293,7 +302,7 @@ describe('the caller check', () => {
       expect(bootstrap.status).toBe(200);
       expect(bootstrap.headers.get('Cache-Control')).toBe('no-store');
       expect(Number(bootstrap.headers.get('Kilo-Feed-Head-Age'))).toBeGreaterThanOrEqual(3);
-      expect(await bootstrap.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+      expect(await bootstrap.json()).toMatchObject({ head, jwks: { keys: [...KEYS, ...FEED_KEYS] } });
       expect(fetched).toEqual([`${TEST_STS_ISSUER}/.well-known/jwks.json`]);
     }
   );
@@ -381,7 +390,7 @@ describe('the production feed as deployed', () => {
     for (const workload of ['web', 'ai-gateway']) {
       const admitted = await get('/revocation/bootstrap', env, await headersFor(workload));
       expect(admitted.status).toBe(200);
-      expect(await admitted.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+      expect(await admitted.json()).toMatchObject({ head, jwks: { keys: [...KEYS, ...FEED_KEYS] } });
     }
     expect(fetched).toEqual([`${issuer}/.well-known/jwks.json`]);
   });
@@ -431,7 +440,7 @@ describe('the production feed as deployed', () => {
     const responses = await burst;
     expect(responses.map(response => response.status)).toEqual(Array(64).fill(200));
     for (const response of responses) {
-      expect(await response.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+      expect(await response.json()).toMatchObject({ head, jwks: { keys: [...KEYS, ...FEED_KEYS] } });
     }
     expect(reads.calls).toEqual(['head 0', 'head 0', 'list 0']);
   });

@@ -296,13 +296,14 @@ request without another passkey check in any of these cases:
 
 - the browser sign-in is less than 10 minutes old;
 - this browser session already passed a passkey gate step-up in the last 10 minutes;
-- the approved organization already holds an active consent for your app that covers the requested
-  scopes.
+- the approved organization already holds an active consent for your app with the exact requested
+  scope set.
 
-Two checks decide reuse, and they tolerate different scope sets. The request is approved with no
-page when an active consent for its organization covers the requested scopes. Writing a new consent
-reuses an existing one only when the requested scope set matches it exactly, so a consent that holds
-more scopes never stands in for a narrower request.
+When the request arrives, Kilo skips the consent page entirely if the request's organization already
+holds an active consent covering the requested scopes (including a broader scope set). Once the
+consent page is shown, plain `Allow` bypasses the passkey prompt and reuses an existing consent on
+`POST` only when the selected organization holds an active consent with the exact requested scope
+set.
 
 Otherwise the page says the sign-in is stale and labels its button `Allow with passkey`: one click
 runs the passkey check and then submits the form. On a browser that cannot run that check for this

@@ -1626,6 +1626,36 @@ describe('consent step-up per organization', () => {
     expect(page.element('consent-step-up-notice').hidden).toBe(true);
     expect(page.element('passkey-unavailable').hidden).toBe(true);
   });
+
+  it('freezes the organization picker during the passkey check and re-enables it before submitting', async () => {
+    let disabledDuringCeremony: boolean | null = null;
+    const page = await load(picked(ORG_B), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      get: async () => {
+        disabledDuringCeremony = page.element('consent-organization').disabled;
+        return await assertionCredential();
+      },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(disabledDuringCeremony).toBe(true);
+    expect(page.element('consent-organization').disabled).toBe(false);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('cancels auto-submit and re-enables the picker if the organization changes mid-ceremony', async () => {
+    const page = await load(picked(ORG_B), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      get: async () => {
+        page.element('consent-organization').value = 'personal';
+        return await assertionCredential();
+      },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-organization').disabled).toBe(false);
+    expect(page.element('consent-form').submits).toBe(0);
+  });
 });
 
 describe('passkey step-up page', () => {

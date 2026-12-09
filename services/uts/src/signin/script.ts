@@ -1387,6 +1387,7 @@ const SCRIPT = `'use strict';
       choice = null;
       consentForm.removeAttribute('aria-busy');
       enable(false);
+      if (orgSelect !== null) orgSelect.disabled = false;
       // Allowing needs a passkey this account does not have: an organization that reuses a
       // consent still allows without one, so only a step-up option keeps Allow out.
       if (noPasskey && allowButton !== null) allowButton.disabled = syncStepUp() ?? true;
@@ -1415,9 +1416,15 @@ const SCRIPT = `'use strict';
       // fires \`invalid\` and no submit event; the page must not stay locked then.
       const invalid = () => release();
       consentForm.addEventListener('invalid', invalid, true);
+      const selectedOrg = orgSelect !== null ? orgSelect.value : null;
+      if (orgSelect !== null) orgSelect.disabled = true;
       try {
         status('Confirm with your passkey.');
         await assertion('step_up');
+        if (orgSelect !== null && orgSelect.value !== selectedOrg) {
+          release();
+          return;
+        }
         submitter.removeAttribute('data-step-up');
         release();
         consentForm.requestSubmit(submitter);

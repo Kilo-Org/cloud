@@ -7738,6 +7738,10 @@ export const cloud_agent_worktrees = pgTable(
       .notNull()
       .references(() => kilocode_users.id, { onDelete: 'restrict' }),
     organization_id: uuid().references(() => organizations.id, { onDelete: 'restrict' }),
+    // 1 = legacy chat-owned workspace (requires >=1 chat, placement in SessionDO).
+    // 2 = workspace-first sandbox (0-chat capable, survives last-chat delete,
+    //     spec owned by SandboxControl DO).
+    version: integer().notNull().default(1),
     folder_id: uuid().references(() => cloud_agent_workspace_folders.id, { onDelete: 'set null' }),
     parent_worktree_id: text().references((): AnyPgColumn => cloud_agent_worktrees.worktree_id, {
       onDelete: 'set null',
@@ -13293,6 +13297,10 @@ export const operation_ledgers = pgTable(
       table.operation_key
     ),
     index('IDX_operation_ledgers_status_expires_at').on(table.status, table.expires_at),
+    index('IDX_operation_ledgers_sandbox_v1_expires_at')
+      .on(table.expires_at)
+      .concurrently()
+      .where(sql`${table.domain} = 'sandbox_v1'`),
     index('IDX_operation_ledgers_admin_renewal_batch')
       .on(table.intent, table.resource_key, table.status)
       .concurrently()

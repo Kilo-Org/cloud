@@ -662,3 +662,91 @@ describe('workspace delegation and child registry', () => {
     ).rejects.toThrow();
   });
 });
+
+describe('workspace-first establishment', () => {
+  const organizationId = '44444444-4444-4444-8444-444444444444';
+
+  it('records identity without granting authority, delegation or child launch', async () => {
+    const { workspace, seed } = fixture();
+    // A workspace created before its first chat has no anchor chat to adopt.
+    seed.current = null;
+    await expect(
+      workspace.establishFromWorkspace({
+        ownerId,
+        organizationId: null,
+        worktreeId,
+      })
+    ).resolves.toBe('established');
+
+    await expect(workspace.describe()).resolves.toEqual({
+      state: 'unestablished',
+      authorizationId: null,
+      worktreeId,
+      organizationId: null,
+    });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    await expect(workspace.listChildren({ limit: 5 })).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+    await expect(
+      workspace.authorizeChild({
+        authority: {
+          version: 1,
+          ownerId,
+          parentSessionId: workspaceSessionId,
+          organizationId: null,
+          authorizationId,
+          expiresAt: Math.floor(now.getTime() / 1000) + 3600,
+        },
+        childSessionId,
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+  });
+
+  it('is idempotent and refuses a different identity', async () => {
+    const { workspace, storage } = fixture();
+    const principal = { ownerId, organizationId: null, worktreeId };
+    await expect(workspace.establishFromWorkspace(principal)).resolves.toBe('established');
+    await expect(workspace.establishFromWorkspace(principal)).resolves.toBe('unchanged');
+    await expect(workspace.establishFromWorkspace({ ...principal, organizationId })).resolves.toBe(
+      'denied'
+    );
+    await expect(
+      workspace.establishFromWorkspace({
+        ...principal,
+        worktreeId: 'worktree_22345678-1234-4234-8234-123456789abc',
+      })
+    ).resolves.toBe('denied');
+    expect(await storage.get('identity')).toMatchObject({
+      ownerId,
+      organizationId: null,
+      worktreeId,
+    });
+  });
+
+  it('refuses adoption when the first chat is from another scope', async () => {
+    const { workspace, seed } = fixture();
+    await workspace.establishFromWorkspace({ ownerId, organizationId, worktreeId });
+    expect(seed.current).not.toBeNull();
+
+    await expect(workspace.describe()).resolves.toMatchObject({
+      state: 'unestablished',
+      worktreeId,
+      organizationId,
+    });
+    await expect(workspace.issueMcpGrant({ ...binding, organizationId })).resolves.toBeUndefined();
+  });
+
+  it('deletes a workspace that never established an authority, repeatedly', async () => {
+    const { workspace, seed, storage } = fixture();
+    seed.current = null;
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'unestablished' });
+    await workspace.markDeleted();
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    const tombstone = await storage.get('deleted');
+    await workspace.markDeleted();
+    expect(await storage.get('deleted')).toEqual(tombstone);
+    expect(await storage.get('authority')).toBeUndefined();
+    expect(await storage.get('identity')).toBeUndefined();
+  });
+});

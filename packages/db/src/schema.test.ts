@@ -89,6 +89,27 @@ describe('cloud agent stacked workspace schema', () => {
       .where(inArray(schema.organizations.id, [organizationId, otherOrganizationId]));
   });
 
+  it('defaults worktrees to version 1 and preserves version 2 on tombstones', async () => {
+    const [legacy, workspace] = await schemaTestDb.db
+      .insert(schema.cloud_agent_worktrees)
+      .values([
+        { worktree_id: `worktree_${crypto.randomUUID()}`, kilo_user_id: userId },
+        { worktree_id: `worktree_${crypto.randomUUID()}`, kilo_user_id: userId, version: 2 },
+      ])
+      .returning();
+    expect(legacy?.version).toBe(1);
+    if (!workspace) throw new Error('Missing workspace after insert');
+    const [tombstone] = await schemaTestDb.db
+      .update(schema.cloud_agent_worktrees)
+      .set({
+        deletion_started_at: sql`now()`,
+        deletion_completed_at: sql`now()`,
+      })
+      .where(eq(schema.cloud_agent_worktrees.worktree_id, workspace.worktree_id))
+      .returning();
+    expect(tombstone?.version).toBe(2);
+  });
+
   it('nulls a deleted worktree parent without losing the child base or sidebar position', async () => {
     const parentId = `workspace_${crypto.randomUUID()}`;
     const childId = `workspace_${crypto.randomUUID()}`;
@@ -3508,5 +3529,21 @@ describe('user deletion queue invariants', () => {
         cause: { constraint: 'user_deletion_steps_manual_evidence_check' },
       });
     });
+  });
+});
+
+describe('sandbox operation ledger schema', () => {
+  it('has a valid expiry index limited to sandbox v1 receipts', async () => {
+    const { rows } = await schemaTestDb.db.execute(sql`
+      SELECT idx.indisvalid AS valid,
+        pg_get_indexdef(idx.indexrelid, 1, true) AS column_name,
+        pg_get_expr(idx.indpred, idx.indrelid) AS predicate
+      FROM pg_index idx
+      WHERE idx.indrelid = 'public.operation_ledgers'::regclass
+        AND idx.indexrelid = 'public."IDX_operation_ledgers_sandbox_v1_expires_at"'::regclass
+    `);
+    expect(rows).toEqual([
+      { valid: true, column_name: 'expires_at', predicate: "(domain = 'sandbox_v1'::text)" },
+    ]);
   });
 });

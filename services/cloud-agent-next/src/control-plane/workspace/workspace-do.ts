@@ -28,15 +28,19 @@ import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   WorkspaceAuthorityRecordSchema,
+  WorkspaceIdentityRecordSchema,
   assertWorkspaceAuthority,
   deriveWorkspaceRuntimeAuthorization,
   matchesWorkspaceMcpBinding,
   signWorkspaceMcpGrant,
   workspaceAuthorityFromAnchor,
   workspaceAuthorityUnavailableReason,
+  workspacePrincipalSchema,
   workspaceSessionIdForScope,
   workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
+  type WorkspaceIdentityRecord,
+  type WorkspacePrincipal,
   type WorkspaceSpawnContext,
   type WorkspaceChildEntry,
   type WorkspaceMcpBinding,
@@ -60,6 +64,7 @@ import { callWorkspaceUtsGrant } from '../../workspace-uts-grants.js';
 const RECORD_KEY = 'authority';
 const DELETED_KEY = 'deleted';
 const UNADOPTABLE_UNTIL_KEY = 'unadoptable_until';
+const IDENTITY_KEY = 'identity';
 // A workspace whose creating chat cannot launch children is asked again only after this.
 const UNADOPTABLE_RECHECK_MS = 10 * 60_000;
 const CHILD_PREFIX = 'child:';
@@ -107,6 +112,16 @@ export type WorkspaceAuthorityDescription = {
 };
 
 type LiveAuthority<T> = { record: WorkspaceAuthorityRecord; value: T };
+
+type WorkspaceLifecycleReason =
+  | 'workspace_identity_established'
+  | 'workspace_identity_unchanged'
+  | 'workspace_identity_conflict'
+  | 'workspace_identity_mismatch'
+  | 'workspace_deleted'
+  | 'workspace_deleted_unestablished';
+
+export type WorkspaceEstablishment = 'established' | 'unchanged' | 'denied';
 
 /**
  * The live renewal checks of the stored delegation, as `renewLive` passes them.
@@ -335,7 +350,18 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     const absent = { authorizationId: null, worktreeId: null, organizationId: null };
     if (await this.isDeleted()) return { state: 'deleted', ...absent };
     const record = await this.record();
-    if (record === undefined) return { state: 'unestablished', ...absent };
+    if (record === undefined) {
+      // A workspace-first sandbox has an identity before any chat gives it
+      // authority. It still reports unestablished: it may not launch children
+      // or issue an MCP credential.
+      const identity = await this.readIdentity();
+      return {
+        state: 'unestablished',
+        authorizationId: null,
+        worktreeId: identity?.worktreeId ?? null,
+        organizationId: identity?.organizationId ?? null,
+      };
+    }
     const unavailable = workspaceAuthorityUnavailableReason(record, Date.now());
     return {
       state:
@@ -348,6 +374,67 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       worktreeId: record.worktreeId,
       organizationId: record.organizationId,
     };
+  }
+
+  /**
+   * Records the identity of a workspace created before its first chat. This
+   * writes no authority record, so child launch, delegation and the MCP
+   * credential stay denied until an authorized chat is adopted. A repeat with
+   * the same identity succeeds; a different identity or a deleted workspace is
+   * denied.
+   */
+  async establishFromWorkspace(input: unknown): Promise<WorkspaceEstablishment> {
+    let principal: WorkspacePrincipal;
+    try {
+      principal = workspacePrincipalSchema.parse(input);
+    } catch {
+      return this.refuseEstablishment('workspace_identity_conflict');
+    }
+    if (
+      this.ownerId === null ||
+      this.workspaceSessionId === null ||
+      principal.ownerId !== this.ownerId
+    ) {
+      return this.refuseEstablishment('workspace_identity_conflict');
+    }
+    if (await this.isDeleted()) return this.refuseEstablishment('workspace_identity_mismatch');
+    let identity: WorkspaceIdentityRecord;
+    try {
+      identity = WorkspaceIdentityRecordSchema.parse({
+        version: 1,
+        workspaceSessionId: this.workspaceSessionId,
+        worktreeId: principal.worktreeId,
+        ownerId: principal.ownerId,
+        organizationId: principal.organizationId,
+        establishedAt: Date.now(),
+      });
+    } catch {
+      return this.refuseEstablishment('workspace_identity_mismatch');
+    }
+    const stored = await this.readIdentity();
+    if (stored !== undefined) {
+      if (
+        stored.ownerId !== identity.ownerId ||
+        stored.organizationId !== identity.organizationId ||
+        stored.worktreeId !== identity.worktreeId
+      ) {
+        return this.refuseEstablishment('workspace_identity_conflict');
+      }
+      this.lifecycleDiagnostic('workspace_identity_unchanged');
+      return 'unchanged';
+    }
+    const authority = await this.readRecord();
+    if (
+      authority !== undefined &&
+      (authority.ownerId !== identity.ownerId ||
+        authority.organizationId !== identity.organizationId ||
+        authority.worktreeId !== identity.worktreeId)
+    ) {
+      return this.refuseEstablishment('workspace_identity_mismatch');
+    }
+    await this.ctx.storage.put(IDENTITY_KEY, identity);
+    this.lifecycleDiagnostic('workspace_identity_established');
+    return 'established';
   }
 
   /**
@@ -464,15 +551,25 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   /**
    * Permanently ends this workspace's authority. The tombstone is written
    * first, so a crash in between leaves a denied workspace rather than one that
-   * could be adopted again.
+   * could be adopted again. Calling it repeatedly keeps the first tombstone
+   * and clears any keys or registry entries a previous call left behind. A
+   * workspace that never established an authority is deleted the same way.
    */
   async markDeleted(): Promise<void> {
-    await this.ctx.storage.put(DELETED_KEY, { deletedAt: Date.now() });
-    await this.ctx.storage.delete([RECORD_KEY, UNADOPTABLE_UNTIL_KEY]);
+    const alreadyDeleted = await this.isDeleted();
+    const hadIdentity = (await this.readIdentity()) !== undefined;
+    const hadAuthority = (await this.readRecord()) !== undefined;
+    if (!alreadyDeleted) await this.ctx.storage.put(DELETED_KEY, { deletedAt: Date.now() });
+    await this.ctx.storage.delete([RECORD_KEY, UNADOPTABLE_UNTIL_KEY, IDENTITY_KEY]);
     for (;;) {
       const batch = await this.ctx.storage.list({ prefix: CHILD_PREFIX, limit: 128 });
       if (batch.size === 0) break;
       await this.ctx.storage.delete([...batch.keys()]);
+    }
+    if (!alreadyDeleted) {
+      this.lifecycleDiagnostic(
+        hadIdentity || hadAuthority ? 'workspace_deleted' : 'workspace_deleted_unestablished'
+      );
     }
   }
 
@@ -618,6 +715,20 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (await this.isDeleted()) return undefined;
     const existing = await this.readRecord();
     if (existing !== undefined) return existing;
+    // A workspace-first sandbox recorded its identity before any chat. Only the
+    // same owner, tenant and worktree may adopt authority, so a first chat from
+    // another scope cannot take over the workspace.
+    const identity = await this.readIdentity();
+    if (
+      identity !== undefined &&
+      (identity.ownerId !== record.ownerId ||
+        identity.organizationId !== record.organizationId ||
+        identity.worktreeId !== record.worktreeId)
+    ) {
+      this.lifecycleDiagnostic('workspace_identity_mismatch');
+      await this.ctx.storage.put(UNADOPTABLE_UNTIL_KEY, Date.now() + UNADOPTABLE_RECHECK_MS);
+      return undefined;
+    }
     const entries: Record<string, unknown> = {};
     for (const child of seed.children) {
       const parsed = childRegistrationSchema.safeParse(child);
@@ -655,6 +766,35 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       return undefined;
     }
     return parsed.data;
+  }
+
+  private async readIdentity(): Promise<WorkspaceIdentityRecord | undefined> {
+    const parsed = WorkspaceIdentityRecordSchema.safeParse(
+      await this.ctx.storage.get(IDENTITY_KEY)
+    );
+    if (
+      !parsed.success ||
+      parsed.data.ownerId !== this.ownerId ||
+      parsed.data.workspaceSessionId !== this.workspaceSessionId
+    ) {
+      return undefined;
+    }
+    return parsed.data;
+  }
+
+  private refuseEstablishment(reason: WorkspaceLifecycleReason): 'denied' {
+    this.lifecycleDiagnostic(reason);
+    return 'denied';
+  }
+
+  private lifecycleDiagnostic(reason: WorkspaceLifecycleReason): void {
+    try {
+      logger
+        .withFields({ event: 'cloud_agent_workspace_lifecycle', reason })
+        .info('Cloud Agent workspace lifecycle');
+    } catch {
+      // Logging must not change lifecycle decisions.
+    }
   }
 
   private async isDeleted(): Promise<boolean> {

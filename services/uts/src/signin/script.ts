@@ -311,7 +311,7 @@ const SCRIPT = `'use strict';
     if (!result.ok && result.data.error === 'gate_required') {
       status('Confirm with your passkey.');
       // The step-up belongs to the session this page showed: another tab's cookie never
-      // completes it for the account named here. `device` marks the one page whose refusal
+      // completes it for the account named here. device marks the one page whose refusal
       // offers the SSO recovery; the assertion sends it as a header, never in the body.
       const expectedSessionId = element.dataset.sessionId;
       await assertion('step_up', {

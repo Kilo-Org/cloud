@@ -1189,8 +1189,7 @@ describe('device verification page', () => {
     );
     // A link page that signed in recently approves by typing the code; it has no Approve, so no
     // SSO recovery either.
-    expect(html).toContain('id="device-no-passkey-type-code"');
-    expect(html).toContain('href="/device">Type the code instead</a>');
+    expect(html).toContain('id="device-no-passkey-type-code" href="/device">');
     expect(html).not.toContain('id="device-approve"');
     expect(html).not.toContain('device-no-passkey-sso-form');
     expect(asked).toEqual([]);

@@ -836,7 +836,9 @@ export function deviceNoPasskeyBlocked(
  * with the one recovery that can: typing the code instead for a fresh link page, SSO or a new
  * sign-in otherwise. The page also renders it hidden for a session that can approve now, so the
  * script can show it when a passkey is removed or the sign-in ages past 10 minutes before the
- * press. `ssoAvailable` is whether this deployment can start SSO at all.
+ * press. `ssoAvailable` is whether this page may offer the SSO recovery form: on a blocked page,
+ * whether the address's domain can start domain SSO now; on an approvable page, whether SSO is
+ * configured so the hidden form is ready if a reactive refusal confirms it.
  */
 export function deviceApprovalPage(
   userCode: string,

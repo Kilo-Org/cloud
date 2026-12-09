@@ -27,6 +27,11 @@ export const SIGN_IN_METHOD_CHANGE_REFUSAL_CODES = {
   codeCooldown: 'sign_in_method_code_cooldown',
   /** The code email could not be sent. */
   codeSendFailed: 'sign_in_method_code_send_failed',
+  /**
+   * The change waits on the account's Web-to-UTS copy: UTS must hold a pending mirror update
+   * before a removal reaches it. Retryable; nothing was changed.
+   */
+  copyPending: 'sign_in_method_copy_pending',
 } as const;
 
 export type SignInMethodChangeRefusal = keyof typeof SIGN_IN_METHOD_CHANGE_REFUSAL_CODES;
@@ -44,6 +49,8 @@ export const SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES: Readonly<
   codeLocked: `Too many incorrect codes. Wait ${SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES} minutes, then send a new code.`,
   codeCooldown: 'A code was sent a short time ago. Wait one minute before you send a new code.',
   codeSendFailed: 'We could not send the code email. Try again in a few minutes.',
+  copyPending:
+    'We could not finish saving your sign-in methods. Nothing was changed. Try again in a moment.',
 };
 
 /** The page error code for a change that did not come from a browser session. */
@@ -61,6 +68,8 @@ export const SIGN_IN_METHOD_CODE_LOCKED_ERROR = 'SIGN-IN-METHOD-CODE-LOCKED';
 export const SIGN_IN_METHOD_CODE_COOLDOWN_ERROR = 'SIGN-IN-METHOD-CODE-COOLDOWN';
 /** The page error code for a code email that could not be sent. The person can try again. */
 export const SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR = 'SIGN-IN-METHOD-CODE-SEND-FAILED';
+/** The page error code for a change that waits on a pending copy to UTS. Retryable. */
+export const SIGN_IN_METHOD_COPY_PENDING_ERROR = 'SIGN-IN-METHOD-COPY-PENDING';
 
 export const SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   [SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR]:
@@ -72,6 +81,7 @@ export const SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES: Readonly<Record<string, strin
   [SIGN_IN_METHOD_CODE_LOCKED_ERROR]: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.codeLocked,
   [SIGN_IN_METHOD_CODE_COOLDOWN_ERROR]: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.codeCooldown,
   [SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR]: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.codeSendFailed,
+  [SIGN_IN_METHOD_COPY_PENDING_ERROR]: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.copyPending,
 };
 
 const PAGE_ERROR_FOR_UPSTREAM_CODE: Readonly<Record<string, string>> = {
@@ -83,6 +93,7 @@ const PAGE_ERROR_FOR_UPSTREAM_CODE: Readonly<Record<string, string>> = {
   [SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.codeLocked]: SIGN_IN_METHOD_CODE_LOCKED_ERROR,
   [SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.codeCooldown]: SIGN_IN_METHOD_CODE_COOLDOWN_ERROR,
   [SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.codeSendFailed]: SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR,
+  [SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.copyPending]: SIGN_IN_METHOD_COPY_PENDING_ERROR,
 };
 
 /** Whether a REST route's error code is one of the sign-in method change refusals. */

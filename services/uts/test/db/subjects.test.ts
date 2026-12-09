@@ -9,6 +9,7 @@ import type {
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { liveWebSession } from '../../src/bff/session-queries';
+import { liveBrowserSessionFeedEntriesQuery } from '../../src/bff/session-end';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
@@ -2765,5 +2766,47 @@ describe('round-3 review fixes', () => {
     expect(
       afterExpiry.feedEntries.some(entry => entry.kind === 'session' && entry.id === secondSession)
     ).toBe(true);
+  });
+});
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  Plans?: PlanNode[];
+};
+
+function planNodes(node: PlanNode): PlanNode[] {
+  return [node, ...(node.Plans ?? []).flatMap(planNodes)];
+}
+
+describe('browser-session feed entry plan', () => {
+  it('probes browser_sessions_pkey and refresh_grants_pkey through the guarded UUID cast', async () => {
+    const { sql: text, params } = liveBrowserSessionFeedEntriesQuery(
+      createUtsDb(app),
+      randomUUID()
+    ).toSQL();
+    await app.query('BEGIN');
+    try {
+      // With sequential scans off the planner must reach both rows through their primary keys;
+      // the earlier `id::text = subject_id` predicate had no index to use and still planned a
+      // sequential scan.
+      await app.query('SET LOCAL enable_seqscan = off');
+      const plan = await app.query<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
+        `EXPLAIN (FORMAT JSON) ${text}`,
+        params
+      );
+      const nodes = planNodes(plan.rows[0]['QUERY PLAN'][0].Plan);
+      const browser = nodes.filter(node => node['Relation Name'] === 'browser_sessions');
+      const grants = nodes.filter(node => node['Relation Name'] === 'refresh_grants');
+      expect(browser.map(node => [node['Node Type'], node['Index Name']])).toEqual([
+        ['Index Scan', 'browser_sessions_pkey'],
+      ]);
+      expect(grants.map(node => [node['Node Type'], node['Index Name']])).toEqual([
+        ['Index Scan', 'refresh_grants_pkey'],
+      ]);
+    } finally {
+      await app.query('ROLLBACK');
+    }
   });
 });

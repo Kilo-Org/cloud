@@ -52,7 +52,7 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 });
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
-import { DrizzleQueryError } from 'drizzle-orm';
+import { DrizzleQueryError, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { createPatString } from '@kilocode/verify';
 import { getUserFromAuth, type RequiredPermissions } from './server';
@@ -62,7 +62,7 @@ import {
   type KiloApiUserVerifier,
 } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import type { User } from '@kilocode/db/schema';
-import { organization_sso_domains } from '@kilocode/db/schema';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -271,6 +271,85 @@ describe('UTS bearer admission', () => {
     expect(result.organizationId).toBe(organization.id);
     expect(result.signedOrganizationId).toBe(organization.id);
     expect(result.utsInteractiveSso).toEqual({ amr: undefined });
+  });
+
+  test('carries the token WorkOS provenance into the interactive SSO marker', async () => {
+    const user = await insertTestUser();
+    bearer(await utsToken({ sub: user.id, amr: ['sso'], sso_org: 'org_target' }));
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.utsInteractiveSso).toEqual({ amr: ['sso'], ssoOrganizationId: 'org_target' });
+  });
+
+  test('refuses an organization-bound token whose SSO session signed through another organization', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(
+      `uts-provenance-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-provenance-${crypto.randomUUID()}.example.test`,
+    });
+    // Each organization carries its own WorkOS id: the column is unique.
+    const ssoOrganizationId = `org_${crypto.randomUUID()}`;
+    await db
+      .update(organizations)
+      .set({ external_org_id: ssoOrganizationId })
+      .where(eq(organizations.id, organization.id));
+    bearer(
+      await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: 'org_other' })
+    );
+
+    const result = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(403);
+    expect(result.utsRefusal).toEqual({ error: 'access_denied' });
+  });
+
+  test('admits an organization-bound token whose SSO session signed through it', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(
+      `uts-provenance-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-provenance-${crypto.randomUUID()}.example.test`,
+    });
+    const ssoOrganizationId = `org_${crypto.randomUUID()}`;
+    await db
+      .update(organizations)
+      .set({ external_org_id: ssoOrganizationId })
+      .where(eq(organizations.id, organization.id));
+    bearer(
+      await utsToken({
+        sub: user.id,
+        org: organization.id,
+        amr: ['sso'],
+        sso_org: ssoOrganizationId,
+      })
+    );
+
+    const result = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    });
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.user?.id).toBe(user.id);
+    expect(result.utsInteractiveSso).toEqual({
+      amr: ['sso'],
+      ssoOrganizationId,
+    });
   });
 
   test('a UTS caller carries no Kilo staff permission', async () => {

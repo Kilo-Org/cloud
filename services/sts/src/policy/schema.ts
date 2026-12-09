@@ -497,6 +497,9 @@ export const Q71_CLOUDFLARE_DEPLOY_CARVE_OUT = {
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main',
+    'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main',
     'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main',
   ],
 } as const;

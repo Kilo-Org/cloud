@@ -57,7 +57,12 @@ permissions: {}
 
 jobs:
   deploy:
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker != 'o11y'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.worker != 'o11y' &&
+      inputs.worker != 'uts' &&
+      inputs.worker != 'uts-feed'
     # The called job keeps deploy-workers.yml's existing STS identity and environment.
     uses: ./.github/workflows/deploy-workers.yml
     permissions:
@@ -79,6 +84,41 @@ jobs:
       cancel-in-progress: false
       queue: max
     uses: ./.github/workflows/deploy-o11y.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    with:
+      pinned_version_id: ${{ inputs.version_id }}
+      pinned_reason: ${{ inputs.reason }}
+
+  # uts and uts-feed deploy under their own STS policies, whose tokens are scoped to one script tag
+  # and which deploy-workers.yml's shared identity cannot mint. sts still pins through
+  # deploy-workers.yml under ci-deploy-cloud, which names sts until ci-deploy-sts is live (Phase 1
+  # expand). Each pin takes the same shared Worker deploy lock as the deploy-workers.yml call, so
+  # only one production deploy runs at a time.
+  deploy-uts:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'uts'
+    concurrency:
+      group: deploy-workers-production
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/deploy-uts.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    with:
+      pinned_version_id: ${{ inputs.version_id }}
+      pinned_reason: ${{ inputs.reason }}
+
+  deploy-uts-feed:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'uts-feed'
+    concurrency:
+      group: deploy-workers-production
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/deploy-uts-feed.yml
     permissions:
       contents: read
       actions: read

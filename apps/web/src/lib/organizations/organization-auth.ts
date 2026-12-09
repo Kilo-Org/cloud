@@ -283,6 +283,9 @@ export async function getAuthorizedOrgContext(
         ...(auth.signedOrganizationId !== undefined && {
           tokenOrganizationId: auth.signedOrganizationId,
         }),
+        ...(auth.utsInteractiveSso.ssoOrganizationId !== undefined && {
+          ssoOrganizationId: auth.utsInteractiveSso.ssoOrganizationId,
+        }),
       });
     } catch {
       return {

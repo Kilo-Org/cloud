@@ -38,6 +38,8 @@ export type AttributionIdentityClaims =
       organizationId: string;
       amr: readonly string[] | undefined;
       interactive: boolean;
+      tokenOrganizationId: string | undefined;
+      ssoOrganizationId: string | undefined;
     };
 
 /** The organization roles an attribution token may act in, as the legacy claim schema names them. */
@@ -104,6 +106,12 @@ export async function findAttributionIdentityVerdict(
     !(await admitsInteractiveOrganizationCredential(db, {
       organizationId: claims.organizationId,
       amr: claims.amr,
+      ...(claims.tokenOrganizationId !== undefined && {
+        tokenOrganizationId: claims.tokenOrganizationId,
+      }),
+      ...(claims.ssoOrganizationId !== undefined && {
+        ssoOrganizationId: claims.ssoOrganizationId,
+      }),
     }))
   ) {
     return { admitted: false, refusal: 'sso_required' };

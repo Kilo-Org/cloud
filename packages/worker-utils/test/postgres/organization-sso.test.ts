@@ -309,6 +309,76 @@ describe('admitsInteractiveOrganizationCredential', () => {
     ).resolves.toBe(false);
   });
 
+  it('matches the WorkOS provenance against the policy source binding', async () => {
+    const organization = await createOrganization(
+      { name: 'Worker Provenance Organization', external_org_id: 'org_target' },
+      [domain()]
+    );
+
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_target',
+      })
+    ).resolves.toBe(true);
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_other',
+      })
+    ).resolves.toBe(false);
+    // A session minted before UTS recorded provenance keeps the amr-only admission.
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+      })
+    ).resolves.toBe(true);
+  });
+
+  it('refuses a named provenance for an organization that binds no WorkOS organization', async () => {
+    const organization = await createOrganization(
+      { name: 'Worker Unbound Provenance Organization' },
+      [domain()]
+    );
+
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_target',
+      })
+    ).resolves.toBe(false);
+  });
+
+  it('matches the inherited policy provenance against the parent binding', async () => {
+    const parent = await createOrganization(
+      { name: 'Worker Provenance Parent', external_org_id: 'org_parent' },
+      [domain()]
+    );
+    const child = await createOrganization({
+      name: 'Worker Provenance Child',
+      parent_organization_id: parent.id,
+    });
+
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: child.id,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_parent',
+      })
+    ).resolves.toBe(true);
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: child.id,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_target',
+      })
+    ).resolves.toBe(false);
+  });
+
   it('refuses every sign-in record when the policy is misconfigured', async () => {
     const parent = await createOrganization(
       { name: 'Worker Refuse Deleted Parent', deleted_at: new Date().toISOString() },

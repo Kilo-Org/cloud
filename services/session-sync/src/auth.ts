@@ -158,7 +158,14 @@ type AccountCredential =
       pepper: string | null;
       deviceSessionID: string | undefined;
     }
-  | { kind: 'uts'; userID: string; amr: readonly string[] | undefined; interactive: boolean };
+  | {
+      kind: 'uts';
+      userID: string;
+      amr: readonly string[] | undefined;
+      interactive: boolean;
+      ssoOrganizationId?: string;
+      tokenOrganizationId?: string;
+    };
 type Credential = AccountCredential & { expiresAt: number };
 
 /** Refuses a secret that is missing or shorter than the minimum this Worker requires. */
@@ -383,6 +390,12 @@ async function checkAccount(
     !(await admitsInteractiveOrganizationCredential(db, {
       organizationId: organizationID,
       amr: credential.amr,
+      ...(credential.tokenOrganizationId !== undefined && {
+        tokenOrganizationId: credential.tokenOrganizationId,
+      }),
+      ...(credential.ssoOrganizationId !== undefined && {
+        ssoOrganizationId: credential.ssoOrganizationId,
+      }),
     }))
   ) {
     if (denial !== undefined) denial.code = 'sso_required';
@@ -395,7 +408,12 @@ async function checkAccount(
 export async function authorizeUtsAccount(
   env: Pick<AuthEnv, 'HYPERDRIVE'>,
   principal: Principal,
-  identity: { amr: readonly string[] | undefined; interactive: boolean } = {
+  identity: {
+    amr: readonly string[] | undefined;
+    interactive: boolean;
+    ssoOrganizationId?: string;
+    tokenOrganizationId?: string;
+  } = {
     amr: undefined,
     interactive: false,
   }
@@ -523,6 +541,10 @@ async function exchangeRequest(
         expiresAt: decision.claims.exp,
         amr: decision.claims.amr,
         interactive: isInteractiveUserUtsGrant(decision.claims),
+        ...(decision.claims.org !== undefined && { tokenOrganizationId: decision.claims.org }),
+        ...(decision.claims.sso_org !== undefined && {
+          ssoOrganizationId: decision.claims.sso_org,
+        }),
       };
     } else {
       const nextAuthSecret = requireSecret(
@@ -685,6 +707,8 @@ export async function verifyUtsCredential(
     const denied = await authorizeUtsAccount(env, principal.data, {
       amr: decision.claims.amr,
       interactive: isInteractiveUserUtsGrant(decision.claims),
+      ...(decision.claims.org !== undefined && { tokenOrganizationId: decision.claims.org }),
+      ...(decision.claims.sso_org !== undefined && { ssoOrganizationId: decision.claims.sso_org }),
     });
     if (denied) return denied;
     return { principal: principal.data, expiresAt: decision.claims.exp };

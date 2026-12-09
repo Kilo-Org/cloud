@@ -123,7 +123,7 @@ describe('the kid revocation write', () => {
   });
 
   it('keeps a genuinely later expiry over the floor', async () => {
-    const far = Date.now() + 3 * 24 * 60 * 60_000;
+    const far = Date.now() + 40 * 60 * 60_000;
     const entries = await record(far, firstRemovedAt);
     expect(entries[0]?.expiresAt).toBeGreaterThanOrEqual(far);
   });

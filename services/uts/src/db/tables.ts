@@ -409,6 +409,11 @@ export const deviceSessions = uts.table(
       .default(sql`'active'::uts.session_status`),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     revokeReason: revokeReason('revoke_reason'),
+    /**
+     * The WorkOS organization the SSO sign-in that created this session proved, in the same text
+     * form as `browser_sessions.sso_organization_id`. Null for a sign-in without SSO.
+     */
+    ssoOrganizationId: text('sso_organization_id'),
   },
   table => [
     index('device_sessions_account_idx')

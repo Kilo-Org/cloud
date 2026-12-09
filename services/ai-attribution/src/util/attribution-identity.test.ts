@@ -59,6 +59,8 @@ const utsClaims: AttributionIdentityClaims = {
   organizationId: ORGANIZATION_ID,
   amr: undefined,
   interactive: true,
+  tokenOrganizationId: undefined,
+  ssoOrganizationId: undefined,
 };
 
 const admitted = (organizationRole: string) => ({ admitted: true, organizationRole });
@@ -242,5 +244,45 @@ describe('findAttributionIdentityVerdict', () => {
       findAttributionIdentityVerdict(db, { ...utsClaims, interactive: false })
     ).resolves.toEqual(admitted('member'));
     expect(mockAdmitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('binds sso_org: mismatched signer is sso_required, matching and legacy admitted', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+    mockAdmitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+        ssoOrganizationId: 'org_other',
+      })
+    ).resolves.toEqual(refused('sso_required'));
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORGANIZATION_ID,
+      ssoOrganizationId: 'org_other',
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+        ssoOrganizationId: 'org_target',
+      })
+    ).resolves.toEqual(admitted('member'));
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+      })
+    ).resolves.toEqual(admitted('member'));
   });
 });

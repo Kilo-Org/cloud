@@ -72,13 +72,20 @@ function sessionAuth(user: User): typeof getUserFromAuth {
   });
 }
 
-/** A verified interactive UTS user bearer, with the SSO method its grant recorded. */
-function utsInteractiveAuth(user: User, amr: string[] | undefined): typeof getUserFromAuth {
+/** A verified interactive UTS user bearer, with the SSO method and provenance its grant recorded. */
+function utsInteractiveAuth(
+  user: User,
+  amr: string[] | undefined,
+  ssoOrganizationId?: string
+): typeof getUserFromAuth {
   return async () => ({
     user,
     authFailedResponse: null,
     userBearerFamily: 'uts',
-    utsInteractiveSso: { amr },
+    utsInteractiveSso: {
+      amr,
+      ...(ssoOrganizationId === undefined ? {} : { ssoOrganizationId }),
+    },
   });
 }
 
@@ -515,6 +522,84 @@ describe('getAuthorizedOrgContext', () => {
         expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
         await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
       }
+    });
+
+    test('refuses an interactive UTS bearer whose SSO session signed through another organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'sso-provenance.example.test',
+      });
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_target' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: utsInteractiveAuth(user, ['sso'], 'org_other'),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(403);
+        await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+      }
+    });
+
+    test('admits an interactive UTS bearer whose SSO session signed through this organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'sso-provenance.example.test',
+      });
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_target' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: utsInteractiveAuth(user, ['sso'], 'org_target'),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
+    });
+
+    test('admits an interactive UTS bearer minted before provenance was recorded', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'sso-provenance.example.test',
+      });
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_target' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: utsInteractiveAuth(user, ['sso']),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
     });
 
     test('admits an interactive UTS bearer whose SSO session covers the organization', async () => {

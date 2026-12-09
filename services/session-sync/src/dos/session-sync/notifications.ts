@@ -1,3 +1,4 @@
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -11,9 +12,10 @@ export function setStatus(
   principal: Principal,
   sessionID: string,
   request: z.infer<typeof statusRequestSchema>,
-  now: number
+  now: number,
+  producer?: HostedProducer
 ): { status: SessionStatus; notification?: SessionNotification } {
-  const meta = writable(db, principal, sessionID);
+  const meta = writable(db, principal, sessionID, producer, 'setStatus');
   if (meta.source_id !== request.sourceID)
     raise('source_conflict', 'The session source does not match');
   const previous = readStatus(db);
@@ -38,20 +40,74 @@ export function setStatus(
       },
     })
     .run();
-  update(db, { updated_at: now, last_write_at: now });
+  update(db, { updated_at: now, last_write_at: now, last_activity_at: now });
   return {
     status,
     notification: snapshot(
       db,
       'session.status.updated',
       now,
-      { ...meta, updated_at: now, last_write_at: now },
+      { ...meta, updated_at: now, last_write_at: now, last_activity_at: now },
       status
     ),
   };
 }
 
+/**
+ * Hosted status authority: the Cloud Agent control plane sets the value directly, so the write
+ * carries no expected version. A same-status write is a no-op and emits nothing; a changed value
+ * increments the version exactly as a producer write does.
+ */
+export function setHostedStatus(
+  db: Db,
+  meta: Meta,
+  value: string | null,
+  now: number
+): { status: SessionStatus | null; changed: boolean } {
+  const previous = readStatus(db);
+  if (value === null) {
+    if (!previous) return { status: null, changed: false };
+    db.delete(sessionStatus).where(eq(sessionStatus.key, KEY)).run();
+    return { status: null, changed: true };
+  }
+  if (previous?.value === value) return { status: previous, changed: false };
+  const status = { value, version: (previous?.version ?? 0) + 1, updatedAt: now };
+  db.insert(sessionStatus)
+    .values({ key: KEY, value: status.value, version: status.version, updated_at: now })
+    .onConflictDoUpdate({
+      target: sessionStatus.key,
+      set: { value: status.value, version: status.version, updated_at: now },
+    })
+    .run();
+  return { status, changed: true };
+}
+
 const titleSchema = z.object({ title: z.string().nullable().optional() });
+
+function boundedTitle(title: string): string {
+  return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+/**
+ * The notification title: a deleted session reports null, a user rename wins, and the CLI's
+ * auto-generated title applies only when no override is stored. An absent or blob-stored session
+ * entity omits the field so the consumer fetches the canonical snapshot.
+ */
+function notificationTitle(db: Db, meta: Meta): string | null | undefined {
+  if (meta.deleted_at !== null) return null;
+  if (meta.title_override !== null) return boundedTitle(meta.title_override);
+  const entity = db
+    .select({ value: entities.value })
+    .from(entities)
+    .where(and(eq(entities.kind, 'session'), eq(entities.id, meta.session_id)))
+    .get();
+  if (entity?.value === null || entity?.value === undefined) return undefined;
+  const parsed = titleSchema.safeParse(JSON.parse(entity.value));
+  if (!parsed.success) return undefined;
+  return parsed.data.title === undefined || parsed.data.title === null
+    ? null
+    : boundedTitle(parsed.data.title);
+}
 
 export function snapshot(
   db: Db,
@@ -61,17 +117,7 @@ export function snapshot(
   status: SessionStatus | null = meta?.deleted_at === null ? readStatus(db) : null
 ): SessionNotification {
   if (!meta) throw new Error('Notification requires a stored session');
-  const entity = db
-    .select({ value: entities.value })
-    .from(entities)
-    .where(and(eq(entities.kind, 'session'), eq(entities.id, meta.session_id)))
-    .get();
-  let title: string | null | undefined = meta.deleted_at === null ? undefined : null;
-  if (entity?.value !== null && entity?.value !== undefined) {
-    const parsed = titleSchema.safeParse(JSON.parse(entity.value));
-    if (parsed.success)
-      title = parsed.data.title?.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '') ?? null;
-  }
+  const title = notificationTitle(db, meta);
   return {
     version: 1,
     type,

@@ -1,7 +1,6 @@
 import type { Env } from '../env';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { resolveAccessibleKiloSession } from './session-access';
-import { withDORetry } from '@kilocode/worker-utils';
 
 export type SessionExportResult =
   | { status: 'ok'; stream: ReadableStream<Uint8Array> }
@@ -37,20 +36,10 @@ export async function getSessionExport(
     return { status: 'session_not_found' };
   }
 
-  const stub = () => getSessionIngestDO(env, { kiloUserId, sessionId });
-  if (upToMessageId !== undefined) {
-    const hasCut = await withDORetry(
-      stub,
-      s => s.hasMessageItem(upToMessageId),
-      'SessionIngestDO.hasMessageItem'
-    );
-    if (!hasCut) return { status: 'clone_cut_not_found' };
+  const stub = getSessionIngestDO(env, { kiloUserId, sessionId });
+  if (upToMessageId !== undefined && !(await stub.hasMessageItem(upToMessageId))) {
+    return { status: 'clone_cut_not_found' };
   }
 
-  const stream = await withDORetry(
-    stub,
-    s => s.getAllStream(upToMessageId),
-    'SessionIngestDO.getAllStream'
-  );
-  return { status: 'ok', stream };
+  return { status: 'ok', stream: await stub.getAllStream(upToMessageId) };
 }

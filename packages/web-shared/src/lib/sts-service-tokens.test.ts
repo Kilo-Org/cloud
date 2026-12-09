@@ -135,6 +135,30 @@ describe('stsServiceTokenIfHeldFrom over the real token client', () => {
       name: 'ServiceTokenError',
       reason: 'denied',
       deniedReason: 'scope_not_allowed',
+      code: 'denied',
+    });
+  });
+
+  test('a failed mint keeps the producer failure code for the caller', async () => {
+    const { stsServiceTokenIfHeldFrom, stsTokenFailure } = await freshModule();
+    mockFetch.mockImplementation(async () =>
+      Response.json({ status: 'unavailable', retryAfterSeconds: 5 }, { status: 503 })
+    );
+    await expect(
+      stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
+    ).resolves.toEqual({ kind: 'not_held' });
+    await settleBackground();
+
+    const failed = await stsServiceTokenIfHeldFrom(
+      STS_ISSUERS.production,
+      STS_O11Y_API_METRICS_WRITE
+    );
+    expect(failed.kind).toBe('failed');
+    if (failed.kind !== 'failed') throw new Error('expected a failed held-token read');
+    expect(stsTokenFailure(failed.error)).toEqual({
+      errorName: 'ServiceTokenError',
+      code: 'upstream_unavailable',
+      reason: 'unavailable',
     });
   });
 });

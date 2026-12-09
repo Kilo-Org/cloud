@@ -30,7 +30,7 @@ import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-token
 /**
  * The longest a region handoff waits for a cold mint. The handoffs count it inside their own
  * request budget and write locally without a token, so a slow STS cannot push the `after()` work
- * of an ai-gateway function (`maxDuration` 800 s) past its limit and lose the billing record.
+ * of an ai-gateway function (`maxDuration` 1800 s) past its limit and lose the billing record.
  */
 export const REGION_HANDOFF_TOKEN_WAIT_MS = 5_000;
 

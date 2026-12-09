@@ -5,25 +5,21 @@ import {
   accounts,
   authorityHolds,
   credentialRemovalFences,
-  orgMemberships,
   passkeyCredentials,
   pendingMailboxMoves,
   signInMethods,
-  ssoConnections,
-  ssoDomains,
   subjectTombstones,
-  webOrganizationAuthorityDomains,
-  webOrganizationAuthorityHolds,
 } from '../db/schema';
-import { lockSsoDomain, lockSubject, tryLockOrganizationAuthorityShared } from './authority-locks';
+import { lockSsoDomain, lockSubject } from './authority-locks';
+import type { RequiredSso } from './credential-authority';
 import {
   identityRef,
   importBytes,
   lockMailboxes,
   mailboxDomain,
   passkeyRef,
-  requiredSsoOrganization,
 } from './credential-authority';
+import type { OrgAuthority } from '../sso-authority/ports';
 import { recordImportReceipts } from './account-import-receipts';
 import { rejectAuthorityEffect } from './held-effects';
 import { freshReadiness } from './readiness-store';
@@ -41,7 +37,9 @@ const t = subjectTombstones;
 const m = signInMethods;
 const k = passkeyCredentials;
 const p = pendingMailboxMoves;
-const c = ssoConnections;
+
+/** The live answers an import needs, read before its transaction: the policy and the tie's organization. */
+export type ImportAuthority = { required: RequiredSso; authority: OrgAuthority | null };
 
 function hasSsoIdentity(request: ImportInput['request']) {
   const sso = request.sso_authority;
@@ -54,27 +52,8 @@ function hasSsoIdentity(request: ImportInput['request']) {
   );
 }
 
-async function lockImportAuthority(
-  tx: UtsDb,
-  orgId: string | undefined,
-  domain: string,
-  subject: string
-) {
-  // An enclosing caller may hold the shared domain lock already, so never wait for the org lock.
-  if (orgId !== undefined) {
-    if (!(await tryLockOrganizationAuthorityShared(tx, orgId))) rejectAuthorityEffect('40001');
-    const h = webOrganizationAuthorityHolds;
-    const [held] = await tx
-      .select({ id: h.intentId })
-      .from(h)
-      .where(and(eq(h.orgId, orgId), eq(h.state, 'prepared')))
-      .limit(1);
-    if (held) rejectAuthorityEffect('40001');
-  }
+async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
   await lockSsoDomain(tx, domain, 'shared');
-  const d = webOrganizationAuthorityDomains;
-  const [reservation] = await tx.select({ domain: d.domain }).from(d).where(eq(d.domain, domain));
-  if (reservation) rejectAuthorityEffect('40001');
   const h = authorityHolds;
   const [held] = await tx
     .select({ id: h.intentId })
@@ -84,7 +63,12 @@ async function lockImportAuthority(
   if (held) rejectAuthorityEffect('40001');
 }
 
-async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise<ImportRow> {
+async function coreImport(
+  tx: UtsDb,
+  input: ImportInput,
+  bulk: boolean,
+  authority: ImportAuthority
+): Promise<ImportRow> {
   const { request, rpId, environment, workload, enforceSsoPolicy } = input;
   const {
     app_user_id: subject,
@@ -94,6 +78,7 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
     verified_identities: identities,
     passkeys,
   } = request;
+  const live = authority.authority;
   const domain = mailboxDomain(email);
   const matchingSso = hasSsoIdentity(request);
   if (bulk) {
@@ -102,21 +87,15 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
     await lockMailboxes(tx, email);
     if (!identities.some(identity => identity.verified_email === email)) {
       if (sso === null) return unverified;
-      const [verified] = await tx
-        .select({ id: c.id })
-        .from(c)
-        .innerJoin(ssoDomains, eq(ssoDomains.orgId, c.orgId))
-        .where(
-          and(
-            eq(c.orgId, sso.app_organization_id),
-            eq(c.workosOrganizationId, sso.workos_organization_id),
-            eq(c.workosConnectionId, sso.workos_connection_id),
-            eq(c.status, 'active'),
-            eq(ssoDomains.domain, domain),
-            eq(ssoDomains.status, 'verified')
-          )
-        );
-      if (!verified) return ssoMismatch;
+      if (live === null || live.kind === 'unavailable')
+        return { outcome: 'retry_later', error: 'sso_connection_unknown' };
+      if (
+        live.kind !== 'ok' ||
+        !live.workosConnectionIds.includes(sso.workos_connection_id) ||
+        live.workosOrganizationId !== sso.workos_organization_id ||
+        !live.verifiedDomains.includes(domain)
+      )
+        return ssoMismatch;
     }
     if ((await freshReadiness(tx, environment)).length === 0) return notReady;
   }
@@ -134,16 +113,16 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
         .where(eq(t.subject, subject))
         .orderBy(desc(t.sourceVersion), desc(t.id));
   const deleted = tombstones.some(row => row.reason === 'account_deleted');
+  const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   if (!existing && !deleted && (bulk || enforceSsoPolicy)) {
     await lockSsoDomain(tx, domain, 'shared');
-    const required = await requiredSsoOrganization(tx, email);
     if (
       required !== undefined &&
       (!matchingSso || sso?.app_organization_id.toLowerCase() !== required)
     )
       return ssoMismatch;
   }
-  await lockImportAuthority(tx, sso?.app_organization_id, domain, subject);
+  await lockImportAuthority(tx, domain, subject);
   await lockMailboxes(tx, email);
   if (deleted) return { outcome: 'refused', error: 'deleted' };
   const pending = await tx
@@ -224,19 +203,6 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
   const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
   const ssoIds = new Set(identities.flatMap(identity => identity.workos_connection_id ?? []));
   if (sso !== null) ssoIds.add(sso.workos_connection_id);
-  const connections =
-    ssoIds.size === 0
-      ? []
-      : await tx
-          .select({
-            id: c.id,
-            externalId: c.workosConnectionId,
-            org: c.orgId,
-            externalOrg: c.workosOrganizationId,
-            status: c.status,
-          })
-          .from(c)
-          .where(inArray(c.workosConnectionId, [...ssoIds]));
   if (
     fences.length !== 0 &&
     ((identities.length === 0 && passkeys.length === 0) ||
@@ -245,32 +211,18 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
     return recovery;
   if (
     fences.some(fence => fence.class === 'sso') &&
-    (passkeys.length === 0 || (await requiredSsoOrganization(tx, email)) !== undefined)
+    (passkeys.length === 0 || required !== undefined)
   ) {
-    const qualified = identities.flatMap(identity => {
-      const connection = connections.find(
-        row => row.externalId === identity.workos_connection_id && row.status === 'active'
+    const qualified = identities.filter(identity => {
+      const domain = mailboxDomain(identity.verified_email ?? email);
+      return (
+        identity.workos_connection_id !== null &&
+        live?.kind === 'ok' &&
+        live.workosConnectionIds.includes(identity.workos_connection_id) &&
+        live.verifiedDomains.includes(domain)
       );
-      return connection
-        ? [
-            and(
-              eq(ssoDomains.orgId, connection.org),
-              eq(ssoDomains.domain, mailboxDomain(identity.verified_email ?? email))
-            ),
-          ]
-        : [];
     });
-    if (
-      qualified.length === 0 ||
-      (
-        await tx
-          .select({ id: ssoDomains.id })
-          .from(ssoDomains)
-          .where(and(eq(ssoDomains.status, 'verified'), or(...qualified)))
-          .limit(1)
-      ).length === 0
-    )
-      return recovery;
+    if (qualified.length === 0) return recovery;
   }
   if (holder) return emailTaken;
   if (known.length !== 0) return { outcome: 'refused', error: 'identity_taken' };
@@ -280,19 +232,21 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
       .length !== 0
   )
     return { outcome: 'refused', error: 'passkey_taken' };
-  if (connections.length !== ssoIds.size)
-    return { outcome: 'retry_later', error: 'sso_connection_unknown' };
   const orgId = sso?.app_organization_id.toLowerCase();
-  if (
-    connections.some(
-      row =>
-        row.status !== 'active' ||
-        row.org !== orgId ||
-        (row.externalId === sso?.workos_connection_id &&
-          row.externalOrg !== sso.workos_organization_id)
+  if (sso === null) {
+    // A WorkOS identity without its tie cannot be placed in any organization.
+    if (ssoIds.size !== 0) return ssoMismatch;
+  } else {
+    if (live === null || live.kind === 'unavailable' || live.kind === 'absent')
+      return { outcome: 'retry_later', error: 'sso_connection_unknown' };
+    if (
+      live.kind !== 'ok' ||
+      live.appOrganizationId !== orgId ||
+      live.workosOrganizationId !== sso.workos_organization_id ||
+      [...ssoIds].some(id => !live.workosConnectionIds.includes(id))
     )
-  )
-    return ssoMismatch;
+      return ssoMismatch;
+  }
 
   const blockedBy = tombstones.find(
     row => row.operation === 'unblock' || row.reason === 'access_block'
@@ -313,11 +267,11 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
   `);
   if (aliases.length !== 0)
     await tx.execute(sql`
-    INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, sso_connection_id, added_at, legacy_credential_ref)
+    INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id, added_at, legacy_credential_ref)
     VALUES ${sql.join(
       aliases.map(
         identity => sql`(${subject}, ${identity.provider}, ${identity.provider_subject},
-      ${identity.verified_email}, ${connections.find(row => row.externalId === identity.workos_connection_id)?.id ?? null},
+      ${identity.verified_email}, ${identity.workos_connection_id ?? null},
       least(${identity.linked_at}::timestamptz, now()), ${identity.ref})`
       ),
       sql`, `
@@ -344,11 +298,6 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
       sql`, `
     )}
   `);
-  if (sso !== null)
-    await tx.execute(sql`
-    INSERT INTO ${orgMemberships} (org_id, account_id, role, event_version)
-    VALUES (${orgId}, ${subject}, ${sso.role}, ${version})
-  `);
   const consumed = await tx.delete(t).where(eq(t.subject, subject));
   await writeAuditEvent(tx, {
     environment,
@@ -373,14 +322,15 @@ async function coreImport(tx: UtsDb, input: ImportInput, bulk: boolean): Promise
 export async function importAccountRows(
   tx: UtsDb,
   input: ImportInput,
-  bulk: boolean
+  bulk: boolean,
+  authority: ImportAuthority
 ): Promise<ImportRow> {
   const { request, environment, workload } = input;
   const { app_user_id: subject } = request;
   if (subject.startsWith('uts_') || (bulk && workload !== 'web')) rejectAuthorityEffect('22023');
   await lockSubject(tx, subject);
   if (bulk && (await freshReadiness(tx, environment)).length === 0) return notReady;
-  const result = await coreImport(tx, input, bulk);
+  const result = await coreImport(tx, input, bulk, authority);
   if (result.outcome === 'imported' && bulk) {
     if ((await freshReadiness(tx, environment)).length === 0) throw READINESS_EXPIRED;
   }

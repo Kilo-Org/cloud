@@ -16,10 +16,8 @@ import {
   resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import {
-  getIgnoredProviders,
-  remainingOnlyProviders,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { remainingOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { isGatewayBackend } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
@@ -32,24 +30,32 @@ import {
   isInferenceProviderUserByok,
   type StoredByokKeys,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { isVercelUserByokProviderAllowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  isVercelUserByokProviderAllowed,
+  normalizeInferenceProviderId,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import {
   allowedInferenceProviders,
   apiKindNotSupportedResponse,
-  chatGptReconnectResponse,
-  claudeBillingReconnectResponse,
-  claudeBillingUnavailableResponse,
-  credentialUnreadableResponse,
-  directByokCatalogOnlyMessage,
-  directByokCatalogOnlyResponse,
   efficientPoolBlockedResponse,
   inferenceProvidersNotAllowedResponse,
   unknownModelResponse,
   modelNotAllowedResponse,
   organizationAutoConfigurationResponse,
   unavailableModelResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  byokKiloCreditsFallbackRefusedResponse,
+  chatGptReconnectResponse,
+  claudeBillingReconnectResponse,
+  claudeBillingUnavailableResponse,
+  credentialUnreadableResponse,
+  directByokCatalogOnlyMessage,
+  directByokCatalogOnlyResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
 import type { BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { isAnonymousContext, type AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
@@ -202,10 +208,17 @@ export async function resolveProviderAndPolicy(
         (await getAccessCheck()).groupModelAllowedForInferenceProviderUserByok;
 
   const isNonTrialEnterprise = await resolveIsNonTrialEnterprise(input);
-  const kiloIgnoredProviders = getIgnoredProviders(model, isNonTrialEnterprise);
+  const kiloIgnoredProviders = await getByokOnlyProviders(model, isNonTrialEnterprise);
   const organizationAccount = input.organizationId
     ? await input.balanceAndSettingsPromise
     : undefined;
+  const byokKiloCreditsFallback = isAnonymousContext(user)
+    ? false
+    : resolveByokKiloCreditsFallback(
+        input.organizationId
+          ? { kind: 'organization', settings: organizationAccount?.settings }
+          : { kind: 'user', user }
+      );
   const organizationGatewaySettings = await resolveOrganizationGatewaySettings({
     organizationId: input.organizationId,
     plan: organizationAccount?.plan,
@@ -231,21 +244,38 @@ export async function resolveProviderAndPolicy(
     managedRoutesOnly: input.managedRoutesOnly,
     onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
     loadStoredByokKeys: input.loadStoredByokKeys,
+    byokKiloCreditsFallback,
+    // An auto model always may fall back; see `GetProviderInput.autoModel`.
+    autoModel: modelResolution.kind === 'routed',
   });
   if (getProviderResult.kind === 'chatgpt-reconnect') {
     // The person's enabled ChatGPT connection is terminally dead. Fail readably
     // instead of silently serving the request through another billing path.
-    return reject(chatGptReconnectResponse(getProviderResult.message));
+    return reject(chatGptReconnectResponse(getProviderResult.message, input.organizationId));
   }
   if (getProviderResult.kind === 'chatgpt-connection-unreadable') {
-    return reject(credentialUnreadableResponse('chatgpt'));
+    return reject(
+      credentialUnreadableResponse('chatgpt', kiloCreditsFallbackHint(input.organizationId))
+    );
   }
   if (getProviderResult.kind === 'byok-key-unreadable') {
-    return reject(credentialUnreadableResponse('byok'));
+    return reject(
+      credentialUnreadableResponse(
+        'byok',
+        // A provider's own model id has no other route, whatever the setting.
+        getProviderResult.providerModelId ? null : kiloCreditsFallbackHint(input.organizationId)
+      )
+    );
+  }
+  if (getProviderResult.kind === 'byok-kilo-credits-fallback-refused') {
+    // A configured BYOK route could not serve, and the owner does not allow Kilo credits instead.
+    return reject(
+      byokKiloCreditsFallbackRefusedResponse(getProviderResult.reasons, input.organizationId)
+    );
   }
   if (getProviderResult.kind === 'custom-llm-credential-unreadable') {
     // Only a caller who may use the custom LLM gets here, so the response reveals nothing new.
-    return reject(credentialUnreadableResponse('custom-llm'));
+    return reject(credentialUnreadableResponse('custom-llm', null));
   }
   if (getProviderResult.kind === 'claude-billing-reconnect') {
     // The organization's Claude link was connected by a person who is gone.
@@ -256,7 +286,11 @@ export async function resolveProviderAndPolicy(
     // The owner's Claude billing connection cannot bill. Never serve it on
     // another payer's allowance without telling them.
     return reject(
-      claudeBillingUnavailableResponse(getProviderResult.message, getProviderResult.retryable)
+      claudeBillingUnavailableResponse(
+        getProviderResult.message,
+        getProviderResult.retryable === true,
+        input.organizationId
+      )
     );
   }
   if (getProviderResult.kind === 'byok-private-provider-unavailable' && orgAutoRouteTarget) {
@@ -400,7 +434,17 @@ export async function resolveProviderAndPolicy(
       // and name the providers that could serve the model instead.
       const { effectiveProviderConfig } = await getAccessCheck();
       const routingProvider = effectiveProviderConfig ?? request.body.provider;
-      if (remainingOnlyProviders(routingProvider?.only, kiloIgnoredProviders)?.length === 0) {
+      // Without an organization allow-list, the request's own `ignore` is not folded into `only`.
+      // An endpoint such as `deepinfra/turbo` leaves the provider's other endpoints eligible.
+      const requestIgnored = (routingProvider?.ignore ?? [])
+        .filter(provider => !provider.includes('/'))
+        .map(provider => normalizeInferenceProviderId(provider))
+        .filter(provider => !kiloIgnoredProviders.includes(provider));
+      const requestRemaining = remainingOnlyProviders(routingProvider?.only, requestIgnored);
+      if (
+        requestRemaining?.length &&
+        remainingOnlyProviders(requestRemaining, kiloIgnoredProviders)?.length === 0
+      ) {
         return poolRouted
           ? efficientPoolBlockedResponse()
           : inferenceProvidersNotAllowedResponse(

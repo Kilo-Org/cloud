@@ -6,6 +6,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_session_retirements,
   cli_sessions_v2,
+  cloud_agent_worktrees,
   organization_memberships,
   organizations,
   user_deletion_requests,
@@ -51,10 +52,10 @@ import {
   parentOrganizationMembershipsTable,
   personalOrInheritedOrganizationCondition,
   zodJsonValidator,
-  DEFAULT_DO_RETRY_CONFIG,
   isDurableObjectRetryDeadline,
   isTransientDurableObjectFailure,
-  withDORetry,
+  stubRetryForDeadline,
+  withCallScope,
 } from '@kilocode/worker-utils';
 import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
@@ -64,9 +65,13 @@ import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
 import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
-import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
+import {
+  mapSessionEventRow,
+  notifyUserSessionEvent,
+  type SessionEventExecutionContext,
+} from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
-import { resolveAccessibleKiloSession } from '../services/session-access';
+import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
 import {
   applyReportedSessionTitle,
   reportSessionTitleSchema,
@@ -76,7 +81,11 @@ import { signSessionShareToken } from '../services/session-share-token';
 import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { sessionRetirementForCreation } from '../services/session-creation-fence';
-import { drainSessionErases } from '../services/session-erasure';
+import {
+  drainSessionErases,
+  logSessionErasePending,
+  sessionEraseFailureReason,
+} from '../services/session-erasure';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
 import { observeSessionDelete, type RecordSessionDeleteStage } from './session-delete-observation';
@@ -92,6 +101,8 @@ import {
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
+  removeWorkspaceSessionTabs,
+  lockSessionWorkspaces,
 } from '../services/hosted-workspace-session';
 import { lockScopedUploadAccess } from '../ingest/scoped-upload';
 import {
@@ -99,6 +110,7 @@ import {
   runtimeSessionAllowed,
   runtimeTenantCondition,
 } from '../runtime-ingest';
+import { WorkspaceUpdateIdsSchema } from '../types/user-connection-protocol';
 
 export type ApiContext = {
   Bindings: Env;
@@ -129,7 +141,6 @@ const erasureTarget = z.strictObject({
 export const api = new Hono<ApiContext>();
 
 type SessionEvent = Parameters<typeof notifyUserSessionEvent>[2];
-type SessionEventExecutionContext = NonNullable<Parameters<typeof notifyUserSessionEvent>[3]>;
 
 function getOptionalExecutionContext(
   c: Context<ApiContext>
@@ -180,6 +191,7 @@ function notifySessionDeleted(
   row: Pick<
     SessionDeleteRow,
     | 'session_id'
+    | 'cloud_agent_worktree_id'
     | 'parent_session_id'
     | 'organization_id'
     | 'git_url'
@@ -197,6 +209,7 @@ function notifySessionDeleted(
       data: {
         source: 'v2',
         sessionId: row.session_id,
+        worktreeId: row.cloud_agent_worktree_id,
         parentSessionId: row.parent_session_id,
         organizationId: row.organization_id,
         gitUrl: row.git_url,
@@ -240,6 +253,7 @@ function ownedSessionTree(kiloUserId: string, sessionId: string, maxDepth?: numb
 type SessionDeletedRow = Pick<
   SessionDeleteRow,
   | 'session_id'
+  | 'cloud_agent_worktree_id'
   | 'parent_session_id'
   | 'organization_id'
   | 'git_url'
@@ -278,11 +292,16 @@ async function finishPersonalSessionErase(
 ) {
   try {
     enterStage('erase_worklist');
-    if (await drainSessionErases(c.env, Date.now() + 3_000, { kiloUserId, rootSessionId })) {
+    if (
+      await drainSessionErases(c.env, 'http_session_delete', Date.now() + 3_000, {
+        kiloUserId,
+        rootSessionId,
+      })
+    ) {
       return c.json({ success: true }, 200);
     }
   } catch (error) {
-    console.error('Failed to drain session erase worklist', { kiloUserId, rootSessionId, error });
+    logSessionErasePending('http_session_delete', sessionEraseFailureReason(error));
   }
   return c.json({ success: true, cleanup: 'pending' }, 202);
 }
@@ -429,25 +448,18 @@ async function confirmDeletedSessionState(
   orderedSessionIds: string[]
 ): Promise<{ confirmed: boolean; evictionIncomplete: boolean }> {
   const scope = { deadlineAt: Date.now() + SESSION_DELETE_CONFIRM_BUDGET_MS };
-  const config = { ...DEFAULT_DO_RETRY_CONFIG, scope };
   const tasks: Array<readonly [SessionCleanupObject, Promise<unknown>]> = [];
   for (const sessionId of orderedSessionIds) {
+    // Both calls mutate, so native retries never redeliver them: the scope only
+    // refuses to start after the deadline and abandons a late answer.
     tasks.push([
       'access_cache',
-      withDORetry(
-        () => getSessionAccessCacheDO(c.env, { kiloUserId }),
-        sessionCache => sessionCache.remove(sessionId),
-        'SessionAccessCacheDO.remove',
-        config
-      ),
+      withCallScope(scope, () => getSessionAccessCacheDO(c.env, { kiloUserId }).remove(sessionId)),
     ]);
     tasks.push([
       'ingest_marker',
-      withDORetry(
-        () => getSessionIngestDO(c.env, { kiloUserId, sessionId }),
-        stub => stub.markDeleted(kiloUserId, sessionId),
-        'SessionIngestDO.markDeleted',
-        config
+      withCallScope(scope, () =>
+        getSessionIngestDO(c.env, { kiloUserId, sessionId }).markDeleted(kiloUserId, sessionId)
       ),
     ]);
   }
@@ -478,36 +490,26 @@ async function finishSessionTreeDeletion(
 ) {
   notifyDeletedSessionRows(c, kiloUserId, orderedSessionIds, deletedRows);
   const scope = { deadlineAt: Date.now() + SESSION_DELETE_CLEANUP_BUDGET_MS };
-  const config = { ...DEFAULT_DO_RETRY_CONFIG, scope };
   const tasks: Array<readonly [SessionCleanupObject, Promise<unknown>]> = [];
   for (const sessionId of orderedSessionIds) {
     if (evictionIncomplete) {
       tasks.push([
         'access_cache',
-        withDORetry(
-          () => getSessionAccessCacheDO(c.env, { kiloUserId }),
-          sessionCache => sessionCache.remove(sessionId),
-          'SessionAccessCacheDO.remove',
-          config
+        withCallScope(scope, () =>
+          getSessionAccessCacheDO(c.env, { kiloUserId }).remove(sessionId)
         ),
       ]);
     }
     tasks.push([
       'ingest',
-      withDORetry(
-        () => getSessionIngestDO(c.env, { kiloUserId, sessionId }),
-        stub => stub.clear({ kiloUserId, sessionId }),
-        'SessionIngestDO.clear',
-        config
+      withCallScope(scope, () =>
+        getSessionIngestDO(c.env, { kiloUserId, sessionId }).clear({ kiloUserId, sessionId })
       ),
     ]);
     tasks.push([
       'user_connection',
-      withDORetry(
-        () => getUserConnectionDO(c.env, { kiloUserId }),
-        stub => stub.clearSession(sessionId),
-        'UserConnectionDO.clearSession',
-        config
+      withCallScope(scope, () =>
+        getUserConnectionDO(c.env, { kiloUserId }).clearSession(sessionId)
       ),
     ]);
   }
@@ -605,6 +607,9 @@ async function deleteOwnedLeafSession(
       let leaf: SessionDeleteRow | undefined;
       if (candidate.kind === 'checked') {
         const existing = candidate.row;
+        if (existing?.cloud_agent_worktree_id != null) {
+          await lockSessionWorkspaces(tx, kiloUserId, [existing]);
+        }
         if (existing?.cloud_agent_session_scope_id) {
           await tx
             .select({ sessionId: cli_sessions_v2.session_id })
@@ -693,6 +698,9 @@ async function deleteOwnedLeafSession(
       if (child) return { kind: 'not_leaf' } as const;
 
       await tx.delete(cli_sessions_v2).where(ownedSession);
+      if (leaf.cloud_agent_worktree_id != null) {
+        await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);
+      }
       return { kind: 'deleted', kiloUserId, leaf } as const;
     });
 
@@ -766,6 +774,61 @@ class RuntimeTenantRefused extends Error {}
 
 class SessionDeletedDuringCreate extends Error {}
 
+async function notifyWorkspaceUpdates(
+  c: Context<ApiContext>,
+  organizationId: string | null,
+  worktreeIds: readonly string[]
+) {
+  if (worktreeIds.length === 0) return c.json({ delivered: 0 }, 200);
+  const kiloUserId = c.get('user_id');
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const workspaces = await db
+    .select({ worktreeId: cloud_agent_worktrees.worktree_id })
+    .from(cloud_agent_worktrees)
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId,
+        organizationIdColumn: cloud_agent_worktrees.organization_id,
+      })
+    )
+    .leftJoin(organizations, activeOrganizationJoinCondition(cloud_agent_worktrees.organization_id))
+    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .leftJoin(
+      parentOrganizationMembershipsTable,
+      parentOrganizationMembershipJoinCondition(kiloUserId)
+    )
+    .where(
+      and(
+        inArray(cloud_agent_worktrees.worktree_id, worktreeIds),
+        eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+        organizationId === null
+          ? isNull(cloud_agent_worktrees.organization_id)
+          : eq(cloud_agent_worktrees.organization_id, organizationId),
+        personalOrInheritedOrganizationCondition(cloud_agent_worktrees.organization_id)
+      )
+    );
+  if (new Set(workspaces.map(workspace => workspace.worktreeId)).size !== worktreeIds.length) {
+    console.warn({ event: 'workspace_update_notify_refused', count: worktreeIds.length });
+    return c.json({ success: false, error: 'workspace_not_found' }, 404);
+  }
+
+  const result = await getUserConnectionDO(c.env, { kiloUserId }).notifyWorkspaceUpdates(
+    worktreeIds
+  );
+  return c.json({ delivered: result.delivered }, 200);
+}
+
+const workspaceNotifyScopeSchema = z.object({ organizationId: z.uuid().nullable() });
+
+api.post('/workspaces/notify', bodyLimit({ maxSize: 16 * 1024 }), async c => {
+  const body = workspaceNotifyScopeSchema
+    .extend({ worktreeIds: WorkspaceUpdateIdsSchema })
+    .safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ success: false, error: 'Invalid body' }, 400);
+  return notifyWorkspaceUpdates(c, body.data.organizationId, body.data.worktreeIds);
+});
+
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');
   const runtime = c.get('runtimeSession');
@@ -786,13 +849,18 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
 
   // Old clear and worktree deletion tombstones can exist without a SQL
   // retirement. Refuse them before inserting a placeholder.
-  const probeTombstone = () =>
-    withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: body.sessionId }),
-      async stub => stub.isDeleted(),
-      'SessionIngestDO.isDeleted',
-      { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + 2_000 } }
+  // Each probe gets its own 2-second budget: the second probe runs after the
+  // insert and must not inherit a deadline spent inside the Postgres transaction.
+  const probeTombstone = () => {
+    const deadlineAt = Date.now() + 2_000;
+    return withCallScope({ deadlineAt }, () =>
+      getSessionIngestDO(
+        c.env,
+        { kiloUserId, sessionId: body.sessionId },
+        { retry: stubRetryForDeadline(deadlineAt) }
+      ).isDeleted()
     );
+  };
 
   const result = await db
     .transaction(async tx => {
@@ -895,16 +963,11 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
 
   if (createdRow) {
     try {
-      await withDORetry(
-        () => getSessionAccessCacheDO(c.env, { kiloUserId }),
-        sessionCache =>
-          sessionCache.putValidated({
-            sessionId: body.sessionId,
-            organizationId: runtime?.organizationId ?? null,
-            cloudAgentSessionScopeId: null,
-          }),
-        'SessionAccessCacheDO.putValidated'
-      );
+      await getSessionAccessCacheDO(c.env, { kiloUserId }).putValidated({
+        sessionId: body.sessionId,
+        organizationId: runtime?.organizationId ?? null,
+        cloudAgentSessionScopeId: null,
+      });
     } catch (error) {
       console.error('Failed to warm session access cache after create', {
         kiloUserId,
@@ -1057,6 +1120,13 @@ api.delete('/session/:sessionId', async c => {
       )?.cloud_agent_session_scope_id;
       const deletionTarget = deletedRows.find(row => row.session_id === parsed.data);
 
+      const workspaceSessions = deletedRows.filter(row => row.cloud_agent_worktree_id != null);
+      if (workspaceSessions.length > 0) {
+        await lockSessionWorkspaces(tx, kiloUserId, workspaceSessions);
+        for (const row of workspaceSessions) {
+          await removeWorkspaceSessionTabs(tx, kiloUserId, row);
+        }
+      }
       if (deletionTarget) {
         await lockAndAssertWorkspaceRootSurvives(tx, {
           kiloUserId,
@@ -1236,20 +1306,33 @@ api.get('/session/:sessionId/diff', async c => {
 
   const kiloUserId = c.get('user_id');
   const personalOnly = c.get('userBearer') === 'uts';
-  const session = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-    ...(personalOnly && { personalOnly }),
-  });
+  const managedDiff = personalOnly && c.get('utsRoute') === 'diff';
+  if (managedDiff) c.header('cache-control', 'no-store');
+  const session = managedDiff
+    ? await isPersonalDiffSession(c.env, kiloUserId, parsed.data)
+    : await resolveAccessibleKiloSession(c.env, {
+        kiloUserId,
+        kiloSessionId: parsed.data,
+        ...(personalOnly && { personalOnly }),
+      });
   if (!session) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-
-  const rawDiff = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-    () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-    stub => stub.readSessionDiff(),
-    'SessionIngestDO.readSessionDiff'
-  );
+  const rawDiff: unknown = managedDiff
+    ? await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).readPersonalSessionDiff()
+    : await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).readSessionDiff();
+  if (
+    managedDiff &&
+    (rawDiff === null || !(await isPersonalDiffSession(c.env, kiloUserId, parsed.data)))
+  ) {
+    return c.json({ success: false, error: 'session_not_found' }, 404);
+  }
   const read = sessionDiffReadSchema.safeParse(rawDiff);
   const diff: SessionDiffRead = read.success ? read.data : { kind: 'invalid_data' };
   console.log({
@@ -1266,10 +1349,9 @@ api.get('/session/:sessionId/diff', async c => {
  * Deadline for the best-effort session-metadata read on the initial page.
  *
  * The read runs alongside the history read and the page is complete without
- * its result, so it may never extend the page. It is a `withDORetry` scope
- * rather than `withinBudget` because a retry scope also stops the remaining
- * attempts and aborts the in-flight one; abandoning only our wait would leave
- * the retry loop running for seconds after the page has already answered.
+ * its result, so it may never extend the page. It is a `withCallScope` bound
+ * rather than `withinBudget` because the bound also caps the stub's native
+ * retry window and abandons an answer the page can no longer use.
  * Comfortably above this read's normal cost and above the history read's own
  * p95, and far below the budget the control plane allows the page.
  */
@@ -1457,20 +1539,17 @@ api.get('/session/:sessionId/messages', async c => {
   // means a stalled RPC cannot hold the page open, and the rejection is
   // absorbed here so a failed metadata read can never fail the page — or
   // surface as an unhandled rejection when the history read throws first.
+  const sessionInfoDeadlineAt = Date.now() + SESSION_METADATA_READ_DEADLINE_MS;
   const sessionInfoPromise =
     inputParse.data.before === undefined
-      ? withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-          () =>
-            getSessionIngestDO(c.env, {
-              kiloUserId,
-              sessionId: inputParse.data.kiloSessionId,
-            }),
-          stub => stub.readKiloSdkSessionSnapshot(),
-          'SessionIngestDO.readKiloSdkSessionSnapshot',
-          {
-            ...DEFAULT_DO_RETRY_CONFIG,
-            scope: { deadlineAt: Date.now() + SESSION_METADATA_READ_DEADLINE_MS },
-          }
+      ? withCallScope(
+          { deadlineAt: sessionInfoDeadlineAt },
+          async () =>
+            await getSessionIngestDO(
+              c.env,
+              { kiloUserId, sessionId: inputParse.data.kiloSessionId },
+              { retry: stubRetryForDeadline(sessionInfoDeadlineAt) }
+            ).readKiloSdkSessionSnapshot()
         ).catch((error: unknown) => {
           console.warn(
             `Failed to fetch session snapshot for session ${inputParse.data.kiloSessionId}:`,
@@ -1487,22 +1566,17 @@ api.get('/session/:sessionId/messages', async c => {
 
   const readOnce = async (): Promise<SessionHistoryRead | 'transient'> => {
     try {
-      const rawHistory = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
-        () =>
-          getSessionIngestDO(c.env, {
-            kiloUserId,
-            sessionId: inputParse.data.kiloSessionId,
-          }),
-        stub =>
-          stub.readKiloSdkMessages({
+      const rawHistory: unknown = await withCallScope(
+        { deadlineAt: readDeadlineAt },
+        async () =>
+          await getSessionIngestDO(
+            c.env,
+            { kiloUserId, sessionId: inputParse.data.kiloSessionId },
+            { retry: stubRetryForDeadline(readDeadlineAt) }
+          ).readKiloSdkMessages({
             limit: inputParse.data.limit,
             before: inputParse.data.before,
-          }),
-        'SessionIngestDO.readKiloSdkMessages',
-        {
-          ...DEFAULT_DO_RETRY_CONFIG,
-          scope: { deadlineAt: readDeadlineAt },
-        }
+          })
       );
       return classifyHistoryRead(rawHistory);
     } catch (error) {
@@ -1564,7 +1638,7 @@ api.get('/session/:sessionId/messages', async c => {
   // Best-effort: a snapshot read failure must not fail the message page; the
   // live session events still carry goal updates.
   let sessionMetadata: Record<string, unknown> | null = null;
-  const rawSessionInfo = await sessionInfoPromise;
+  const rawSessionInfo: unknown = await sessionInfoPromise;
   if (typeof rawSessionInfo === 'object' && rawSessionInfo !== null) {
     const info =
       'kind' in rawSessionInfo && rawSessionInfo.kind === 'value' && 'info' in rawSessionInfo
@@ -1616,23 +1690,25 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   }
 
   const publicId = crypto.randomUUID();
-  const removeSnapshot = () =>
-    withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(publicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(() => undefined);
+  const removeSnapshot = async () => {
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        publicId
+      );
+    } catch {
+      // Best-effort cleanup of the uncommitted snapshot.
+    }
+  };
 
   // Freeze the public info and mint the capability before mutating the row so
   // a snapshot or signing failure leaves the previous generation untouched.
   let sharedAt = Date.now();
   try {
     if (!shareOptions.data.include_new_messages) {
-      sharedAt = await withDORetry(
-        () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-        stub => stub.captureShareInfo(publicId, shareOptions.data.duration),
-        'SessionIngestDO.captureShareInfo'
-      );
+      sharedAt = await getSessionIngestDO(c.env, {
+        kiloUserId,
+        sessionId: parsed.data,
+      }).captureShareInfo(publicId, shareOptions.data.duration);
     }
   } catch (error) {
     await removeSnapshot();
@@ -1729,11 +1805,13 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   }
   const previousPublicId = sharedSession.publicId;
   if (previousPublicId) {
-    await withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(previousPublicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(() => undefined);
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        previousPublicId
+      );
+    } catch {
+      // Best-effort cleanup of the retired share snapshot.
+    }
   }
 
   /* The capability it just wrote, not only the token: the app compares it with
@@ -1792,16 +1870,16 @@ api.post('/session/:sessionId/unshare', async c => {
   }
   const previousPublicId = previous.publicId;
   if (previousPublicId) {
-    await withDORetry(
-      () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
-      stub => stub.deleteShareInfo(previousPublicId),
-      'SessionIngestDO.deleteShareInfo'
-    ).catch(error => {
+    try {
+      await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
+        previousPublicId
+      );
+    } catch (error) {
       console.warn('Failed to clear share snapshot after unshare', {
         sessionId: parsed.data,
         error: error instanceof Error ? error.message : String(error),
       });
-    });
+    }
   }
 
   return c.json({ success: true }, 200);
@@ -2236,66 +2314,54 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
   );
   const mintId = crypto.randomUUID();
   type MintAttemptTiming = { attempt: number; dispatchedAtMs: number; settledAtMs: number | null };
-  const attempts: MintAttemptTiming[] = [];
+  // The mint writes, so it runs exactly once: one attempt, recorded for the log.
+  const attempt: MintAttemptTiming = { attempt: 1, dispatchedAtMs: 0, settledAtMs: null };
   const timing = (observedAtMs = Date.now()) => ({
     mintId,
-    attempts: attempts.map(attempt => ({ ...attempt })),
+    attempts: [attempt],
     observedAtMs,
   });
   const startedAtMs = Date.now();
 
   try {
-    await withDORetry(
-      getStub,
-      async stub => {
-        const attempt: MintAttemptTiming = {
-          attempt: attempts.length + 1,
-          dispatchedAtMs: Date.now(),
-          settledAtMs: null,
-        };
-        attempts.push(attempt);
-        try {
-          await stub.mint(
-            {
-              tenant: 'account',
-              userId: kiloUserId,
-              ...(c.get('device_session_id')
-                ? { deviceSessionId: c.get('device_session_id') }
-                : {}),
-              expiresAt,
-              secret,
-              ...(utsSession
-                ? {
-                    session: {
-                      sub: kiloUserId,
-                      sid: utsSession.sid,
-                      issuedAt: utsSession.issuedAt,
-                      expiresAt: utsSession.expiresAt,
-                    },
-                  }
-                : {}),
-            },
-            { mintId, attempt: attempt.attempt }
-          );
-        } finally {
-          attempt.settledAtMs = Date.now();
-        }
-      },
-      'ConnectionTicketDO.mint',
-      {
-        ...DEFAULT_DO_RETRY_CONFIG,
-        scope: { deadlineAt: startedAtMs + WEB_TICKET_MINT_BUDGET_MS },
+    // `mint` writes a one-use ticket, so no native retry can redeliver it: one
+    // attempt inside the budget. The attempt record says when it was dispatched
+    // and settled.
+    await withCallScope({ deadlineAt: startedAtMs + WEB_TICKET_MINT_BUDGET_MS }, async () => {
+      attempt.dispatchedAtMs = Date.now();
+      try {
+        await getStub().mint(
+          {
+            tenant: 'account',
+            userId: kiloUserId,
+            ...(c.get('device_session_id') ? { deviceSessionId: c.get('device_session_id') } : {}),
+            expiresAt,
+            secret,
+            ...(utsSession
+              ? {
+                  session: {
+                    sub: kiloUserId,
+                    sid: utsSession.sid,
+                    issuedAt: utsSession.issuedAt,
+                    expiresAt: utsSession.expiresAt,
+                  },
+                }
+              : {}),
+          },
+          { mintId, attempt: attempt.attempt }
+        );
+      } finally {
+        attempt.settledAtMs = Date.now();
       }
-    );
+    });
   } catch (error) {
     const deadlineExceeded = isDurableObjectRetryDeadline(error);
     const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
-    // The mint may not have run, so a retry can still succeed. It may also have
-    // committed: the retry scope re-checks its deadline after the operation
-    // resolves, so an attempt that committed can still be reported here as a
-    // timeout. That is safe because `createConnectionTicket` picks one object id
-    // and one secret before the retry, so every attempt re-mints the same
-    // ticket slot, and this response never returns that secret: an orphaned
+    // The mint may not have run, so a later request can still succeed. It may
+    // also have committed: a call whose deadline passed is reported here as a
+    // timeout even when it settled. That is safe because `createConnectionTicket`
+    // picks one object id and one secret per request, the mint writes that one
+    // ticket slot, and this response never returns its secret: an orphaned
     // ticket is unreachable and expires with its own TTL.
     console.warn({
       event: retryable ? 'web_ticket_mint_unavailable' : 'web_ticket_mint_rejected',

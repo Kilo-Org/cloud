@@ -56,15 +56,16 @@ export const POST = auditedAdminRoute(
       actorId: user.id,
       deadlineAt,
       domains,
-      onBlocked: userIds =>
-        recordAdminActions(
+      onBlocked: async userIds => {
+        await recordAdminActions(
           auditContext,
           userIds.map(userId => ({
             action: 'user.domain_block',
             target: userActionTarget(userId),
             message: 'Blocked for a blacklisted email domain',
           }))
-        ),
+        );
+      },
     });
     addAdminAuditMetadata({ ...result, blacklistedDomainCount: domains.length });
     return NextResponse.json(result);

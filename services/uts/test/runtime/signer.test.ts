@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
-import { SignerStateSchema, type SignerState } from '../../src/keys/lifecycle';
+import {
+  KID_REMOVAL_RECEIPT_MS,
+  SignerStateSchema,
+  type SignerState,
+} from '../../src/keys/lifecycle';
 import { claims, keySet, resetSigner, restartSigner } from './support';
 import { config, env } from './test-env';
 
@@ -501,7 +505,9 @@ describe('emergency removal', () => {
         expect(signed).toMatchObject({ status: 'signed', kid: start.next.kid });
         expect(published.keys.map(key => key.kid)).not.toContain(start.current.kid);
         expect(repeated).toEqual(removed);
-        expect(await object.storage.getAlarm()).toBe(removed.removal.revokeUntil);
+        expect(await object.storage.getAlarm()).toBe(
+          removed.removal.removedAt + KID_REMOVAL_RECEIPT_MS
+        );
       } finally {
         resume.resolve();
         pause.mockRestore();
@@ -516,6 +522,13 @@ describe('emergency removal', () => {
     expect(result.removal.kid).toBe(start.current.kid);
     expect(result.removal.signer).toBe(SIGNER);
     expect(result.removal.revokeUntil - result.removal.removedAt).toBe(RETIRED_WINDOW);
+    // The receipt matches the pre-PR 4-field schema while its alarm outlives the feed entry.
+    expect(Object.keys(result.removal).sort()).toEqual([
+      'kid',
+      'removedAt',
+      'revokeUntil',
+      'signer',
+    ]);
 
     const after = await storedState();
     expect(after.current.kid).toBe(start.next.kid);
@@ -592,18 +605,32 @@ describe('emergency removal', () => {
     const after = await storedState();
     expect(after.current.kid).toBe(start.next.kid);
     expect(after.removed).toEqual([retry.removal]);
-    expect(await storedAlarm()).toBe(retry.removal.revokeUntil);
+    expect(await storedAlarm()).toBe(retry.removal.removedAt + KID_REMOVAL_RECEIPT_MS);
     expect(await signer().removeKid(start.current.kid)).toEqual(retry);
   });
 
-  it('drops the stored entry by alarm at its revokeUntil', async () => {
+  it('drops the stored entry by alarm after the key-set hold, long after its revokeUntil', async () => {
     const start = await storedState();
     const first = await signer().removeKid(start.current.kid);
     if (first.status !== 'removed') throw new Error(`answered ${first.status}`);
-    expect(await storedAlarm()).toBe(first.removal.revokeUntil);
-    const following = await alarmAt(first.removal.revokeUntil);
+    const retainedUntil = first.removal.removedAt + KID_REMOVAL_RECEIPT_MS;
+    expect(await storedAlarm()).toBe(retainedUntil);
+    expect(retainedUntil - first.removal.revokeUntil).toBe(KID_REMOVAL_RECEIPT_MS - RETIRED_WINDOW);
+    const following = await alarmAt(retainedUntil);
     expect((await storedState()).removed).toEqual([]);
     expect(following).toBe((await storedState()).next.activatesAt);
     expect(await signer().removeKid(start.current.kid)).toEqual({ status: 'unknown_kid' });
+  });
+
+  it('answers a removal retried 71 minutes later with the original receipt', async () => {
+    const start = await storedState();
+    const first = await signer().removeKid(start.current.kid);
+    if (first.status !== 'removed') throw new Error(`answered ${first.status}`);
+    const later = first.removal.removedAt + 71 * 60 * 1000;
+    // Past the feed entry's own window, so the receipt is the only thing that can answer.
+    expect(later).toBeGreaterThan(first.removal.revokeUntil);
+    const retried = await inObjectAt(later, instance => instance.removeKid(start.current.kid));
+    expect(retried).toEqual({ status: 'removed', removal: first.removal });
+    expect((await storedState()).removed).toEqual([first.removal]);
   });
 });

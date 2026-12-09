@@ -167,6 +167,64 @@ export function page(
   return render(title, pageName, body, status, null, false, clientOrigin);
 }
 
+/**
+ * The secret-CRUD approval confirmation page: it runs a passkey ceremony, so it renders
+ * with the relying-party id — `https://<rpId>/.well-known/webauthn` in `connect-src`,
+ * `data-rp-id` on the body, and the passkey-unavailable notice — exactly as the other
+ * ceremony pages do. On the UTS origin in production the rpId is the app host
+ * (related-origin WebAuthn), so omitting it breaks the ceremony there.
+ */
+export function secretCrudConfirmPage(body: string, rpId: string): Response {
+  return render(
+    'Confirm secret change',
+    'secret-crud-confirm',
+    body,
+    200,
+    {
+      rpId,
+      unavailable:
+        'This browser cannot use a Kilo passkey on this page. Update the browser or use another one to confirm this change.',
+    },
+    false,
+    null,
+    'Confirming with a passkey needs JavaScript.'
+  );
+}
+
+/**
+ * The passkey step-up page: a handle-backed session proves a fresh passkey so a
+ * step-up-gated mint (a staff token) succeeds. It runs the same ceremony as the other
+ * passkey pages, so it renders with the relying-party id and the unavailable notice.
+ * `returnTo` is already validated and absolute on the Web app origin; `recoveryHref` is
+ * the Web re-auth page the notice offers when the session behind the cookie lost its
+ * handle or was replaced during the ceremony. `sessionId` is the issuer session the page
+ * and its verification are bound to.
+ */
+export function passkeyStepUpPage(
+  returnTo: string,
+  rpId: string,
+  recoveryHref: string,
+  sessionId: string
+): Response {
+  return render(
+    'Verify your identity',
+    'passkey-step-up',
+    `<p>Confirm with your passkey to continue to the admin page.</p>
+<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}"></div>
+<p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
+<button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
+    200,
+    {
+      rpId,
+      unavailable:
+        'This browser cannot use a Kilo passkey on this page. Update the browser or use another one to continue.',
+    },
+    false,
+    null,
+    'Verifying with a passkey needs JavaScript.'
+  );
+}
+
 /** One provider tile of the sign-in page. */
 export type ProviderTile = { provider: UtsOAuthProvider; name: string };
 
@@ -220,6 +278,11 @@ export type SignInChoices = {
   sso: boolean;
   /** The Web sign-in's validated routing hint: show the address form first. */
   ssoHint?: { domain: string | null };
+  /**
+   * Where the address form returns when the hinted SSO start fails or the person goes back: the
+   * hinted request itself, so the form (not the old browser session's confirmation) shows again.
+   */
+  ssoHintReturnTo?: string;
   /**
    * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
    * link (`device_code`), and `handoff` gives a continuation's code to the tab
@@ -281,6 +344,8 @@ function providerTiles(
  */
 function addressForm(choices: SignInChoices, returnTo: string): string {
   const domain = choices.ssoHint?.domain ?? null;
+  const formReturnTo =
+    choices.ssoHintReturnTo === undefined ? returnTo : escapeHtml(choices.ssoHintReturnTo);
   const intro =
     domain === null
       ? ''
@@ -288,7 +353,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
   const placeholder = domain === null ? '' : ` placeholder="you@${escapeHtml(domain)}"`;
   if (choices.email === null) {
     return `${intro}<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
-<input type="hidden" name="return_to" value="${returnTo}">
+<input type="hidden" name="return_to" value="${formReturnTo}">
 <div class="field">
 <label for="sso-email">Work email address</label>
 <input id="sso-email" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder} required>
@@ -308,7 +373,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
     : '';
   const describedBy = choices.sso ? ' aria-describedby="email-sso-note"' : '';
   return `${intro}<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-form">
-<input type="hidden" name="return_to" value="${returnTo}">
+<input type="hidden" name="return_to" value="${formReturnTo}">
 ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
 <input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
@@ -469,10 +534,22 @@ export function signInPage(choices: SignInChoices): Response {
     choices.mode === 'signup' ? 'Create your Kilo account' : 'Sign in or create an account';
   const lead =
     choices.mode === 'signup' ? '<p>Choose a method to create your Kilo account.</p>\n' : '';
+  // The passkey refusal of an address whose organization requires SSO. The script fills the
+  // notice with the verified address the server answered and, where the page has an address form
+  // and offers SSO, offers that form's own submit; otherwise it shows the message alone. Hidden
+  // until the refusal, so it adds nothing to the card an ordinary sign-in shows.
+  const ssoNotice = `<div class="notice notice-error stack" id="passkey-sso-notice" role="alert" hidden>
+<p><strong>Your organization requires single sign-on.</strong></p>
+<p id="passkey-sso-body">Passkeys cannot sign in to this account. Continue through your organization instead.</p>
+${form === null || !choices.sso ? '' : '<button type="button" id="passkey-sso-continue">Continue with SSO</button>\n'}</div>
+`;
   return render(
     title,
     'sign-in',
-    lead + [...parts, LEGAL_LINE].join('\n') + deviceCodeHandoff(choices.device?.handoff ?? null),
+    lead +
+      ssoNotice +
+      [...parts, LEGAL_LINE].join('\n') +
+      deviceCodeHandoff(choices.device?.handoff ?? null),
     200,
     {
       rpId: choices.rpId,
@@ -503,17 +580,37 @@ export function continuePage(message: string, url: string): Response {
   );
 }
 
+/**
+ * The device approval's session-bound "Sign in again", for an answer to the approval page's SSO
+ * start: it ends the session the stale approval was made in (the same sign-out the approval page
+ * posts), so the user reaches a fresh sign-in instead of `/device` with the old cookie. Rendered
+ * only for an approval binding that matches the request's live session.
+ */
+function deviceSignInAgainForm(approvalSession: string | null): string {
+  if (approvalSession === null) return '';
+  return `\n<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-in-again-form">
+<input type="hidden" name="approval_session" value="${escapeHtml(approvalSession)}">
+<button type="submit" id="device-sign-in-again">Sign in again</button>
+</form>`;
+}
+
 /** A page that tells the user one thing, with a way back to `back` when there is one. */
 export function messagePage(
   title: string,
   message: string,
   status: number,
-  back: string | null
+  back: string | null,
+  deviceRecoveryApprovalSession: string | null = null
 ): Response {
   const link =
     back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
   const notice = status >= 400 ? ' class="notice notice-error" role="alert"' : '';
-  return page(title, 'message', `<p${notice}>${escapeHtml(message)}</p>${link}`, status);
+  return page(
+    title,
+    'message',
+    `<p${notice}>${escapeHtml(message)}</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
+    status
+  );
 }
 
 /** The route field that sends an address to the email sign-in without the SSO-domain lookup. */
@@ -703,8 +800,9 @@ export function deviceCodeEntryPage(message: string | null, handoff: string | nu
 <p id="linked-code-note" hidden>Check that this code matches the code on your device.</p>
 <input type="hidden" id="linked-code" name="linked_code" value="">
 <div class="field">
-<label for="user-code">Code shown on your device</label>
+<label for="user-code" id="user-code-label">Code shown on your device</label>
 <input id="user-code" name="user_code" value="" autocomplete="off" autocapitalize="characters" maxlength="16" required${invalid}>
+<div class="code-slots" id="user-code-slots" role="group" aria-labelledby="user-code-label" hidden>${deviceCodeSlots(invalid)}</div>
 </div>
 <button type="submit">Continue</button>
 </form>${deviceCodeHandoff(handoff)}`
@@ -712,11 +810,54 @@ export function deviceCodeEntryPage(message: string | null, handoff: string | nu
 }
 
 /**
+ * The eight boxes of the device code (four, a dash, four), hidden without the page script: the
+ * plain field above posts the code then, and the script hides it and keeps its value in step with
+ * these boxes. The dash is decoration, so a screen reader reads the eight boxes in order.
+ */
+function deviceCodeSlots(invalid: string): string {
+  const boxes = Array.from({ length: 8 }, (_, index) => {
+    const character = index + 1;
+    // The first box accepts a code from a browser's one-time-code autofill; the script spreads
+    // the whole code over the boxes.
+    const autocomplete = index === 0 ? 'one-time-code' : 'off';
+    return `<input class="code-slot" id="user-code-${character}" type="text" inputmode="text" autocomplete="${autocomplete}" autocapitalize="characters" spellcheck="false" aria-label="Code character ${character} of 8"${invalid}>`;
+  });
+  return `${boxes.slice(0, 4).join('\n')}
+<span class="code-dash" aria-hidden="true">-</span>
+${boxes.slice(4).join('\n')}`;
+}
+
+/**
+ * Whether the approval page shows the no-passkey notice instead of an Approve button: the session
+ * can pass neither check the decision accepts (a typed code on a recent sign-in, or a fresh gate
+ * step-up), so only a passkey of its own would let it approve. `noEligibleOrganization` already
+ * explains why an organization-only request has no Approve.
+ */
+export function deviceNoPasskeyBlocked(
+  source: UserCodeSource,
+  device: PendingDevice,
+  noEligibleOrganization: boolean
+): boolean {
+  return (
+    !noEligibleOrganization &&
+    (source === 'link' || !device.recent) &&
+    !device.hasFreshStepUp &&
+    !device.hasPasskey
+  );
+}
+
+/**
  * A device sign-in waiting for the user (RFC 8628 section 5.4): what asks, from where. `source`
- * goes back with the decision: a code from a link needs a passkey check to approve, so the page
- * tells a user without a passkey to type the code on the plain device page instead, and a browser
- * that cannot use the relying party's passkeys here does not offer to approve it (design 5.14).
- * A typed code needs a passkey check only when the sign-in is older than 10 minutes.
+ * goes back with the decision: a code from a link needs a passkey check to approve, and a typed
+ * code needs one when the sign-in is older than 10 minutes.
+ *
+ * An approval that needs a check the session cannot pass renders `#device-no-passkey-notice`
+ * with the one recovery that can: typing the code instead for a fresh link page, SSO or a new
+ * sign-in otherwise. The page also renders it hidden for a session that can approve now, so the
+ * script can show it when a passkey is removed or the sign-in ages past 10 minutes before the
+ * press. `ssoAvailable` is whether this page may offer the SSO recovery form: on a blocked page,
+ * whether the address's domain can start domain SSO now; on an approvable page, whether SSO is
+ * configured so the hidden form is ready if a reactive refusal confirms it.
  */
 export function deviceApprovalPage(
   userCode: string,
@@ -724,20 +865,93 @@ export function deviceApprovalPage(
   clientName: string,
   device: PendingDevice,
   rpId: string,
-  approvalSession: string
+  approvalSession: string,
+  ssoAvailable: boolean,
+  thirdParty?: {
+    deviceCodeId: string;
+    page: string;
+    deny: string;
+    personal: string | undefined;
+    organizations: ReadonlyMap<string, string>;
+    lines: ConsentView['lines'];
+    picker: OrganizationPicker;
+  },
+  /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
+  approvalBinding?: string
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
-  const scopes = device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('');
-  const linkNotice =
-    source === 'link'
-      ? `\n<p>This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
-      : '';
-  const approve = `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  // An organization-only request with no eligible membership cannot be approved: render the
+  // refusal instead of an Approve button the decision would always refuse.
+  const noEligibleOrganization =
+    thirdParty !== undefined &&
+    !thirdParty.picker.allowPersonal &&
+    thirdParty.picker.organizations.length === 0;
+  // The decision passes a typed code on a session signed in within 10 minutes, and any code on a
+  // fresh gate step-up, so only a session with neither needs a passkey of its own.
+  const noPasskeyBlocked = deviceNoPasskeyBlocked(source, device, noEligibleOrganization);
+  // A request with no Approve to press shows its access read-only: no scope boxes and no
+  // organization picker, which only the approval would send.
+  const cannotApprove = noEligibleOrganization || noPasskeyBlocked;
+  const noPasskeyMode =
+    source === 'link' && device.recent
+      ? 'type_code'
+      : device.sso && ssoAvailable
+        ? 'sso'
+        : 'sign_in';
+  const accountEmail = escapeHtml(device.accountEmail);
+  // Escaped once, at the paragraph below: the address goes in raw here so an apostrophe or an
+  // ampersand is not escaped twice.
+  const noPasskeyBody =
+    noPasskeyMode === 'type_code'
+      ? `Approving a link for ${device.accountEmail} requires a passkey. Type the code from your device instead.`
+      : noPasskeyMode === 'sso'
+        ? `Approving requires a passkey or a recent sign-in. Continue with SSO for ${device.accountEmail}, then type the code from your device.`
+        : `Approving requires a passkey or a recent sign-in. Sign in again as ${device.accountEmail}, then type the code from your device.`;
   const escapedApprovalSession = escapeHtml(approvalSession);
+  const scopes =
+    thirdParty === undefined || cannotApprove
+      ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
+      : '';
+  const linkNotice =
+    source === 'link' && !noPasskeyBlocked
+      ? `\n<p id="device-link-notice">This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
+      : '';
+  const approve = cannotApprove
+    ? ''
+    : `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  const noOrganization = noEligibleOrganization
+    ? `<p class="notice notice-warning" id="device-no-organization">Your account has no organization this app can use. Deny this request, or sign in with another account.</p>`
+    : '';
+  const noPasskeyNotice = noEligibleOrganization
+    ? ''
+    : `<div class="notice notice-error stack" id="device-no-passkey-notice" role="alert" data-account-email="${accountEmail}"${noPasskeyBlocked ? '' : ' hidden'}>
+<p><strong>This account has no passkey.</strong></p>
+<p id="device-no-passkey-body">${escapeHtml(noPasskeyBody)}</p>
+<a class="button" id="device-no-passkey-type-code" href="${UTS_DEVICE_VERIFICATION_PATH}"${noPasskeyMode === 'type_code' ? '' : ' hidden'}>Type the code instead</a>
+${
+  device.sso && ssoAvailable
+    ? `<form method="post" action="${UTS_SSO_START_PATH}" id="device-no-passkey-sso-form"${noPasskeyMode === 'sso' ? '' : ' hidden'}>
+<input type="hidden" name="email" value="${accountEmail}">
+<input type="hidden" name="return_to" value="${UTS_DEVICE_VERIFICATION_PATH}">
+<input type="hidden" name="approval_session" value="${escapedApprovalSession}">
+<button type="submit" id="device-no-passkey-sso">Continue with SSO</button>
+</form>
+`
+    : ''
+}<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-no-passkey-sign-in-form"${noPasskeyMode === 'sign_in' ? '' : ' hidden'}>
+<input type="hidden" name="approval_session" value="${escapedApprovalSession}">
+<button type="submit" id="device-no-passkey-sign-in">Sign in again</button>
+</form>
+</div>
+`;
   return render(
     'Approve a device sign-in',
     'device-approval',
-    `<p class="notice notice-warning">Only approve this if you started the sign-in yourself and the code matches your device.</p>${linkNotice}
+    `${noPasskeyNotice}<p class="notice notice-warning">${
+      thirdParty === undefined
+        ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
+        : 'Only approve if you started this sign-in yourself on another device'
+    }</p>${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
 <form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">
@@ -746,28 +960,46 @@ export function deviceApprovalPage(
 </form>
 </div>
 <dl class="details">
-<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}">${escapeHtml(userCode)}</dd>
+<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}" data-session-id="${escapeHtml(device.sessionId)}"${
+      approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
+    }>${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
+${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(device.clientId)}</code></dd>`}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
-<dt>Access</dt><dd><ul>${scopes}</ul></dd>
+${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
 </dl>
+${noOrganization}
+${
+  thirdParty === undefined
+    ? ''
+    : cannotApprove
+      ? `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"></div>`
+      : `<div id="device-consent" data-device-code-id="${escapeHtml(thirdParty.deviceCodeId)}" data-page-binding="${escapeHtml(thirdParty.page)}" data-denial-binding="${escapeHtml(thirdParty.deny)}"${thirdParty.personal === undefined ? '' : ` data-personal-binding="${escapeHtml(thirdParty.personal)}"`}>
+${organizationPicker(thirdParty.picker, thirdParty.organizations)}
+${consentBoxes(thirdParty.lines)}
+</div>`
+}
 <div class="actions" id="device-actions">
 ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>
 </div>`,
     200,
-    {
-      rpId,
-      unavailable:
-        source === 'link'
-          ? 'This browser cannot use your passkey on this page, so it cannot approve a code that came in a link. Type the code from your device instead.'
-          : 'This browser cannot use your passkey on this page, and a typed code needs one when you signed in more than 10 minutes ago. Sign in again in a private window, then type the code from your device.',
-    },
+    noPasskeyBlocked
+      ? null
+      : {
+          rpId,
+          unavailable:
+            source === 'link'
+              ? 'This browser cannot use your passkey on this page, so it cannot approve a code that came in a link. Type the code from your device instead.'
+              : 'This browser cannot use your passkey on this page, and a typed code needs one when you signed in more than 10 minutes ago. Sign in again in a private window, then type the code from your device.',
+        },
     false,
     null,
-    'Approving or denying a device needs JavaScript.'
+    noPasskeyBlocked
+      ? 'Denying a device needs JavaScript.'
+      : 'Approving or denying a device needs JavaScript.'
   );
 }
 
@@ -797,7 +1029,8 @@ export function confirmAppPage(
   appName: string,
   redirectUri: string,
   scopes: readonly string[] = [],
-  selected?: { organizationId: string; binding: string; allowDenial?: boolean }
+  selected?: { organizationId: string; binding: string; allowDenial?: boolean },
+  confirmation?: string
 ): Response {
   const access =
     scopes.length === 0
@@ -815,7 +1048,7 @@ export function confirmAppPage(
     `<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
 <p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
 ${organization}${access}<form method="post" id="confirm-app-form">
-${confirmationField(selected?.binding)}
+${confirmationField(selected?.binding ?? confirmation)}
 <button type="submit" id="confirm-app">Continue</button>
 ${selected?.allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
 </form>`
@@ -879,13 +1112,17 @@ ${confirmationField(input.binding)}
  * A page whose store call failed: 503 with `Retry-After` when a retry can succeed, else 500. `back`
  * is where the user tries again: the page that started the step, when the route knows it.
  */
-export function unavailablePage(retryable: boolean, back: string | null = null): Response {
+export function unavailablePage(
+  retryable: boolean,
+  back: string | null = null,
+  deviceRecoveryApprovalSession: string | null = null
+): Response {
   const link =
     back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
   const response = page(
     'Kilo sign-in',
     'unavailable',
-    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>${link}`,
+    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
     retryable ? 503 : 500
   );
   if (retryable) response.headers.set('Retry-After', '2');
@@ -904,6 +1141,45 @@ function formActionFor(redirectUri: string): string {
 }
 
 /** What the consent screen shows (design 5.9): the client, its metadata URL, the access, the org. */
+export type OrganizationPicker = {
+  /** The account's organizations, each with the name the picker shows. */
+  organizations: readonly { id: string; name: string }[];
+  selected: string | null;
+  allowPersonal: boolean;
+};
+
+/**
+ * The picker's non-empty value for the account itself. An empty value counts as absent in a form
+ * read (RFC 6749 section 3.1), which would fall back to the request's organization hint; a form
+ * submission therefore names the personal choice explicitly.
+ */
+export const PERSONAL_ORG_VALUE = 'personal';
+
+function organizationPicker(
+  picker: OrganizationPicker,
+  bindings?: ReadonlyMap<string, string>,
+  personalValue = ''
+): string {
+  if (picker.organizations.length === 0) {
+    // A form with no picker would post no `organization`, and the hand-off would fall back to the
+    // request's organization hint. A personal-capable request names its choice explicitly instead.
+    return picker.allowPersonal && personalValue !== ''
+      ? `<input type="hidden" name="organization" value="${escapeHtml(personalValue)}">`
+      : '';
+  }
+  const options = picker.organizations
+    .map(({ id, name }) => {
+      const binding = bindings?.get(id);
+      return `<option value="${escapeHtml(id)}"${picker.selected === id ? ' selected' : ''}${binding === undefined ? '' : ` data-approval-binding="${escapeHtml(binding)}"`}>${escapeHtml(name.length > 0 ? name : id)}</option>`;
+    })
+    .join('');
+  const personalSelected = picker.selected === null ? ' selected' : '';
+  const empty = picker.allowPersonal
+    ? `<option value="${escapeHtml(personalValue)}"${personalSelected}>Personal account</option>`
+    : `<option value="" disabled${personalSelected}>Select an organization</option>`;
+  return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization"${picker.allowPersonal ? '' : ' required'}>${empty}${options}</select>`;
+}
+
 export type ConsentView = {
   clientName: string;
   /** The client id: the URL of its Client ID Metadata Document. */
@@ -911,6 +1187,7 @@ export type ConsentView = {
   /** One line per requested scope, in the order of `scopes`: the registry's consent text. */
   lines: readonly { scope: string; text: string }[];
   orgId: string | null;
+  picker?: OrganizationPicker | undefined;
   redirectUri: string;
   rpId: string;
   confirmation?: string;
@@ -920,6 +1197,15 @@ export type ConsentView = {
    */
   state: 'ask' | 'untick' | 'gate';
 };
+
+function consentBoxes(lines: ConsentView['lines']): string {
+  return lines
+    .map(
+      (line, index) =>
+        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
+    )
+    .join('\n');
+}
 
 /**
  * The consent screen of a third-party client. The form posts the same authorization URL back from
@@ -939,12 +1225,6 @@ export function consentPage(view: ConsentView): Response {
     view.orgId === null
       ? ''
       : `\n<dt>Organization</dt><dd><code>${escapeHtml(view.orgId)}</code></dd>`;
-  const boxes = view.lines
-    .map(
-      (line, index) =>
-        `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}" required><span>${escapeHtml(line.text)}</span></label>`
-    )
-    .join('\n');
   const stepUp = view.state === 'gate' ? ' data-step-up data-passkey' : '';
   const response = render(
     `Allow ${view.clientName}?`,
@@ -956,7 +1236,7 @@ export function consentPage(view: ConsentView): Response {
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
 <form method="post" id="consent-form">
-${confirmationField(view.confirmation)}${boxes}
+${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE)}${consentBoxes(view.lines)}
 <div class="actions">
 <button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>Allow</button>
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

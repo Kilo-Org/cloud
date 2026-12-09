@@ -1175,6 +1175,16 @@ export class KiloMcpOAuthStore extends OAuthStore {
     analytics: () => createMcpAnalytics({ env: this.env, ctx: this.ctx }),
   });
 
+  /**
+   * The token exchange stays inside this object on purpose: the refresh-reuse
+   * guard (a) checks the presented hash, (b) records the rotation and (c) lets
+   * the provider update the grant, and all three run against this object's
+   * SQLite state so two racing redemptions cannot both win. `OAuthProvider`
+   * parses the token `Request` and answers it inside `fetch`, so a typed RPC
+   * would still have to rebuild a `Request` here and run the provider on it;
+   * the forwarded `Request` is already that shim, and this object's `ctx`
+   * supplies the request lifetime the provider's analytics needs.
+   */
   fetch(request: Request): Promise<Response> {
     if (!isTokenRequest(request))
       return Promise.resolve(new Response('Not found', { status: 404 }));

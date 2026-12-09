@@ -1,6 +1,5 @@
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { drainWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-import { drainWebOrganizationAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-drain', () => ({
@@ -9,13 +8,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-drain', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => ({
   drainWebAuthorityHold: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold', () => ({
-  drainWebOrganizationAuthorityHold: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-readiness', () => ({
   renewWebAuthorityReadiness: jest.fn(),
 }));
-jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: jest.fn() }));
 jest.mock('@/lib/user', () => ({ softDeleteUser: jest.fn() }));
 
 const counts = { enabled: true, claimed: 1, done: 1, dead: 0, retry: 0, expired: 0 } as const;
@@ -35,7 +30,6 @@ beforeEach(() => {
   });
   jest.mocked(drainWebAuthority).mockResolvedValue(counts);
   jest.mocked(drainWebAuthorityHold).mockResolvedValue('idle');
-  jest.mocked(drainWebOrganizationAuthorityHold).mockResolvedValue('idle');
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -57,7 +51,6 @@ it.each([
   await expect(response.json()).resolves.toEqual({
     ...counts,
     holds: 'idle',
-    organizationHolds: 'idle',
     ready: false,
   });
 });

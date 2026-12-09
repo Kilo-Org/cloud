@@ -61,9 +61,11 @@ function shippedPolicies(): Map<string, Policy> {
 const PUBLISHED_PATHS: Record<string, string> = {
   'session-sync|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'session-sync|SESSION_SYNC_SECRET': '/workloads/session-sync/SESSION_SYNC_SECRET',
+  'session-sync|CLIENT_GEO_HASH_KEY': '/workloads/session-sync/CLIENT_GEO_HASH_KEY',
   'user-data-export|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'user-data-export|R2_ACCESS_KEY_ID': '/workloads/user-data-export/R2_ACCESS_KEY_ID',
   'user-data-export|R2_SECRET_ACCESS_KEY': '/workloads/user-data-export/R2_SECRET_ACCESS_KEY',
+  'user-data-export|CLIENT_GEO_HASH_KEY': '/workloads/user-data-export/CLIENT_GEO_HASH_KEY',
   'kilo-code-review-worker|CODE_REVIEW_CALLBACK_TOKEN_SECRET':
     '/shared/CODE_REVIEW_CALLBACK_TOKEN_SECRET',
   'kilo-ai-attribution|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
@@ -75,7 +77,6 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
     '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
   'cloudflare-scim-sync|WORKOS_API_KEY': '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
-  'cloudflare-scim-sync|WORKOS_CLIENT_ID': '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
   'kiloclaw-billing|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
 };
 
@@ -166,7 +167,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
-        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET'],
+        names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'],
         read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
@@ -174,7 +175,12 @@ describe('the secrets copier table for the Workers that read STS', () => {
         configPath: 'services/user-data-export/wrangler.jsonc',
         // Production pins admission and discovery to STS, so it reads no shared internal
         // secret; the reader keeps the name for its non-production arm.
-        names: ['NEXTAUTH_SECRET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
+        names: [
+          'NEXTAUTH_SECRET',
+          'R2_ACCESS_KEY_ID',
+          'R2_SECRET_ACCESS_KEY',
+          'CLIENT_GEO_HASH_KEY',
+        ],
         read: async (env, name) => {
           const value = env[exportBindings[name]];
           if (value === undefined) throw new Error('No matching manifest binding');
@@ -228,7 +234,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
       ...(await proveWorker({
         workload: 'cloudflare-scim-sync',
         configPath: 'services/scim-sync/wrangler.jsonc',
-        names: ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID'],
+        names: ['WORKOS_API_KEY'],
         read: (env, name) => readScimSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
@@ -249,7 +255,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 3 + 1 + 1 + 4 + 2 + 2 + 1);
+    expect(rows).toHaveLength(3 + 4 + 1 + 1 + 4 + 2 + 1 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }

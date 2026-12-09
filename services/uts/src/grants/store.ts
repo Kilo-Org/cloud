@@ -1,7 +1,25 @@
-import type { UtsEnvironment, UtsOrgRole } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsEnvironment,
+  type UtsOrgRole,
+} from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import type { CLIENT_KINDS } from '../db/enums';
 import type { FeedEntry } from '../revocation/entries';
+import {
+  codeBinding,
+  grantBinding,
+  grantBindingByToken,
+  requiresSelectedOrgProof,
+  thirdPartyBindingByToken,
+  thirdPartyFamilyBinding,
+  type OrgBinding,
+} from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
 import { exchangeDelegated } from '../token/delegated-store';
 import { exchangeCode, issueCode } from './codes';
 import { introspectRefresh, refreshFirstParty } from './first-party-refresh';
@@ -96,8 +114,9 @@ export type Minted = {
   subjectId: string;
   orgId: string | null;
   /**
-   * The subject's membership role in `orgId`, read by the mint statement (migration 0005); null
-   * without an organization and for a third-party refresh, which reads no role.
+   * The subject's membership role in `orgId`, read by the mint statement (migration 0005) or, for
+   * a third-party refresh, from the live authority the refresh re-checks; null without an
+   * organization.
    */
   orgRole: UtsOrgRole | null;
   authTime: Date;
@@ -108,6 +127,12 @@ export type Minted = {
   /** The widget grant's issuer revision and deadline, for a statement that returns them. */
   grantRevision?: number;
   grantExpiresAt?: Date;
+  /** The signed secret-CRUD approval binding, from the consumed confirmation record only. */
+  decisionBinding?: {
+    action: 'secret_crud_approve' | 'secret_crud_reject';
+    request_id: string;
+    nonce: string;
+  };
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
@@ -126,7 +151,12 @@ export type ExchangeResult =
     };
 export type FirstPartyRefreshResult =
   | ({ outcome: 'issued' } & Minted)
-  | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' };
+  | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' }
+  /**
+   * A prepared authority hold masks the account temporarily: the same grant works once it clears,
+   * so the endpoint answers a retryable 503 and the client keeps its credentials.
+   */
+  | { outcome: 'temporarily_unavailable' };
 /** A failed third-party refresh carries the feed entries of a family that reuse revoked. */
 export type ThirdPartyRefreshResult =
   | ({ outcome: 'issued'; familyId: string; refreshExpiresAt: Date } & Minted)
@@ -155,7 +185,9 @@ export type ActiveRefreshToken = {
 };
 export type IntrospectResult =
   | ({ outcome: 'active' } & ActiveRefreshToken)
-  | { outcome: 'inactive' | 'dpop_replay' };
+  | { outcome: 'inactive' | 'dpop_replay' }
+  /** A prepared authority hold masks the account temporarily: the caller retries, never discards. */
+  | { outcome: 'temporarily_unavailable' };
 
 /**
  * The store step of the RFC 8693 broker exchange (migration 0012), after the Worker verified the
@@ -208,7 +240,15 @@ export type HomeWidgetExchangeInput = {
  */
 export type HomeWidgetExchangeResult =
   | ({ outcome: 'issued'; refreshExpiresAt: Date; feedEntries: FeedEntry[] } & Minted)
-  | { outcome: 'invalid_grant' | 'invalid_scope' | 'dpop_mismatch' | 'dpop_replay' | 'org_denied' }
+  | {
+      outcome:
+        | 'invalid_grant'
+        | 'invalid_scope'
+        | 'dpop_mismatch'
+        | 'dpop_replay'
+        | 'org_denied'
+        | 'temporarily_unavailable';
+    }
   | { outcome: 'rate_limited'; retryAfterSeconds: number };
 
 export type GrantStore = {
@@ -227,20 +267,88 @@ export type GrantsAccess = <Result>(
   work: (grants: GrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-/** Every grant statement over one identity-store connection. */
-export function identityStoreGrants(store: IdentityStore): GrantStore {
-  return {
-    issueCode: input => store.transaction(tx => issueCode(tx, input)),
-    exchangeCode: input => store.transaction(tx => exchangeCode(tx, input)),
-    refreshFirstParty: input => store.transaction(tx => refreshFirstParty(tx, input)),
-    refreshThirdParty: input => store.transaction(tx => refreshThirdParty(tx, input)),
-    revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
-    introspect: input => store.transaction(tx => introspectRefresh(tx, input)),
+/**
+ * Every grant statement over one identity-store connection. Each organization-bound statement
+ * reads the account's live authority before it opens its transaction; no transaction waits on
+ * Web and no statement reads a membership mirror.
+ */
+export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts): GrantStore {
+  const authorityOf = (binding: OrgBinding | null) =>
+    binding === null
+      ? Promise.resolve<OrgAuthorityAnswer | null>(null)
+      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId, {
+          requireSsoAuthority: binding.requireSsoAuthority === true,
+        });
 
-    async exchangeDelegated(input) {
-      return store.transaction(tx => exchangeDelegated(tx, input));
+  return {
+    async issueCode(input) {
+      // A scope that carries the selected organization's proof asks Web for that authority even
+      // where the policy is optional, so the code stores a proof the exchange re-checks.
+      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.orgId, {
+        requireSsoAuthority: requiresSelectedOrgProof(input.scopes),
+      });
+      return store.transaction(tx => issueCode(tx, input, authority));
+    },
+    async exchangeCode(input) {
+      const authority = await authorityOf(
+        await store.drizzle(db => codeBinding(db, input.codeHash))
+      );
+      return store.transaction(tx => exchangeCode(tx, input, authority));
+    },
+    async refreshFirstParty(input) {
+      const authority = await authorityOf(
+        await store.drizzle(db => grantBindingByToken(db, input.tokenHash))
+      );
+      return store.transaction(tx => refreshFirstParty(tx, input, authority));
+    },
+    async refreshThirdParty(input) {
+      const authority = await authorityOf(
+        await store.drizzle(db => thirdPartyBindingByToken(db, input.tokenHash))
+      );
+      return store.transaction(tx => refreshThirdParty(tx, input, authority));
+    },
+    revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
+
+    async introspect(input) {
+      const authority = await authorityOf(
+        await store.drizzle(db =>
+          input.proof === null
+            ? thirdPartyBindingByToken(db, input.tokenHash)
+            : grantBindingByToken(db, input.tokenHash)
+        )
+      );
+      return store.transaction(tx => introspectRefresh(tx, input, authority));
     },
 
-    exchangeHomeWidget: input => store.transaction(tx => exchangeWidget(tx, input)),
+    async exchangeDelegated(input) {
+      // `grantId` names a consent family for a third-party client and a refresh grant for a
+      // first-party one, so the live authority is read from the table that holds it.
+      const authority = await authorityOf(
+        await store.drizzle(db =>
+          input.clientKind === 'third_party'
+            ? thirdPartyFamilyBinding(db, input.grantId)
+            : grantBinding(db, input.grantId)
+        )
+      );
+      return store.transaction(tx => exchangeDelegated(tx, input, authority));
+    },
+
+    async exchangeHomeWidget(input) {
+      const parent = await store.drizzle(db => grantBindingByToken(db, input.parentTokenHash));
+      const authority =
+        parent === null
+          ? null
+          : await resolveOrgAuthorityOrNull(
+              ports,
+              parent.accountId,
+              parent.orgId ?? input.orgId,
+              // The widget exchange's one scope is the mobile selected-organization scope, so its
+              // proof is required even under an optional policy.
+              {
+                requireSsoAuthority: input.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+              }
+            );
+      return store.transaction(tx => exchangeWidget(tx, input, authority));
+    },
   };
 }

@@ -3679,7 +3679,8 @@
       "alreadyMember": "Ky person është tashmë anëtar i kësaj organizate.",
       "seatsFull": "Të gjitha vendet janë në përdorim ({{used}}/{{total}}). Kërkoji një pronari të organizatës të shtojë vende para se të ftosh më shumë anëtarë.",
       "seatsFullCanInviteBilling": "Të gjitha vendet janë në përdorim ({{used}}/{{total}}). Mund të ftosh ende menaxherë të faturimit, të cilët nuk zënë vend.",
-      "noSeatsAvailable": "Të gjitha vendet janë në përdorim. Kërkoji një pronari të organizatës të shtojë vende para se të ftosh më shumë anëtarë."
+      "noSeatsAvailable": "Të gjitha vendet janë në përdorim. Kërkoji një pronari të organizatës të shtojë vende para se të ftosh më shumë anëtarë.",
+      "oneTimeLinkNote": "Ndaj ose kopjo lidhjen e ftesës përpara se ta mbyllësh."
     },
     "invoices": {
       "downloadA11y": "Shkarko faturën {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Nuk u arrit të verifikohej kjo pajisje. Provo përsëri.",
     "couldNotOpenBrowser": "Nuk u arrit të hapej shfletuesi. Provo përsëri.",
     "signInTimedOut": "Koha për të hyrë ka mbaruar. Provo përsëri.",
-    "tooManySignInAttempts": "Ke bërë shumë përpjekje për të hyrë. Prit pak dhe provo përsëri."
+    "tooManySignInAttempts": "Ke bërë shumë përpjekje për të hyrë. Prit pak dhe provo përsëri.",
+    "emailLinkSent": "Të dërguam një lidhje hyrjeje në emailin tënd. Hape për të hyrë, ose përdor '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kodet e hyrjes janë përkohësisht të padisponueshme për këtë email. Përdor lidhjen e hyrjes në kutinë tënde të emailit ose '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

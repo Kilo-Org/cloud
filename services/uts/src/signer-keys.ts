@@ -12,8 +12,8 @@ import {
   type SignerKeysRead,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { callerOf } from './callers';
 import type { KeySetShardResult } from './dos/UtsKeySetDO';
@@ -155,10 +155,10 @@ function heldEntry(
   held: HeldSignerKeys | null,
   now: number,
   failure: 'misconfigured' | 'unavailable'
-): ObjectEntry {
+): { entry: ObjectEntry; fromHeld: boolean } {
   return held !== null && now - held.readAt < UTS_SIGNER_KEYS_HOLD_MS
-    ? { status: 'ok', keys: held.keys, readAt: held.readAt }
-    : { status: failure };
+    ? { entry: { status: 'ok', keys: held.keys, readAt: held.readAt }, fromHeld: true }
+    : { entry: { status: failure }, fromHeld: false };
 }
 
 /**
@@ -175,9 +175,10 @@ function combineObjects(
   held: ReadonlyArray<HeldSignerKeys | null>,
   readAt: number,
   now: number
-): { entries: ObjectEntry[]; held: Array<HeldSignerKeys | null> } {
+): { entries: ObjectEntry[]; held: Array<HeldSignerKeys | null>; heldFallback: number[] } {
   const nextHeld: Array<HeldSignerKeys | null> = [];
   const entries: ObjectEntry[] = [];
+  const heldFallback: number[] = [];
   for (const [index, answer] of answers.entries()) {
     const previous = held[index] ?? null;
     let failure: { status: 'misconfigured' | 'unavailable'; event: string; error: string };
@@ -202,7 +203,7 @@ function combineObjects(
       entries.push({ status: 'ok', keys: best.keys, readAt: best.readAt });
       continue;
     }
-    const entry = heldEntry(previous, now, failure.status);
+    const { entry, fromHeld } = heldEntry(previous, now, failure.status);
     console.error(
       JSON.stringify({
         event: failure.event,
@@ -213,8 +214,9 @@ function combineObjects(
     );
     nextHeld.push(previous);
     entries.push(entry);
+    if (fromHeld) heldFallback.push(index);
   }
-  return { entries, held: nextHeld };
+  return { entries, held: nextHeld, heldFallback };
 }
 
 const asSignerEntries = (entries: readonly ObjectEntry[]): SignerKeysEntry[] =>
@@ -232,7 +234,11 @@ export function combineSignerKeys(
   const signers = combineObjects('signer', answers.signers, held.signers, readAt, now);
   const feeds = combineObjects('feed', answers.feeds, held.feeds, readAt, now);
   return {
-    answer: { signers: asSignerEntries(signers.entries), feeds: asFeedEntries(feeds.entries) },
+    answer: {
+      signers: asSignerEntries(signers.entries),
+      ...(signers.heldFallback.length === 0 ? {} : { heldSigners: signers.heldFallback }),
+      feeds: asFeedEntries(feeds.entries),
+    },
     held: { signers: signers.held, feeds: feeds.held },
   };
 }
@@ -249,9 +255,13 @@ async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<S
   if (cache.copy !== null && cache.copy.readAt >= startedAt) return cache.copy.answer;
   const now = Date.now();
   const fromHeld = (held: ReadonlyArray<HeldSignerKeys | null>) =>
-    held.map(entry => heldEntry(entry, now, 'unavailable'));
+    held.map(entry => heldEntry(entry, now, 'unavailable').entry);
+  const heldSigners = cache.held.signers.flatMap((entry, signer) =>
+    entry !== null && now - entry.readAt < UTS_SIGNER_KEYS_HOLD_MS ? [signer] : []
+  );
   return {
     signers: asSignerEntries(fromHeld(cache.held.signers)),
+    ...(heldSigners.length === 0 ? {} : { heldSigners }),
     feeds: asFeedEntries(fromHeld(cache.held.feeds)),
   };
 }
@@ -305,36 +315,32 @@ async function plainResult<Result extends object>(
 }
 
 /**
- * Every signer's and both feed objects' published keys, read in parallel, each call with the
- * shared Durable Object retry under the read's deadline.
+ * Every signer's and both feed objects' published keys, read in parallel, each call under the
+ * read's deadline with the runtime's own retries bounded by it.
  */
 export async function readSignerObjects(
   env: Env,
   config: UtsConfig,
   startedAt: number
 ): Promise<SignerAnswers> {
-  const retry = {
-    ...DEFAULT_DO_RETRY_CONFIG,
-    scope: { deadlineAt: startedAt + SIGNER_READ_DEADLINE_MS },
-  };
+  const deadlineAt = startedAt + SIGNER_READ_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
   const [signers, feeds] = await Promise.all([
     Promise.allSettled(
       Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) =>
-        withDORetry(
-          () => getSignerStub(env, config, signer),
-          stub => plainResult<PublicKeysResult>(() => stub.publicKeys()),
-          'uts.signer.publicKeys',
-          retry
+        withCallScope({ deadlineAt }, () =>
+          plainResult<PublicKeysResult>(() =>
+            getSignerStub(env, config, signer, { retry }).publicKeys()
+          )
         )
       )
     ),
     Promise.allSettled(
       Array.from({ length: UTS_FEED_COUNT }, (_, feed) =>
-        withDORetry(
-          () => getFeedStub(env, config, feed),
-          stub => plainResult<FeedPublicKeysResult>(() => stub.publicKeys()),
-          'uts.feed.publicKeys',
-          retry
+        withCallScope({ deadlineAt }, () =>
+          plainResult<FeedPublicKeysResult>(() =>
+            getFeedStub(env, config, feed, { retry }).publicKeys()
+          )
         )
       )
     ),
@@ -400,7 +406,13 @@ export async function signerKeysRead(
   if (read.status !== 'answered' || SignerKeysRequestSchema.safeParse(request).data?.feeds) {
     return read;
   }
-  return { status: 'answered', answer: { signers: read.answer.signers } };
+  return {
+    status: 'answered',
+    answer: {
+      signers: read.answer.signers,
+      ...(read.answer.heldSigners === undefined ? {} : { heldSigners: read.answer.heldSigners }),
+    },
+  };
 }
 
 /**
@@ -414,11 +426,12 @@ export async function readKeySetShard(
   config: UtsConfig,
   shard: number
 ): Promise<SignerKeysRead> {
-  const result = await withDORetry(
-    () => getKeySetShardStub(env, config, shard),
-    stub => plainResult<KeySetShardResult>(() => stub.signerKeys()),
-    'uts.key_set_shard.signerKeys',
-    { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + KEY_SET_SHARD_DEADLINE_MS } }
+  const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
+  const result = await withCallScope({ deadlineAt }, () =>
+    plainResult<KeySetShardResult>(() =>
+      getKeySetShardStub(env, config, shard, { retry }).signerKeys()
+    )
   );
   if (result.status === 'misconfigured') {
     console.error(

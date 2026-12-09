@@ -522,6 +522,12 @@ export function SessionTraceViewer() {
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>Loading messages...</span>
                 </div>
+              ) : messagesQuery.isError ? (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    {messagesQuery.error?.message || 'Failed to load session messages'}
+                  </AlertDescription>
+                </Alert>
               ) : messageCount === 0 ? (
                 incompleteMessageCount === 0 && (
                   <p className="text-muted-foreground">No messages in this session</p>

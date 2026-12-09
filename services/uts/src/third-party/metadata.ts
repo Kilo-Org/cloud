@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
 
 /**
  * Client ID Metadata Documents (design 5.9; MCP 2026-07-28 client registration,
@@ -27,6 +28,58 @@ export const CLIENT_METADATA_TIMEOUT_MS = 5_000;
 export const CLIENT_METADATA_MIN_CACHE_SECONDS = 5 * 60;
 export const CLIENT_METADATA_MAX_CACHE_SECONDS = 24 * 60 * 60;
 export const CLIENT_METADATA_DEFAULT_CACHE_SECONDS = 60 * 60;
+
+/**
+ * The most CIMD fetches one isolate starts in one window, across every client id and source
+ * address. A caller that rotates addresses still reaches this ceiling, so UTS cannot be turned
+ * into an outbound HTTP beacon by a distributed set of requests. Production starts a handful of
+ * fetches a minute (each answer is cached for its document's cache time), so the ceiling is
+ * reached only by abuse.
+ */
+export const CLIENT_METADATA_FETCH_BUDGET = 120;
+/** The window the budget counts over. */
+export const CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS = 60_000;
+
+/**
+ * Per isolate: the outbound fetch budget of the CIMD resolver. `peek` reports whether one fetch
+ * fits now without counting it, so a caller can order its other refusals first; `take` either
+ * starts one fetch or names the seconds until the window resets.
+ */
+export type ClientMetadataFetchBudget = {
+  peek(now: number): { status: 'available' } | { status: 'spent'; retryAfterSeconds: number };
+  take(now: number): { status: 'taken' } | { status: 'spent'; retryAfterSeconds: number };
+};
+
+/** The isolate's budget counter, over `limit` fetches in any `windowMs` milliseconds. */
+export function clientMetadataFetchBudget(
+  limit = CLIENT_METADATA_FETCH_BUDGET,
+  windowMs = CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS
+): ClientMetadataFetchBudget {
+  let windowStart: number | null = null;
+  let used = 0;
+  return {
+    peek(now) {
+      if (windowStart === null || now - windowStart >= windowMs) return { status: 'available' };
+      if (used >= limit) {
+        const retryAfterSeconds = Math.ceil((windowStart + windowMs - now) / 1000);
+        return { status: 'spent', retryAfterSeconds: Math.max(1, retryAfterSeconds) };
+      }
+      return { status: 'available' };
+    },
+    take(now) {
+      if (windowStart === null || now - windowStart >= windowMs) {
+        windowStart = now;
+        used = 0;
+      }
+      if (used >= limit) {
+        const retryAfterSeconds = Math.ceil((windowStart + windowMs - now) / 1000);
+        return { status: 'spent', retryAfterSeconds: Math.max(1, retryAfterSeconds) };
+      }
+      used += 1;
+      return { status: 'taken' };
+    },
+  };
+}
 const MAX_CLIENT_ID_LENGTH = 2048;
 const MAX_ETAG_LENGTH = 256;
 
@@ -140,15 +193,33 @@ export const ClientMetadataSchema = z
     client_name: ClientNameSchema,
     redirect_uris: z
       .array(z.string().max(2048).refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed'))
-      .min(1)
-      .max(32),
+      .max(32)
+      .default([]),
     token_endpoint_auth_method: z.literal('none').optional(),
     grant_types: z
-      .array(z.enum(['authorization_code', 'refresh_token']))
-      .refine(types => types.includes('authorization_code'), 'authorization_code is required')
+      .array(
+        z.enum([
+          UTS_GRANT_TYPES.authorizationCode,
+          UTS_GRANT_TYPES.refreshToken,
+          UTS_GRANT_TYPES.deviceCode,
+        ])
+      )
+      .refine(
+        types =>
+          types.includes(UTS_GRANT_TYPES.authorizationCode) ||
+          types.includes(UTS_GRANT_TYPES.deviceCode),
+        'an interactive grant is required'
+      )
       .optional(),
     response_types: z.array(z.literal('code')).min(1).optional(),
   })
+  .refine(
+    document =>
+      (document.grant_types !== undefined &&
+        !document.grant_types.includes(UTS_GRANT_TYPES.authorizationCode)) ||
+      document.redirect_uris.length > 0,
+    'authorization_code requires a redirect URI'
+  )
   .refine(
     document => !('client_secret' in document) && !('client_secret_expires_at' in document),
     'a metadata document carries no client secret'
@@ -191,14 +262,14 @@ export function cacheSecondsOf(cacheControl: string | null): number {
   );
 }
 
-/** The body as text, or null once it passes `maxBytes`; the stream is cancelled at the limit. */
-async function boundedText(response: Response, maxBytes: number): Promise<string | null> {
+/** The body's bytes, or null once it passes `maxBytes`; the stream is cancelled at the limit. */
+async function boundedBytes(response: Response, maxBytes: number): Promise<Uint8Array | null> {
   const declared = response.headers.get('Content-Length');
   if (declared !== null && Number(declared) > maxBytes) {
     await response.body?.cancel();
     return null;
   }
-  if (response.body === null) return '';
+  if (response.body === null) return new Uint8Array(0);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -221,7 +292,7 @@ async function boundedText(response: Response, maxBytes: number): Promise<string
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  return bytes;
 }
 
 function isJsonContentType(value: string | null): boolean {
@@ -263,7 +334,7 @@ export async function fetchClientMetadata(
     if (response.status >= 300 && response.status < 400) {
       return { kind: 'refused', reason: 'redirected' };
     }
-    return response.status >= 500 || response.status === 429
+    return response.status >= 500 || response.status === 429 || response.status === 408
       ? { kind: 'unavailable', reason: `status ${response.status}` }
       : { kind: 'refused', reason: `status ${response.status}` };
   }
@@ -271,15 +342,21 @@ export async function fetchClientMetadata(
     await response.body?.cancel();
     return { kind: 'refused', reason: 'not JSON' };
   }
-  let text: string | null;
+  let bytes: Uint8Array | null;
   try {
-    text = await boundedText(response, CLIENT_METADATA_MAX_BYTES);
+    bytes = await boundedBytes(response, CLIENT_METADATA_MAX_BYTES);
   } catch {
-    return signal.aborted
-      ? { kind: 'unavailable', reason: 'body timed out' }
-      : { kind: 'refused', reason: 'body is not UTF-8' };
+    // A body read that fails before the timeout is a transport failure like a connect failure: a
+    // retry can succeed, so it is never cached as a refused document.
+    return { kind: 'unavailable', reason: signal.aborted ? 'body timed out' : 'body read failed' };
   }
-  if (text === null) return { kind: 'refused', reason: 'body too large' };
+  if (bytes === null) return { kind: 'refused', reason: 'body too large' };
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    return { kind: 'refused', reason: 'body is not UTF-8' };
+  }
   let value: unknown;
   try {
     value = JSON.parse(text);

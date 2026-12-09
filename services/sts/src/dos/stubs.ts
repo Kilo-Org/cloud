@@ -9,6 +9,7 @@ import type { RefresherDO } from './RefresherDO';
 import type { SignerDO } from './SignerDO';
 import type { TokenKeySetDO } from './TokenKeySetDO';
 import type { TokenSignerDO } from './TokenSignerDO';
+import type { SecretCrudDO } from './SecretCrudDO';
 
 /** Durable Object names carry the environment so a staging object can never serve production. */
 export function bundleObjectName(environment: string, workload: string): string {
@@ -30,10 +31,11 @@ function scoped<Instance extends Rpc.DurableObjectBranded | undefined>(
 export function getBundleStub(
   env: Env,
   config: StsConfig,
-  workload: string
+  workload: string,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<BundleDO> {
   const namespace = scoped(config, env.STS_BUNDLE_DO);
-  return namespace.getByName(bundleObjectName(config.environment, workload));
+  return namespace.getByName(bundleObjectName(config.environment, workload), options);
 }
 
 export function getBundleId(env: Env, config: StsConfig, workload: string): DurableObjectId {
@@ -42,14 +44,28 @@ export function getBundleId(env: Env, config: StsConfig, workload: string): Dura
   );
 }
 
-export function getRefresherStub(env: Env, config: StsConfig): DurableObjectStub<RefresherDO> {
+export function getRefresherStub(
+  env: Env,
+  config: StsConfig,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
+): DurableObjectStub<RefresherDO> {
   const namespace = scoped(config, env.STS_REFRESHER_DO);
-  return namespace.getByName(config.environment);
+  return namespace.getByName(config.environment, options);
 }
 
-export function getSignerStub(env: Env, config: StsConfig): DurableObjectStub<SignerDO> {
+export function getSignerStub(
+  env: Env,
+  config: StsConfig,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
+): DurableObjectStub<SignerDO> {
   const namespace = scoped(config, env.STS_SIGNER_DO);
-  return namespace.getByName(config.environment);
+  return namespace.getByName(config.environment, options);
+}
+
+/** The environment's secret-CRUD approval ledger (one object, EU-scoped like the rest). */
+export function getSecretCrudStub(env: Env, config: StsConfig): DurableObjectStub<SecretCrudDO> {
+  const namespace = scoped(config, env.STS_SECRET_CRUD_DO);
+  return namespace.getByName(`secret-crud:${config.environment}`);
 }
 
 export function getDenialStub(env: Env, config: StsConfig): DurableObjectStub<DenialDO> {
@@ -61,9 +77,13 @@ export function getDenialStub(env: Env, config: StsConfig): DurableObjectStub<De
  * The environment's deploy-token object: its token ledger, the reaper, and the
  * `sts:<environment>:deploy-tokens` stream.
  */
-export function getDeployTokenStub(env: Env, config: StsConfig): DurableObjectStub<DeployTokenDO> {
+export function getDeployTokenStub(
+  env: Env,
+  config: StsConfig,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
+): DurableObjectStub<DeployTokenDO> {
   const namespace = scoped(config, env.STS_DEPLOY_TOKEN_DO);
-  return namespace.getByName(config.environment);
+  return namespace.getByName(config.environment, options);
 }
 
 /**
@@ -84,10 +104,11 @@ export function getGithubAppTokenStub(
  */
 export function getDbMigrationLeaseStub(
   env: Env,
-  config: StsConfig
+  config: StsConfig,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<DbMigrationLeaseDO> {
   const namespace = scoped(config, env.STS_DB_MIGRATION_LEASE_DO);
-  return namespace.getByName(config.environment);
+  return namespace.getByName(config.environment, options);
 }
 
 /**
@@ -121,9 +142,13 @@ export function getTokenSignerStub(
 }
 
 /** The environment's service-token key set: one document of every shard's public keys. */
-export function getTokenKeySetStub(env: Env, config: StsConfig): DurableObjectStub<TokenKeySetDO> {
+export function getTokenKeySetStub(
+  env: Env,
+  config: StsConfig,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
+): DurableObjectStub<TokenKeySetDO> {
   const namespace = scoped(config, env.STS_TOKEN_KEY_SET_DO);
-  return namespace.getByName(config.environment);
+  return namespace.getByName(config.environment, options);
 }
 
 export function getTokenKeySetId(env: Env, config: StsConfig): DurableObjectId {

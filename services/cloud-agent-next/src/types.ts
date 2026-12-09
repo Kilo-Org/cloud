@@ -216,6 +216,27 @@ export type GitAuthorConfig = {
   email: string;
 };
 
+/**
+ * The personal commit-signing identity a GitHub session capability may carry.
+ * The private key stays in `git-token-service`; this is the verified public half.
+ */
+export type GitHubCommitSigningGrant = {
+  authorizationId: string;
+  connectionGeneration: string;
+  signingKeyVersion: number;
+  publicKey: string;
+  email: string;
+};
+
+/** The dedicated `GitCommitSigningRPCEntrypoint` of `git-token-service`. */
+export type GitCommitSigner = {
+  signGitCommit(params: {
+    capability: string;
+    outboundContainerId: string;
+    commitBytes: Uint8Array;
+  }): Promise<{ success: true; signature: string } | { success: false; reason: string }>;
+};
+
 type ManagedGitHubAuthParams = {
   accessPurpose?: 'workflow' | 'agent';
   githubRepo: string;
@@ -233,6 +254,8 @@ type GetCloudAgentAuthForRepoResult =
       accountLogin: string;
       appType: 'standard' | 'lite';
       source: 'user' | 'installation';
+      /** The owner organization of the resolved installation; absent on an older broker. */
+      ownedByOrganizationId?: string | null;
       gitAuthor: GitAuthorConfig;
       commitCoAuthor?: GitAuthorConfig;
       fallbackReason?: ManagedGitHubFallbackReason;
@@ -253,6 +276,7 @@ type IssueGitHubSessionCapabilityResult =
       source: 'user' | 'installation';
       gitAuthor: GitAuthorConfig;
       commitCoAuthor?: GitAuthorConfig;
+      gitSigning?: GitHubCommitSigningGrant;
       fallbackReason?: ManagedGitHubFallbackReason;
     }
   | {
@@ -540,9 +564,8 @@ export type Env = {
    */
   STS?: BundleBinding & MintBinding;
   /**
-   * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
-   * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and
-   * is not routed through the STS reader; see secrets.ts.
+   * Public Sentry DSN, read synchronously by the Sentry SDK and the egress hostname check.
+   * Production sets this in Wrangler vars.
    */
   CLOUD_AGENT_SENTRY_DSN?: string;
   CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;
@@ -617,6 +640,11 @@ export type Env = {
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;
   /** Service binding for centralized git token generation */
   GIT_TOKEN_SERVICE: GitTokenService;
+  /**
+   * Dedicated personal commit-signing entrypoint. The caller supplies only the
+   * sealed capability, the container id and the raw commit bytes.
+   */
+  GIT_COMMIT_SIGNER: GitCommitSigner;
   /** Service binding for dispatching push notifications */
   NOTIFICATIONS: NotificationsBinding;
   /** GitHub Lite App slug for git commit attribution (e.g., 'kiloconnect-lite') */
@@ -673,6 +701,10 @@ export type Env = {
   GITHUB_APP_SLUG?: string;
   /** GitHub App bot user ID for git commit email (e.g., '240665456') */
   GITHUB_APP_BOT_USER_ID?: string;
+  /** Comma-separated organization UUIDs enrolled in the shared GitHub egress for the hosted-workspace pull-request read. */
+  GITHUB_EGRESS_ORG_IDS?: string;
+  /** The shared GitHub egress HTTPS origin for the hosted-workspace pull-request read. */
+  GITHUB_EGRESS_ORIGIN?: string;
   /** 'true' skips blocked-account admission and the meter's concurrent-container cap marker. Disposable e2e Workers only. */
   CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED?: string;
   /** User or organization IDs enrolled in customer-paid Vercel compute. */
@@ -711,7 +743,7 @@ export type Env = {
   RUNTIME_PROXY_ORIGIN_ENFORCE_IDS?: string;
   /** R2 endpoint for S3-compatible API access (presigned URL generation) */
   R2_ENDPOINT?: string;
-  /** R2 read-only access key ID for downloading image attachments */
+  /** R2 read-only access key ID for attachment downloads; read through the pair reader in secrets.ts. */
   R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID?: string;
   /** R2 read-only secret access key; read through readCloudAgentNextSecret (secrets.ts). */
   R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY?: string;

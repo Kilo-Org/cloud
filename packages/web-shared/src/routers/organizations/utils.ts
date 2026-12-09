@@ -59,6 +59,14 @@ import {
   type CallerRoleRow,
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import {
+  resolveEffectiveOrganizationSsoPolicies,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsInteractiveOrganizationCredential,
+  admitsInteractiveOrganizationPolicy,
+} from '@kilocode/worker-utils/organization-sso';
 
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
@@ -144,6 +152,8 @@ export type OrganizationAccessContext = Pick<
   | 'stepUpClaims'
   | 'userBearerFamily'
   | 'organizationId'
+  | 'signedOrganizationId'
+  | 'utsInteractiveSso'
 > & {
   auditSurface?: 'trpc' | 'rest' | 'server-component';
   auditMethod?: string;
@@ -179,9 +189,15 @@ export function organizationRestAccessContext(
     credential: auth.credential,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
+    ...(auth.signedOrganizationId !== undefined && {
+      signedOrganizationId: auth.signedOrganizationId,
+    }),
     ...(auth.userBearerFamily === 'uts' && {
       userBearerFamily: 'uts' as const,
       organizationId: auth.organizationId,
+      ...(auth.utsInteractiveSso !== undefined && {
+        utsInteractiveSso: auth.utsInteractiveSso,
+      }),
     }),
     headersList: request.headers,
     restAuth: auth,
@@ -445,6 +461,9 @@ async function resolveAccess(
   options: ResolveOrganizationAccessOptions,
   readOrganization: boolean
 ): Promise<ResolvedOrganizationAccess> {
+  // The credential's own tenant decides before the membership read or any staff admission, so a
+  // credential bound elsewhere never reads or acts in this organization through any resolver.
+  assertSignedOrganizationTarget(ctx, organizationId);
   let rows: { role: OrganizationRole }[];
   let membershipObserved = true;
   if (options.membershipRows) {
@@ -466,6 +485,7 @@ async function resolveAccess(
   }
   const role = effectiveMembershipRole(rows, options.roles);
   if (role) {
+    await assertOrganizationSso(ctx, organizationId);
     return { access: { kind: 'member', role }, user: ctx.user, organization: null };
   }
 
@@ -691,6 +711,11 @@ export async function resolveOrganizationAccessWithRoles(
 /**
  * Membership-only gate for surfaces where a support grant can never stand in
  * (the fake `is_admin: false` contexts and credential issuers).
+ *
+ * The credential's own tenant constraints decide beside this call, not inside it: a resolver that
+ * names its organization in its input checks {@link assertSignedOrganizationTarget} before this
+ * read and applies {@link assertOrganizationSso} after it, so a production call passes the request
+ * context to both. A caller with no credential keeps the plain membership gate.
  */
 export async function ensureMemberOrganizationAccess(
   user: { id: string },
@@ -699,8 +724,8 @@ export async function ensureMemberOrganizationAccess(
 ): Promise<OrganizationRole> {
   const rows = await loadEffectiveMembershipRows(user.id, organizationId);
   const role = effectiveMembershipRole(rows, roles);
-  if (role) return role;
-  throw await organizationRoleDeniedError(rows, organizationId);
+  if (!role) throw await organizationRoleDeniedError(rows, organizationId);
+  return role;
 }
 
 export async function requireLiveOrganization(organizationId: Organization['id']): Promise<void> {
@@ -775,6 +800,9 @@ function groupRolesByOrganization(rows: CallerRoleRow[]): Map<string, Organizati
  * Resolves the caller's effective role for each of `organizationIds` in a fixed
  * number of queries instead of one per organization.
  *
+ * A signed credential binds the whole batch, so every requested organization
+ * must equal it before any membership row is read.
+ *
  * The role is the highest one among the caller's direct and inherited
  * membership rows (a parent org owner, admin, or billing_manager inherits on
  * its children; only live organizations contribute rows). Organizations
@@ -797,10 +825,17 @@ export async function getOrganizationsAccessRoles(
   organizationIds: Organization['id'][],
   roles?: readonly OrganizationRole[]
 ): Promise<Map<string, OrganizationRole>> {
-  const uniqueIds = Array.from(new Set(organizationIds));
+  // The same organization may arrive in either UUID case; one canonical spelling keys the
+  // returned role map, so every caller that canonicalizes the id it supplied finds its role.
+  const uniqueIds = Array.from(new Set(organizationIds.map(id => id.toLowerCase())));
   const result = new Map<string, OrganizationRole>();
   if (uniqueIds.length === 0) {
     return result;
+  }
+  // The credential's own tenant decides before membership, for every
+  // organization in the batch. An unbound caller keeps its multi-org lookup.
+  for (const organizationId of uniqueIds) {
+    assertSignedOrganizationTarget(ctx, organizationId);
   }
   const rolesByOrg = groupRolesByOrganization(
     await selectCallerRoleRows(ctx.user.id, column => inArray(column, uniqueIds), callerRoleFields)
@@ -862,9 +897,18 @@ export async function ensureOrganizationsAccess(
   organizationIds: Organization['id'][],
   roles?: readonly OrganizationRole[]
 ): Promise<void> {
-  const accessByOrg = await getOrganizationsAccessRoles(ctx, organizationIds, roles);
+  // One canonical UUID spelling drives the tenant check, the role map and the SSO policy, so the
+  // same organization arrives as one id however the caller spelled it.
+  const uniqueIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
+  // The credential's own tenant constraints decide before membership: a signed organization must
+  // be the one the batch names, and every organization in the batch answers to its live SSO
+  // policy for an interactive bearer. A non-SSO organization admits every interactive credential.
+  for (const organizationId of uniqueIds) {
+    assertSignedOrganizationTarget(ctx, organizationId);
+  }
+  const accessByOrg = await getOrganizationsAccessRoles(ctx, uniqueIds, roles);
   const allowedRoles = defaultedAllowedRoles(roles);
-  for (const organizationId of new Set(organizationIds)) {
+  for (const organizationId of uniqueIds) {
     const role = accessByOrg.get(organizationId);
     if (!role || !allowedRoles.includes(role)) {
       throw new TRPCError({
@@ -873,6 +917,7 @@ export async function ensureOrganizationsAccess(
       });
     }
   }
+  await assertOrganizationsSso(ctx, uniqueIds);
 }
 
 /**
@@ -917,20 +962,126 @@ async function loadReplicaMembershipRows(
 
 // Custom procedure that ensures user has access to the organization (any role)
 /**
- * A signed UTS credential names the organization its target-bound procedure may act in. The input
- * target must equal it before membership or trial middleware runs, so an organization-bound token
- * never acts in another organization.
+ * A signed credential names the organization its target-bound procedure may act in. The input
+ * target must equal it before membership or trial middleware runs, so a credential bound by a
+ * legacy API token or a UTS bearer never acts in another organization. A personal credential
+ * signs none and keeps its existing behavior.
  */
-function assertSignedOrganizationTarget(
-  ctx: { utsSignedOrganizationId?: string },
+export function assertSignedOrganizationTarget(
+  ctx: { signedOrganizationId?: string; utsSignedOrganizationId?: string },
   organizationId: string
 ): void {
-  const signed = ctx.utsSignedOrganizationId;
-  if (signed !== undefined && signed !== organizationId) {
+  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  // The same organization may arrive in either UUID case; canonical spelling decides.
+  if (signed !== undefined && signed.toLowerCase() !== organizationId.toLowerCase()) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Organization does not match the credential',
     });
+  }
+}
+
+/**
+ * The tenant rule for a procedure whose organization target is optional. A credential bound to an
+ * organization acts only in that organization, so an omitted or null target is refused: the
+ * procedure would otherwise fall through to the caller's personal namespace and read or write a
+ * personal credential the tenant scope never covers. A personal credential signs none and keeps
+ * its personal behavior. Call this before the resolver reads anything, beside
+ * {@link assertSignedOrganizationTarget}, which decides the target when it is named.
+ */
+export function assertSignedOrganizationScope(
+  ctx: { signedOrganizationId?: string; utsSignedOrganizationId?: string },
+  organizationId: string | null | undefined
+): void {
+  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  if (signed === undefined) return;
+  if (organizationId === undefined || organizationId === null) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+  assertSignedOrganizationTarget(ctx, organizationId);
+}
+
+/**
+ * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
+ * the procedure names it: a personal bearer carries no route organization, so the bearer gate
+ * could not apply the policy. A workload or delegated bearer carries no `utsInteractiveSso` and
+ * keeps its grant-based admission; a non-SSO organization admits every interactive credential.
+ * A failed policy read refuses with a retryable 503 rather than failing open.
+ */
+export async function assertOrganizationSso(
+  ctx: Pick<
+    OrganizationAccessContext,
+    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId'
+  >,
+  organizationId: string
+): Promise<void> {
+  const sso = ctx.utsInteractiveSso;
+  if (ctx.userBearerFamily !== 'uts' || sso === undefined) return;
+  let admitted: boolean;
+  try {
+    admitted = await admitsInteractiveOrganizationCredential(db, {
+      organizationId,
+      amr: sso.amr,
+      ...(ctx.signedOrganizationId !== undefined && {
+        tokenOrganizationId: ctx.signedOrganizationId,
+      }),
+    });
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  if (!admitted) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+  }
+}
+
+/**
+ * {@link assertOrganizationSso} for a batch: one read of every named organization's live policy
+ * instead of one read per organization, and the same admission rule per organization.
+ */
+async function assertOrganizationsSso(
+  ctx: Pick<
+    OrganizationAccessContext,
+    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId'
+  >,
+  organizationIds: readonly string[]
+): Promise<void> {
+  const sso = ctx.utsInteractiveSso;
+  if (ctx.userBearerFamily !== 'uts' || sso === undefined || organizationIds.length === 0) return;
+  const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  for (const organizationId of canonicalIds) {
+    const policy = policies.get(organizationId);
+    if (
+      policy === undefined ||
+      !admitsInteractiveOrganizationPolicy(policy, {
+        amr: sso.amr,
+        ...(ctx.signedOrganizationId !== undefined && {
+          tokenOrganizationId: ctx.signedOrganizationId,
+        }),
+      })
+    ) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
   }
 }
 
@@ -1065,6 +1216,7 @@ export const organizationMemberOnlyMutationProcedure = baseProcedure
   .use(async ({ ctx, next, input }) => {
     assertSignedOrganizationTarget(ctx, input.organizationId);
     await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+    await assertOrganizationSso(ctx, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
     return next();
   });
@@ -1078,6 +1230,7 @@ export const organizationBillingMemberProcedure = baseProcedure
       input.organizationId,
       ORGANIZATION_BILLING_ROLES
     );
+    await assertOrganizationSso(ctx, input.organizationId);
     return next();
   });
 
@@ -1090,6 +1243,7 @@ export const organizationBillingMemberMutationProcedure = baseProcedure
       input.organizationId,
       ORGANIZATION_BILLING_ROLES
     );
+    await assertOrganizationSso(ctx, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
     return next();
   });

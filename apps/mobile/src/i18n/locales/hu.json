@@ -3679,7 +3679,8 @@
       "alreadyMember": "Ez a személy már tagja ennek a szervezetnek.",
       "seatsFull": "Az összes hely foglalt ({{used}}/{{total}}). Kérj meg egy szervezettulajdonost, hogy adjon hozzá helyeket, mielőtt további tagokat hívnál meg.",
       "seatsFullCanInviteBilling": "Az összes hely foglalt ({{used}}/{{total}}). Számlázási felelősöket továbbra is meghívhatsz, mivel ők nem foglalnak helyet.",
-      "noSeatsAvailable": "Az összes hely foglalt. Kérj meg egy szervezettulajdonost, hogy adjon hozzá helyeket, mielőtt további tagokat hívnál meg."
+      "noSeatsAvailable": "Az összes hely foglalt. Kérj meg egy szervezettulajdonost, hogy adjon hozzá helyeket, mielőtt további tagokat hívnál meg.",
+      "oneTimeLinkNote": "A bezárás előtt oszd meg vagy másold ki ezt a meghívóhivatkozást."
     },
     "invoices": {
       "downloadA11y": "A(z) {{number}} számú számla letöltése, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Nem sikerült ellenőrizni ezt az eszközt. Próbáld újra.",
     "couldNotOpenBrowser": "Nem sikerült megnyitni a böngészőt. Próbáld újra.",
     "signInTimedOut": "A bejelentkezés időtúllépés miatt megszakadt. Próbáld újra.",
-    "tooManySignInAttempts": "Túl sok bejelentkezési kísérlet történt. Várj egy kicsit, majd próbáld újra."
+    "tooManySignInAttempts": "Túl sok bejelentkezési kísérlet történt. Várj egy kicsit, majd próbáld újra.",
+    "emailLinkSent": "Elküldtük a bejelentkezési linket az e-mail-címedre. Nyisd meg a bejelentkezéshez, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "A bejelentkezési kódok átmenetileg nem elérhetők ehhez az e-mail-címhez. Használd a beérkező leveleidben lévő bejelentkezési linket, vagy válaszd ezt: „$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {

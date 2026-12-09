@@ -2,7 +2,13 @@ import { and, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { emailCodeLimits, emailCodes } from '../../db/schema';
-import { bytes, col, requireInputs, signInWithMethod, ssoRequired } from '../identity-settlement';
+import {
+  type SsoDecision,
+  bytes,
+  col,
+  requireInputs,
+  signInWithMethod,
+} from '../identity-settlement';
 import type {
   EmailLinkInput,
   EmailLinkRead,
@@ -16,6 +22,7 @@ import {
   accountOfEmail,
   countEmailCodeFailure,
   countEmailNetworkFailure,
+  countEmailNetworkStart,
   emailNetworkAtLimit,
   exhaustSignInCodes,
 } from '../rate-store';
@@ -39,8 +46,14 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
     input.binderHash,
     input.returnTo
   );
-  if (await ssoRequired(tx, input.email)) return { outcome: 'sso_required' };
-
+  // Every start charges its network's durable 30 an hour (migration
+  // `network_email_sign_in_starts`): a capped network writes no limit row, stops no codes and
+  // mails nothing. The native endpoint counts this only after the device proof passed, so a
+  // failed proof never spends a send.
+  const counted = await countEmailNetworkStart(tx, input.clientIp);
+  if (!counted.allowed) {
+    return { outcome: 'rate_limited', retryAfterSeconds: counted.retryAfterSeconds };
+  }
   const hash = bytes(input.emailHash);
   const l = emailCodeLimits;
   await tx.execute(sql`
@@ -101,25 +114,24 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
 
 export async function verifyEmailCode(
   tx: UtsDb,
-  input: VerifyCodeInput
+  input: VerifyCodeInput,
+  sso: SsoDecision
 ): Promise<VerifyCodeResult> {
   requireInputs(input.environment, input.emailHash, input.codeHash, input.sessionTokenHash);
   const ip = input.network.clientIp;
   if (ip !== null && (await emailNetworkAtLimit(tx, ip))) return { outcome: 'network_limited' };
   const hash = bytes(input.emailHash);
   const l = emailCodeLimits;
-  const stopped = await tx
-    .select({ emailHash: l.emailHash })
+  // Lock the mailbox's limit row before its codes, the order `startEmail` uses. Reading the stop
+  // state under this lock keeps a wrong entry that stops the mailbox and a concurrent start from
+  // taking the two rows in opposite orders, which would deadlock them. No row means no code was
+  // ever started for this address.
+  const [limit] = await tx
+    .select({ stopped: sql<boolean>`(${l.status} = 'stopped' and ${l.stoppedUntil} > now())` })
     .from(l)
-    .where(
-      and(
-        eq(l.purpose, 'sign_in'),
-        eq(l.emailHash, hash),
-        eq(l.status, 'stopped'),
-        gt(l.stoppedUntil, now)
-      )
-    );
-  if (stopped.length !== 0) return { outcome: 'codes_stopped' };
+    .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, hash)))
+    .for('update');
+  if (limit?.stopped === true) return { outcome: 'codes_stopped' };
 
   const c = emailCodes;
   const [row] = await tx
@@ -155,10 +167,14 @@ export async function verifyEmailCode(
       .update(c)
       .set({ attempts, status: entriesLeft === 0 ? 'exhausted' : 'pending' })
       .where(eq(c.id, row.id));
-    await countEmailCodeFailure(tx, input.environment, hash, proof.email);
+    const stoppedNow = await countEmailCodeFailure(tx, input.environment, hash, proof.email);
     const holder = await accountOfEmail(tx, proof.email);
     if (holder) {
-      const reason = entriesLeft === 0 ? 'code_locked' : 'wrong_code';
+      const reason = stoppedNow
+        ? 'codes_stopped'
+        : entriesLeft === 0
+          ? 'code_locked'
+          : 'wrong_code';
       await writeSignInAudit(
         tx,
         input.environment,
@@ -171,6 +187,9 @@ export async function verifyEmailCode(
         { method: 'email_code', reason, entriesLeft }
       );
     }
+    // The entry that activates the mailbox stop answers the stop itself, so the app offers the
+    // emailed link or another method on the same attempt.
+    if (stoppedNow) return { outcome: 'codes_stopped' };
     return entriesLeft === 0
       ? { outcome: 'code_locked', returnTo: proof.returnTo }
       : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo };
@@ -178,7 +197,7 @@ export async function verifyEmailCode(
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
   if (input.redeemOnly)
     return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
-  return finishEmailSignIn(tx, input, proof, 'email_code');
+  return finishEmailSignIn(tx, input, proof, 'email_code', undefined, sso);
 }
 
 function emailLinkFilter(hash: Uint8Array) {
@@ -197,7 +216,8 @@ export async function readEmailLink(tx: UtsDb, hash: Uint8Array): Promise<EmailL
 
 export async function completeEmailLink(
   tx: UtsDb,
-  input: EmailLinkInput
+  input: EmailLinkInput,
+  sso: SsoDecision
 ): Promise<EmailLinkResult> {
   requireInputs(input.environment, input.linkHash, input.otherBrowser, input.sessionTokenHash);
   const [row] = await tx
@@ -219,7 +239,7 @@ export async function completeEmailLink(
     .where(eq(emailCodes.id, row.id));
   if (input.redeemOnly)
     return { outcome: 'redeemed_email', email: proof.email, returnTo: proof.returnTo };
-  return finishEmailSignIn(tx, input, proof, 'email_link');
+  return finishEmailSignIn(tx, input, proof, 'email_link', undefined, sso);
 }
 
 export async function finishEmailSignIn(
@@ -227,7 +247,8 @@ export async function finishEmailSignIn(
   input: Pick<VerifyCodeInput, 'environment' | 'sessionTokenHash' | 'network'>,
   proof: { email: string; returnTo: string },
   method: 'email_code' | 'email_link',
-  expectedAccount?: string
+  expectedAccount: string | undefined,
+  sso: SsoDecision
 ) {
   const result = await signInWithMethod(
     tx,
@@ -237,9 +258,13 @@ export async function finishEmailSignIn(
       subject: proof.email,
       email: proof.email,
       connectionId: null,
+      workosOrganizationId: null,
     },
     method,
-    expectedAccount
+    expectedAccount,
+    sso,
+    null,
+    null
   );
   return result.outcome === 'signed_in'
     ? {

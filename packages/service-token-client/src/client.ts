@@ -9,7 +9,8 @@ import {
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
-import { ServiceTokenError, type ServiceTokenDeniedReason } from './errors';
+import { ServiceTokenError, ServiceTokenTransportError } from './errors';
+import type { ServiceTokenDeniedReason, ServiceTokenFailureCode } from './errors';
 import type {
   ServiceTokenReadOptions,
   ServiceTokenRequest,
@@ -17,8 +18,14 @@ import type {
   ServiceTokensExecutionContext,
 } from './types';
 
+/**
+ * A transport answer: the result, and the HTTP status the transport observed. A binding answer
+ * carries no status, because no HTTP response produced it.
+ */
+export type MintAnswer = { result: MintResult; httpStatus?: number };
+
 /** Sends one mint request and returns the result; a transport error rejects. */
-export type MintTransport = (request: MintRequest) => Promise<MintResult>;
+export type MintTransport = (request: MintRequest) => Promise<MintResult | MintAnswer>;
 
 /**
  * How long a read that needs a mint waits for other reads to join its call: reads of one request
@@ -106,7 +113,7 @@ type Owned = {
 type Held = { token: string; renewAt: number; usableUntil: number };
 
 /** The failures since the last answer; `count` sets the backoff. */
-type Failure = { count: number; retryAt: number; cause: unknown };
+type Failure = { count: number; retryAt: number; cause: unknown; code: ServiceTokenFailureCode };
 
 /**
  * `attempt` is the one whose failure set the delay. A late `unavailable` answer from it extends
@@ -136,7 +143,12 @@ type Entry = {
 type CallOutcome =
   | { kind: 'issued'; token: IssuedToken }
   | { kind: 'denied'; reason: ServiceTokenDeniedReason }
-  | { kind: 'failed'; retryAfterMs: number; cause: unknown };
+  | {
+      kind: 'failed';
+      retryAfterMs: number;
+      cause: unknown;
+      code: ServiceTokenFailureCode;
+    };
 
 /**
  * Groups keys into calls STS accepts: at most 8 tokens each, one token per audience. Two scopes
@@ -172,20 +184,40 @@ export function createServiceTokens(
     const key = `${target.audience} ${target.scope}`;
     let entry = entries.get(key);
     if (entry === undefined) {
-      entry = { target, held: null, denied: null, fetch: { state: 'idle' }, appliedId: 0 };
+      // Snapshot, never the caller's object: a caller mutating its request during the batch
+      // window must not rewrite the entry already cached under the original audience and scope.
+      entry = {
+        target: { audience: target.audience, scope: target.scope },
+        held: null,
+        denied: null,
+        fetch: { state: 'idle' },
+        appliedId: 0,
+      };
       entries.set(key, entry);
     }
     return entry;
   }
 
-  function unavailable(entry: Entry, retryAt: number, cause?: unknown): ServiceTokenError {
+  function unavailable(
+    entry: Entry,
+    retryAt: number,
+    cause: unknown,
+    code: ServiceTokenFailureCode
+  ): ServiceTokenError {
     const retryAfterSeconds = Math.max(1, Math.ceil((retryAt - Date.now()) / 1000));
-    return new ServiceTokenError({ reason: 'unavailable', retryAfterSeconds }, entry.target, {
+    return new ServiceTokenError({ reason: 'unavailable', retryAfterSeconds, code }, entry.target, {
       cause,
     });
   }
 
-  function fail(entry: Entry, attempt: Attempt, at: number, retryAfterMs: number, cause: unknown) {
+  function fail(
+    entry: Entry,
+    attempt: Attempt,
+    at: number,
+    retryAfterMs: number,
+    cause: unknown,
+    code: ServiceTokenFailureCode
+  ) {
     const fetch = entry.fetch;
     if (fetch.state === 'backing_off') {
       if (fetch.attempt !== attempt) return;
@@ -199,19 +231,26 @@ export function createServiceTokens(
     if (fetch.state !== 'running' || fetch.attempt !== attempt) return;
     const count = (fetch.failure?.count ?? 0) + 1;
     const retryAt = at + Math.max(backoffMs(count), retryAfterMs);
-    entry.fetch = { state: 'backing_off', attempt, failure: { count, retryAt, cause } };
+    entry.fetch = { state: 'backing_off', attempt, failure: { count, retryAt, cause, code } };
   }
 
   function apply(entry: Entry, attempt: Attempt, outcome: CallOutcome, at: number): void {
     if (outcome.kind === 'failed') {
-      fail(entry, attempt, at, outcome.retryAfterMs, outcome.cause);
+      fail(entry, attempt, at, outcome.retryAfterMs, outcome.cause, outcome.code);
       return;
     }
     if (outcome.kind === 'denied' && outcome.reason === 'attestation_expiring') {
       // The identity aged out between the cache and STS; a fresh one can serve the next attempt.
       // Transient: the held token keeps serving until its margin, and no policy denial cooldown
       // starts, so a new attestation mints as soon as the backoff ends.
-      fail(entry, attempt, at, 0, new Error('STS answered attestation_expiring'));
+      fail(
+        entry,
+        attempt,
+        at,
+        0,
+        new ServiceTokenTransportError('upstream_unavailable', 'STS answered attestation_expiring'),
+        'upstream_unavailable'
+      );
       return;
     }
     if (attempt.id <= entry.appliedId) return;
@@ -295,7 +334,8 @@ export function createServiceTokens(
       attempt,
       attempt.startedAt + attemptTimeoutMs,
       0,
-      new Error(`STS did not answer within ${attemptTimeoutMs} ms`)
+      new ServiceTokenTransportError('timeout', `STS did not answer within ${attemptTimeoutMs} ms`),
+      'timeout'
     );
   }
 
@@ -344,7 +384,7 @@ export function createServiceTokens(
     for (;;) {
       if (signal?.aborted) {
         // Nothing this read starts now serves it: the caller stopped waiting.
-        throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason);
+        throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason, 'timeout');
       }
       const at = Date.now();
       const { fetch, held } = entry;
@@ -379,7 +419,7 @@ export function createServiceTokens(
         }
         if (usable) return held.token;
         if (fetch.state === 'backing_off') {
-          throw unavailable(entry, fetch.failure.retryAt, fetch.failure.cause);
+          throw unavailable(entry, fetch.failure.retryAt, fetch.failure.cause, fetch.failure.code);
         }
       }
       // A running attempt and no token to serve: wait for its answer or its timeout.
@@ -390,7 +430,8 @@ export function createServiceTokens(
         throw unavailable(
           entry,
           at + BACKOFF_BASE_MS,
-          new Error('no STS answer before this read gave up')
+          new ServiceTokenTransportError('timeout', 'no STS answer before this read gave up'),
+          'timeout'
         );
       }
       await waitFor(owned, Math.min(timesOutAt, giveUpAt), pollMs, signal);
@@ -418,7 +459,9 @@ export function createServiceTokens(
     throw unavailable(
       entry,
       failure?.retryAt ?? now + BACKOFF_BASE_MS,
-      failure?.cause ?? new Error('renewal left no usable token')
+      failure?.cause ??
+        new ServiceTokenTransportError('upstream_unavailable', 'renewal left no usable token'),
+      failure?.code ?? 'upstream_unavailable'
     );
   }
 
@@ -438,13 +481,16 @@ export function createServiceTokens(
       const entry = entryFor(target);
       const signal = options?.signal;
       if (signal?.aborted) {
-        throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason);
+        throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason, 'timeout');
       }
       const abort = signal === undefined ? null : Promise.withResolvers<never>();
       const onAbort =
         signal === undefined || abort === null
           ? null
-          : () => abort.reject(unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason));
+          : () =>
+              abort.reject(
+                unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason, 'timeout')
+              );
       if (signal !== undefined && onAbort !== null) {
         signal.addEventListener('abort', onAbort, { once: true });
       }
@@ -477,18 +523,44 @@ export function createServiceTokens(
 /** Sends one call and maps its answer to one outcome per requested token, in request order. */
 async function mint(transport: MintTransport, request: MintRequest): Promise<CallOutcome[]> {
   const all = (outcome: CallOutcome) => request.tokens.map(() => outcome);
-  let result: MintResult;
+  let raw: MintResult | MintAnswer;
   try {
-    result = MintResultSchema.parse(await transport(request));
+    raw = await transport(request);
   } catch (cause) {
-    return all({ kind: 'failed', retryAfterMs: 0, cause });
+    return all({
+      kind: 'failed',
+      retryAfterMs: 0,
+      cause,
+      code: cause instanceof ServiceTokenTransportError ? cause.code : 'upstream_unavailable',
+    });
   }
+  const answer = 'result' in raw ? raw : { result: raw };
+  // The HTTP transport validates its own body; a binding transport answers raw data, so the
+  // client keeps the contract check here and classifies a mismatch as a broken answer.
+  const parsed = MintResultSchema.safeParse(answer.result);
+  if (!parsed.success) {
+    return all({
+      kind: 'failed',
+      retryAfterMs: 0,
+      cause: new ServiceTokenTransportError(
+        'malformed_response',
+        'STS answered a mint result that does not match the contract',
+        { cause: parsed.error }
+      ),
+      code: 'malformed_response',
+    });
+  }
+  const result = parsed.data;
   switch (result.status) {
     case 'unavailable':
       return all({
         kind: 'failed',
         retryAfterMs: result.retryAfterSeconds * 1000,
-        cause: new Error('STS answered unavailable'),
+        cause: new ServiceTokenTransportError('upstream_unavailable', 'STS answered unavailable', {
+          status: answer.httpStatus,
+          retryAfterSeconds: result.retryAfterSeconds,
+        }),
+        code: 'upstream_unavailable',
       });
     case 'identity_rejected':
     case 'invalid_request':
@@ -500,7 +572,11 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
           return {
             kind: 'failed',
             retryAfterMs: 0,
-            cause: new Error('STS answered a token the client did not request at this position'),
+            cause: new ServiceTokenTransportError(
+              'malformed_response',
+              'STS answered a token the client did not request at this position'
+            ),
+            code: 'malformed_response',
           };
         }
         return answer.status === 'issued'

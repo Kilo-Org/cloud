@@ -26,6 +26,8 @@ import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { resolveAwsEc2ByocConfiguration } from './aws-credential-resolver.js';
 import { createAwsEc2RuntimeAccess } from './aws-ec2-runtime.js';
+import { isApprovedAwsEc2Image } from './aws-ec2-stack.js';
+import { ByocAwsProviderError } from './aws-errors.js';
 import type { ByocSource } from './owner.js';
 
 const STARTUP_WINDOW_MS = 10 * 60_000;
@@ -54,7 +56,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
   egress: Omit<AwsStackProxyEgressPolicy, 'build'>;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
-  const runtime = createAwsEc2RuntimeAccess(input.env);
+  const runtime = createAwsEc2RuntimeAccess(input.env, input.ctx);
   const instanceType = input.instanceType ?? AWS_EC2_INSTANCE_TYPE;
   const controller = createAwsEc2Lifecycle({
     sandboxId: input.sandboxId,
@@ -92,8 +94,14 @@ export function createByocAwsEc2ProviderAdapter(input: {
     async create(intent) {
       if (!intent.containment?.kilocode || !intent.containment.github)
         throw new ProviderCreationError('invalid_configuration');
-      const config = await configuration();
-      await (await runtime(config)).verifyLaunch();
+      const stored = await configuration();
+      const { config, approvedImages } = await (await runtime(stored)).verifyLaunch();
+      const retained = await controller.read();
+      if (
+        retained?.phase === 'retained' &&
+        !isApprovedAwsEc2Image(approvedImages, retained.config.imageId)
+      )
+        throw new ByocAwsProviderError('byoc_aws_not_ready');
       const imageId = intent.snapshot && (await restoreId(intent.snapshot, config));
       return { providerRef: await controller.reserve(intent.intentId, imageId, config) };
     },
@@ -148,10 +156,9 @@ export function createByocAwsEc2ProviderAdapter(input: {
       provider: 'aws-ec2',
       phase: 'create',
       async compatibleBase(capturedBase) {
-        const currentBaseImage = awsEc2FilesystemBase(
-          input.source.credentialId,
-          await configuration()
-        );
+        const stored = await configuration();
+        const live = await (await runtime(stored)).resolveStack();
+        const currentBaseImage = awsEc2FilesystemBase(input.source.credentialId, live);
         return currentBaseImage === capturedBase
           ? { currentBaseImage }
           : { reason: 'image_mismatch' };

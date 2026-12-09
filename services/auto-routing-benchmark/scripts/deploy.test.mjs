@@ -1313,24 +1313,18 @@ test('production manual and automatic benchmark paths alone select the guarded p
     const gate = "steps.bundle.outputs.deploy != 'false'";
     const guarded = steps.filter(step => step.name === 'Drain and deploy benchmark');
     assert.equal(guarded.length, 1);
-    assert.equal(
-      guarded[0].if,
-      `${gate} && (${variable} == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')`
-    );
+    assert.equal(guarded[0].if, `${gate} && (${variable} == 'services/auto-routing-benchmark')`);
     assert.equal(guarded[0].run, 'pnpm run deploy');
     assert.equal(guarded[0]['working-directory'], `\${{ ${variable} }}`);
     assert.equal(guarded[0].env.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
     assert.equal(
       workflow.jobs[job]['timeout-minutes'],
-      `\${{ ${variable} == 'services/cloud-agent-next' && 90 || ${variable} == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}`
+      `\${{ ${variable} == 'services/cloud-agent-next' && 90 || ${variable} == 'services/auto-routing-benchmark' && 60 || 25 }}`
     );
     const standard = steps.find(step => step.name === 'Deploy to Cloudflare Workers');
-    assert.equal(
-      standard.if,
-      `${gate} && (${variable} != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')`
-    );
+    assert.equal(standard.if, `${gate} && ${variable} != 'services/auto-routing-benchmark'`);
     assert.match(standard.with.preCommands, /pnpm run predeploy/);
-    assert.match(standard.with.command, /deploy --env/);
+    assert.match(standard.with.command, /deploy/);
   }
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.scripts.deploy, 'node scripts/deploy.mjs');

@@ -11,6 +11,7 @@ import {
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
 } from './session-delete-serialization';
+import { removeWorkspaceSessionTabs } from './hosted-workspace-session';
 import { lockSessionRetirement } from './session-row';
 import { canCreateCliSessionForUser } from './user-session-admission';
 
@@ -230,6 +231,7 @@ export async function confirmManagedPersonalSessionTeardown(
 type DeletedSessionRow = Pick<
   typeof cli_sessions_v2.$inferSelect,
   | 'session_id'
+  | 'cloud_agent_worktree_id'
   | 'parent_session_id'
   | 'organization_id'
   | 'git_url'
@@ -316,11 +318,13 @@ export function commitPersonalSessionErase(
       .returning({
         session_id: cli_sessions_v2.session_id,
         parent_session_id: cli_sessions_v2.parent_session_id,
+        cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         organization_id: cli_sessions_v2.organization_id,
         git_url: cli_sessions_v2.git_url,
         git_branch: cli_sessions_v2.git_branch,
         created_on_platform: cli_sessions_v2.created_on_platform,
       });
+    for (const row of rows) await removeWorkspaceSessionTabs(tx, kiloUserId, row);
     if (expectedCloudSessionId === undefined) {
       await tx.execute(sql`
         INSERT INTO ${cli_session_retirements}

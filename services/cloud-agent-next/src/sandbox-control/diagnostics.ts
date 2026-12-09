@@ -1,4 +1,3 @@
-import { withDORetry, type DORetryConfig } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 
 export type ControlDiagnosticFields = Record<string, string | number | boolean | null | undefined>;
@@ -155,6 +154,36 @@ export function logControlDiagnostic(
   }
 }
 
+/** Which Durable Object wrote an alarm, named as logpush reports its entrypoint. */
+export type AlarmEntrypoint = 'SandboxControl' | 'SandboxSession';
+
+/**
+ * One line per alarm write that changes the instant. A logpush alarm record
+ * carries the entrypoint and `Event.ScheduledTimeMs`, but no Durable Object
+ * identity, and a canceled delivery runs no handler code, so without this line
+ * a canceled delivery cannot be attributed to its object. `replacedAt` is the
+ * instant the write replaced: when that delivery is already due the runtime
+ * cancels it, and `replacedAt` equals the canceled record's scheduled instant.
+ * That match names a candidate, because the record carries no identity itself.
+ * `source` separates the constructor path from a task.
+ */
+export function logAlarmSchedule(fields: {
+  entrypoint: AlarmEntrypoint;
+  /** The Durable Object name: the sandbox id, or the session id from the DO name. */
+  objectName: string;
+  source: 'cold_start' | 'arm';
+  alarmAt: number;
+  replacedAt: number | null;
+}): void {
+  logControlDiagnostic('alarm_schedule', {
+    entrypoint: fields.entrypoint,
+    objectName: fields.objectName,
+    source: fields.source,
+    alarmAt: fields.alarmAt,
+    replacedAt: fields.replacedAt,
+  });
+}
+
 export function diagnosticConnection(
   identity?: {
     connectionId: string;
@@ -165,57 +194,4 @@ export function diagnosticConnection(
     connectionId: identity?.connectionId,
     wrapperInstanceId: identity?.wrapperInstanceId,
   };
-}
-
-export function withControlDORetry<TStub, TResult>(
-  getStub: () => TStub,
-  operation: (stub: TStub) => Promise<TResult>,
-  operationName: string,
-  config?: DORetryConfig
-): Promise<TResult> {
-  const logRetry = (_message: unknown, fields: unknown) => {
-    try {
-      logControlDiagnostic(
-        'rpc_retry',
-        {
-          operation: operationName,
-          attempt:
-            typeof fields === 'object' &&
-            fields !== null &&
-            'attempt' in fields &&
-            typeof fields.attempt === 'number'
-              ? fields.attempt
-              : undefined,
-          attempts:
-            typeof fields === 'object' &&
-            fields !== null &&
-            'attempts' in fields &&
-            typeof fields.attempts === 'number'
-              ? fields.attempts
-              : undefined,
-          backoffMs:
-            typeof fields === 'object' &&
-            fields !== null &&
-            'backoffMs' in fields &&
-            typeof fields.backoffMs === 'number'
-              ? fields.backoffMs
-              : undefined,
-          retryable:
-            typeof fields === 'object' &&
-            fields !== null &&
-            'retryable' in fields &&
-            typeof fields.retryable === 'boolean'
-              ? fields.retryable
-              : undefined,
-        },
-        'warn'
-      );
-    } catch {
-      return;
-    }
-  };
-  return withDORetry(getStub, operation, operationName, config, {
-    warn: logRetry,
-    error: logRetry,
-  });
 }

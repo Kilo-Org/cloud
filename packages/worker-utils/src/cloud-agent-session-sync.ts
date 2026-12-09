@@ -34,10 +34,22 @@ export const sessionSyncLiveResourceSchema = z.union([
   z.templateLiteral(['relay:', sessionSyncLiveRoleSchema, ':', z.string().regex(/^[a-f0-9]{64}$/)]),
 ]);
 
+/**
+ * The authenticated hosted producer identity a Cloud Agent runtime upload carries. Both fields are
+ * optional so a binding deployed before hosted adoption keeps working on local idle sessions: a
+ * hosted write requires both, and a credential that omits either can never write a hosted session.
+ */
+export const hostedProducerSchema = z.strictObject({
+  allocationID: z.string().min(1).max(256).optional(),
+  producerEpoch: z.number().int().nonnegative().optional(),
+});
+export type HostedProducer = z.infer<typeof hostedProducerSchema>;
+
 export const cloudAgentSyncAuthorizationSchema = z.strictObject({
   userID: z.string().min(1).max(256),
   organizationID: z.uuid().optional(),
   expiresAt: z.number().int().positive(),
+  ...hostedProducerSchema.shape,
 });
 
 export type CloudAgentSyncAuthorization = z.infer<typeof cloudAgentSyncAuthorizationSchema>;

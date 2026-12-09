@@ -3,6 +3,7 @@ import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   RUNTIME_PROXY_ORIGIN_HEADER,
@@ -17,6 +18,8 @@ import {
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
@@ -38,7 +41,7 @@ import {
 } from './protocol';
 import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
-import { readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
+import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
 import type { UtsTicketRedeemer } from './live/uts-ticket';
 
@@ -155,7 +158,7 @@ type AccountCredential =
       pepper: string | null;
       deviceSessionID: string | undefined;
     }
-  | { kind: 'uts'; userID: string };
+  | { kind: 'uts'; userID: string; amr: readonly string[] | undefined; interactive: boolean };
 type Credential = AccountCredential & { expiresAt: number };
 
 /** Refuses a secret that is missing or shorter than the minimum this Worker requires. */
@@ -312,7 +315,8 @@ async function verifyCredential(
 async function checkAccount(
   db: WorkerDb,
   credential: AccountCredential,
-  organizationID: string | undefined
+  organizationID: string | undefined,
+  denial?: ExchangeDenial
 ): Promise<Response | undefined> {
   const deviceSessionID =
     credential.kind === 'uts' || credential.deviceSessionID === undefined
@@ -354,6 +358,7 @@ async function checkAccount(
     return invalidCredential();
   }
   if (user.blockedReason !== null || user.blockedAt !== null) {
+    if (denial !== undefined) denial.code = 'account_blocked';
     return failure(403, 'account_blocked', 'The account is blocked');
   }
 
@@ -365,7 +370,23 @@ async function checkAccount(
   }
 
   if (!user.organizationAccess) {
+    if (denial !== undefined) denial.code = 'organization_access_denied';
     return failure(403, 'organization_access_denied', 'Organization access is required');
+  }
+
+  // An interactive user token acting for an organization answers to that organization's live SSO
+  // policy. A workload or delegated token keeps its grant-based admission.
+  if (
+    credential.kind === 'uts' &&
+    organizationID !== undefined &&
+    credential.interactive &&
+    !(await admitsInteractiveOrganizationCredential(db, {
+      organizationId: organizationID,
+      amr: credential.amr,
+    }))
+  ) {
+    if (denial !== undefined) denial.code = 'sso_required';
+    return failure(403, 'sso_required', 'Single sign-on is required');
   }
   return undefined;
 }
@@ -373,12 +394,16 @@ async function checkAccount(
 /** Recheck the account and organization on every directly admitted UTS request. */
 export async function authorizeUtsAccount(
   env: Pick<AuthEnv, 'HYPERDRIVE'>,
-  principal: Principal
+  principal: Principal,
+  identity: { amr: readonly string[] | undefined; interactive: boolean } = {
+    amr: undefined,
+    interactive: false,
+  }
 ): Promise<Response | undefined> {
   try {
     return await checkAccount(
       getWorkerDb(env.HYPERDRIVE.connectionString),
-      { kind: 'uts', userID: principal.userID },
+      { kind: 'uts', userID: principal.userID, ...identity },
       principal.tenant.type === 'organization' ? principal.tenant.id : undefined
     );
   } catch (error) {
@@ -386,9 +411,18 @@ export async function authorizeUtsAccount(
   }
 }
 
+/** The fixed refusal code of one exchange, carried beside the untouched response. */
+type ExchangeDenial = { code?: string; gateReason?: string };
+
+const DENIAL_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
 /**
  * Handles `POST /v1/auth/exchange`. `gate` is the UTS gate; tests pass one built on their own
  * fixture keys and scope registry.
+ *
+ * A 403 is a refused credential, which is the interesting case for a log reader: every refusal
+ * path records its fixed code beside the response it returns, so this handler logs the code
+ * without reading the response body and returns that response exactly as built.
  */
 export async function exchange(
   request: Request,
@@ -397,6 +431,36 @@ export async function exchange(
   gate: UtsUserGate<SessionSyncUserRoute> = env.ENVIRONMENT === 'development'
     ? developmentUserGate
     : sessionSyncUserGate
+): Promise<Response> {
+  const denial: ExchangeDenial = {};
+  const response = await exchangeRequest(request, env, ctx, gate, denial);
+  if (response.status === 403) {
+    // The refusal is already decided: never make the caller wait for a cold STS bundle here.
+    const log = (async () => {
+      const hashKey = await clientGeoHashKey(env, ctx);
+      console.warn(
+        JSON.stringify({
+          event: 'session_sync.auth_exchange_denied',
+          status: 403,
+          code:
+            denial.code !== undefined && DENIAL_CODE.test(denial.code) ? denial.code : 'unknown',
+          ...(denial.gateReason === undefined ? {} : { gateReason: denial.gateReason }),
+          ...(await clientGeoContext(request, { hashKey })),
+        })
+      );
+    })();
+    if (ctx !== undefined) ctx.waitUntil(log);
+    else void log;
+  }
+  return response;
+}
+
+async function exchangeRequest(
+  request: Request,
+  env: AuthEnv,
+  ctx: SecretsExecutionContext | undefined,
+  gate: UtsUserGate<SessionSyncUserRoute>,
+  denial: ExchangeDenial
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return failure(405, 'method_not_allowed', 'Use POST for credential exchange');
@@ -423,7 +487,10 @@ export async function exchange(
     env,
     request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER) ?? undefined
   );
-  if (hosted) return hosted;
+  if (hosted) {
+    if (hosted.status === 403) denial.code = 'organization_access_denied';
+    return hosted;
+  }
 
   try {
     // The body's organization selects the route, so a personal token cannot reach an organization
@@ -435,14 +502,28 @@ export async function exchange(
       waitUntil,
       body.organizationID
     );
-    if (decision.kind === 'refused') return decision.response;
+    if (decision.kind === 'refused') {
+      // The gate carries the public code its body names and its internal reason separately;
+      // neither is parsed back out of the response.
+      if (decision.response.status === 403) {
+        denial.code = decision.code;
+        denial.gateReason = decision.reason;
+      }
+      return decision.response;
+    }
     let credential: Credential | Response;
     if (decision.kind === 'uts') {
       // A UTS access token is already the resource-bound device credential: it is verified
       // against the live revocation feed by the gate above, names the exact device session, and
       // is signed by the issuer rather than this Worker. The exchange confirms the same account
       // and tenant and returns it unchanged; there is no Worker-local signing secret.
-      credential = { kind: 'uts', userID: decision.caller.userId, expiresAt: decision.claims.exp };
+      credential = {
+        kind: 'uts',
+        userID: decision.caller.userId,
+        expiresAt: decision.claims.exp,
+        amr: decision.claims.amr,
+        interactive: isInteractiveUserUtsGrant(decision.claims),
+      };
     } else {
       const nextAuthSecret = requireSecret(
         await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
@@ -450,7 +531,12 @@ export async function exchange(
       );
       credential = await verifyCredential(token, nextAuthSecret, environment);
     }
-    if (credential instanceof Response) return credential;
+    if (credential instanceof Response) {
+      // `verifyCredential` answers 403 only through `unsupportedCredential`, so the public code
+      // of the response body is `unsupported_credential`, not a gate-style `invalid_grant`.
+      if (credential.status === 403) denial.code = 'unsupported_credential';
+      return credential;
+    }
     const accountDenied = await rateLimit(env.EXCHANGE_ACCOUNT_LIMITER, credential.userID);
     if (accountDenied) return accountDenied;
 
@@ -461,12 +547,20 @@ export async function exchange(
           ? { type: 'user', id: credential.userID }
           : { type: 'organization', id: body.organizationID },
     });
-    if (!issued.success) return unsupportedCredential('Unsupported account identifier');
+    if (!issued.success) {
+      denial.code = 'unsupported_credential';
+      return unsupportedCredential('Unsupported account identifier');
+    }
     const metrics = requestMetrics(request);
     if (metrics) metrics.tenant = issued.data.tenant.type;
 
     const denied = await timed(request, 'sqlMs', () =>
-      checkAccount(getWorkerDb(env.HYPERDRIVE.connectionString), credential, body.organizationID)
+      checkAccount(
+        getWorkerDb(env.HYPERDRIVE.connectionString),
+        credential,
+        body.organizationID,
+        denial
+      )
     );
     if (denied) return denied;
 
@@ -588,7 +682,10 @@ export async function verifyUtsCredential(
         : { type: 'organization' as const, id: decision.caller.org };
     const principal = principalSchema.safeParse({ userID: decision.caller.userId, tenant });
     if (!principal.success) return undefined;
-    const denied = await authorizeUtsAccount(env, principal.data);
+    const denied = await authorizeUtsAccount(env, principal.data, {
+      amr: decision.claims.amr,
+      interactive: isInteractiveUserUtsGrant(decision.claims),
+    });
     if (denied) return denied;
     return { principal: principal.data, expiresAt: decision.claims.exp };
   } catch (error) {

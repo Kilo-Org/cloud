@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import { readScimSyncSecret, type ScimSyncSecretName } from './secrets';
 
-const NAMES: ScimSyncSecretName[] = ['WORKOS_API_KEY', 'WORKOS_CLIENT_ID'];
+const NAMES: ScimSyncSecretName[] = ['WORKOS_API_KEY'];
 const ETAG = '"0123456789abcdef"';
 
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
@@ -34,10 +34,10 @@ describe('readScimSyncSecret', () => {
   });
 
   it('refuses a name the bundle does not serve', async () => {
-    const sts = stsBinding(okBundle({}, ['WORKOS_CLIENT_ID']));
-    await expect(
-      readScimSyncSecret({ STS: sts.binding }, 'WORKOS_CLIENT_ID')
-    ).rejects.toBeInstanceOf(SecretUnavailableError);
+    const sts = stsBinding(okBundle({}, ['WORKOS_API_KEY']));
+    await expect(readScimSyncSecret({ STS: sts.binding }, 'WORKOS_API_KEY')).rejects.toBeInstanceOf(
+      SecretUnavailableError
+    );
   });
 
   it('fails closed without the STS binding', async () => {

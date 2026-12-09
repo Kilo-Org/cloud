@@ -1,4 +1,35 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import type * as WebhookEventObjects from '@/lib/r2/webhook-events';
+import type * as UtilsServer from '@kilocode/web-shared/lib/utils.server';
+
+const mockAfterCallbacks: Array<() => unknown> = [];
+const mockAfter = jest.fn((callback: () => unknown) => {
+  mockAfterCallbacks.push(callback);
+});
+const mockCaptureException = jest.fn();
+const mockWebhookEventsBucketName = jest.fn((): string | undefined => undefined);
+const mockPutWebhookEventObject = jest.fn(async (_key: string, _body: string) => {});
+const mockWarn = jest.fn();
+const mockError = jest.fn();
+
+jest.mock('next/server', () => ({
+  after: (callback: () => unknown) => mockAfter(callback),
+}));
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+  captureMessage: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<typeof UtilsServer>('@kilocode/web-shared/lib/utils.server'),
+  warnExceptInTest: (...args: unknown[]) => mockWarn(...args),
+  errorExceptInTest: (...args: unknown[]) => mockError(...args),
+}));
+jest.mock('@/lib/r2/webhook-events', () => ({
+  ...jest.requireActual<typeof WebhookEventObjects>('@/lib/r2/webhook-events'),
+  webhookEventsBucketName: () => mockWebhookEventsBucketName(),
+  putWebhookEventObject: (key: string, body: string) => mockPutWebhookEventObject(key, body),
+}));
+
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   webhook_event_signatures,
@@ -8,11 +39,33 @@ import {
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  WebhookEventsCredentialsNotConfiguredError,
+  webhookEventObjectKey,
+} from '@/lib/r2/webhook-events';
 import { logWebhookEvent, releaseWebhookEvent, updateWebhookEvent } from './webhook-events';
 import {
   provisionWebhookEventPartitions,
   webhookEventPartitionName,
 } from './webhook-event-partitions';
+
+function takeAfterCallbacks() {
+  return mockAfterCallbacks.splice(0);
+}
+
+async function runAfterCallbacks() {
+  for (const callback of takeAfterCallbacks()) await callback();
+}
+
+beforeEach(() => {
+  mockAfterCallbacks.length = 0;
+  mockAfter.mockClear();
+  mockCaptureException.mockClear();
+  mockWarn.mockClear();
+  mockError.mockClear();
+  mockWebhookEventsBucketName.mockReset().mockReturnValue('webhook-events-test');
+  mockPutWebhookEventObject.mockReset().mockResolvedValue(undefined);
+});
 
 async function findEventBySignature(signature: string) {
   const [event] = await db
@@ -35,7 +88,7 @@ function eventInput(userId: string, eventSignature: string) {
   };
 }
 
-describe('logWebhookEvent NUL sanitization', () => {
+describe('logWebhookEvent R2 storage', () => {
   let user: User;
 
   beforeEach(async () => {
@@ -43,6 +96,201 @@ describe('logWebhookEvent NUL sanitization', () => {
   });
 
   afterEach(cleanupDbForTest);
+
+  test('stores NULL payload and headers and uploads both after the response', async () => {
+    const eventSignature = `r2-${crypto.randomUUID()}`;
+    const payload = {
+      action: 'created',
+      comment: { body: 'hello\u0000world' },
+      reviewer: null,
+    };
+    const headers = { 'x-github-event': 'pull_request_review_comment' };
+
+    const result = await logWebhookEvent({
+      ...eventInput(user.id, eventSignature),
+      payload,
+      headers,
+    });
+    if (!result.event) throw new Error('expected a stored event');
+
+    const stored = await findEventBySignature(eventSignature);
+    expect(stored.payload).toBeNull();
+    expect(stored.headers).toBeNull();
+    expect(mockPutWebhookEventObject).not.toHaveBeenCalled();
+
+    await runAfterCallbacks();
+
+    expect(mockPutWebhookEventObject).toHaveBeenCalledTimes(1);
+    const [key, body] = mockPutWebhookEventObject.mock.calls[0] ?? [];
+    expect(key).toBe(webhookEventObjectKey(result.event));
+    expect(key).toBe(
+      `${result.event.createdAt.slice(0, 10).replaceAll('-', '/')}/${result.event.id}.json`
+    );
+    expect(JSON.parse(body ?? '')).toEqual({ payload, headers });
+  });
+
+  test('uploads nothing for a duplicate delivery', async () => {
+    const eventSignature = `r2-${crypto.randomUUID()}`;
+    await logWebhookEvent(eventInput(user.id, eventSignature));
+    await runAfterCallbacks();
+    mockPutWebhookEventObject.mockClear();
+
+    const redelivery = await logWebhookEvent(eventInput(user.id, eventSignature));
+
+    expect(redelivery.isDuplicate).toBe(true);
+    await runAfterCallbacks();
+    expect(mockPutWebhookEventObject).not.toHaveBeenCalled();
+  });
+
+  test('stores the payload and headers in the row when the access key is not configured', async () => {
+    mockPutWebhookEventObject.mockRejectedValueOnce(
+      new WebhookEventsCredentialsNotConfiguredError('not configured')
+    );
+    const eventSignature = `r2-${crypto.randomUUID()}`;
+    const payload = { action: 'opened', comment: { body: 'hello\u0000world' } };
+    const headers = { 'x-github-event': 'pull_request' };
+
+    const result = await logWebhookEvent({
+      ...eventInput(user.id, eventSignature),
+      payload,
+      headers,
+    });
+    expect((await findEventBySignature(eventSignature)).payload).toBeNull();
+    await runAfterCallbacks();
+
+    const stored = await findEventBySignature(eventSignature);
+    expect(stored.id).toBe(result.event?.id);
+    expect(stored.payload).toEqual({ action: 'opened', comment: { body: 'helloworld' } });
+    expect(stored.headers).toEqual(headers);
+    expect(mockWarn).toHaveBeenCalledWith(
+      expect.stringContaining('access key is not configured'),
+      result.event?.id,
+      'not configured'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('restores nothing when the event was released before the access key fallback', async () => {
+    mockPutWebhookEventObject.mockRejectedValueOnce(
+      new WebhookEventsCredentialsNotConfiguredError('not configured')
+    );
+    const signature = `r2-${crypto.randomUUID()}`;
+    const { event } = await logWebhookEvent(eventInput(user.id, signature));
+    if (!event) throw new Error('expected a stored event');
+    await releaseWebhookEvent(event, signature);
+
+    await runAfterCallbacks();
+
+    expect(mockPutWebhookEventObject).toHaveBeenCalledTimes(1);
+    const rows = await db
+      .select({ id: webhook_events_v2.id })
+      .from(webhook_events_v2)
+      .where(eq(webhook_events_v2.event_signature, signature));
+    expect(rows).toEqual([]);
+    // Nothing was stored, so nothing claims it was.
+    expect(mockWarn).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('keeps the event and reports when the upload fails', async () => {
+    mockPutWebhookEventObject.mockRejectedValueOnce(new Error('R2 unavailable'));
+    const eventSignature = `r2-${crypto.randomUUID()}`;
+
+    const result = await logWebhookEvent(eventInput(user.id, eventSignature));
+    await runAfterCallbacks();
+
+    expect(result.isDuplicate).toBe(false);
+    const stored = await findEventBySignature(eventSignature);
+    expect(stored.id).toBe(result.event?.id);
+    // Only missing configuration falls back to the row.
+    expect(stored.payload).toBeNull();
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ tags: { source: 'webhook_event_object', stage: 'upload' } })
+    );
+  });
+
+  test('keeps bound query parameters out of failure logs and Sentry', async () => {
+    const secretPayload = 'payload-only-text';
+    // Shaped like a DrizzleQueryError, whose message embeds every bound parameter.
+    const queryError = Object.assign(
+      new Error(`Failed query: update "webhook_events_v2"\nparams: ${secretPayload}`),
+      { query: 'update "webhook_events_v2" set "payload" = $1', params: [secretPayload] }
+    );
+    mockPutWebhookEventObject.mockRejectedValueOnce(queryError);
+    const eventSignature = `r2-${crypto.randomUUID()}`;
+
+    await logWebhookEvent(eventInput(user.id, eventSignature));
+    await runAfterCallbacks();
+
+    expect(mockError).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const logged = [...mockError.mock.calls[0], mockCaptureException.mock.calls[0]?.[0]];
+    for (const value of logged) {
+      const text =
+        value instanceof Error ? `${value.message} ${String(value.stack)}` : String(value);
+      expect(text).not.toContain(secretPayload);
+    }
+    expect(JSON.stringify(mockCaptureException.mock.calls[0]?.[0])).not.toContain(secretPayload);
+  });
+
+  test('keeps the event and reports when the upload cannot be scheduled', async () => {
+    mockAfter.mockImplementationOnce(() => {
+      throw new Error('after() called outside a request scope');
+    });
+    const eventSignature = `r2-${crypto.randomUUID()}`;
+
+    const result = await logWebhookEvent(eventInput(user.id, eventSignature));
+
+    expect(result.isDuplicate).toBe(false);
+    expect((await findEventBySignature(eventSignature)).id).toBe(result.event?.id);
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ tags: { source: 'webhook_event_object', stage: 'schedule' } })
+    );
+  });
+
+  test('leaves the object of a released event to the lifecycle rule', async () => {
+    const signature = `r2-${crypto.randomUUID()}`;
+    const { event } = await logWebhookEvent(eventInput(user.id, signature));
+    if (!event) throw new Error('expected a stored event');
+
+    await releaseWebhookEvent(event, signature);
+
+    expect(mockAfter).toHaveBeenCalledTimes(1);
+    await runAfterCallbacks();
+    expect(mockPutWebhookEventObject).toHaveBeenCalledWith(
+      webhookEventObjectKey(event),
+      expect.any(String)
+    );
+  });
+});
+
+describe('logWebhookEvent without a webhook events bucket', () => {
+  let user: User;
+
+  beforeEach(async () => {
+    user = await insertTestUser();
+    mockWebhookEventsBucketName.mockReturnValue(undefined);
+  });
+
+  afterEach(cleanupDbForTest);
+
+  test('stores the payload and headers in the row with a warning and no upload', async () => {
+    const eventSignature = `no-bucket-${crypto.randomUUID()}`;
+
+    const result = await logWebhookEvent(eventInput(user.id, eventSignature));
+
+    const stored = await findEventBySignature(eventSignature);
+    expect(stored.payload).toEqual({ action: 'opened' });
+    expect(stored.headers).toEqual({ 'x-github-event': 'pull_request' });
+    expect(mockWarn).toHaveBeenCalledWith(
+      expect.stringContaining('R2_WEBHOOK_EVENTS_BUCKET_NAME is not set'),
+      result.event?.id
+    );
+    expect(mockAfter).not.toHaveBeenCalled();
+    expect(mockPutWebhookEventObject).not.toHaveBeenCalled();
+  });
 
   test('strips NUL bytes from nested payload strings and header values', async () => {
     const eventSignature = `nul-${crypto.randomUUID()}`;

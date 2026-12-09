@@ -8,8 +8,8 @@ export { RefresherDO } from './dos/RefresherDO';
 export { SignerDO } from './dos/SignerDO';
 export { TokenKeySetDO } from './dos/TokenKeySetDO';
 export { TokenSignerDO } from './dos/TokenSignerDO';
+export { SecretCrudDO } from './dos/SecretCrudDO';
 
-import { withDORetry } from '@kilocode/worker-utils';
 import { getRefresherStub } from './dos/stubs';
 import { readConfig, type Env } from './env';
 import { handleRequest } from './http';
@@ -20,11 +20,7 @@ import { handleRequest } from './http';
  */
 async function scheduled(_controller: ScheduledController, env: Env): Promise<void> {
   const config = readConfig(env);
-  await withDORetry(
-    () => getRefresherStub(env, config),
-    stub => stub.ensureStarted(),
-    'sts.scheduled.ensureStarted'
-  );
+  await getRefresherStub(env, config).ensureStarted();
 }
 
 export default {

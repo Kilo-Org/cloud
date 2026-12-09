@@ -35,7 +35,6 @@
   "git-token-service-dev": {
     "secrets": [
       "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
-      "BITBUCKET_CLIENT_ID",
       "BITBUCKET_CLIENT_SECRET",
       "GITHUB_APP_PRIVATE_KEY",
       "GITHUB_LITE_APP_PRIVATE_KEY",
@@ -104,7 +103,9 @@
       "uts:token-exchange",
       "uts:delegation-renew",
       "uts:sandbox-grant.issue",
-      "uts:sandbox-token.mint"
+      "uts:sandbox-token.mint",
+      "session-sync:hosted-lifecycle.write",
+      "session-sync:summaries.read"
     ]
   },
   "uts": {
@@ -115,7 +116,12 @@
       "SIGNIN_LINKEDIN_CLIENT_SECRET",
       "UTS_RUNTIME_DELEGATION_PEPPER"
     ],
-    "scopes": ["web:uts-sign-in.resolve", "web:uts-sign-in.create"]
+    "scopes": [
+      "web:uts-sign-in.resolve",
+      "web:uts-sign-in.create",
+      "web:uts-sso.resolve",
+      "web:uts-orgs.list"
+    ]
   },
   "web": {
     "secrets": ["UTS_KILO_WEB_CLIENT_KEY", "GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY"],
@@ -133,6 +139,7 @@
       "security-sync:manual-sync.enqueue",
       "security-sync:dismiss-finding.enqueue",
       "session-sync:internal.call",
+      "session-sync:summaries.read",
       "kilo-chat:messages.post-as-user",
       "session-ingest:session-access.invalidate",
       "session-ingest:device-sessions.close",
@@ -159,7 +166,8 @@
       "code-review:review.dispatch",
       "code-review:review.status-read",
       "code-review:review.cancel",
-      "code-review:review.retry-fresh"
+      "code-review:review.retry-fresh",
+      "notifications:internal.call"
     ]
   },
   "ai-gateway": {
@@ -189,5 +197,17 @@
   "event-service": {
     "secrets": ["NEXTAUTH_SECRET"],
     "scopes": []
+  },
+  "notifications": {
+    "secrets": [
+      "NOTIFICATIONS_APNS_PRIVATE_KEY",
+      "NOTIFICATIONS_EXPO_ACCESS_TOKEN",
+      "NEXTAUTH_SECRET"
+    ],
+    "scopes": ["web:glanceable-snapshot.read", "uts:grants.live.read"]
+  },
+  "container-usage-meter": {
+    "secrets": [],
+    "scopes": ["web:compute-balance-alert.send"]
   }
 }

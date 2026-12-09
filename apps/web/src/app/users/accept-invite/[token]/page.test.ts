@@ -34,7 +34,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
 import * as React from 'react';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { organizations, type User, uts_web_authority_versions } from '@kilocode/db/schema';
+import { organization_sso_domains, organizations, type User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   acceptOrganizationInvite,
@@ -126,14 +126,9 @@ async function ssoMember() {
   const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
   await db
     .update(organizations)
-    .set({ sso_domain: domain })
+    .set({ external_org_id: workOsOrganization })
     .where(eq(organizations.id, organization.id));
-  await db.insert(uts_web_authority_versions).values({
-    stream: 'organization',
-    subject: organization.id,
-    source_version: 1,
-    workos_organization_id: workOsOrganization,
-  });
+  await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
   const member = await insertTestUser({ google_user_email: `person@${domain}` });
   const signIn: FakeSignIn = {
     amr: ['sso'],
@@ -180,7 +175,11 @@ describe('an invite rejected after UTS sign-in', () => {
     const page = await renderPage();
     const card = page.props.children;
     const button = card.props.children[2];
-    expect(button.props).toEqual({ callbackPath: '/users/accept-invite/invite-token', requireSso });
+    expect(button.props).toEqual({
+      callbackPath: '/users/accept-invite/invite-token',
+      requireSso,
+      expectedUserId: user.id,
+    });
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
       provider: undefined,
       ssoSourceOrganizationId: undefined,

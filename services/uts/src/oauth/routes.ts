@@ -7,9 +7,13 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_STEP_UP_PATH,
   UTS_PASSKEY_VERIFY_PATH,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_REVOKE_PATH,
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  UTS_SECRET_CRUD_CONFIRM_PATH,
+  UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
   UTS_TOKEN_PATH,
@@ -54,7 +58,15 @@ import { anonymousWriteRetryAfter } from '../signin/limits';
 import { handleNativeSignInRequest } from '../signin/native/routes';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
+import { handlePasskeyStepUpPage } from '../signin/passkey-step-up';
+import {
+  handleSecretCrudConfirmFinish,
+  secretCrudChallengeLookup,
+  handleSecretCrudConfirmPage,
+  handleSecretCrudConfirmStart,
+} from '../signin/secret-crud-confirm';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
+import { ssoConnectionOf } from '../signin/providers/flow-store';
 import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
@@ -70,7 +82,11 @@ import {
   thirdPartyClients,
 } from '../third-party/clients';
 import { consentStep, handleAppsPage } from '../third-party/consent';
+import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
+import { memoizeOrgsDirectory, memoizeSsoAuthority } from '../sso-authority/cache';
+import type { AuthorityPorts } from '../sso-authority/ports';
+import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
 import { type SignerAccess, signerAccess } from '../token/mint';
 import {
   securityPrincipalResolver,
@@ -114,6 +130,8 @@ export type SecretDeps = {
  */
 export type OAuthDeps = {
   config: UtsConfig;
+  /** The memoized live authority and organization ports every org-bound statement reads. */
+  ports: AuthorityPorts;
   grants: GrantsAccess;
   /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
   refusals: TokenRefusals;
@@ -158,6 +176,7 @@ export type HandoffChoice = (signInPages: AuthorizationHandoff) => Authorization
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
 const metadataFetches: ThirdPartyClientsDeps['inFlight'] = new Map();
+const metadataBudget = clientMetadataFetchBudget();
 const exchangeKeys = newKeyCopyState();
 const exchangeWindows = newExchangeWindows();
 
@@ -185,25 +204,48 @@ export function oauthService(
   if (binding.kind === 'unprovisioned') return binding;
   const scopes = options.scopes;
   const signer = options.signer ?? signerAccess(env, config);
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx);
-  const signInStore = signInAccess(binding.connectionString, ctx);
-  const methodStore = providerSignInAccess(binding.connectionString, ctx);
+  // The live organization authority and list, read from Web under this environment's STS scopes.
+  // The hint paths take a memoized answer; the paths that show, confirm, start or complete a
+  // WorkOS flow read `liveSso` so a change on Web's side is observed at once.
+  const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
+  // Every authorization decision reads this memo, so a failed read is the answer: no stale
+  // authority serves a mint, refresh, exchange, ticket or consent.
+  const sso = memoizeSsoAuthority(liveSso, { staleGraceMs: 0 });
+  const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
+  const orgs = memoizeOrgsDirectory(freshOrgs);
+  const ports: AuthorityPorts = { orgs, sso };
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
+  const signInStore = signInAccess(binding.connectionString, ctx, sso, {
+    freshSso: liveSso,
+    freshOrgs,
+  });
+  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
+    freshSso: liveSso,
+    orgs: freshOrgs,
+  });
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {
     const read = await secrets();
     const settings = signInConfigFor(env, read, config);
+    const geoHashKey = read.status === 'read' ? read.values.CLIENT_GEO_HASH_KEY : undefined;
     const resolve = signInResolver(env.STS, config, ctx);
     const create = signUpCreator(env.STS, config, ctx);
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
+      secretCrudChallenge: secretCrudChallengeLookup(env.STS),
       methods: {
         config,
         settings,
         store: methodStore,
         resolve,
         create,
+        // A live read, bounded to one authority call and no database connection: the device
+        // approval page asks it only where it will offer the SSO recovery.
+        ssoStartAvailable: async domain =>
+          liveSso !== null && (await ssoConnectionOf(liveSso, domain)) !== undefined,
+        ...(geoHashKey === undefined ? {} : { clientGeoHashKey: geoHashKey }),
         ...(settings.mail.status === 'on'
           ? {
               turnstile: turnstileCheck(
@@ -227,8 +269,20 @@ export function oauthService(
     const secret = userCodeSecret(read);
     const signInPages = signInHandoff(
       signIn,
-      consentStep({ config, thirdParty, scopes }, signIn.methods)
+      consentStep(
+        {
+          config,
+          thirdParty,
+          scopes,
+          organizationPickerEnabled: env.UTS_THIRD_PARTY_CONSENT_ORG_PICKER === 'on',
+        },
+        signIn.methods
+      )
     );
+    const deviceThirdParty =
+      env.UTS_THIRD_PARTY_DEVICE_GRANTS === 'on'
+        ? { clients: service.deps.clients, store: thirdParty }
+        : undefined;
     return {
       signIn,
       handoff: handoff === null ? signInPages : handoff(signInPages),
@@ -236,8 +290,13 @@ export function oauthService(
         secret.status === 'on'
           ? {
               status: 'served',
-              grant: deviceCodeGrant(service.deps, signInStore),
-              pages: { ...signIn, userCodeSecret: secret.secret, scopes },
+              grant: deviceCodeGrant(service.deps, signInStore, deviceThirdParty?.clients),
+              pages: {
+                ...signIn,
+                userCodeSecret: secret.secret,
+                scopes,
+                thirdParty: deviceThirdParty,
+              },
             }
           : { status: secret.status },
       attestation: attestationService(
@@ -253,7 +312,8 @@ export function oauthService(
     kind: 'ready',
     deps: {
       config,
-      grants: grantsAccess(binding.connectionString, ctx),
+      ports,
+      grants: grantsAccess(binding.connectionString, ctx, ports),
       refusals: {
         write: tokenRefusalAccess(binding.connectionString, ctx),
         background: work => ctx.waitUntil(work),
@@ -263,11 +323,11 @@ export function oauthService(
       sign: signer,
       scopes,
       publish,
-      tickets: { config, tickets: ticketAccess(binding.connectionString, ctx) },
+      tickets: { config, tickets: ticketAccess(binding.connectionString, ctx, ports) },
       web: {
         config,
         keys: () => webClientKeys(env),
-        sessions: webSessionAccess(binding.connectionString, ctx),
+        sessions: webSessionAccess(binding.connectionString, ctx, ports),
         sign: signer,
         scopes,
         publish,
@@ -280,6 +340,7 @@ export function oauthService(
         now: Date.now,
         failures: metadataFailures,
         inFlight: metadataFetches,
+        budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
       }),
       thirdParty,
@@ -293,13 +354,13 @@ export function oauthService(
               now: Date.now,
               get work() {
                 return {
-                  store: workSources(binding.connectionString, ctx),
+                  store: workSources(binding.connectionString, ctx, ports),
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };
               },
               runtime: {
-                store: runtimeDelegations(binding.connectionString, ctx),
+                store: runtimeDelegations(binding.connectionString, ctx, ports),
                 pepper: (id: string) => delegationPepper(secrets, id),
               },
             },
@@ -361,6 +422,7 @@ function servedDevice(device: DeviceService): ServedDevice | 'unavailable' | nul
 function readsSecrets(pathname: string): boolean {
   return (
     pathname.startsWith('/signin/') ||
+    pathname.startsWith('/confirm/') ||
     pathname === UTS_AUTHORIZE_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
@@ -426,8 +488,16 @@ export async function handleOAuthRequest(
       return await handlePasskeyOptions(request, signIn);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
+    case UTS_PASSKEY_STEP_UP_PATH:
+      return await handlePasskeyStepUpPage(request, signIn);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_PATH:
+      return await handleSecretCrudConfirmPage(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_START_PATH:
+      return await handleSecretCrudConfirmStart(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_FINISH_PATH:
+      return await handleSecretCrudConfirmFinish(request, signIn);
     case UTS_APPS_PAGE_PATH:
       return await handleAppsPage(request, {
         config: deps.config,

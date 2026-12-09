@@ -832,7 +832,15 @@ describe('preparing real repositories in two roots', () => {
 
       await realManager(base, frame => frames.push(frame)).prepare(spec);
 
-      expect(failure(frames)).toMatchObject({ reason: 'workspace_setup_failed', step: 'checkout' });
+      // The named root keeps the bounded subtype and the clone's own ref count:
+      // the web remote advertises one branch, and a symbolic origin/HEAD is not
+      // a branch.
+      expect(failure(frames)).toMatchObject({
+        reason: 'workspace_setup_failed',
+        step: 'checkout',
+        subtype: 'git_branch_missing',
+        remoteBranchRefCount: 1,
+      });
       expect(progressDetails(frames, 'checkout').at(-1)).toContain('acme/web');
       const setupRan = await fs.access(marker).then(
         () => true,

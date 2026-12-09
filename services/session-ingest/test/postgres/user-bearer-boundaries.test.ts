@@ -20,6 +20,7 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { base64url, decodeJwt } from 'jose';
 
 import {
   createUtsFixture,
@@ -72,6 +73,8 @@ const {
   getAccess,
   putValidated,
   consumeTicket,
+  readDiff,
+  readPersonalDiff,
   ingest,
   ingestScoped,
   notifyPersonalSessionRenamed,
@@ -102,6 +105,8 @@ const {
       cache.set(entry.sessionId, entry);
     }),
     consumeTicket: vi.fn(),
+    readDiff: vi.fn(),
+    readPersonalDiff: vi.fn(),
     ingest: vi.fn(() => ({ accepted: true, changes: [] })),
     ingestScoped: vi.fn(() => ({ accepted: true, changes: [] })),
     notifyPersonalSessionRenamed: vi.fn<
@@ -144,6 +149,8 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       getSharedSessionStream: stream,
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
+      readSessionDiff: readDiff,
+      readPersonalSessionDiff: readPersonalDiff,
       ingest,
       ingestScoped,
       clear: () => clear(params.kiloUserId, params.sessionId),
@@ -315,8 +322,7 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       get: () => ({ consume: consumeTicket }),
     },
     USER_CONNECTION_DO: {
-      idFromName: (id: string) => id,
-      get: () => ({
+      getByName: () => ({
         fetch: () => new Response(null, { status: 204 }),
         clearSession,
         notifySessionEvent,
@@ -2131,6 +2137,122 @@ describe('Session Ingest personal browser deletion', () => {
   });
 });
 
+it('serves the signed mobile bearer only on the authorized personal diff route', async () => {
+  const id = await seedSession();
+  const path = `/api/session/${id}`;
+  const claims = {
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  };
+  const signed = await fixture.mint(claims);
+  const diff = {
+    kind: 'value',
+    files: [{ file: 'change.ts', additions: 1, deletions: 0, patch: '@@' }],
+  };
+  readDiff.mockResolvedValue(diff);
+  readPersonalDiff.mockResolvedValue(diff);
+
+  const admitted = await request(`${path}/diff`, signed);
+  expect(admitted.status).toBe(200);
+  expect(await admitted.json()).toEqual({ success: true, kiloSessionId: id, diff });
+  expect(readPersonalDiff).toHaveBeenCalledOnce();
+  readPersonalDiff.mockClear();
+
+  expect((await request(`${path}/export`, signed)).status).toBe(403);
+  expect((await request(`${path}/messages`, signed)).status).toBe(403);
+  expect((await request(`${path}/diff`, signed, { method: 'HEAD' })).status).toBe(401);
+  const orgBound = await fixture.mint({ ...claims, org: orgId });
+  const foreignClient = await fixture.mint({ ...claims, client_id: 'kilo-web' });
+  expect((await request(`${path}/diff`, foreignClient)).status).toBe(403);
+  expect((await request(`${path}/diff`, orgBound)).status).toBe(403);
+  const wrongSubject = await fixture.mint({ ...claims, sub: 'fixture-other-user' });
+  expect((await request(`${path}/diff`, wrongSubject)).status).toBe(401);
+  const [header, , signature] = readBearer.split('.');
+  const otherScope = base64url.encode(
+    JSON.stringify({ ...decodeJwt(readBearer), scope: claims.scope })
+  );
+  expect((await request(`${path}/diff`, `${header}.${otherScope}.${signature}`)).status).toBe(401);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+  expect(readDiff).not.toHaveBeenCalled();
+
+  const oldReader = await request(`${path}/diff`, readBearer);
+  expect(oldReader.status).toBe(200);
+  expect(await oldReader.json()).toEqual({ success: true, kiloSessionId: id, diff });
+  expect(readDiff).toHaveBeenCalledOnce();
+  readDiff.mockClear();
+  expect((await request(`${path}/export`, legacyBearer)).status).toBe(200);
+  expect(cache.get(id)?.organizationId).toBe(null);
+  await reclassify(id);
+  expect((await request(`${path}/diff`, signed)).status).toBe(404);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+  expect(readDiff).not.toHaveBeenCalled();
+  expect((await request(`${path}/diff`, readBearer)).status).toBe(404);
+  expect((await request(`${path}/diff`, legacyBearer)).status).toBe(200);
+});
+
+it('preserves the retryable diff result for an admitted personal reader', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  const diff = { kind: 'retryable_failure' };
+  readPersonalDiff.mockResolvedValue(diff);
+  const result = await request(`/api/session/${id}/diff`, signed);
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ success: true, kiloSessionId: id, diff });
+});
+
+it.each([
+  { cloud_agent_session_scope_id: 'hosted-parent' },
+  { cloud_agent_worktree_id: 'hosted-worktree' },
+])('refuses a personal hosted child without a root Cloud Agent ID (%j)', async linkage => {
+  const id = await seedSession();
+  await client.db.update(cli_sessions_v2).set(linkage).where(eq(cli_sessions_v2.session_id, id));
+  const bearer = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readPersonalDiff.mockResolvedValue({ kind: 'value', files: [] });
+  expect((await request(`/api/session/${id}/diff`, bearer)).status).toBe(404);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+});
+
+it('refuses HEAD with a mobile diff bearer before reading the diff', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readDiff.mockResolvedValue({ kind: 'value', files: [] });
+  expect((await request(`/api/session/${id}/diff`, signed, { method: 'HEAD' })).status).toBe(401);
+  expect(readDiff).not.toHaveBeenCalled();
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+});
+
+it('discards a personal diff when authoritative ownership changes during the DO read', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readPersonalDiff.mockImplementationOnce(async () => {
+    await reclassify(id);
+    return { kind: 'value', files: [] };
+  });
+  expect((await request(`/api/session/${id}/diff`, signed)).status).toBe(404);
+});
+
 describe('Session Ingest user bearer boundaries', () => {
   it('registers a child only after the parent still passes tenant admission under lock', async () => {
     const parentSessionId = await seedSession();
@@ -2207,7 +2329,16 @@ describe('Session Ingest user bearer boundaries', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true });
-    expect(ingestScoped).toHaveBeenCalledWith([diffItem], userId, id, 0, expect.any(Number), null);
+    expect(ingestScoped).toHaveBeenCalledWith(
+      [diffItem],
+      userId,
+      id,
+      0,
+      expect.any(Number),
+      null,
+      undefined,
+      true
+    );
   });
 
   it('refuses a read bearer, a revoked grant and a different owner before ingest', async () => {
@@ -2238,7 +2369,9 @@ describe('Session Ingest user bearer boundaries', () => {
       sameOrg,
       0,
       expect.any(Number),
-      orgId
+      orgId,
+      undefined,
+      undefined
     );
   });
 
@@ -2295,7 +2428,9 @@ describe('Session Ingest user bearer boundaries', () => {
       id,
       0,
       expect.any(Number),
-      null
+      null,
+      undefined,
+      true
     );
     expect(ingest.mock.calls).toEqual([
       [items, userId, id, 0, expect.any(Number)],

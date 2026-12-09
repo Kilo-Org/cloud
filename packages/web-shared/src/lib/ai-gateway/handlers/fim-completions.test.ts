@@ -5,7 +5,8 @@ import type { OrganizationSettings } from '@kilocode/web-shared/lib/organization
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { getBYOKforOrganization, getBYOKforUser } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import type {
   MicrodollarUsageContext,
@@ -22,7 +23,7 @@ import {
   type DecideResponse,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { after, NextResponse } from 'next/server';
-import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
   UPSTREAM_DURATION_BUDGET_MS,
   UpstreamTimeoutError,
@@ -45,7 +46,10 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   releaseDecideLease: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage');
-jest.mock('@kilocode/web-shared/lib/ai-gateway/byok');
+jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/ai-gateway/byok'),
+  getStoredByokKeys: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/ai-gateway/is-free-model') as Record<
     string,
@@ -100,8 +104,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
-const mockedGetBYOKforOrganization = jest.mocked(getBYOKforOrganization);
-const mockedGetBYOKforUser = jest.mocked(getBYOKforUser);
+const mockedGetStoredByokKeys = jest.mocked(getStoredByokKeys);
 const mockedResolveOrganizationMemberModelDecision = jest.mocked(
   resolveOrganizationMemberModelDecision
 );
@@ -132,6 +135,36 @@ function makeRequest(
   });
 }
 
+type StoredKey = {
+  providerId: UserByokProviderId;
+  isEnabled?: boolean;
+  unreadable?: boolean;
+  /** The decryption fails unexpectedly, as for a key with no encryption envelope. */
+  throws?: boolean;
+};
+
+/** Stores the owner's keys, in the order the owner ranked them; a key decrypts to `<providerId>-key`. */
+function storeKeys(...keys: StoredKey[]) {
+  const decrypt = jest.fn(async (providerId: UserByokProviderId) => {
+    const key = keys.find(candidate => candidate.providerId === providerId);
+    if (key?.throws) throw new Error('BYOK key has no encryption envelope');
+    if (key?.unreadable) return { kind: 'unreadable' as const };
+    return {
+      kind: 'decrypted' as const,
+      credential: { providerId, decryptedAPIKey: `${providerId}-key` },
+    };
+  });
+  mockedGetStoredByokKeys.mockResolvedValue({
+    keys: keys.map(({ providerId, isEnabled = true }) => ({
+      providerId,
+      isEnabled,
+      serveCatalogModels: false,
+    })),
+    decrypt,
+  });
+  return decrypt;
+}
+
 function setOrganizationAuth({
   balance = 1000,
   settings,
@@ -144,6 +177,7 @@ function setOrganizationAuth({
       id: 'user-123',
       google_user_email: 'test@example.com',
       microdollars_used: 0,
+      byok_kilo_credits_fallback: false,
     } as User,
     authFailedResponse: null,
     organizationId: 'org-123',
@@ -153,8 +187,27 @@ function setOrganizationAuth({
     settings,
     plan: 'teams',
   });
-  mockedGetBYOKforOrganization.mockResolvedValue({ kind: 'credentials', credentials: [] });
-  mockedGetBYOKforUser.mockResolvedValue({ kind: 'credentials', credentials: [] });
+  storeKeys();
+}
+
+/** A personal request: no organization, with the user's own fallback setting. */
+function setUserAuth(byokKiloCreditsFallback: boolean, balance = 1000) {
+  mockedGetUserFromAuth.mockResolvedValue({
+    user: {
+      id: 'user-123',
+      google_user_email: 'test@example.com',
+      microdollars_used: 0,
+      byok_kilo_credits_fallback: byokKiloCreditsFallback,
+    } as User,
+    authFailedResponse: null,
+    organizationId: undefined,
+  });
+  mockedGetBalanceAndOrgSettings.mockResolvedValue({
+    balance,
+    settings: undefined,
+    plan: undefined,
+  });
+  storeKeys();
 }
 
 function makeUpstreamResponse() {
@@ -329,8 +382,8 @@ describe('POST /api/fim/completions', () => {
         }
         const response = await pending;
 
-        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(600_000);
-        expect(AbortSignal.timeout).toHaveBeenCalledWith(600_000);
+        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(1_600_000);
+        expect(AbortSignal.timeout).toHaveBeenCalledWith(1_600_000);
         expect(response.status).toBe(status);
         await expect(response.json()).resolves.toMatchObject({
           error_type: errorType,
@@ -416,14 +469,15 @@ describe('POST /api/fim/completions', () => {
     }
   );
 
-  it.each([[[]], [[{ providerId: 'openai', decryptedAPIKey: 'unused-key' }]]])(
+  it.each([
+    [[]],
+    [[{ providerId: 'openai' }]],
+    [[{ providerId: 'openai', isEnabled: false }]],
+  ] as const)(
     'masks a platform-funded 402 with BYOK entries %j and preserves upstream accounting',
     async byokEntries => {
       setOrganizationAuth();
-      mockedGetBYOKforOrganization.mockResolvedValue({
-        kind: 'credentials',
-        credentials: byokEntries as never,
-      });
+      storeKeys(...byokEntries);
       mockedFetch.mockResolvedValue(makeUpstreamErrorResponse(402));
 
       const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -455,49 +509,43 @@ describe('POST /api/fim/completions', () => {
   it.each([
     ['mistralai/codestral-2508', 'codestral'],
     ['mistralai/codestral-2508', 'mistral'],
-  ])('passes a BYOK 402 through for %s using %s without Sentry', async (model, providerId) => {
-    setOrganizationAuth();
-    mockedGetBYOKforOrganization.mockResolvedValue({
-      kind: 'credentials',
-      credentials: [{ providerId, decryptedAPIKey: 'user-supplied-key' }] as never,
-    });
-    mockedFetch.mockResolvedValue(makeUpstreamErrorResponse(402));
+  ] as const)(
+    'passes a BYOK 402 through for %s using %s without Sentry',
+    async (model, providerId) => {
+      setOrganizationAuth();
+      storeKeys({ providerId });
+      mockedFetch.mockResolvedValue(makeUpstreamErrorResponse(402));
 
-    const { handleFimCompletionsRequest } = await import('./fim-completions');
-    const response = await handleFimCompletionsRequest(makeRequest(model) as never);
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      const response = await handleFimCompletionsRequest(makeRequest(model) as never);
 
-    expect(response.status).toBe(402);
-    expect(await response.json()).toEqual({ error: { message: 'Upstream request failed' } });
-    const [url, init] = mockedFetch.mock.calls[0];
-    expect(url).toBe(
-      providerId === 'codestral'
-        ? 'https://codestral.mistral.ai/v1/fim/completions'
-        : 'https://api.mistral.ai/v1/fim/completions'
-    );
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer user-supplied-key');
-    await flushAfter();
-    expect(captureMessage).not.toHaveBeenCalled();
-    expect(captureException).not.toHaveBeenCalled();
-    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ status_code: 402, hasError: true, cost_mUsd: 0 }),
-      expect.objectContaining({ status_code: 402, user_byok: true })
-    );
-  });
+      expect(response.status).toBe(402);
+      expect(await response.json()).toEqual({ error: { message: 'Upstream request failed' } });
+      const [url, init] = mockedFetch.mock.calls[0];
+      expect(url).toBe(
+        providerId === 'codestral'
+          ? 'https://codestral.mistral.ai/v1/fim/completions'
+          : 'https://api.mistral.ai/v1/fim/completions'
+      );
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${providerId}-key`);
+      await flushAfter();
+      expect(captureMessage).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ status_code: 402, hasError: true, cost_mUsd: 0 }),
+        expect.objectContaining({ status_code: 402, user_byok: true })
+      );
+    }
+  );
 
   it.each([
     ['mistral', 'codestral', 'https://api.mistral.ai/v1/fim/completions'],
     ['codestral', 'mistral', 'https://codestral.mistral.ai/v1/fim/completions'],
-  ])(
+  ] as const)(
     'serves a codestral model with the first-ranked %s key over the %s key',
     async (firstProviderId, secondProviderId, expectedUrl) => {
       setOrganizationAuth();
-      mockedGetBYOKforOrganization.mockResolvedValue({
-        kind: 'credentials',
-        credentials: [
-          { providerId: firstProviderId, decryptedAPIKey: `${firstProviderId}-key` },
-          { providerId: secondProviderId, decryptedAPIKey: `${secondProviderId}-key` },
-        ] as never,
-      });
+      storeKeys({ providerId: firstProviderId }, { providerId: secondProviderId });
       mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
       const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -532,10 +580,7 @@ describe('POST /api/fim/completions', () => {
 
   it('allows Mistral BYOK with an exhausted balance', async () => {
     setOrganizationAuth({ balance: 0 });
-    mockedGetBYOKforOrganization.mockResolvedValue({
-      kind: 'credentials',
-      credentials: [{ providerId: 'mistral', decryptedAPIKey: 'user-mistral-key' }] as never,
-    });
+    storeKeys({ providerId: 'mistral' });
     mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -545,7 +590,7 @@ describe('POST /api/fim/completions', () => {
     const [, init] = mockedFetch.mock.calls[0];
     expect(init).toBeDefined();
     const headers = new Headers(init?.headers);
-    expect(headers.get('authorization')).toBe('Bearer user-mistral-key');
+    expect(headers.get('authorization')).toBe('Bearer mistral-key');
     await flushAfter();
     const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
     expect(stats.cost_mUsd).toBe(0);
@@ -558,16 +603,9 @@ describe('POST /api/fim/completions', () => {
   ] as const)(
     'fails with 503 instead of using Kilo credits when the %s BYOK key is unreadable',
     async (_owner, organizationId) => {
-      setOrganizationAuth();
-      if (!organizationId) {
-        mockedGetUserFromAuth.mockResolvedValue({
-          user: { id: 'user-123', google_user_email: 'test@example.com' } as User,
-          authFailedResponse: null,
-          organizationId: undefined,
-        });
-      }
-      mockedGetBYOKforOrganization.mockResolvedValue({ kind: 'unreadable' });
-      mockedGetBYOKforUser.mockResolvedValue({ kind: 'unreadable' });
+      if (organizationId) setOrganizationAuth();
+      else setUserAuth(false);
+      storeKeys({ providerId: 'mistral', unreadable: true });
 
       const { handleFimCompletionsRequest } = await import('./fim-completions');
       const response = await handleFimCompletionsRequest(makeRequest() as never);
@@ -580,6 +618,213 @@ describe('POST /api/fim/completions', () => {
       expect(mockedFetch).not.toHaveBeenCalled();
     }
   );
+
+  describe('the Kilo-credits fallback setting', () => {
+    const owners = [
+      {
+        label: 'a personal request',
+        auth: (fallback: boolean, balance = 1000) => setUserAuth(fallback, balance),
+        hint: 'Falling back to Kilo credits is off; you can turn it on',
+      },
+      {
+        label: 'an organization request',
+        auth: (fallback: boolean, balance = 1000) =>
+          setOrganizationAuth({
+            balance,
+            settings: { byok_kilo_credits_fallback: fallback } satisfies OrganizationSettings,
+          }),
+        hint: 'Falling back to Kilo credits is off for this organization',
+      },
+    ];
+
+    async function fim() {
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      return await handleFimCompletionsRequest(makeRequest() as never);
+    }
+
+    function usedKiloMistralKey() {
+      const [url, init] = mockedFetch.mock.calls[0];
+      expect(url).toBe('https://api.mistral.ai/v1/fim/completions');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer system-mistral-key');
+    }
+
+    describe.each(owners)('for $label', ({ auth, hint }) => {
+      describe('with falling back off', () => {
+        it.each([
+          ['a disabled mistral key', [{ providerId: 'mistral', isEnabled: false }]],
+          ['a disabled codestral key', [{ providerId: 'codestral', isEnabled: false }]],
+          [
+            'every key disabled',
+            [
+              { providerId: 'codestral', isEnabled: false },
+              { providerId: 'mistral', isEnabled: false },
+            ],
+          ],
+        ] as const)(
+          'serves on Kilo’s key with %s, as an ordinary request',
+          async (_label, keys) => {
+            auth(false);
+            storeKeys(...keys);
+            mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+            const response = await fim();
+
+            expect(response.status).toBe(200);
+            usedKiloMistralKey();
+            await flushAfter();
+            expect(mockedLogMicrodollarUsage.mock.calls[0][1].user_byok).toBe(false);
+          }
+        );
+
+        it('applies the balance check to a request with only disabled keys', async () => {
+          auth(false, 0);
+          storeKeys({ providerId: 'mistral', isEnabled: false });
+
+          expect((await fim()).status).toBe(402);
+          expect(mockedFetch).not.toHaveBeenCalled();
+        });
+
+        it('answers an unreadable key as unreadable even next to a disabled one', async () => {
+          auth(false);
+          storeKeys(
+            { providerId: 'codestral', isEnabled: false },
+            { providerId: 'mistral', unreadable: true }
+          );
+
+          const response = await fim();
+
+          expect(response.status).toBe(503);
+          const body = await response.json();
+          expect(body.message).toContain('Your BYOK API key could not be accessed');
+          expect(body.message).not.toContain('codestral');
+          expect(body.message).toContain(hint);
+          expect(mockedFetch).not.toHaveBeenCalled();
+        });
+
+        it('names the transient key when an unreadable key and an unusable one fail together', async () => {
+          auth(false);
+          storeKeys(
+            { providerId: 'codestral', throws: true },
+            { providerId: 'mistral', unreadable: true }
+          );
+
+          const response = await fim();
+
+          expect(response.status).toBe(503);
+          const body = await response.json();
+          expect(body.message).toContain('The BYOK key for mistral could not be decrypted.');
+          expect(body.message).toContain(hint);
+          expect(mockedFetch).not.toHaveBeenCalled();
+        });
+
+        it('answers an unreadable key as temporarily unavailable, naming the setting', async () => {
+          auth(false);
+          storeKeys({ providerId: 'mistral', unreadable: true });
+
+          const response = await fim();
+
+          expect(response.status).toBe(503);
+          expect(response.headers.get('Retry-After')).toBe('30');
+          const body = await response.json();
+          expect(body).toMatchObject({ error_type: ProxyErrorType.temporarily_unavailable });
+          expect(body.message).toContain(hint);
+          expect(mockedFetch).not.toHaveBeenCalled();
+        });
+
+        it('lets an unexpected key failure surface instead of using Kilo credits', async () => {
+          auth(false);
+          storeKeys({ providerId: 'mistral', throws: true });
+
+          await expect(fim()).rejects.toThrow('no encryption envelope');
+          expect(mockedFetch).not.toHaveBeenCalled();
+        });
+
+        it('serves with the next key when a disabled key ranks first', async () => {
+          auth(false);
+          storeKeys({ providerId: 'codestral', isEnabled: false }, { providerId: 'mistral' });
+          mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+          const response = await fim();
+
+          expect(response.status).toBe(200);
+          const [url, init] = mockedFetch.mock.calls[0];
+          expect(url).toBe('https://api.mistral.ai/v1/fim/completions');
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer mistral-key');
+        });
+
+        it('serves with the next key when a key ranked first is unreadable', async () => {
+          auth(false);
+          storeKeys({ providerId: 'codestral', unreadable: true }, { providerId: 'mistral' });
+          mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+          expect((await fim()).status).toBe(200);
+          expect(new Headers(mockedFetch.mock.calls[0][1]?.headers).get('authorization')).toBe(
+            'Bearer mistral-key'
+          );
+        });
+
+        it('is unaffected without a mistral or codestral key', async () => {
+          auth(false);
+          storeKeys({ providerId: 'openai', isEnabled: false });
+          mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+          expect((await fim()).status).toBe(200);
+          usedKiloMistralKey();
+        });
+      });
+
+      describe('with falling back on', () => {
+        it.each([
+          ['a disabled key', { providerId: 'mistral', isEnabled: false }],
+          ['an unreadable key', { providerId: 'mistral', unreadable: true }],
+          ['an unusable key', { providerId: 'mistral', throws: true }],
+        ] as const)('serves on Kilo’s key with %s, billed to Kilo', async (_label, key) => {
+          auth(true);
+          storeKeys(key);
+          mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+          const response = await fim();
+
+          expect(response.status).toBe(200);
+          usedKiloMistralKey();
+          await flushAfter();
+          const [stats, context] = mockedLogMicrodollarUsage.mock.calls[0];
+          expect(stats.cost_mUsd).toBe(390);
+          expect(context.user_byok).toBe(false);
+        });
+
+        it('still applies the balance check', async () => {
+          auth(true, 0);
+          storeKeys({ providerId: 'mistral', isEnabled: false });
+
+          const response = await fim();
+
+          expect(response.status).toBe(402);
+          expect(mockedFetch).not.toHaveBeenCalled();
+        });
+
+        it('serves with the owner’s key when one still serves', async () => {
+          auth(true);
+          storeKeys({ providerId: 'codestral', isEnabled: false }, { providerId: 'mistral' });
+          mockedFetch.mockResolvedValue(makeUpstreamResponse());
+
+          expect((await fim()).status).toBe(200);
+          const [, init] = mockedFetch.mock.calls[0];
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer mistral-key');
+          await flushAfter();
+          expect(mockedLogMicrodollarUsage.mock.calls[0][1].user_byok).toBe(true);
+        });
+      });
+    });
+
+    it('refuses an organization request with an unreadable key when the setting was never changed', async () => {
+      setOrganizationAuth({ settings: {} });
+      storeKeys({ providerId: 'mistral', unreadable: true });
+
+      expect((await fim()).status).toBe(503);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+  });
 
   it('forwards the Codestral model to Mistral', async () => {
     setOrganizationAuth({
@@ -604,10 +849,7 @@ describe('POST /api/fim/completions', () => {
       balance: 0,
       settings: { data_collection: 'deny' } satisfies OrganizationSettings,
     });
-    mockedGetBYOKforOrganization.mockResolvedValue({
-      kind: 'credentials',
-      credentials: [{ providerId: 'mistral', decryptedAPIKey: 'org-mistral-key' }] as never,
-    });
+    storeKeys({ providerId: 'mistral' });
     mockedFetch.mockResolvedValue(makeUpstreamResponse());
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
@@ -616,7 +858,7 @@ describe('POST /api/fim/completions', () => {
     expect(response.status).toBe(200);
     const [, init] = mockedFetch.mock.calls[0];
     const headers = new Headers(init?.headers);
-    expect(headers.get('authorization')).toBe('Bearer org-mistral-key');
+    expect(headers.get('authorization')).toBe('Bearer mistral-key');
   });
 
   it('asks Mistral to report usage in a stream and bills it', async () => {

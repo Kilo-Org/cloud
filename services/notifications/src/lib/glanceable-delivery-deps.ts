@@ -28,6 +28,9 @@ const deliveryExtrasSchema = z.object({
   sessionCards: sessionCardSourceSchema.array().optional(),
 });
 
+/** The identity store's widget-grant read accepts at most 200 SIDs per request. */
+const WIDGET_GRANT_STATUS_CHUNK = 200;
+
 /**
  * One target per installation token. A grant-bound row outranks a legacy row,
  * and among grant-bound rows the newest `updated_at` wins, so a replaced
@@ -135,6 +138,7 @@ export function glanceableDeliveryDeps(
           {
             WEB_INTERNAL_AUTH: env.GLANCEABLE_SNAPSHOT_SENDER_AUTH,
             STS: env.STS,
+            STS_ISSUER: env.STS_ISSUER,
           },
           env.WORKER_ENV === 'production'
         ),
@@ -483,22 +487,31 @@ export function glanceableDeliveryDeps(
       const grants = live.flatMap(row =>
         row.grant_id === null ? [] : [{ row, sid: row.grant_id }]
       );
+      const sids = [...new Set(grants.map(grant => grant.sid))];
       const revoked = new Set<string>();
-      let grantCheckUnavailable = false;
-      if (grants.length > 0) {
-        const check = await checkWidgetGrantRevocations(
-          env,
-          grants.map(grant => grant.sid)
-        );
+      const held = new Set<string>();
+      // SIDs of a chunk whose read failed. Only those rows are suppressed: a confirmed chunk
+      // keeps delivering while another one is unreachable.
+      const unavailableSids = new Set<string>();
+      for (let start = 0; start < sids.length; start += WIDGET_GRANT_STATUS_CHUNK) {
+        const chunk = sids.slice(start, start + WIDGET_GRANT_STATUS_CHUNK);
+        const check = await checkWidgetGrantRevocations(env, chunk);
+        // A chunk whose read failed is suppressed: a wake is never sent on an unconfirmed grant.
         if (check.status !== 'ok') {
-          grantCheckUnavailable = true;
+          for (const sid of chunk) unavailableSids.add(sid);
           console.warn('notifications_widget_grant_check_unavailable');
-        } else {
-          for (const sid of check.revoked) revoked.add(sid);
+          continue;
         }
+        for (const sid of check.revoked) revoked.add(sid);
+        // A chunk whose answer omits `held` came from a producer of an earlier release, which
+        // cannot name a masked grant. That is the behaviour before holds existed: deliver every
+        // grant it did not revoke, and suppress nothing.
+        if (check.held === undefined) continue;
+        for (const sid of check.held) held.add(sid);
       }
-      // A grant row with no verified issuance or no live session is never delivered. A
-      // revoked grant is retired here so the suppression outlives the feed entry.
+      // A revoked grant is retired here so the suppression outlives the feed entry. A held grant
+      // is only suppressed: its account is under a prepared hold that clears on its own, so
+      // delivery resumes without a new registration.
       for (const grant of grants) {
         if (!revoked.has(grant.sid)) continue;
         await withDiagnosticStage('activity_token_cleanup', () =>
@@ -516,8 +529,8 @@ export function glanceableDeliveryDeps(
       }
       const deliverable = live.filter(row => {
         if (row.grant_id === null) return true;
-        if (grantCheckUnavailable) return false;
-        return !revoked.has(row.grant_id);
+        if (unavailableSids.has(row.grant_id)) return false;
+        return !revoked.has(row.grant_id) && !held.has(row.grant_id);
       });
       const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;

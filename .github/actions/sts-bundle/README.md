@@ -7,18 +7,13 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
-| `.github/workflows/cloud-agent-e2e.yml` | `tests` | `ci-cloud-agent-e2e` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
-| `.github/workflows/decide-vercel-apps.yml` | `verify` | `ci-vercel-decision` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
-| `.github/workflows/stage-vercel-deployment.yml` | `stage` | `ci-vercel-stage-<environment>-<project>`, one per caller's `target_environment` and `vercel_project`, in GitHub environment `<environment>-vercel-<project>` | that project's token only: `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` or `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
-| `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
-| `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
-| `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
+| `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `AXIOM_ANNOTATION_TOKEN` (best-effort) |
+| `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
 | `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN` |
 | `Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml` | `sync` | `ci-community-dashboard-cron` | `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY`, `COMMUNITY_CONTRIBUTIONS_CRON_SECRET` |
-| `Kilo-Org/community-contributions-dashboard/.github/workflows/deploy-production.yml` | `deploy` | `ci-deploy-community-dashboard` | `VERCEL_TOKEN_COMMUNITY_DASHBOARD` |
 
-Two callers are outside this repository, both in Kilo-Org/community-contributions-dashboard:
+One caller is outside this repository, in Kilo-Org/community-contributions-dashboard:
 
 - `cron-sync.yml` pins this action from `Kilo-Org/cloud` at a `main` SHA and requests
   `COMMUNITY_CONTRIBUTIONS_APP_KEY`, `COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY` and
@@ -29,15 +24,10 @@ Two callers are outside this repository, both in Kilo-Org/community-contribution
   and Supabase key live only in `/ci/ci-community-dashboard-cron` and never fall back to `/shared`.
   The cron secret reads from `/shared`: the dashboard's Vercel project
   (`community-contributions-dashboard`) reads the same value, so there is no `/ci` copy.
-- `deploy-production.yml` does the same and requests only `VERCEL_TOKEN_COMMUNITY_DASHBOARD`. Its
-  policy `ci-deploy-community-dashboard` pins `refs/heads/main`, the GitHub environment
-  `production-vercel-community-dashboard` and the events `push` and `workflow_dispatch`. The token
-  is that project's own credential and lives in `/ci/ci-deploy-community-dashboard` only.
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`
-or `/shared`. The `ci-cloud-agent-e2e` policy pins `cloud-agent-e2e.yml` at `refs/heads/main`, the
-environment `cloud-agent-e2e` and the event `workflow_dispatch`. The two Expo release policies split the token readers by GitHub environment:
+or `/shared`. The two Expo release policies split the token readers by GitHub environment:
 `ci-kilo-app-release-preflight` binds `release-expo-preflight` to the `preflight` job, and
 `ci-kilo-app-release` binds `release` to the `build-and-submit` job. Both accept `push`, `schedule`
 and `workflow_dispatch`. Both jobs read `EXPO_TOKEN` from their own bundle and keep no stored GitHub
@@ -45,14 +35,12 @@ secret as a fallback. Release tag and pull-request tokens are minted directly by
 `.github/actions/sts-github-app-token` (`POST /v1/ci/github-app-token`) rather than reading an App
 private key from the bundle.
 
-The `ci-vercel-decision` policy pins `decide-vercel-apps.yml` at `refs/heads/main`, the environment
-`production-vercel-decision` and the three events its callers run on. Both values resolve from the
-production manager's `/shared` folder; D115 forbids a duplicate `/ci` copy.
-
-**Vercel and Cloud Agent Sentry read STS only.** The decision, stage, promote and Cloud Agent
-Sentry upload jobs read their bundle on every run, on `refs/heads/main`. None keeps a legacy secret
-arm: their policies pin `refs/heads/main`, so a run off main is refused rather than falling back,
-and a refused or failed read fails the job.
+**Vercel reads Vercel OIDC policies; STS serves only the Axiom token.** The decision, stage and
+promote jobs exchange their GitHub OIDC token for a short-lived Vercel token through
+`.github/actions/vercel-oidc-token` (one policy per GitHub environment), so no Vercel token comes
+from this bundle. The promote job still reads `AXIOM_ANNOTATION_TOKEN` here, and the secure proxy
+reads no bundle at all. The Cloud Agent Sentry upload job reads its bundle on every run, on
+`refs/heads/main`. A refused or failed read fails its job.
 
 The GitHub App installation-token callers (`extension-store-release.yml`, `kilo-app-release.yml`,
 `kilo-app-changelog-history.yml`, `kilo-mcp-release.yml`, and `meta-janitor-approve.yml`) no longer
@@ -107,7 +95,7 @@ takes about a second.
 |---|---|---|
 | `workload` | yes | The STS policy name of the job |
 | `secrets` | yes | One bundle key per line, declared under `outputs` in `action.yml`. A key missing from the bundle fails the job |
-| `sts-url` | no | `https://sts.kiloapps.io` (default) or `https://sts-staging.kiloapps.io`. Any other value fails the job, because that origin would receive the OIDC token |
+| `sts-url` | no | The STS origin, `https://sts.kiloapps.io` (default). Any other value fails the job, because that origin would receive the OIDC token |
 
 ## Outputs
 
@@ -122,10 +110,9 @@ requests it. Outputs of keys the job did not request are empty strings.
 - A reusable workflow may read only with an explicit policy exception. GitHub gives any caller
   that workflow's `job_workflow_ref`, so pin the full caller list in CI. `deploy-workers.yml` is
   the only caller of `cloud-agent-sentry-sourcemaps.yml` under the D53/M112 exception.
-  The stage and promotion workflows also have explicit caller lists. A caller grants
-  `id-token: write` as the ceiling of the called reader job. The Vercel and Cloud Agent Sentry
-  readers read their bundle unconditionally; the release workflows select theirs with a repository
-  variable.
+  The promotion workflow also has an explicit caller list. A caller grants `id-token: write` as
+  the ceiling of the called reader job. The promotion and Cloud Agent Sentry readers read their
+  bundle unconditionally; the release workflows select theirs with a repository variable.
 - `secrets:` lists every key the job reads.
 - Each value goes to the step that needs it, with `env:` on that step only, never in the job's
   `env:` or in `GITHUB_ENV`.
@@ -136,35 +123,17 @@ requests it. Outputs of keys the job did not request are empty strings.
   a pull request. With `id-token: write`, any step can request its own OIDC token and read the
   bundle itself.
 
-**Exception, `cloud-agent-e2e.yml` `tests`.** The e2e driver must send the Access headers on every
-request, so the values have to be in the job that runs it, and the driver runs package code. The
-job therefore installs nothing: the `build` job installs with `--frozen-lockfile --ignore-scripts`,
-has no `id-token`, and hands the installed workspace over as an artifact. The `tests` job reads the
-bundle, downloads that workspace and runs the driver with the package's own `tsx`, without a
-package manager. The exposure left is the runtime code of packages pinned by the lockfile.
-
-**Exception, `decide-vercel-apps.yml` `verify` (M64).** The decision workflow is reusable because
-both deploy pipelines call it with their own guarded inputs, so its token carries its own
-`job_workflow_ref` whatever caller invoked it. The policy therefore pins the one file, one
-environment (`production-vercel-decision`, which admits `main` alone) and the three events both
-callers run on, and its bundle holds only the two project tokens the read needs. The read runs
-before any candidate checkout or package install, and the job that checks out and installs has no
-`id-token`. M64 authorizes this exact exception; it does not widen the D53/M112 carve-out to this
-file.
-
 **Exception, a tool that consumes the token.** Where the credential's only consumer is a
 third-party CLI, that CLI runs with the token; no split can avoid it. Each such job installs
 nothing: a helper job that cannot read the bundle installs or builds, packs the result and uploads
 it as an artifact, and the reader job reads the bundle first, then downloads and unpacks it and runs
 the tool by its path, without a package manager and without adding it to `PATH`.
 
-- `stage-vercel-deployment.yml` `stage` and `promote-vercel-deployment.yml` `promote`: the pinned
-  Vercel CLI, installed once per run by the caller's `vercel-cli` job
-  (`install-vercel-cli.yml`, no `id-token`). Exposure: the runtime code of the pinned CLI version
-  and of the dependencies npm resolves for it at install time, as before this change. The `stage`
-  job checks out the deployed commit, so it loads this action from a side checkout of the run's
-  own commit (`sts-action/`) and reads the bundle before the deployed commit reaches the runner.
-  Both credential sources use the same verified CLI artifact; no reader installs packages.
+- `promote-vercel-deployment.yml` `promote`: the pinned Vercel CLI, installed once per run by the
+  caller's `vercel-cli` job (`install-vercel-cli.yml`, no `id-token`). The job's Vercel token comes
+  from the Vercel OIDC exchange, and its one bundle read is the Axiom annotation token. Exposure:
+  the runtime code of the pinned CLI version and of the dependencies npm resolves for it at
+  install time. The stage job uses the same verified CLI artifact; neither job installs packages.
 
 `catalog-merge` mints a short-lived catalog token through STS before unpacking a verified same-run
 workspace. `catalog-prepare` installs the CLI and package tree without OIDC. The scripts run with

@@ -1,6 +1,6 @@
 import type OpenAI from 'openai';
 import type { FeatureValue } from '@kilocode/web-shared/lib/feature-detection';
-import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/proxied-chat-completion';
 import type { OpenRouterChatCompletionRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;

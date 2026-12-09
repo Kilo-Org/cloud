@@ -24,9 +24,9 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
 }));
 
 // Mock module-level imports before importing the unit under test. These mocks
-// stand in for: DB lookup of sandbox id, the kilo-chat service binding cast
-// helper, and the durable-object retry wrapper. Logger and prompt-template
-// are left unmocked because they are pure and side-effect-free.
+// stand in for the DB lookup of the sandbox id and the kilo-chat service
+// binding cast helper. Logger and prompt-template are left unmocked because
+// they are pure and side-effect-free.
 const mockFindActiveSandboxIdForInstance =
   vi.fn<(db: unknown, instanceId: string, userId: string) => Promise<string | null>>();
 const mockPostMessageAsUser =
@@ -48,16 +48,6 @@ vi.mock('./kilo-chat-binding', () => ({
   getKiloChat: () => ({
     postMessageAsUser: (params: PostMessageAsUserParams) => mockPostMessageAsUser(params),
   }),
-}));
-
-// withDORetry: run the operation once with the stub. Tests do not exercise
-// retry behaviour for these branches; they verify status-flip invariants.
-vi.mock('./util/do-retry', () => ({
-  withDORetry: async <Stub, T>(
-    getStub: () => Stub,
-    op: (stub: Stub) => Promise<T>,
-    _label: string
-  ): Promise<T> => op(getStub()),
 }));
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
@@ -416,6 +406,37 @@ describe('creator Cloud Agent dispatch', () => {
     });
     expect(h.ack).toHaveBeenCalledOnce();
     expect(h.retry).not.toHaveBeenCalled();
+  });
+
+  it('logs a stable error code when the successful initiate body cannot be read', async () => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    try {
+      const h = harness();
+      h.fetch.mockImplementation(async (request: Request) => {
+        if (request.url.includes('/trpc/prepareSession')) {
+          return Response.json({ result: { data: { cloudAgentSessionId: 'session-1' } } });
+        }
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error('stream reset'));
+            },
+          }),
+          { status: 200 }
+        );
+      });
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(log).toHaveBeenCalledWith(
+        'Failed to process webhook',
+        expect.objectContaining({ errorCode: 'initiate_success_body_read_failed' })
+      );
+      expect(h.ack).not.toHaveBeenCalled();
+      expect(h.retry).toHaveBeenCalledOnce();
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('dispatches without an explicit profile so runtime defaults can resolve it', async () => {

@@ -17,6 +17,7 @@ import {
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   type BrowserInheritedMembership,
+  UTS_BROWSER_CONFIRMATION_CODE_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
@@ -86,7 +87,17 @@ export type KiloWebOutcome<T> =
   | { kind: 'invalid_session' }
   | {
       kind: 'retryable';
-      reason: 'unavailable' | 'rate_limited' | 'timeout' | 'network' | 'client_key_unavailable';
+      /**
+       * `account_held`: UTS masks a live session whose account a prepared authority hold saved;
+       * the call can succeed once the hold clears, but no cached session may answer it.
+       */
+      reason:
+        | 'unavailable'
+        | 'account_held'
+        | 'rate_limited'
+        | 'timeout'
+        | 'network'
+        | 'client_key_unavailable';
       retryAfterSeconds: number | null;
     }
   | {
@@ -114,6 +125,14 @@ export const BITBUCKET_REPOSITORIES_READ_SCOPE =
 const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'uts:pats.manage',
   'uts:bot-keys.manage',
+  // The emergency signing-key removal's operator token: a staff scope behind a passkey step-up
+  // that the admin console mints from the operator's own browser session and forwards to UTS
+  // beside the `web` STS caller (`X-Uts-Staff-Authorization`).
+  'uts:keys.revoke-kid',
+  // The credential-recovery clear's operator token: the same staff shape, minted from the
+  // operator's own browser session after the admin guard's target-bound step-up, and forwarded to
+  // UTS beside the `web` STS caller.
+  'uts:recovery.clear',
   'kilo-api:organizations.mcp-guardrails.write',
   'kilo-chat:chat.use',
   'event-service:events.subscribe',
@@ -167,6 +186,9 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'ai-attribution:attributions.write',
   'git-token-service:github-user-authorizations.disconnect',
   'git-token-service:bitbucket.repositories.read',
+  // Staff secret CRUD: forwarded to STS, which verifies the staff member itself (Step 14).
+  'sts:secret-crud',
+  'sts:secret-crud.approve',
 ]);
 
 /**
@@ -177,12 +199,19 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
  * the target is checked there rather than re-encoded here.
  */
 export type AccountTokenTarget =
-  | { scope: string; org?: string | undefined; inheritedMembership?: never; cloudSession?: string }
+  | {
+      scope: string;
+      org?: string | undefined;
+      inheritedMembership?: never;
+      cloudSession?: string;
+      confirmationCode?: string;
+    }
   | {
       scope: string;
       org: string;
       inheritedMembership: BrowserInheritedMembership;
       cloudSession?: string;
+      confirmationCode?: string;
     };
 
 export type KiloWebClient = {
@@ -376,12 +405,27 @@ export function createKiloWebClient(config: {
           return { kind: 'failed', reason: 'redirect', error: null, httpStatus: response.status };
         }
         if (response.status === 429 || response.status === 503) {
-          void response.body?.cancel().catch(() => undefined);
           const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+          const retryAfterSeconds = SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null;
+          if (response.status === 429) {
+            void response.body?.cancel().catch(() => undefined);
+            return { kind: 'retryable', reason: 'rate_limited', retryAfterSeconds };
+          }
+          // A prepared authority hold answers 503 with its own stable code. It is retryable like
+          // any other 503, but a caller must not answer it from a session cached before the hold.
+          const refusal = await readBounded(response, MAX_RESPONSE_BYTES)
+            .then(body => {
+              try {
+                return OAuthErrorBodySchema.safeParse(JSON.parse(body ?? '')).data?.error ?? null;
+              } catch {
+                return null;
+              }
+            })
+            .catch(() => null);
           return {
             kind: 'retryable',
-            reason: response.status === 429 ? 'rate_limited' : 'unavailable',
-            retryAfterSeconds: SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null,
+            reason: refusal === 'account_held' ? 'account_held' : 'unavailable',
+            retryAfterSeconds,
           };
         }
         if (response.status >= 500) {
@@ -500,6 +544,9 @@ export function createKiloWebClient(config: {
               [UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM]: JSON.stringify(target.inheritedMembership),
             }),
         ...(target.cloudSession === undefined ? {} : { cloud_session: target.cloudSession }),
+        ...(target.confirmationCode === undefined
+          ? {}
+          : { [UTS_BROWSER_CONFIRMATION_CODE_PARAM]: target.confirmationCode }),
       },
       BrowserMintResponseSchema,
       undefined,

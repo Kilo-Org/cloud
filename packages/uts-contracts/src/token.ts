@@ -102,6 +102,14 @@ export const UtsAccessTokenClaimsSchema = z
     grant_exp: NumericDateSchema.optional(),
     grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
     cloud_session: z.string().min(1).max(255).optional(),
+    /** The signed STS secret-CRUD approval binding; only on an approve-scope token. */
+    decision_binding: z
+      .strictObject({
+        action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+        request_id: z.uuid(),
+        nonce: z.string().min(32).max(128),
+      })
+      .optional(),
     auth_time: NumericDateSchema.optional(),
     amr: z.array(z.string().min(1)).min(1).max(8).optional(),
     env: UtsEnvironmentSchema,
@@ -141,5 +149,46 @@ export const UtsAccessTokenClaimsSchema = z
   )
   .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
-  .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token');
+  .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
+  .refine(
+    claims =>
+      (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
+    'a decision binding belongs exactly to the secret-crud approve scope'
+  );
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
+
+/**
+ * The claims that mark a non-interactive grant. A delegated, bot, CI, benchmark, workflow,
+ * sandbox or automation token carries at least one of them; an interactive user token carries
+ * none.
+ */
+type InteractiveGrantClaims = {
+  act?: unknown;
+  req?: unknown;
+  bot_user?: unknown;
+  workflow_grant?: unknown;
+  sandbox_grant?: unknown;
+  automation_runtime?: unknown;
+};
+
+/**
+ * Whether a verified UTS access token is an interactive user grant: a person acting in their own
+ * browser session, with no delegation hop, workload request, bot identity, workflow, sandbox or
+ * automation runtime. Only these tokens answer to the organization's live SSO policy; every
+ * workload token keeps its own grant-based admission.
+ */
+export function isInteractiveUserUtsGrant(claims: InteractiveGrantClaims): boolean {
+  return (
+    claims.act === undefined &&
+    claims.req === undefined &&
+    claims.bot_user === undefined &&
+    claims.workflow_grant === undefined &&
+    claims.sandbox_grant === undefined &&
+    claims.automation_runtime === undefined
+  );
+}
+
+/** Whether an `amr` claim records the SSO sign-in an SSO-required organization demands. */
+export function amrSatisfiesSso(amr: readonly string[] | undefined): boolean {
+  return amr?.includes('sso') === true;
+}

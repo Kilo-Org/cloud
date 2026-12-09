@@ -4,6 +4,7 @@ import {
   microdollar_usage,
   organization_memberships,
   organization_seats_purchases,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -90,6 +91,7 @@ import { organizationKiloclawRouter } from '@/routers/organizations/organization
 import { organizationBitbucketRouter } from '@/routers/organizations/organization-bitbucket-router';
 import { organizationFundsRouter } from '@/routers/organizations/organization-funds-router';
 import { organizationKiloPassRouter } from '@/routers/organizations/organization-kilo-pass-router';
+import { organizationBillingDetailsRouter } from '@/routers/organizations/organization-billing-details-router';
 import { organizationGroupsRouter } from '@/routers/organizations/organization-groups-router';
 import { organizationSubOrganizationsRouter } from '@/routers/organizations/organization-sub-organizations-router';
 import { organizationSalesDemoRouter } from '@/routers/organizations/organization-sales-demo-router';
@@ -171,6 +173,7 @@ export const organizationsRouter = createTRPCRouter({
   bitbucket: organizationBitbucketRouter,
   funds: organizationFundsRouter,
   kiloPass: organizationKiloPassRouter,
+  billingDetails: organizationBillingDetailsRouter,
   groups: organizationGroupsRouter,
   subOrganizations: organizationSubOrganizationsRouter,
   salesDemo: organizationSalesDemoRouter,
@@ -344,7 +347,7 @@ export const organizationsRouter = createTRPCRouter({
         organization = refreshedOrganization;
       }
 
-      const [members, ssoPolicy, childOrganizations] = await Promise.all([
+      const [members, ssoPolicy, childOrganizations, ssoDomainRows] = await Promise.all([
         getOrganizationMembers(organizationId),
         resolveEffectiveOrganizationSsoPolicy(organizationId),
         db
@@ -357,6 +360,11 @@ export const organizationsRouter = createTRPCRouter({
             )
           )
           .orderBy(organizations.name),
+        db
+          .select({ domain: organization_sso_domains.domain })
+          .from(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organizationId))
+          .orderBy(organization_sso_domains.domain),
       ]);
 
       const activeMemberIds = members.flatMap(member =>
@@ -420,17 +428,20 @@ export const organizationsRouter = createTRPCRouter({
           ? {
               required: true,
               source: ssoPolicy.source,
-              domain: ssoPolicy.domain,
+              domains: ssoPolicy.domains,
               configurationError: false,
             }
           : {
               required: false,
               source: null,
-              domain: null,
+              domains: [],
               configurationError: ssoPolicy.status === 'misconfigured',
             };
 
-      const publicOrganization = toClientOrganization(organization);
+      const publicOrganization = toClientOrganization(
+        organization,
+        ssoDomainRows.map(row => row.domain)
+      );
 
       if (callerRole === 'member') {
         const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;
@@ -604,8 +615,6 @@ export const organizationsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .output(UsageStatsSchema)
     .query(async opts => {
-      // Fetch and return usage stats for the organization (last 30 days)
-      // Get usage statistics
       const rows = await timedUsageQuery(
         {
           db: readDb,

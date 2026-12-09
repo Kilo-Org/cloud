@@ -8,6 +8,7 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
+  utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
@@ -241,7 +242,19 @@ async function cliOrgHandoff(
     const form = new URLSearchParams(body ?? '');
     const confirmations = form.getAll('confirmation');
     const decisions = form.getAll('decision');
-    if (confirmations.length !== 1 || confirmations[0] !== binding) return refused;
+    if (confirmations.length !== 1) return refused;
+    if (confirmations[0] !== binding) {
+      // A form rendered before this deploy hashed the mirror activation into its token; this
+      // worker hashes the marker it derives itself, so the token no longer matches. Show the
+      // current form again instead of ending the sign-in: nothing is approved until the fresh
+      // form is submitted, and a stale deny still needs its own explicit confirmation.
+      return preflight.kind === 'needs_sso'
+        ? {
+            status: 'interaction',
+            response: cliOrgSsoPage(orgId, binding, pending.redirectUri),
+          }
+        : refused;
+    }
     if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
     if (decisions.length !== 0) return refused;
     if (preflight.kind === 'needs_sso') {
@@ -412,7 +425,49 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         : namedConnection === undefined
           ? true
           : session !== null && choice !== null && sessionMatchesConnection(session, choice.card);
-    if (session === null || !sessionIsFresh || !reuse) {
+    // A mobile app that named a provider starts it at once, skipping the chooser: the app's own
+    // sheet already says which provider the person tapped. The provider's start page returns to
+    // this authorization request with the hint dropped, so a completed or cancelled sign-in lands
+    // on an approvable request instead of starting the provider again. A browser that already
+    // holds a session, a provider this issuer does not serve now, and an explicit choice all keep
+    // the ordinary page.
+    const hint = pending.signInHint;
+    if (
+      session === null &&
+      request.method === 'GET' &&
+      !explicitChoice &&
+      pending.client.kind === 'first_party' &&
+      hint?.kind === 'provider' &&
+      deps.methods.settings.providers[hint.provider].status === 'on'
+    ) {
+      const target = new URL(request.url);
+      target.searchParams.delete('provider');
+      const requested = `${target.pathname}${target.search}`;
+      const returnTo = returnPathOf(requested);
+      if (returnTo !== requested) return tooLongSignInRequest();
+      const start = `${utsProviderStartPath(hint.provider)}?return_to=${encodeURIComponent(returnTo)}`;
+      return {
+        status: 'interaction',
+        response: new Response(null, {
+          status: 302,
+          headers: { Location: start, 'Cache-Control': 'no-store' },
+        }),
+      };
+    }
+    // A mobile app that named the company SSO form shows it first, even over a live session: the
+    // app's own sheet asked for that identity, so reusing the session would sign in another. The
+    // form returns to the hinted request, so a failed or cancelled start shows this form again
+    // rather than the old session's confirmation; only a completed sign-in drops the hint
+    // (`completedReturnPath`).
+    const ssoFormHint =
+      request.method === 'GET' && !explicitChoice && hint?.kind === 'sso' ? hint : null;
+    const hintedRequested = ssoFormHint === null ? null : `${url.pathname}${url.search}`;
+    if (
+      session === null ||
+      !sessionIsFresh ||
+      !reuse ||
+      (ssoFormHint !== null && pending.client.kind === 'first_party')
+    ) {
       if (!ordinaryOnly && choice !== null && ssoOn !== null) {
         // A provider, SSO or email sign-in returns to this authorization request.
         const requested = `${url.pathname}${url.search}`;
@@ -421,19 +476,27 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
         if (response !== null) return { status: 'interaction', response };
       }
-      // The ordinary page's own return target is this request without the connection hint or the
-      // explicit choice, so completing a sign-in lands on a request that can be approved.
+      // The ordinary page's own return target is this request without the connection hint, the
+      // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
+      // that can be approved.
       url.searchParams.delete('connection_id');
       url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
+      url.searchParams.delete('sso');
+      url.searchParams.delete('domain');
       const requested = `${url.pathname}${url.search}`;
       const returnTo = returnPathOf(requested);
       if (returnTo !== requested) return tooLongSignInRequest();
+      const hintedReturnTo = hintedRequested === null ? undefined : returnPathOf(hintedRequested);
+      if (hintedRequested !== null && hintedReturnTo !== hintedRequested) {
+        return tooLongSignInRequest();
+      }
       const choices = signInChoices(
         deps.methods,
         request,
         returnTo,
-        pending.signInHint,
-        signUpMode ? 'signup' : undefined
+        pending.signInHint?.kind === 'sso' ? pending.signInHint : undefined,
+        signUpMode ? 'signup' : undefined,
+        hintedReturnTo
       );
       return { status: 'interaction', response: signInPage(choices) };
     }
@@ -451,13 +514,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     // The web BFF's exact HTTPS callback identifies it; it never shows the confirm page.
     if (pending.client.kind === 'confidential_web') return { status: 'approved', approval };
     const selectedOrganizationId = selectedOrganization?.organizationId;
+    const confirmation = await authorizationFormBinding(session.sessionId, request);
     const selected =
       selectedOrganizationId === undefined
         ? undefined
-        : {
-            organizationId: selectedOrganizationId,
-            binding: await authorizationFormBinding(session.sessionId, request),
-          };
+        : { organizationId: selectedOrganizationId, binding: confirmation };
     if (!isSameOriginPost(request)) {
       return {
         status: 'interaction',
@@ -465,14 +526,28 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.client.name,
           pending.redirectUri,
           pending.scopes,
-          selected
+          selected,
+          confirmation
         ),
       };
     }
-    if (selected !== undefined) {
-      const body = await readBoundedText(request.body, 128);
-      const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
-      if (values.length !== 1 || values[0] !== selected.binding) return { status: 'denied' };
+    const body = await readBoundedText(request.body, 128);
+    const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
+    if (values.length !== 1 || values[0] !== confirmation) {
+      if (selected !== undefined) return { status: 'denied' };
+      // The form came from another tab that has since signed into a different account, so it
+      // approves nothing here: the account signed in now reviews the request under its own
+      // session, and nothing is issued for it until its own confirm page is submitted.
+      return {
+        status: 'interaction',
+        response: confirmAppPage(
+          pending.client.name,
+          pending.redirectUri,
+          pending.scopes,
+          undefined,
+          confirmation
+        ),
+      };
     }
     return { status: 'approved', approval };
   };

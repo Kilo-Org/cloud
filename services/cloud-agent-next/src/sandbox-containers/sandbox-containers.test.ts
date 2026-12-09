@@ -234,6 +234,7 @@ class FakeContainer {
   }
 
   async setInactivityTimeout(ms: number | bigint): Promise<void> {
+    if (!this.running) throw new Error('The container has not been started');
     this.leaseCalls.push(Number(ms));
   }
 
@@ -2858,16 +2859,56 @@ describe('SandboxContainers lease and log', () => {
     }
   );
 
-  it('ensures the container lease only for the current allocation', async () => {
+  it('ensures the launch lease only for the current allocation', async () => {
     const { instance, container } = setup({
       record: { ...idleRecord, state: 'running', allocationRef: REF_A },
     });
+    container.running = true;
 
-    await instance.ensureLeaseAtLeast(REF_B, 60_000);
+    await expect(instance.ensureLeaseAtLeast(REF_B, 60_000)).resolves.toBeUndefined();
     expect(container.leaseCalls).toEqual([]);
 
-    await instance.ensureLeaseAtLeast(REF_A, 90_000);
+    await expect(instance.ensureLeaseAtLeast(REF_A, 90_000)).resolves.toBeUndefined();
     expect(container.leaseCalls).toEqual([90_000]);
+  });
+
+  it('fails the launch lease and reports the heartbeat renewal when the container is not started', async () => {
+    // A Durable Object instance created by a reset can own the running
+    // allocation while the platform reports no started container. The launch and
+    // builder paths must still fail; the connected-sandbox renewal must not.
+    const { instance, container } = setup({
+      record: { ...idleRecord, state: 'running', allocationRef: REF_A },
+    });
+    expect(container.running).toBe(false);
+
+    await expect(instance.ensureLeaseAtLeast(REF_A, 90_000)).rejects.toThrow(
+      'The container has not been started'
+    );
+    await expect(instance.renewConnectedLease(REF_A, 90_000)).resolves.toBe('not_running');
+    expect(container.leaseCalls).toEqual([]);
+
+    container.running = true;
+    await expect(instance.renewConnectedLease(REF_A, 90_000)).resolves.toBe('renewed');
+    expect(container.leaseCalls).toEqual([90_000]);
+  });
+
+  it('reports a heartbeat renewal only for the current allocation', async () => {
+    const { instance, container } = setup({
+      record: { ...idleRecord, state: 'running', allocationRef: REF_A },
+    });
+    container.running = true;
+
+    await expect(instance.renewConnectedLease(REF_B, 60_000)).resolves.toBe('not_owner');
+    expect(container.leaseCalls).toEqual([]);
+  });
+
+  it('reports an unstarted heartbeat renewal when no container is attached', async () => {
+    const { instance } = setup({
+      attachContainer: false,
+      record: { ...idleRecord, state: 'running', allocationRef: REF_A },
+    });
+
+    await expect(instance.renewConnectedLease(REF_A, 90_000)).resolves.toBe('not_running');
   });
 
   it('reads the current and legacy wrapper logs with an argv array, clamps maxBytes, and rejects other refs and paths', async () => {

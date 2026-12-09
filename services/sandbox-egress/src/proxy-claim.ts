@@ -1,0 +1,547 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
+import {
+  awsEc2EgressAllocationIdSchema,
+  awsEc2SubnetIdSchema,
+} from '@kilocode/worker-utils/aws-ec2';
+import { awsStackProxyInstallationIdSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import { isEntrypoint } from './entrypoint.js';
+import {
+  createInstanceRole,
+  createProxyControlAws,
+  type InstanceIdentity,
+  type InstanceNetworkState,
+  type ProxyControlAws,
+} from './proxy-aws.js';
+
+const execFileAsync = promisify(execFile);
+
+export const DEFAULT_EXPECTED_EGRESS_IP_FILE = '/run/kilo-proxy/expected-egress-ip';
+export const DEFAULT_READY_FILE = '/run/kilo-proxy/ready';
+export const DEFAULT_SIGNAL_MARKER_FILE = '/var/lib/kilo-proxy/signal-complete';
+/**
+ * Written by reconciliation after it confirms this ENI owns both addresses. The claim unit runs
+ * again only because the proxy start pulls in its failed unit; the marker makes that retry skip
+ * the takeover claim so it cannot take the address back from a replacement.
+ */
+export const DEFAULT_CLAIM_CONFIRMED_FILE = '/run/kilo-proxy/claim-confirmed';
+/**
+ * Written when reconciliation yields .10 to another ENI. The release updater restarts the proxy,
+ * which pulls in the failed claim unit again; this marker makes that boot exit before the takeover
+ * claim, so it cannot take .10 back from the healthy replacement.
+ */
+export const DEFAULT_CLAIM_YIELDED_FILE = '/run/kilo-proxy/claim-yielded';
+
+export interface ProxyClaimConfig {
+  installationId: string;
+  proxyAddress: string;
+  egressAllocationId: string;
+  publicSubnetId: string;
+  stackName: string;
+  proxyResourceId: string;
+  expectedEgressIpFile?: string;
+  readyFile?: string;
+  signalMarkerFile?: string;
+  claimConfirmedFile?: string;
+  claimYieldedFile?: string;
+}
+
+export interface ProxyClaimDeps {
+  config: ProxyClaimConfig;
+  identity: InstanceIdentity;
+  networkState: () => Promise<InstanceNetworkState>;
+  aws: ProxyControlAws;
+  configureLocalAddress: (address: string) => Promise<void>;
+  removeLocalAddress: (address: string) => Promise<void>;
+  writeExpectedEgressIp: (path: string, publicIp: string) => Promise<void>;
+  readExpectedEgressIp: (path: string) => Promise<string | undefined>;
+  hasReadyMarker: (path: string) => Promise<boolean>;
+  removeReadyMarker: (path: string) => Promise<void>;
+  writeSignalMarker: (path: string) => Promise<void>;
+  hasSignalMarker: (path: string) => Promise<boolean>;
+  /** Whether a reconcile run already confirmed ownership in this boot. */
+  hasClaimConfirmed: (path: string) => Promise<boolean>;
+  writeClaimConfirmed: (path: string) => Promise<void>;
+  /** Whether reconciliation yielded .10 to another ENI in this boot. */
+  hasClaimYielded: (path: string) => Promise<boolean>;
+  writeClaimYielded: (path: string) => Promise<void>;
+  removeClaimYielded: (path: string) => Promise<void>;
+  restartProxy: () => Promise<void>;
+  /** Whether kilo-proxy.service is running, so a failed boot claim can be recovered. */
+  proxyRunning: () => Promise<boolean>;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  assignTimeoutMs?: number;
+  imdsConfirmTimeoutMs?: number;
+  signalTimeoutMs?: number;
+}
+
+function ownsAddressAndEip(
+  state: InstanceNetworkState,
+  proxyAddress: string,
+  expectedEgressIp: string
+): boolean {
+  return state.localIpv4s.includes(proxyAddress) && state.publicIp === expectedEgressIp;
+}
+
+async function waitForImdsOwnership(input: {
+  networkState: () => Promise<InstanceNetworkState>;
+  proxyAddress: string;
+  expectedEgressIp: string;
+  timeoutMs: number;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+}): Promise<InstanceNetworkState> {
+  const deadline = input.now() + input.timeoutMs;
+  while (true) {
+    const state = await input.networkState();
+    if (ownsAddressAndEip(state, input.proxyAddress, input.expectedEgressIp)) return state;
+    if (input.now() >= deadline) {
+      throw new Error(
+        `IMDS did not confirm ${input.proxyAddress} and ${input.expectedEgressIp} before deadline`
+      );
+    }
+    await input.sleep(1_000);
+  }
+}
+
+async function assignWithRetry(input: {
+  aws: ProxyControlAws;
+  interfaceId: string;
+  proxyAddress: string;
+  timeoutMs: number;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+}) {
+  const deadline = input.now() + input.timeoutMs;
+  while (true) {
+    try {
+      await input.aws.assignPrivateIpAddress(input.interfaceId, input.proxyAddress, true);
+      return;
+    } catch (error) {
+      if (input.now() >= deadline) throw error;
+      await input.sleep(2_000);
+    }
+  }
+}
+
+/** CloudFormation accepts a resource signal only while the stack action is creating or updating. */
+function isStackNotSignaling(error: unknown): boolean {
+  return (
+    error instanceof AwsRequestError && error.status === 400 && error.code === 'ValidationError'
+  );
+}
+
+async function releaseClaim(deps: ProxyClaimDeps, interfaceId: string | undefined) {
+  const readyFile = deps.config.readyFile ?? DEFAULT_READY_FILE;
+  await deps.removeReadyMarker(readyFile).catch(() => {});
+  await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
+  if (interfaceId) {
+    await deps.aws.unassignPrivateIpAddress(interfaceId, deps.config.proxyAddress).catch(() => {});
+  }
+}
+
+async function rollbackAfterClaimFailure(
+  deps: ProxyClaimDeps,
+  interfaceId: string | undefined,
+  signalFailure: boolean
+) {
+  // A preflight failure claimed nothing, so the live proxy keeps its ready marker and address.
+  if (interfaceId) await releaseClaim(deps, interfaceId);
+  if (signalFailure) {
+    await deps.aws
+      .signalResource(
+        deps.config.stackName,
+        deps.config.proxyResourceId,
+        deps.identity.instanceId,
+        'FAILURE'
+      )
+      .catch(() => {});
+  }
+}
+
+export type ProxyClaimBootResult =
+  | { interfaceId: string; expectedEgressIp: string }
+  | { skipped: 'reconcile-confirmed' }
+  | { skipped: 'yielded' };
+
+/**
+ * Option B boot sequence (runs before dnsmasq and stack-proxy.mjs):
+ * 1. Preflight while on ephemeral IP (old proxy untouched): verify EIP and SSM proxy CA access.
+ * 2. Claim 10.84.0.10 + associate EIP onto primary private IP.
+ * 3. Add local 10.84.0.10/32 noprefixroute and wait for IMDS confirmation of both .10 and EIP.
+ * Any failure signals CloudFormation FAILURE promptly without stranding .10.
+ *
+ * When reconciliation already confirmed both addresses in this boot, the unit is running again
+ * only because the proxy start pulled in the failed claim. It then does no AWS work: the takeover
+ * claim could take the address back from a replacement that claimed it meanwhile. The same applies
+ * when reconciliation yielded .10 to a replacement.
+ */
+export async function proxyClaimBoot(deps: ProxyClaimDeps): Promise<ProxyClaimBootResult> {
+  const sleep = deps.sleep ?? (ms => delay(ms));
+  const now = deps.now ?? Date.now;
+  const expectedFile = deps.config.expectedEgressIpFile ?? DEFAULT_EXPECTED_EGRESS_IP_FILE;
+  const confirmedFile = deps.config.claimConfirmedFile ?? DEFAULT_CLAIM_CONFIRMED_FILE;
+  const yieldedFile = deps.config.claimYieldedFile ?? DEFAULT_CLAIM_YIELDED_FILE;
+  let claimedInterfaceId: string | undefined;
+
+  if (await deps.hasClaimConfirmed(confirmedFile)) return { skipped: 'reconcile-confirmed' };
+  if (await deps.hasClaimYielded(yieldedFile)) return { skipped: 'yielded' };
+
+  try {
+    // Stage 1: Preflight while on ephemeral IP (old proxy remains untouched).
+    const address = await deps.aws.describeAddress(deps.config.egressAllocationId);
+    if (!address) {
+      throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
+    }
+    const expectedEgressIp = address.publicIp;
+    // Verify SSM access to the proxy CA path (ParameterNotFound is valid on first-ever stack boot).
+    await deps.aws.readParameter(`/kilo/${deps.config.installationId}/proxy-ca`);
+
+    // Stage 2: Claim .10 and reassociate the Elastic IP onto this ENI's primary private IP.
+    const state = await deps.networkState();
+    claimedInterfaceId = state.interfaceId;
+    await assignWithRetry({
+      aws: deps.aws,
+      interfaceId: state.interfaceId,
+      proxyAddress: deps.config.proxyAddress,
+      timeoutMs: deps.assignTimeoutMs ?? 120_000,
+      sleep,
+      now,
+    });
+    await deps.aws.associateAddress(
+      deps.config.egressAllocationId,
+      state.interfaceId,
+      state.primaryPrivateIp,
+      true
+    );
+    await deps.configureLocalAddress(deps.config.proxyAddress);
+
+    // Stage 3: Wait for IMDS to observe both .10 and the Elastic IP before letting proxy listen.
+    await waitForImdsOwnership({
+      networkState: deps.networkState,
+      proxyAddress: deps.config.proxyAddress,
+      expectedEgressIp,
+      timeoutMs: deps.imdsConfirmTimeoutMs ?? 30_000,
+      sleep,
+      now,
+    });
+    await deps.writeExpectedEgressIp(expectedFile, expectedEgressIp);
+    return { interfaceId: state.interfaceId, expectedEgressIp };
+  } catch (error) {
+    await rollbackAfterClaimFailure(deps, claimedInterfaceId, true);
+    throw error;
+  }
+}
+
+export type ProxySignalResult = { signaled: 'SUCCESS' } | { signaled: 'skipped' };
+
+/**
+ * Waits for /run/kilo-proxy/ready (written only after listeners + DO snapshot succeed) AND IMDS
+ * confirmation of .10 + EIP, then signals CloudFormation SUCCESS once. The marker makes later boots
+ * skip the wait: a completed stack rejects every signal, and its healthy proxy stays untouched.
+ * During creation a timeout still signals FAILURE and releases .10 so CFN rolls back at once.
+ */
+export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<ProxySignalResult> {
+  const sleep = deps.sleep ?? (ms => delay(ms));
+  const now = deps.now ?? Date.now;
+  const expectedFile = deps.config.expectedEgressIpFile ?? DEFAULT_EXPECTED_EGRESS_IP_FILE;
+  const readyFile = deps.config.readyFile ?? DEFAULT_READY_FILE;
+  const markerFile = deps.config.signalMarkerFile ?? DEFAULT_SIGNAL_MARKER_FILE;
+  const deadline = now() + (deps.signalTimeoutMs ?? 120_000);
+  let interfaceId: string | undefined;
+
+  async function markSignaled() {
+    await deps.writeSignalMarker(markerFile).catch(() => {});
+  }
+
+  if (await deps.hasSignalMarker(markerFile)) return { signaled: 'skipped' };
+
+  try {
+    const expectedEgressIp =
+      (await deps.readExpectedEgressIp(expectedFile)) ??
+      (await deps.aws.describeAddress(deps.config.egressAllocationId))?.publicIp;
+    if (!expectedEgressIp) throw new Error('Expected egress IP unavailable for readiness signal');
+    while (true) {
+      try {
+        const [ready, state] = await Promise.all([
+          deps.hasReadyMarker(readyFile),
+          deps.networkState(),
+        ]);
+        interfaceId = state.interfaceId;
+        if (ready && ownsAddressAndEip(state, deps.config.proxyAddress, expectedEgressIp)) {
+          try {
+            await deps.aws.signalResource(
+              deps.config.stackName,
+              deps.config.proxyResourceId,
+              deps.identity.instanceId,
+              'SUCCESS'
+            );
+          } catch (error) {
+            if (!isStackNotSignaling(error)) throw error;
+            await markSignaled();
+            return { signaled: 'skipped' };
+          }
+          await markSignaled();
+          return { signaled: 'SUCCESS' };
+        }
+      } catch (error) {
+        // A transient IMDS read or signal failure is not evidence that the proxy is unhealthy.
+        // Retry until the deadline; only then does a creating stack get a FAILURE signal.
+        console.error(
+          `proxy-claim: readiness retry: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+      if (now() >= deadline) {
+        throw new Error('Proxy did not become ready with .10 and EIP before signal deadline');
+      }
+      await sleep(1_000);
+    }
+  } catch (error) {
+    // Only a stack that still waits for this signal may fail and release .10. A rejected FAILURE
+    // means the stack finished creating, so the healthy proxy keeps its address.
+    try {
+      await deps.aws.signalResource(
+        deps.config.stackName,
+        deps.config.proxyResourceId,
+        deps.identity.instanceId,
+        'FAILURE'
+      );
+    } catch (signalError) {
+      if (!isStackNotSignaling(signalError)) throw error;
+      await markSignaled();
+      return { signaled: 'skipped' };
+    }
+    await releaseClaim(deps, interfaceId);
+    throw error;
+  }
+}
+
+export type ProxyReconcileResult =
+  | { action: 'healthy' }
+  | { action: 'started' }
+  | { action: 'yielded'; ownerEni: string }
+  | { action: 'reclaimed' }
+  | { action: 'reassociated_eip' };
+
+/**
+ * Periodic reconciliation (15s timer):
+ * - Zero AWS API calls in steady state (checks IMDS only).
+ * - If .10 or EIP was lost:
+ *   - Yields while another ENI holds .10 (healthy replacement in progress).
+ *   - Immediately reclaims .10 (without AllowReassignment) + EIP when .10 is unassigned (CFN
+ *     rollback terminated the failed replacement) or when our ENI still holds .10 without EIP.
+ */
+export async function proxyClaimReconcile(deps: ProxyClaimDeps): Promise<ProxyReconcileResult> {
+  const sleep = deps.sleep ?? (ms => delay(ms));
+  const now = deps.now ?? Date.now;
+  const expectedFile = deps.config.expectedEgressIpFile ?? DEFAULT_EXPECTED_EGRESS_IP_FILE;
+  const readyFile = deps.config.readyFile ?? DEFAULT_READY_FILE;
+  const confirmedFile = deps.config.claimConfirmedFile ?? DEFAULT_CLAIM_CONFIRMED_FILE;
+  const yieldedFile = deps.config.claimYieldedFile ?? DEFAULT_CLAIM_YIELDED_FILE;
+
+  let expectedEgressIp = await deps.readExpectedEgressIp(expectedFile);
+  if (!expectedEgressIp) {
+    const address = await deps.aws.describeAddress(deps.config.egressAllocationId);
+    if (!address) throw new Error(`Elastic IP ${deps.config.egressAllocationId} was not found`);
+    expectedEgressIp = address.publicIp;
+    await deps.writeExpectedEgressIp(expectedFile, expectedEgressIp);
+  }
+
+  const state = await deps.networkState();
+  if (ownsAddressAndEip(state, deps.config.proxyAddress, expectedEgressIp)) {
+    await deps.removeClaimYielded(yieldedFile).catch(() => {});
+    // Re-assert local address in case DHCP lease renewal flushed the secondary /32.
+    await deps.configureLocalAddress(deps.config.proxyAddress);
+    if (!(await deps.proxyRunning())) {
+      // The boot claim can fail on a transient preflight while the ENI still owns both
+      // addresses, and systemd then never starts the dependent proxy. Mark the confirmed
+      // ownership first: starting the proxy pulls in the failed claim unit, and its retry must
+      // not run the takeover claim. Then start the proxy.
+      await deps.writeClaimConfirmed(confirmedFile);
+      await deps.restartProxy();
+      return { action: 'started' };
+    }
+    return { action: 'healthy' };
+  }
+
+  // Ownership is lost or incomplete: strip local .10 immediately so no partial traffic is served.
+  await deps.removeReadyMarker(readyFile).catch(() => {});
+  await deps.removeLocalAddress(deps.config.proxyAddress).catch(() => {});
+
+  const [holders, address] = await Promise.all([
+    deps.aws.describeNetworkInterfacesByPrivateIp(
+      deps.config.publicSubnetId,
+      deps.config.proxyAddress
+    ),
+    deps.aws.describeAddress(deps.config.egressAllocationId),
+  ]);
+  const liveExpectedIp = address?.publicIp ?? expectedEgressIp;
+  if (liveExpectedIp !== expectedEgressIp) {
+    await deps.writeExpectedEgressIp(expectedFile, liveExpectedIp);
+  }
+
+  const otherHolder = holders.find(eni => eni.networkInterfaceId !== state.interfaceId);
+  if (otherHolder) {
+    // The release updater restarts the proxy, which retries the failed claim unit. Record the
+    // yield so that retry does not pass AllowReassignment=true and take .10 back.
+    await deps.writeClaimYielded(yieldedFile);
+    return { action: 'yielded', ownerEni: otherHolder.networkInterfaceId };
+  }
+
+  const weHoldPrivateIp = holders.some(eni => eni.networkInterfaceId === state.interfaceId);
+  if (!weHoldPrivateIp) {
+    // Never pass AllowReassignment=true during reclaim so we cannot steal from a healthy peer.
+    await deps.aws.assignPrivateIpAddress(state.interfaceId, deps.config.proxyAddress, false);
+  }
+  await deps.aws.associateAddress(
+    deps.config.egressAllocationId,
+    state.interfaceId,
+    state.primaryPrivateIp,
+    true
+  );
+  await deps.configureLocalAddress(deps.config.proxyAddress);
+  await waitForImdsOwnership({
+    networkState: deps.networkState,
+    proxyAddress: deps.config.proxyAddress,
+    expectedEgressIp: liveExpectedIp,
+    timeoutMs: deps.imdsConfirmTimeoutMs ?? 30_000,
+    sleep,
+    now,
+  });
+  // Ownership is confirmed. Record it before the restart pulls in a failed claim unit, so its
+  // retry cannot reassign the address while this ENI owns it.
+  await deps.writeClaimConfirmed(confirmedFile);
+  await deps.removeClaimYielded(yieldedFile).catch(() => {});
+  await deps.restartProxy();
+  return { action: weHoldPrivateIp ? 'reassociated_eip' : 'reclaimed' };
+}
+
+async function defaultNetworkDevice(): Promise<string> {
+  const { stdout } = await execFileAsync('ip', ['-o', 'route', 'show', 'default']);
+  const match = /\bdev\s+([^\s]+)/.exec(stdout);
+  if (!match?.[1]) throw new Error('Default network interface not found');
+  return match[1];
+}
+
+async function configureKernelAddress(address: string) {
+  const dev = await defaultNetworkDevice();
+  await execFileAsync('ip', ['addr', 'replace', `${address}/32`, 'dev', dev, 'noprefixroute']);
+}
+
+async function removeKernelAddress(address: string) {
+  const dev = await defaultNetworkDevice();
+  await execFileAsync('ip', ['addr', 'del', `${address}/32`, 'dev', dev]).catch(() => {});
+}
+
+const envSchema = z.object({
+  KILO_INSTALLATION_ID: awsStackProxyInstallationIdSchema,
+  KILO_PROXY_ADDRESS: z.ipv4(),
+  KILO_EGRESS_ALLOCATION_ID: awsEc2EgressAllocationIdSchema,
+  KILO_PUBLIC_SUBNET_ID: awsEc2SubnetIdSchema,
+  KILO_STACK_NAME: z.string().min(1).max(128),
+  KILO_PROXY_RESOURCE_ID: z.string().min(1).max(128),
+  KILO_EXPECTED_EGRESS_IP_FILE: z.string().min(1).optional(),
+  KILO_READY_FILE: z.string().min(1).optional(),
+  KILO_SIGNAL_MARKER_FILE: z.string().min(1).optional(),
+});
+
+async function runCli(mode: string | undefined) {
+  if (mode !== 'boot' && mode !== 'signal' && mode !== 'reconcile') {
+    throw new Error('Usage: proxy-claim <boot|signal|reconcile>');
+  }
+  const env = envSchema.parse(process.env);
+  const role = createInstanceRole();
+  const identity = await role.identity();
+  const aws = createProxyControlAws({ role, identity });
+  const deps: ProxyClaimDeps = {
+    config: {
+      installationId: env.KILO_INSTALLATION_ID,
+      proxyAddress: env.KILO_PROXY_ADDRESS,
+      egressAllocationId: env.KILO_EGRESS_ALLOCATION_ID,
+      publicSubnetId: env.KILO_PUBLIC_SUBNET_ID,
+      stackName: env.KILO_STACK_NAME,
+      proxyResourceId: env.KILO_PROXY_RESOURCE_ID,
+      expectedEgressIpFile: env.KILO_EXPECTED_EGRESS_IP_FILE,
+      readyFile: env.KILO_READY_FILE,
+      signalMarkerFile: env.KILO_SIGNAL_MARKER_FILE,
+    },
+    identity,
+    networkState: () => role.networkState(),
+    aws,
+    configureLocalAddress: configureKernelAddress,
+    removeLocalAddress: removeKernelAddress,
+    writeExpectedEgressIp: async (path, publicIp) => {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      const tmp = `${path}.tmp-${process.pid}`;
+      await writeFile(tmp, `${publicIp}\n`, { mode: 0o600 });
+      await rename(tmp, path);
+    },
+    readExpectedEgressIp: async path => {
+      try {
+        const text = (await readFile(path, 'utf8')).trim();
+        const parsed = z.ipv4().safeParse(text);
+        return parsed.success ? parsed.data : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    hasReadyMarker: async path => existsSync(path),
+    removeReadyMarker: async path => {
+      await rm(path, { force: true });
+    },
+    writeSignalMarker: async path => {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await writeFile(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
+    },
+    hasSignalMarker: async path => existsSync(path),
+    restartProxy: async () => {
+      await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
+    },
+    proxyRunning: async () => {
+      try {
+        await execFileAsync('systemctl', ['is-active', '--quiet', 'kilo-proxy.service']);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    hasClaimConfirmed: async path => existsSync(path),
+    writeClaimConfirmed: async path => {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await writeFile(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
+    },
+    hasClaimYielded: async path => existsSync(path),
+    writeClaimYielded: async path => {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await writeFile(path, `${new Date().toISOString()}\n`, { mode: 0o600 });
+    },
+    removeClaimYielded: async path => {
+      await rm(path, { force: true });
+    },
+  };
+  if (mode === 'boot') {
+    const result = await proxyClaimBoot(deps);
+    console.log(JSON.stringify(result));
+  } else if (mode === 'signal') {
+    const result = await proxyClaimSignal(deps);
+    console.log(JSON.stringify(result));
+  } else {
+    const result = await proxyClaimReconcile(deps);
+    console.log(JSON.stringify(result));
+  }
+}
+
+if (isEntrypoint(process.argv[1], import.meta.url)) {
+  void runCli(process.argv[2]).catch((error: unknown) => {
+    const detail = error instanceof Error ? error.message.slice(0, 300) : 'unknown error';
+    console.error(`proxy-claim failed: ${detail}`);
+    process.exitCode = 1;
+  });
+}

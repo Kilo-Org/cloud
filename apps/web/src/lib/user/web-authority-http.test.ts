@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   user_auth_provider,
@@ -15,13 +16,11 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
-import { reconcileWebOrganizationMemberships } from '@kilocode/web-shared/lib/uts-bff/web-membership-reconciliation';
 import {
   createWebAuthoritySender,
   drainWebAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import {
-  enqueueSsoAuthority,
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
   withWebAuthorityWriter,
@@ -43,7 +42,7 @@ const transport = (endpoint: string) => ({
 });
 const sender = (endpoint: string) => createWebAuthoritySender(transport(endpoint));
 const send = sender(issuer);
-const drain = () => drainWebAuthority({ send, lookupSso: async () => null });
+const drain = () => drainWebAuthority({ send });
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
 
@@ -176,7 +175,6 @@ proof('Web primary to local UTS receiver', () => {
     expect(blocked.source_version).toBeGreaterThan(old.source_version);
     await expect(
       drainWebAuthority({
-        lookupSso: async () => null,
         send: async row => {
           expect(await send(row)).toEqual({ state: 'done' });
           throw new Error('lost sender response');
@@ -363,8 +361,12 @@ proof('Web primary to local UTS receiver', () => {
     fixtureIds.push(organization.id);
     await db
       .update(organizations)
-      .set({ directory_id: directoryId, sso_domain: domain })
+      .set({ directory_id: directoryId })
       .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain,
+    });
     await db
       .update(kilocode_users)
       .set({ external_id: externalId })
@@ -414,9 +416,10 @@ proof('Web primary to local UTS receiver', () => {
       });
     expect((await requestMove(issuer, row.body, '/internal/authority/email')).status).toBe(400);
     expect((await requestMove(noRemovalIssuer, row.body)).status).toBe(503);
-    await expect(
-      drainWebAuthority({ send: sender(noRemovalIssuer), lookupSso: async () => null })
-    ).resolves.toMatchObject({ retry: 1, done: 0 });
+    await expect(drainWebAuthority({ send: sender(noRemovalIssuer) })).resolves.toMatchObject({
+      retry: 1,
+      done: 0,
+    });
     await expect(
       db
         .select()
@@ -471,274 +474,4 @@ proof('Web primary to local UTS receiver', () => {
       mailbox_action: 'confirm_with_existing_method',
     });
   });
-
-  it('settles an applied membership replay without creating reconciliation work', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const user = await setupUser();
-    await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({ status: 200 });
-    await withWebAuthorityWriter(tx =>
-      enqueueUserAuthority(tx, user.id, {
-        kind: 'membership',
-        body: { actor, app_organization_id: randomUUID(), role: 'member' },
-      })
-    );
-    await expect(
-      drainWebAuthority({
-        lookupSso: async () => null,
-        send: async row => {
-          expect(await send(row)).toEqual({ state: 'done' });
-          throw new Error('lost membership receipt');
-        },
-      })
-    ).rejects.toThrow('lost membership receipt');
-    await db
-      .update(uts_web_authority_outbox)
-      .set({ due_at: sql`now()` })
-      .where(eq(uts_web_authority_outbox.subject, user.id));
-    await expect(drain()).resolves.toMatchObject({ done: 1, dead: 0 });
-  });
-
-  it('does not mistake a pre-import membership fence for membership synchronization', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const user = await setupUser();
-    await withWebAuthorityWriter(tx =>
-      enqueueUserAuthority(
-        tx,
-        user.id,
-        { kind: 'membership', body: { actor, app_organization_id: randomUUID(), role: 'member' } },
-        { kind: 'revoke', body: { actor, reason: 'access_block' } }
-      )
-    );
-    await expect(drain()).resolves.toMatchObject({ done: 1 });
-    await expect(drain()).resolves.toMatchObject({ dead: 1 });
-    const rows = await db
-      .select()
-      .from(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, user.id));
-    expect(rows).toEqual([
-      expect.objectContaining({ dead_reason: 'membership_reconciliation_required' }),
-    ]);
-  });
-
-  it('reconciles historical and no_subject ordinary memberships against the real receiver', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const user = await setupUser();
-    const stale = await createTestOrganization('Stale membership', user.id, 0);
-    const historical = await createTestOrganization('Historical membership', user.id, 0);
-    await withWebAuthorityWriter(tx =>
-      enqueueUserAuthority(tx, user.id, {
-        kind: 'membership',
-        body: { actor, app_organization_id: stale.id, role: 'member' },
-      })
-    );
-    const [old] = await db
-      .select()
-      .from(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, user.id));
-    expect(old).toBeDefined();
-    await expect(drain()).resolves.toMatchObject({ dead: 1 });
-    await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({ status: 200 });
-    await expect(send({ ...old, attempts: 2 })).resolves.toEqual({
-      state: 'dead',
-      reason: 'membership_reconciliation_required',
-    });
-
-    const request = () =>
-      reconcileWebOrganizationMemberships(user.id, [historical.id, stale.id], {
-        transport: transport(issuer),
-        signal: AbortSignal.timeout(5_000),
-      });
-    await expect(request()).resolves.toEqual({ pendingOrganizationIds: [] });
-    await expect(request()).resolves.toEqual({ pendingOrganizationIds: [] });
-    expect(
-      receiverPg(
-        user.id,
-        `SELECT role || ':' || status FROM uts.org_memberships WHERE account_id = :'subject' ORDER BY org_id`
-      )
-    ).toBe('owner:active\nowner:active');
-    expect(
-      await db
-        .select()
-        .from(uts_web_authority_outbox)
-        .where(eq(uts_web_authority_outbox.subject, user.id))
-    ).toEqual([]);
-  });
-
-  it('refuses a pre-policy generic import, then admits it after superseding an unverified SSO intent with a clear', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    const domain = `company-${randomUUID()}.invalid`;
-    const user = await insertTestUserAndGoogleAuth({
-      google_user_email: `fixture@${domain}`,
-      hosted_domain: domain,
-    });
-    const organization = await createTestOrganization('Synthetic company', user.id, 0);
-    fixtureIds.push(user.id, organization.id);
-    const old = await snapshot(user.id);
-    const updateSso = (sso_domain: string | null) =>
-      withWebAuthorityWriter(async tx => {
-        await tx
-          .update(organizations)
-          .set({ sso_domain })
-          .where(eq(organizations.id, organization.id));
-        await enqueueSsoAuthority(tx, organization.id, {
-          actor,
-          domain: sso_domain,
-          released: false,
-        });
-      });
-    const workos = {
-      id: `org_${randomUUID()}`,
-      connectionIds: [`conn_${randomUUID()}`],
-      verifiedDomains: [domain],
-    };
-    const dispatch = () => drainWebAuthority({ send, lookupSso: async () => workos });
-    await updateSso(domain);
-    expect(await loadUtsAccountSnapshot(user.id)).not.toMatchObject({ outcome: 'snapshot' });
-    await expect(dispatch()).resolves.toMatchObject({ done: 1 });
-    await expect(rawImport(old)).resolves.toMatchObject({
-      status: 409,
-      body: { error: 'sso_authority_mismatch' },
-    });
-    await updateSso(`unverified-${randomUUID()}.invalid`);
-    await expect(dispatch()).resolves.toMatchObject({ retry: 1 });
-    await updateSso(null);
-    await expect(dispatch()).resolves.toMatchObject({ done: 1 });
-    await expect(rawImport(old)).resolves.toMatchObject({
-      status: 200,
-      body: { outcome: 'imported', account_id: user.id },
-    });
-  });
-
-  it.each(['before', 'after', 'ambiguous-retry'] as const)(
-    'supersedes a frozen SSO move after confirmed conflict (%s)',
-    async timing => {
-      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-      const domain = `company-${randomUUID()}.invalid`;
-      const conflict = `company-${randomUUID()}.invalid`;
-      const user = await insertTestUserAndGoogleAuth({
-        google_user_email: `fixture@${domain}`,
-        hosted_domain: domain,
-      });
-      const owner = await createTestOrganization('Synthetic owner', user.id, 0);
-      const other = await createTestOrganization('Synthetic competitor', user.id, 0);
-      fixtureIds.push(user.id, owner.id, other.id);
-      const old = await snapshot(user.id);
-      const setPolicy = (id: string, sso_domain: string | null) =>
-        withWebAuthorityWriter(async tx => {
-          await tx.update(organizations).set({ sso_domain }).where(eq(organizations.id, id));
-          await enqueueSsoAuthority(tx, id, { actor, domain: sso_domain, released: false });
-        });
-      const lookupSso = async (id: string) => ({
-        id: `org_${id}`,
-        connectionIds: [`conn_${id}`],
-        verifiedDomains: id === owner.id ? [domain, conflict] : [conflict],
-      });
-      const pending = () =>
-        db
-          .select()
-          .from(uts_web_authority_outbox)
-          .where(eq(uts_web_authority_outbox.subject, owner.id));
-      const drain = () => drainWebAuthority({ send, lookupSso });
-      await setPolicy(owner.id, domain);
-      // The other org owns B in UTS even though WorkOS now reports B verified for the first org.
-      await withWebAuthorityWriter(tx =>
-        enqueueSsoAuthority(tx, other.id, { actor, domain: conflict, released: false })
-      );
-      await expect(drain()).resolves.toMatchObject({ done: 2 });
-      await expect(rawImport(old)).resolves.toMatchObject({
-        status: 409,
-        body: { error: 'sso_authority_mismatch' },
-      });
-
-      await setPolicy(owner.id, conflict);
-      const [operation] = await pending();
-      if (!operation) throw new Error('missing conflicting operation');
-      const confirmed = async (row: Parameters<typeof send>[0]) => {
-        expect(row).toMatchObject({
-          operation_id: operation.operation_id,
-          source_version: operation.source_version,
-          body: { verified_domains: [conflict] },
-        });
-        expect(row.body).not.toHaveProperty('prewrite_domain_conflict');
-        const result = await send(row);
-        expect(result).toMatchObject({ state: 'retry', confirmedSsoDomainConflict: true });
-        return result;
-      };
-      const first = await drainWebAuthority({
-        lookupSso,
-        send: async row => {
-          const result = await confirmed(row);
-          if (timing === 'before') {
-            await setPolicy(owner.id, null);
-            expect(await pending()).toContainEqual(
-              expect.objectContaining({ operation_id: operation.operation_id })
-            );
-          }
-          return result;
-        },
-      });
-      if (timing !== 'before') {
-        expect(first).toMatchObject({ retry: 1 });
-        await expect(pending()).resolves.toEqual([
-          expect.objectContaining({
-            operation_id: operation.operation_id,
-            body: expect.objectContaining({ prewrite_domain_conflict: true }),
-          }),
-        ]);
-        const makeDue = () =>
-          db
-            .update(uts_web_authority_outbox)
-            .set({ due_at: sql`now()` })
-            .where(eq(uts_web_authority_outbox.operation_id, operation.operation_id));
-        await makeDue();
-        if (timing === 'ambiguous-retry') {
-          await expect(
-            drainWebAuthority({
-              lookupSso,
-              send: async row => {
-                expect(row.body).not.toHaveProperty('prewrite_domain_conflict');
-                await setPolicy(owner.id, null);
-                return { state: 'retry' };
-              },
-            })
-          ).resolves.toMatchObject({ retry: 1 });
-          await expect(pending()).resolves.toHaveLength(2);
-          await expect(drain()).resolves.toMatchObject({ claimed: 0 });
-          await makeDue();
-          await expect(
-            drainWebAuthority({
-              lookupSso,
-              send: async row => {
-                const receipt = await confirmed(row);
-                await db
-                  .update(uts_web_authority_outbox)
-                  .set({ lease_id: randomUUID() })
-                  .where(eq(uts_web_authority_outbox.operation_id, operation.operation_id));
-                return receipt;
-              },
-            })
-          ).resolves.toMatchObject({ expired: 1 });
-          await expect(pending()).resolves.toHaveLength(2);
-          await makeDue();
-          await expect(drainWebAuthority({ lookupSso, send: confirmed })).resolves.toMatchObject({
-            done: 1,
-          });
-        } else {
-          // No correction yet: a claim retries the exact wire body without its local marker.
-          await expect(drainWebAuthority({ lookupSso, send: confirmed })).resolves.toMatchObject({
-            retry: 1,
-          });
-          await setPolicy(owner.id, null);
-        }
-      }
-      await expect(pending()).resolves.toEqual([
-        expect.objectContaining({ body: expect.objectContaining({ domain: null }) }),
-      ]);
-      await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
-      await expect(rawImport(old)).resolves.toMatchObject({
-        status: 200,
-        body: { outcome: 'imported', account_id: user.id },
-      });
-    }
-  );
 });

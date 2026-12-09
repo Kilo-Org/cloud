@@ -2,7 +2,10 @@ import {
   closeDeviceSessionsBatch,
   deviceCloseBatchBody,
 } from '@kilocode/worker-utils/device-session-close';
-import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
+} from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono } from 'hono';
@@ -18,6 +21,7 @@ import {
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
   rejectUtsBearerOnInvalidation,
+  selectUtsDiffRoute,
   selectUtsActiveSessionsRoute,
   selectRuntimeIngestRoute,
   selectUtsCliRoute,
@@ -42,7 +46,6 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   bindingCallerAcceptance,
   serviceBindingProps,
@@ -164,13 +167,10 @@ app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
 app.on('GET', '/api/user/cli', selectUtsCliRoute());
 app.on(
   'GET',
-  [
-    '/api/session/:sessionId/export',
-    '/api/session/:sessionId/diff',
-    '/api/session/:sessionId/messages',
-  ],
+  ['/api/session/:sessionId/export', '/api/session/:sessionId/messages'],
   selectUtsUserRoute('read')
 );
+app.on('GET', '/api/session/:sessionId/diff', selectUtsUserRoute('read'), selectUtsDiffRoute());
 app.on(
   'POST',
   ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
@@ -209,6 +209,7 @@ app.on(
   selectRuntimeIngestRoute('POST')
 );
 app.on('GET', '/api/session/:sessionId/export', selectRuntimeIngestRoute('GET'));
+app.on('POST', '/api/workspaces/notify', requireWebRouteCredential('workspaceUpdates', 'POST'));
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', tenantInterruptApi);
 app.route('/api', api);
@@ -252,21 +253,17 @@ app.get('/session/:shareToken', async c => {
     });
   }
 
-  const stream = await withDORetry(
-    () =>
-      getSessionIngestDO(c.env, {
-        kiloUserId: sharedSession.kiloUserId,
-        sessionId: sharedSession.sessionId,
-      }),
-    s =>
-      sharedSession.contentCutoffMs === null
-        ? s.getLiveSharedSessionStream()
-        : s.getSharedSessionStream({
-            publicId: sharedSession.publicId,
-            ingestedBeforeMs: sharedSession.contentCutoffMs,
-          }),
-    'SessionIngestDO.getSharedSessionStream'
-  );
+  const session = getSessionIngestDO(c.env, {
+    kiloUserId: sharedSession.kiloUserId,
+    sessionId: sharedSession.sessionId,
+  });
+  const stream =
+    sharedSession.contentCutoffMs === null
+      ? await session.getLiveSharedSessionStream()
+      : await session.getSharedSessionStream({
+          publicId: sharedSession.publicId,
+          ingestedBeforeMs: sharedSession.contentCutoffMs,
+        });
 
   return c.body(stream, 200, {
     'content-type': 'application/json; charset=utf-8',
@@ -312,6 +309,8 @@ const deviceSessionCloseReceiver = createInternalServiceReceiver({
   audience: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.audience,
   resourcePath: '/internal',
   routes: [deviceSessionCloseRoute],
+  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
+  localOrigin: 'http://localhost:8821',
 });
 const deviceSessionCloseSchema = z.union([
   deviceCloseBatchBody,
@@ -381,11 +380,9 @@ app.post(
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
-    await withDORetry(
-      () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
-      sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
-      'SessionAccessCacheDO.invalidateOrganization'
-    );
+    await getSessionAccessCacheDO(c.env, {
+      kiloUserId: parsed.data.kiloUserId,
+    }).invalidateOrganization(parsed.data.organizationId);
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 

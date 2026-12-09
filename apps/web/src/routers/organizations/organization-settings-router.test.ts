@@ -30,9 +30,24 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 
 jest.setTimeout(30_000);
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { resolveByokOnlyProviders } = jest.requireActual<typeof ByokOnlyProvidersModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+  );
+  const { TEST_BYOK_ONLY_PROVIDERS_CONFIG } = jest.requireActual<typeof ByokOnlyProvidersHelper>(
+    '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+  );
+  return {
+    getByokOnlyProvidersConfig: async () => TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(TEST_BYOK_ONLY_PROVIDERS_CONFIG, modelId, isNonTrialEnterprise),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   isReleaseToggleEnabled: jest.fn(async () => true),
 }));
@@ -483,26 +498,6 @@ describe('organizations settings trpc router', () => {
 
         expect(result.settings.model_allow_list).toEqual(['openai/gpt-4.1']);
         expect(result.settings.model_allow_list_version).toBe(1);
-      });
-
-      it('keeps the obsolete provider keys through a settings write', async () => {
-        await mutateOrganizationSettings(allowListOrg.id, () => ({
-          provider_deny_list: ['legacy-provider'],
-          provider_policy_mode: 'allow',
-        }));
-        await storeCatalogSnapshot();
-        const caller = await createCallerForUser(owner.id);
-
-        await caller.organizations.settings.updateAllowLists({
-          organizationId: allowListOrg.id,
-          model_deny_list: ['openai/gpt-4o'],
-        });
-
-        const updatedOrg = await getOrganizationById(allowListOrg.id);
-        expect(updatedOrg?.settings).toMatchObject({
-          provider_deny_list: ['legacy-provider'],
-          provider_policy_mode: 'allow',
-        });
       });
 
       it('takes an allow list sent alone and derives the deny list', async () => {
@@ -2060,6 +2055,23 @@ describe('organizations settings trpc router', () => {
         expect(
           (await getOrganizationById(testOrganization.id))?.settings.disable_new_models
         ).toBeUndefined();
+      });
+    });
+  });
+
+  describe('getKiloByokOnlyProviderRules procedure', () => {
+    it('returns every rule for an organization that is not a non-trial enterprise', async () => {
+      const caller = await createCallerForUser(member.id);
+
+      await expect(
+        caller.organizations.settings.getKiloByokOnlyProviderRules({
+          organizationId: testOrganization.id,
+        })
+      ).resolves.toEqual({
+        rules: [
+          { includes: ['openai', 'gpt'], excludes: ['gpt-oss'], providers: ['amazon-bedrock'] },
+          { includes: ['claude'], providers: ['anthropic'] },
+        ],
       });
     });
   });

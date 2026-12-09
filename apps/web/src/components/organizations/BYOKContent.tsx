@@ -18,6 +18,7 @@ import { AlertCircle } from 'lucide-react';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { CHATGPT_ACCESS_FLAG } from '@kilocode/app-shared/feature-flags';
 import { ClaudeBillingCard } from './byok/ClaudeBillingCard';
+import { ByokKiloCreditsFallbackCard } from './byok/ByokKiloCreditsFallbackCard';
 import { ByokPropagationNote } from './byok/ByokPropagationNote';
 import type { SignInMethodChallenge } from '@/components/profile/SignInMethodCodeDialog';
 
@@ -123,6 +124,7 @@ export function BYOKContent({
               </AlertDescription>
             </Alert>
           ) : null}
+          <ByokKiloCreditsFallbackCard organizationId={organizationId} canEdit={hasPermission} />
         </div>
       </div>
     </OrganizationContextProvider>

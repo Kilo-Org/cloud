@@ -3622,7 +3622,8 @@
       "alreadyMember": "Onye a abụrụla onye otu nke òtù a.",
       "seatsFull": "A na-eji oche niile ugbu a ({{used}}/{{total}}). Rịọ onye nwe òtù ka ọ tinyekwuo oche tupu ị kpọọ ndị otu ọzọ òkù.",
       "seatsFullCanInviteBilling": "A na-eji oche niile ugbu a ({{used}}/{{total}}). Ị ka nwere ike ịkpọ ndị njikwa ịgba ụgwọ òkù, ndị anaghị eji oche ọ bụla.",
-      "noSeatsAvailable": "A na-eji oche niile ugbu a. Rịọ onye nwe òtù ka ọ tinyekwuo oche tupu ị kpọọ ndị otu ọzọ òkù."
+      "noSeatsAvailable": "A na-eji oche niile ugbu a. Rịọ onye nwe òtù ka ọ tinyekwuo oche tupu ị kpọọ ndị otu ọzọ òkù.",
+      "oneTimeLinkNote": "Kekọrịta ma ọ bụ detuo njikọ òkù a tupu i mechie."
     },
     "invoices": {
       "downloadA11y": "Budata akwụkwọ ịgba ụgwọ {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3834,7 +3835,9 @@
     "retryableAdmission": "Enweghị ike ịnyochaa ngwaọrụ a. Nwaa ọzọ.",
     "couldNotOpenBrowser": "Enweghị ike imepe ihe nchọgharị. Biko nwaa ọzọ.",
     "signInTimedOut": "Oge nbanye agwụla. Biko nwaa ọzọ.",
-    "tooManySignInAttempts": "Mgbalị nbanye karịrị akarị. Biko chere ma nwaa ọzọ."
+    "tooManySignInAttempts": "Mgbalị nbanye karịrị akarị. Biko chere ma nwaa ọzọ.",
+    "emailLinkSent": "Anyị ezigara gị njikọ nbanye na email gị. Mepee ya ka ịbanye, ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Koodu nbanye adịghị adị nwa oge maka email a. Jiri njikọ nbanye dị na inbox gị ma ọ bụ jiri '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

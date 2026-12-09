@@ -17,6 +17,7 @@ import type { UtsSignerDO } from './dos/UtsSignerDO';
 import type { UtsFeedDO } from './feed/UtsFeedDO';
 import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
+import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 
 const HostSchema = z
@@ -49,8 +50,9 @@ const EnvVarsSchema = z
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
     /**
-     * Serves the native email sign-in (code send and code settlement). Off unless `on`: the start
-     * has no abuse-control proof yet, so a deployment stays closed until one ships.
+     * Serves the native email sign-in (code send and code settlement). Off unless `on`. A start
+     * sends mail with no Turnstile, so it is admitted only with a verified device attestation over
+     * a single-use `email` challenge and a durable 30-starts-an-hour cap per client network.
      */
     UTS_NATIVE_EMAIL_SIGNIN: z.enum(['on', 'off']).optional(),
     /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
@@ -83,6 +85,16 @@ const EnvVarsSchema = z
       )
       .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
+    /**
+     * The app accounts on the platform-admin staff list, comma separated. It gates the emergency
+     * signing-key removal (`uts:keys.revoke-kid`); an empty list refuses every staff mint and
+     * every removal, so the break-glass route is armed only by naming its operators.
+     */
+    UTS_STAFF_ACCOUNT_IDS: z
+      .string()
+      .transform(value => value.split(',').filter(id => id.length > 0))
+      .pipe(z.array(z.string().min(1).max(255)).max(100))
+      .optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
@@ -153,7 +165,7 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  /** Serves the native email sign-in; absent until an abuse-control proof ships for the start. */
+  /** Serves the native email sign-in; the start proves the app and caps its network (design 5.5). */
   nativeEmailSignin?: true;
   /** Serves the MCP organization pending-interactions scopes; absent keeps them unserved. */
   mcpOrgPendingInteractions?: true;
@@ -165,6 +177,8 @@ export type UtsConfig = {
   accountImportSsoPolicy?: true;
   /** Production's one admitted app user id; absent refuses every id there. */
   accountImportCanaryId?: string;
+  /** The platform-admin staff accounts the emergency key removal admits; absent refuses all. */
+  staffAccountIds?: ReadonlySet<string>;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -207,10 +221,14 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
+  /** `on` admits third-party device-code grants; absent keeps them refused. */
+  UTS_THIRD_PARTY_DEVICE_GRANTS?: string;
+  /** `on` offers an organization choice on third-party consent; absent keeps the picker off. */
+  UTS_THIRD_PARTY_CONSENT_ORG_PICKER?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
-  STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
+  STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding> & Partial<SecretCrudChallengeBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
@@ -235,6 +253,14 @@ export type Env = {
   IDENTITY_STORE?: Hyperdrive;
   /** Dedicated primary Hyperdrive for the account-import route. Never falls back to IDENTITY_STORE. */
   IDENTITY_STORE_IMPORT?: Hyperdrive;
+  /**
+   * The identity store's operator Hyperdrive config (logins `uts_kid_revoker_a`/`_b` inheriting
+   * the `uts_kid_revoker` capability role of 0048 — never `uts_owner`, which is NOLOGIN), bound once the
+   * environment provisions it; it serves the emergency signing-key revocation write only
+   * (design 5.7) and never falls back to IDENTITY_STORE. `operatorStoreBinding`
+   * (src/grants/binding.ts) is the only reader.
+   */
+  IDENTITY_STORE_OPERATOR?: Hyperdrive;
   /**
    * The identity store's PAT lookup Hyperdrive config (login `uts_pat`), bound once the
    * environment's identity store is provisioned; it serves PAT lookups only (design 5.2).
@@ -312,6 +338,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_ACCOUNT_IMPORT_CANARY_ID === undefined
       ? {}
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
+    staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

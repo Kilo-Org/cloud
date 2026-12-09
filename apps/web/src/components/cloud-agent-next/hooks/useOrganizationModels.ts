@@ -1,9 +1,3 @@
-/**
- * Hook for fetching and filtering organization models
- *
- * Handles fetching organization configuration and available models.
- */
-
 import { useMemo } from 'react';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useCloudAgentModelSelectorList } from '@/lib/hooks/use-openrouter-models';
@@ -14,7 +8,6 @@ import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 type UseOrganizationModelsReturn = {
   /** Models formatted for the ModelCombobox component */
   modelOptions: ModelOption[];
-  /** Whether models are still loading */
   isLoadingModels: boolean;
   hasLoadedModels: boolean;
   catalogFailed: boolean;
@@ -40,7 +33,6 @@ export function useOrganizationModels(
   cloudAgentSelectedModel?: string,
   chatKey: string | null = null
 ): UseOrganizationModelsReturn {
-  // Fetch models for the model selector
   const {
     data: openRouterModels,
     isLoading: isLoadingOpenRouter,
@@ -56,7 +48,6 @@ export function useOrganizationModels(
     cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
   });
 
-  // Format models for the combobox
   const modelOptions = useMemo<ModelOption[]>(() => {
     return (
       openRouterModels?.data.map(model => ({

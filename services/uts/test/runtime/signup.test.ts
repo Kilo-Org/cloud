@@ -248,6 +248,65 @@ describe('create card post', () => {
     expect(cookies).toContain(`${signUpCookieName(row.id)}=; Path=/; Max-Age=0`);
   });
 
+  it('keeps the sign-in hint for a failure way back and drops it only on the signed-in redirect', async () => {
+    const hinted = '/authorize?client_id=kilo-mobile&sso=true&domain=acme.com';
+    const row = pending({ returnTo: hinted });
+    const createCard = {
+      create: async () => ({ outcome: 'ready' as const, accountId: 'web-account-1' }),
+      turnstile: async () => 'passed' as const,
+    };
+
+    // A refused completion's way back keeps the hint, so the hinted form shows again.
+    const refused = await handleSignUpRequest(
+      postRequest({ id: row.id }, cookieFor(row.id)),
+      '/signin/create',
+      methodsWith(
+        {
+          readSignUp: async () => row,
+          completeSignUp: async () => ({ outcome: 'sso_required' as const }),
+        },
+        createCard
+      ).methods
+    );
+    expect(refused?.status).toBe(403);
+    const html = (await refused?.text()) ?? '';
+    const href = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(html)?.[1] ?? '';
+    const back = new URL(href.replaceAll('&amp;', '&'), ISSUER);
+    expect(back.pathname).toBe('/authorize');
+    expect(back.searchParams.get('sso')).toBe('true');
+    expect(back.searchParams.get('domain')).toBe('acme.com');
+
+    // The account exists and is signed in, so the create card's hint is spent.
+    const signed = await handleSignUpRequest(
+      postRequest({ id: row.id }, cookieFor(row.id)),
+      '/signin/create',
+      methodsWith(
+        {
+          readSignUp: async () => row,
+          completeSignUp: async () => ({
+            outcome: 'signed_in' as const,
+            signedIn: {
+              sessionId: 's-1',
+              accountId: 'web-account-1',
+              accountCreated: true,
+              methodLinked: false,
+            },
+            returnTo: hinted,
+            provider: 'google' as const,
+            method: 'oauth' as const,
+          }),
+        },
+        createCard
+      ).methods
+    );
+    expect(signed?.status).toBe(303);
+    const location = new URL(signed?.headers.get('Location') ?? '/', ISSUER);
+    expect(location.pathname).toBe('/authorize');
+    expect(location.searchParams.get('client_id')).toBe('kilo-mobile');
+    expect(location.searchParams.has('sso')).toBe(false);
+    expect(location.searchParams.has('domain')).toBe(false);
+  });
+
   it('keeps the row and answers 503 when Web cannot create yet', async () => {
     const row = pending();
     const { methods, calls } = methodsWith(
@@ -331,6 +390,33 @@ describe('create card post', () => {
     expect(response?.status).toBe(400);
     expect(await response?.text()).toContain('The check that you are a person did not pass.');
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it('gives the create check geo from the request and keeps the refusal off the address', async () => {
+    const row = pending();
+    let captured: unknown;
+    const { methods } = methodsWith(
+      { readSignUp: async () => row },
+      {
+        create: async () => ({ outcome: 'retry' }),
+        turnstile: async (_token, _ip, _action, geo) => {
+          captured = geo;
+          return 'refused';
+        },
+      }
+    );
+    methods.clientGeoHashKey = 'geo-test-key';
+    const request = postRequest(
+      { id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'forged' },
+      cookieFor(row.id)
+    );
+    Object.defineProperty(request, 'cf', { value: { asn: 64512, country: 'US' } });
+    const response = await handleSignUpRequest(request, '/signin/create', methods);
+    expect(response?.status).toBe(400);
+    expect(captured).toMatchObject({ cfAsn: 64512, cfCountry: 'US' });
+    expect((captured as { clientIpHash?: string }).clientIpHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(JSON.stringify(captured)).not.toContain('203.0.113.9');
+    expect(JSON.stringify(captured)).not.toContain('forged');
   });
 
   it('runs the email create without a second Turnstile check', async () => {

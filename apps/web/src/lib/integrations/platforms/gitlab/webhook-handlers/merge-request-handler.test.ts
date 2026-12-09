@@ -19,6 +19,7 @@ const mockGetValidGitLabProjectAccessToken = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
+const mockResolveGitLabCommitStatusRef = jest.fn();
 
 jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
   logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
@@ -61,6 +62,10 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabMergeRequest: (...args: unknown[]) => mockFetchGitLabMergeRequest(...args),
   isMergeCommit: (...args: unknown[]) => mockIsMergeCommit(...args),
   setCommitStatus: (...args: unknown[]) => mockSetCommitStatus(...args),
+}));
+
+jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
+  resolveGitLabCommitStatusRef: (...args: unknown[]) => mockResolveGitLabCommitStatusRef(...args),
 }));
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
@@ -158,6 +163,9 @@ beforeEach(() => {
   mockFindActiveProviderPublishingReview.mockResolvedValue(null);
   mockFindActiveReviewsForPR.mockResolvedValue([]);
   mockUpdateReviewHeadShaAndCheckRun.mockResolvedValue(true);
+  mockResolveGitLabCommitStatusRef.mockImplementation(
+    async ({ fallbackRef }: { fallbackRef: string }) => fallbackRef
+  );
   mockTryDispatchPendingReviews.mockResolvedValue({
     dispatched: 0,
     notDispatched: 1,
@@ -588,9 +596,18 @@ describe('handleMergeRequestCodeReview', () => {
     }
   );
 
-  it('cancels superseded DB rows, interrupts queued/running only, and creates the new review', async () => {
+  it('cancels each superseded commit on the pipeline its own commit ran on', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    // The pipeline ref changed across the push: one superseded commit ran on the
+    // merge request pipeline, another on the source branch, and one names none.
+    mockResolveGitLabCommitStatusRef.mockImplementation(
+      async ({ sha, fallbackRef }: { sha: string; fallbackRef: string }) => {
+        if (sha === 'old-pending-sha') return 'refs/merge-requests/42/head';
+        if (sha === 'old-running-sha') return undefined;
+        return fallbackRef;
+      }
+    );
     mockCancelSupersededReviewsForPR.mockResolvedValue([
       {
         id: 'pending-review',
@@ -599,6 +616,8 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'pending-attempt',
         checkRunId: null,
         headSha: 'old-pending-sha',
+        headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -610,6 +629,8 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'queued-attempt',
         checkRunId: null,
         headSha: 'old-queued-sha',
+        headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -621,6 +642,8 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'running-attempt',
         checkRunId: null,
         headSha: 'old-running-sha',
+        headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: 'integration-1',
@@ -672,7 +695,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-pending-sha',
       'canceled',
-      { description: 'Superseded by new push' },
+      { description: 'Superseded by new push', ref: 'refs/merge-requests/42/head' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
@@ -680,7 +703,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-queued-sha',
       'canceled',
-      { description: 'Superseded by new push' },
+      { description: 'Superseded by new push', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
@@ -689,6 +712,23 @@ describe('handleMergeRequestCodeReview', () => {
       'old-running-sha',
       'canceled',
       { description: 'Superseded by new push' },
+      'https://gitlab.example.com'
+    );
+    expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+      expect.objectContaining({ sha: 'old-pending-sha' })
+    );
+    expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+      expect.objectContaining({ sha: 'old-queued-sha' })
+    );
+    expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+      expect.objectContaining({ sha: 'old-running-sha' })
+    );
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'abc123',
+      'pending',
+      expect.objectContaining({ ref: 'feature/widgets' }),
       'https://gitlab.example.com'
     );
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
@@ -733,6 +773,8 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'attempt-review-2',
         checkRunId: null,
         headSha: 'old-duplicate-sha',
+        headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
@@ -769,7 +811,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-duplicate-sha',
       'canceled',
-      { description: 'Superseded by duplicate merge-commit continuation' },
+      { description: 'Superseded by duplicate merge-commit continuation', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).toHaveBeenNthCalledWith(
@@ -781,6 +823,7 @@ describe('handleMergeRequestCodeReview', () => {
       {
         targetUrl: 'http://localhost:3000/code-reviews/review-1',
         description: 'Kilo Code Review continuing from previous commit',
+        ref: 'feature/widgets',
       },
       'https://gitlab.example.com'
     );
@@ -850,6 +893,8 @@ describe('handleMergeRequestCodeReview', () => {
         latestActiveAttemptId: 'running-attempt',
         checkRunId: null,
         headSha: 'old-sha',
+        headRef: 'feature/widgets',
+        prNumber: 42,
         platform: 'gitlab',
         platformProjectId: 123,
         platformIntegrationId: integrationId,
@@ -878,7 +923,7 @@ describe('handleMergeRequestCodeReview', () => {
       123,
       'old-sha',
       'canceled',
-      { description: 'Superseded by new push' },
+      { description: 'Superseded by new push', ref: 'feature/widgets' },
       'https://gitlab.example.com'
     );
     expect(mockSetCommitStatus).not.toHaveBeenCalledWith(
@@ -940,6 +985,35 @@ describe('handleMergeRequestCodeReview', () => {
     expect(response.status).toBe(202);
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
       expect.objectContaining({ repoFullName: 'acme/widgets', platformProjectId: 123 })
+    );
+  });
+
+  it('targets the merge request pipeline ref that already exists for the head commit', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    mockResolveGitLabCommitStatusRef.mockResolvedValueOnce('refs/merge-requests/42/head');
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(202);
+    expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 123,
+        mergeRequestIid: 42,
+        sha: 'abc123',
+        fallbackRef: 'feature/widgets',
+      })
+    );
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'abc123',
+      'pending',
+      expect.objectContaining({ ref: 'refs/merge-requests/42/head' }),
+      'https://gitlab.example.com'
     );
   });
 });

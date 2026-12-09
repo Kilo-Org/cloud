@@ -1,16 +1,10 @@
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
-import { getIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
-import {
-  extractVercelInferenceProviderIdsFromModel,
-  getVercelModelsMetadataFromDatabase,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   findVercelOnlyModels,
   type VercelOnlyModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
-import { getVercelInferenceProvidersExcludingIgnored } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
 function toVercelOnlyCatalogModel(model: VercelOnlyModel): OpenRouterCatalogModel {
@@ -47,20 +41,6 @@ function toVercelOnlyCatalogModel(model: VercelOnlyModel): OpenRouterCatalogMode
 }
 
 /**
- * Whether a Vercel provider remains after the providers Kilo always excludes outside non-trial
- * enterprise organizations.
- */
-function hasRoutableProvider({ id, storedModel }: VercelOnlyModel) {
-  return (
-    getVercelInferenceProvidersExcludingIgnored(
-      getIgnoredProviders(id, false),
-      undefined,
-      extractVercelInferenceProviderIdsFromModel(storedModel)
-    ).length > 0
-  );
-}
-
-/**
  * Catalog entries for the chat models only Vercel AI Gateway serves, newest first.
  */
 export async function getVercelOnlyCatalogModels({
@@ -73,8 +53,7 @@ export async function getVercelOnlyCatalogModels({
   listedOpenRouterModels?: readonly OpenRouterCatalogModel[];
   openRouterMetadata: GatewayModelMap;
 }): Promise<OpenRouterCatalogModel[]> {
-  const [routingConfig, vercelMetadata, overrides] = await Promise.all([
-    getRuntimeGatewayRoutingConfig(),
+  const [vercelMetadata, overrides] = await Promise.all([
     getVercelModelsMetadataFromDatabase(),
     getVercelModelIdOverrides(),
   ]);
@@ -89,7 +68,6 @@ export async function getVercelOnlyCatalogModels({
     vercelMetadata,
     overrides,
   })
-    .filter(model => !routingConfig.vercelOptOutModels.has(model.id) && hasRoutableProvider(model))
     .map(model => toVercelOnlyCatalogModel(model))
     .sort((a, b) => b.created - a.created);
 }

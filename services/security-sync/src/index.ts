@@ -32,7 +32,9 @@ import {
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
+import { gitHubEgressFetchForOrganization } from './github-egress';
 import { runSecurityNotificationSweep } from './notifications/sweep';
+import { redactedRepoRef } from './log-redaction.js';
 
 const SecuritySyncOwnerSchema = z
   .object({
@@ -572,6 +574,8 @@ async function processSecurityDismissMessage(
     db,
     gitTokenService: env.GIT_TOKEN_SERVICE,
     message: parsed.data,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(env, parsed.data.owner.organizationId ?? null),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -622,7 +626,6 @@ async function processSecuritySyncMessage(
     message.ack();
     return;
   }
-
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const startTime = Date.now();
   if (body.commandId) {
@@ -678,6 +681,11 @@ async function processSecuritySyncMessage(
       'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
     ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(
+        env,
+        'organizationId' in owner ? owner.organizationId : null
+      ),
   });
 
   if (result.staleChunk) {
@@ -791,7 +799,7 @@ async function processSecuritySyncMessage(
     ownerKey: body.ownerKey,
     synced: result.synced,
     errors: result.errors,
-    staleRepos: result.staleRepos,
+    staleRepos: result.staleRepos.map(redactedRepoRef),
     durationMs: Date.now() - startTime,
   });
 

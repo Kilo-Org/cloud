@@ -79,7 +79,7 @@ export const OrganizationSchema = z.object({
   require_seats: z.boolean().default(true),
   created_by_kilo_user_id: z.string().nullable(),
   deleted_at: z.string().nullable(),
-  sso_domain: z.string().nullable(),
+  sso_domains: z.array(z.string()),
   parent_organization_id: z.string().nullable(),
   plan: OrganizationPlanSchema,
   free_trial_end_at: z.string().nullable(),
@@ -152,10 +152,15 @@ export const InvitedOrganizationMemberSchema = z.object({
   email: z.string(),
   role: OrganizationRoleSchema,
   inviteDate: z.string().nullable(),
-  inviteToken: z.string(),
+  /**
+   * The raw accept-invite token and its URL. Only rows written before the
+   * digest cutover still hold the token; a new invitation shows its URL once,
+   * when it is created.
+   */
+  inviteToken: z.string().optional(),
   inviteId: z.string(),
   status: z.literal('invited'),
-  inviteUrl: z.string(),
+  inviteUrl: z.string().optional(),
   emailStatus: z.enum(['pending', 'sending', 'delivered', 'failed']).nullable(),
   dailyUsageLimitUsd: z.number().nullable(),
   currentDailyUsageUsd: z.number().nullable(),
@@ -248,7 +253,7 @@ export type ChildOrganizationMembership = z.infer<typeof ChildOrganizationMember
 export type OrganizationSsoPolicyView = {
   required: boolean;
   source: 'self' | 'direct_parent' | null;
-  domain: string | null;
+  domains: string[];
   configurationError: boolean;
 };
 

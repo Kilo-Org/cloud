@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { and, eq } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
@@ -28,6 +27,7 @@ import {
   type StageAndEnqueueFailureStage,
 } from './stage-and-enqueue';
 import { validateAndParseIngestPayload } from './validate';
+import { provePersonalDiffUpload } from '../services/session-access';
 
 type DirectIngestContext = { waitUntil(promise: Promise<unknown>): void };
 
@@ -314,32 +314,41 @@ export async function handleDirectIngestRequest(
 
   let ingestResult: DirectIngestResult;
   try {
-    ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, DirectIngestResult>(
-      () =>
-        getSessionIngestDO(request.env, {
-          kiloUserId: request.kiloUserId,
-          sessionId: request.sessionId,
-        }),
-      async stub =>
-        request.expectedOrganizationId === undefined
-          ? stub.ingest(
+    const { env, kiloUserId, sessionId, ingestVersion, ingestedAt } = request;
+    const personalUpload =
+      validation.uniqueDataArray && validation.skippedItemCount === 0
+        ? request.expectedOrganizationId === undefined
+          ? await provePersonalDiffUpload(env, kiloUserId, sessionId, validation.items)
+          : request.expectedOrganizationId === null &&
+              validation.items.some(item => item.type === 'session_diff')
+            ? true
+            : undefined
+        : undefined;
+    const stub = getSessionIngestDO(env, { kiloUserId, sessionId });
+    // Ingest writes, so no native retry can redeliver it: one attempt.
+    ingestResult =
+      request.expectedOrganizationId === undefined
+        ? personalUpload
+          ? await stub.ingest(
               validation.items,
-              request.kiloUserId,
-              request.sessionId,
-              request.ingestVersion,
-              request.ingestedAt
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              undefined,
+              personalUpload
             )
-          : stub.ingestScoped(
-              validation.items,
-              request.kiloUserId,
-              request.sessionId,
-              request.ingestVersion,
-              request.ingestedAt,
-              request.expectedOrganizationId
-            ),
-      'SessionIngestDO.ingest.direct',
-      { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+          : await stub.ingest(validation.items, kiloUserId, sessionId, ingestVersion, ingestedAt)
+        : await stub.ingestScoped(
+            validation.items,
+            kiloUserId,
+            sessionId,
+            ingestVersion,
+            ingestedAt,
+            request.expectedOrganizationId,
+            undefined,
+            personalUpload
+          );
   } catch (error) {
     return fallbackAfterDirectFailure(
       request,

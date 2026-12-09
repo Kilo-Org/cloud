@@ -5,10 +5,15 @@ import {
   STS_STALE_HEADER,
   bundleResultHttpStatus,
   type BundleRequest,
-  type BundleResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { FIRST_LOAD_DEADLINE_MS, PendingIdentityDenialError, createSecrets } from './client';
+import {
+  FIRST_LOAD_DEADLINE_MS,
+  PendingIdentityDenialError,
+  createSecrets,
+  type BundleAnswer,
+} from './client';
+import { SecretTransportError } from './errors';
 import type { Secrets } from './types';
 
 /**
@@ -64,22 +69,24 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
   return createSecrets(async request => {
     const deadline = Date.now() + REQUEST_TIMEOUT_MS;
     const token = await identityBefore(identity, deadline);
-    if (!token) throw new Error('STS identity token is empty');
+    if (!token) throw new SecretTransportError('configuration', 'STS identity token is empty');
 
     const first = await postBundle(fetchFn, url, request, token, deadline);
     if (
-      first.status !== 'denied' ||
-      first.reason !== 'identity_rejected' ||
+      first.result.status !== 'denied' ||
+      first.result.reason !== 'identity_rejected' ||
       identity.invalidate === undefined
     ) {
       return first;
     }
 
     /** One more try with `fresh`; a refusal there reaches `invalidate` too. */
-    async function retryWith(fresh: string): Promise<BundleResult> {
-      if (Date.now() >= deadline) throw new Error(RETRY_DEADLINE_MESSAGE);
+    async function retryWith(fresh: string): Promise<BundleAnswer> {
+      if (Date.now() >= deadline) {
+        throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
+      }
       const second = await postBundle(fetchFn, url, request, fresh, deadline);
-      if (second.status === 'denied' && second.reason === 'identity_rejected') {
+      if (second.result.status === 'denied' && second.result.reason === 'identity_rejected') {
         // A source that dropped the first token and still confirms dropping this one has nothing
         // left STS would accept, and one that never answers may still drop it: the refusal stays
         // provisional. Only a source that keeps this token ends the denial.
@@ -101,9 +108,11 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       // The source dropped the refused token, or another request already replaced it: the
       // attempt owes a retry with the token the source answers now. Running out of time before
       // that retry is a retryable timeout, never a terminal denial.
-      if (Date.now() >= deadline) throw new Error(RETRY_DEADLINE_MESSAGE);
+      if (Date.now() >= deadline) {
+        throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
+      }
       const fresh = await identityBefore(identity, deadline);
-      if (!fresh) throw new Error('STS identity token is empty');
+      if (!fresh) throw new SecretTransportError('configuration', 'STS identity token is empty');
       return await retryWith(fresh);
     }
     return first;
@@ -114,7 +123,13 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
 async function identityBefore(identity: IdentityTokenSource, deadline: number): Promise<string> {
   const late = Promise.withResolvers<never>();
   const handle = setTimeout(
-    () => late.reject(new Error('the STS identity token was not ready in time for a bundle read')),
+    () =>
+      late.reject(
+        new SecretTransportError(
+          'timeout',
+          'the STS identity token was not ready in time for a bundle read'
+        )
+      ),
     Math.max(0, deadline - Date.now())
   );
   try {
@@ -158,53 +173,152 @@ async function postBundle(
   request: BundleRequest,
   token: string,
   deadline: number
-): Promise<BundleResult> {
+): Promise<BundleAnswer> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
   };
   if (request.ifNoneMatch !== undefined) headers['If-None-Match'] = request.ifNoneMatch;
 
-  const response = await fetchFn(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(request),
-    // The request carries the identity token: a redirect is never followed, it fails the attempt.
-    redirect: 'manual',
-    signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
-  });
+  let response: Response;
+  try {
+    response = await fetchFn(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(request),
+      // The request carries the identity token: a redirect is never followed, it fails the attempt.
+      redirect: 'manual',
+      signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+    });
+  } catch (cause) {
+    throw new SecretTransportError(
+      isDeadlineAbort(cause) ? 'timeout' : 'upstream_unavailable',
+      'the STS bundle request failed',
+      { cause }
+    );
+  }
   return bundleResultFor(response);
 }
 
-async function bundleResultFor(response: Response): Promise<BundleResult> {
+/**
+ * The request's own deadline ends the fetch rather than the upstream answering. Anything else a
+ * fetch rejects with, such as a refused connection, is an upstream failure a retry may clear.
+ */
+function isDeadlineAbort(cause: unknown): boolean {
+  if (typeof cause !== 'object' || cause === null || !('name' in cause)) return false;
+  return cause.name === 'TimeoutError' || cause.name === 'AbortError';
+}
+
+async function bundleResultFor(response: Response): Promise<BundleAnswer> {
   if (response.status === 304) {
     const etag = response.headers.get('ETag');
-    if (etag === null) throw new Error('STS answered 304 without an ETag');
+    if (etag === null) {
+      throw new SecretTransportError('malformed_response', 'STS answered 304 without an ETag', {
+        status: response.status,
+      });
+    }
     const stale = response.headers.get(STS_STALE_HEADER);
-    if (stale === null) throw new Error(`STS answered 304 without a ${STS_STALE_HEADER} header`);
+    if (stale === null) {
+      throw new SecretTransportError(
+        'malformed_response',
+        `STS answered 304 without a ${STS_STALE_HEADER} header`,
+        { status: response.status }
+      );
+    }
     const fetchedAt = response.headers.get(STS_FETCHED_AT_HEADER);
     if (fetchedAt === null) {
-      throw new Error(`STS answered 304 without a ${STS_FETCHED_AT_HEADER} header`);
+      throw new SecretTransportError(
+        'malformed_response',
+        `STS answered 304 without a ${STS_FETCHED_AT_HEADER} header`,
+        { status: response.status }
+      );
     }
     return {
-      status: 'not_modified',
-      etag,
-      stale: staleHeader(stale),
-      fetchedAt: fetchedAtHeader(fetchedAt),
+      result: {
+        status: 'not_modified',
+        etag,
+        stale: staleHeader(stale),
+        fetchedAt: fetchedAtHeader(fetchedAt),
+      },
+      httpStatus: response.status,
     };
   }
 
   if (response.status >= 300 && response.status < 400) {
     await response.body?.cancel();
-    throw new Error(`STS answered a redirect (${response.status})`);
+    throw new SecretTransportError(
+      'malformed_response',
+      `STS answered a redirect (${response.status})`,
+      { status: response.status }
+    );
   }
 
-  const result = BundleResultSchema.parse(await response.json());
+  // A contract answer explains itself; any other body is classified by the status it came with,
+  // so a 503 with a broken body stays an upstream failure instead of a contract breach.
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (cause) {
+    throw bodyReadError(response, cause);
+  }
+  const parsed = BundleResultSchema.safeParse(body);
+  if (!parsed.success) {
+    throw classifiedResponse(response, 'STS answered a body that does not match the contract');
+  }
+  const result = parsed.data;
   const expected = bundleResultHttpStatus(result);
   if (expected !== response.status) {
-    throw new Error(`STS answered ${response.status} for a ${result.status} result`);
+    throw classifiedResponse(
+      response,
+      `STS answered ${response.status} for a ${result.status} result`
+    );
   }
-  return result;
+  return { result, httpStatus: response.status };
+}
+
+/**
+ * A body that the request deadline aborts is a timeout; a body interrupted in transit is an
+ * upstream failure a retry may clear; a body that arrived but is not JSON breaks the contract.
+ * The request signal stays attached to the response, so the body read ends with the attempt.
+ */
+function bodyReadError(response: Response, cause: unknown): SecretTransportError {
+  if (isDeadlineAbort(cause)) {
+    return new SecretTransportError(
+      'timeout',
+      'the STS bundle answer did not arrive before the deadline',
+      { status: response.status, cause }
+    );
+  }
+  if (!(cause instanceof SyntaxError)) {
+    return new SecretTransportError(
+      'upstream_unavailable',
+      'the STS bundle answer failed in transit',
+      {
+        status: response.status,
+        retryAfterSeconds: retryAfterSeconds(response.headers.get('Retry-After')),
+        cause,
+      }
+    );
+  }
+  return classifiedResponse(response, 'STS answered without a JSON body');
+}
+
+/** The status answers 5xx or 429 as an upstream failure; every other unusable answer breaks the contract. */
+function classifiedResponse(response: Response, message: string): SecretTransportError {
+  if (response.status >= 500 || response.status === 429) {
+    return new SecretTransportError('upstream_unavailable', message, {
+      status: response.status,
+      retryAfterSeconds: retryAfterSeconds(response.headers.get('Retry-After')),
+    });
+  }
+  return new SecretTransportError('malformed_response', message, { status: response.status });
+}
+
+/** `Retry-After` in seconds, when it is a positive integer; an HTTP date is left to the backoff. */
+function retryAfterSeconds(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const seconds = Number(header);
+  return Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
 }
 
 function staleHeader(value: string): boolean {
@@ -214,14 +328,22 @@ function staleHeader(value: string): boolean {
     case 'true':
       return true;
     default:
-      throw new Error(`STS answered 304 with an invalid ${STS_STALE_HEADER} header`);
+      throw new SecretTransportError(
+        'malformed_response',
+        `STS answered 304 with an invalid ${STS_STALE_HEADER} header`,
+        { status: 304 }
+      );
   }
 }
 
 function fetchedAtHeader(value: string): string {
   const parsed = FetchedAtSchema.safeParse(value);
   if (!parsed.success) {
-    throw new Error(`STS answered 304 with an invalid ${STS_FETCHED_AT_HEADER} header`);
+    throw new SecretTransportError(
+      'malformed_response',
+      `STS answered 304 with an invalid ${STS_FETCHED_AT_HEADER} header`,
+      { status: 304 }
+    );
   }
   return parsed.data;
 }

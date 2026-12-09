@@ -11,6 +11,7 @@ import {
   UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   resourceOriginOf,
   type UtsScopeEntry,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
@@ -522,6 +523,25 @@ describe('kilo-web code exchange', () => {
     expect(refused.status).toBe(400);
     expect(await errorOf(refused)).toBe('invalid_grant');
   });
+
+  it('answers a code exchange a prepared hold masks with its own retryable 503', async () => {
+    const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'account_held' }) });
+    const response = await call(
+      formRequest('/token', {
+        grant_type: 'authorization_code',
+        code: randomCredential(),
+        redirect_uri: REDIRECT,
+        code_verifier: randomCredential(),
+        ...(await assertionFields(TOKEN_URL)),
+      }),
+      webDeps(sessions)
+    );
+    // The browser keeps its transaction and reloads the same callback after the hold aborts.
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await errorOf(response)).toBe('account_held');
+  });
 });
 
 describe('browser-session API', () => {
@@ -548,6 +568,41 @@ describe('browser-session API', () => {
     const refused = await call(formRequest(path('read'), await fields('read')), webDeps(dead));
     expect(refused.status).toBe(401);
     expect(await errorOf(refused)).toBe('invalid_session');
+    const held = fakeSessions({ read: async () => ({ outcome: 'temporarily_unavailable' }) });
+    const retry = await call(formRequest(path('read'), await fields('read')), webDeps(held));
+    expect(retry.status).toBe(503);
+    expect(retry.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(retry)).toBe('account_held');
+    // Mint and ticket answer the same deliberate 503, so a caller never serves a cached
+    // `active` or treats the reading as a generic upstream outage.
+    const heldStore = fakeSessions({
+      mint: async () => ({ outcome: 'temporarily_unavailable' }),
+      issueTicket: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const heldToken = await call(
+      formRequest(
+        path('token'),
+        await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
+      ),
+      webDeps(heldStore)
+    );
+    expect(heldToken.status).toBe(503);
+    expect(heldToken.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(heldToken)).toBe('account_held');
+    const heldTicket = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(heldStore)
+    );
+    expect(heldTicket.status).toBe(503);
+    expect(heldTicket.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(heldTicket)).toBe('account_held');
     const noHandle = await call(
       formRequest(path('read'), await assertionFields(`${ISSUER}${path('read')}`)),
       webDeps(dead)
@@ -1524,6 +1579,85 @@ describe('a kilo-web scope that needs a step-up', () => {
   });
 });
 
+describe('the credential-recovery clear scope, which only the per-session mint issues', () => {
+  const exchangeFields = async (extra: Record<string, string>) => ({
+    grant_type: 'authorization_code',
+    code: randomCredential(),
+    redirect_uri: REDIRECT,
+    code_verifier: randomCredential(),
+    ...extra,
+    ...(await assertionFields(TOKEN_URL)),
+  });
+
+  it('is refused at /authorize, with iss, and stores no code', async () => {
+    const url = new URL(`${ISSUER}/authorize`);
+    for (const [name, value] of Object.entries({
+      client_id: 'kilo-web',
+      redirect_uri: REDIRECT,
+      response_type: 'code',
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      code_challenge: randomCredential(),
+      code_challenge_method: 'S256',
+    })) {
+      url.searchParams.set(name, value);
+    }
+    const grants = fakeGrants();
+    const response = await handleOAuthRequest(
+      new Request(url),
+      '/authorize',
+      oauthDeps(grants.access, { config, web: webDeps(fakeSessions()) })
+    );
+    const location = new URL(response?.headers.get('Location') ?? 'invalid:');
+    expect(location.searchParams.get('error')).toBe('invalid_scope');
+    expect(location.searchParams.get('iss')).toBe(ISSUER);
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('is refused by the code exchange, named or held by the code', async () => {
+    const named = fakeSessions();
+    const namedAnswer = await call(
+      formRequest('/token', await exchangeFields({ scope: UTS_RECOVERY_CLEAR_SCOPE })),
+      webDeps(named)
+    );
+    expect(await errorOf(namedAnswer)).toBe('invalid_scope');
+    expect(named.calls).toEqual([]);
+
+    // A code that holds the scope: the answer is refused before anything is signed.
+    const held = fakeSessions({
+      exchangeCode: async () => ({ outcome: 'issued', ...minted([UTS_RECOVERY_CLEAR_SCOPE]) }),
+    });
+    const heldAnswer = await call(formRequest('/token', await exchangeFields({})), webDeps(held));
+    expect(heldAnswer.status).toBe(400);
+    expect(await errorOf(heldAnswer)).toBe('invalid_scope');
+  });
+
+  it('is still minted by the browser-session token call for its staff session', async () => {
+    const sessions = fakeSessions({
+      mint: async () => ({
+        outcome: 'issued',
+        ...minted([UTS_RECOVERY_CLEAR_SCOPE]),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+      }),
+    });
+    const response = await call(
+      formRequest('/account/browser-sessions/token', {
+        ...(await assertionFields(`${ISSUER}/account/browser-sessions/token`)),
+        session_handle: randomCredential(),
+        scope: UTS_RECOVERY_CLEAR_SCOPE,
+        resource: ISSUER,
+      }),
+      webDeps(sessions)
+    );
+    expect(response.status).toBe(200);
+    expect(sessions.calls[0].input).toMatchObject({
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stepUp: false,
+      staff: { accountIds: expect.any(Set) },
+    });
+  });
+});
+
 describe('end with a handle that names no stored session', () => {
   it('answers 401 invalid_session and publishes nothing', async () => {
     const published = recordingPublisher();
@@ -1599,4 +1733,67 @@ describe('personal runtime control mint', () => {
       expect(await errorOf(response)).toBe('invalid_grant');
     }
   );
+});
+describe('secret-crud approve mint', () => {
+  const path = '/account/browser-sessions/token';
+  const scope = 'sts:secret-crud.approve';
+  const requestId = '11111111-1111-4111-8111-111111111111';
+  const nonce = 'n'.repeat(43);
+  const binding = { action: 'secret_crud_approve', request_id: requestId, nonce } as const;
+  const resource = resourceOriginOf(config.environment, 'sts');
+
+  async function mintApprove(fields: Record<string, string>) {
+    if (!resource) throw new Error('test environment needs an STS resource');
+    const sessions = fakeSessions({
+      mint: async () => ({
+        outcome: 'issued',
+        ...minted([scope], { amr: ['passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        decisionBinding: binding,
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(`${ISSUER}${path}`)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, { scopes: utsScopeEntry })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('signs the consumed confirmation binding into the approval token', async () => {
+    const code = randomCredential();
+    const { response, calls } = await mintApprove({ confirmation_code: code });
+    expect(response.status).toBe(200);
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope,
+      aud: 'sts',
+      decision_binding: binding,
+    });
+    const input = calls[0].input as { confirmationCodeHash?: Uint8Array };
+    expect(input.confirmationCodeHash).toBeInstanceOf(Uint8Array);
+    expect(input.confirmationCodeHash).not.toEqual(new TextEncoder().encode(code));
+  });
+
+  it('refuses a mint without a confirmation code before touching the browser session', async () => {
+    const { response, calls } = await mintApprove({});
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a caller-supplied decision binding outright', async () => {
+    const { response, calls } = await mintApprove({
+      confirmation_code: randomCredential(),
+      decision_binding: JSON.stringify(binding),
+    });
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
 });

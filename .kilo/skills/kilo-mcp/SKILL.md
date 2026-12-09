@@ -137,6 +137,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `kiloPass`
 - `kiloclaw`
 - `linear`
+- `maintenance`
 - `modelPreferences`
 - `models`
 - `moderation`
@@ -145,6 +146,7 @@ exist as an org-scoped mirror under `organizations`, for example
 - `personalReviewAgent`
 - `platformIntegrations`
 - `providerReview`
+- `requestLogs`
 - `reviewMemory`
 - `securityAgent`
 - `securityAuditLog`

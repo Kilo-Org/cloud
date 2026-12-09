@@ -123,36 +123,36 @@ With OpenRouter off, directly or through a region, the classifier tiers and cust
 deny candidates no Kilo-paid route can serve (through Vercel, pinned to the region when set),
 unless a route the caller pays for serves them, and `kilo-auto/free` skips them
 (`gateway-settings-candidates.ts`). Fixed targets (`kilo-auto/small`, concrete Organization
-Auto routes, static fallbacks) are not filtered and get the refusal.
+Auto routes, static fallbacks) are not filtered and get the refusal. Organization model lists
+(`getAvailableModelsForOrganization`) leave out the same models, except fixed virtual entries,
+and list everything while Vercel's model catalog is unavailable.
 
 Deliberate limitations until users ask:
 
-- Model endpoint lists are not filtered by these policies.
 - Embeddings and System One use Vercel only when `mapModelIdToVercel` maps the id to a
   Vercel model of that type; Vercel-only models are unsupported.
 - Transcriptions and image-only models are OpenRouter-only.
 
+## BYOK fallback to Kilo credits
+
+`byok/kilo-credits-fallback.ts` resolves the owner's setting from rows the request already
+loads. Off, a request that an enabled BYOK route (key, ChatGPT, Claude billing) was configured
+for but could not serve is refused; on, it continues on Kilo's route. Auto-model requests always
+may fall back. Routes the owner turned off do not count, and failover between the owner's own
+routes ignores the setting.
+
 ## Providers Kilo does not route to
 
-On routes Kilo pays for (OpenRouter and the Vercel AI Gateway), Kilo never sends
-some models to some providers, although the provider serves the model:
+`ai_gateway_config.byok_only_providers` (edited in `/admin/gateway`) lists
+providers Kilo never routes a model to on routes it pays for; only the caller's
+own key serves the model there. Rules match the requested chat model id by
+substring. Null means no rules. Read it only through
+the cached `getByokOnlyProviders` / `getByokOnlyProvidersConfig`.
 
-| Model | Provider | Applies to |
-|---|---|---|
-| OpenAI models (not gpt-oss) | Amazon Bedrock | Every caller |
-| Claude | Anthropic | Every caller except non-trial enterprise organizations |
-
-A user's or organization's own key for that provider still serves the model.
-
-| Where | What |
-|---|---|
-| `getIgnoredProviders` in `providers/apply-provider-specific-logic.ts` | Source of truth, added to `provider.ignore` |
-| `deniedAutoRoutingCandidates` in `auto-routing-denied-models.ts` | Auto routing skips a candidate whose allowed providers are all ignored, unless an organization key serves it |
-| `routeRejection` in `handlers/llm-proxy-provider-policy.ts` | Refuses such a request and names the providers that can serve the model |
-| `gateway-settings-candidates.ts` | Applies the rule under OpenRouter off and inference regions |
-| `isKiloByokOnlyOffering` in `apps/web/src/components/organizations/providers-and-models/kilo-byok-only-offerings.ts` | Hardcoded "BYOK only" tag for the Bedrock rule in the Providers & Models model list and both details dialogs |
-
-Keep these in sync when the rule changes.
+Consumers: `getProvider` and `applyPreferredProvider` (`provider.ignore`),
+`routeRejection`, `gateway-settings-candidates.ts`,
+`kiloRoutesExhaustedFor` (auto routing and organization model lists), and the
+Providers & Models page via `organizations.settings.getKiloByokOnlyProviderRules`.
 
 ## Autocomplete routes
 
@@ -163,11 +163,14 @@ practice, and the added latency makes no sense for autocomplete.
 ## Data collection versus ZDR
 
 `provider.data_collection: 'deny'` only excludes providers that store prompts
-for feedback or training; they may still store prompts for compliance. Only
-`zdr: true` excludes all prompt retention. The organization Data Collection
-Policy maps to `data_collection`, never `zdr`. Provider `training` and
-`retainsPrompts` follow the same split. See
-[OpenRouter's ZDR guide](https://openrouter.ai/docs/guides/features/zdr).
+for feedback or training. `zdr: true` (Vercel: `zeroDataRetention`) also
+excludes routine retention, but neither gateway's ZDR rules out retention for
+abuse prevention or legal obligations. Never call ZDR "no retention at all",
+and keep user-facing retention text free of gateway names. The organization
+Data Collection Policy maps to `data_collection`, never `zdr`. Provider
+`training` and `retainsPrompts` follow the same split. See
+[OpenRouter](https://openrouter.ai/docs/guides/features/zdr) and
+[Vercel](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr).
 
 ## R2 request logs and provider metadata
 

@@ -1,9 +1,6 @@
 import {
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
-  MembershipSyncRequestSchema,
-  OperationActorSchema,
-  SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
   UTS_SUBJECT_OPERATIONS,
   type SubjectOperation,
@@ -12,14 +9,6 @@ import { z } from 'zod';
 import { webAccountCopyEnabled } from './account-import-config';
 
 const common = { operation_id: true, subject: true, source_version: true } as const;
-
-export const ssoAuthorityIntentSchema = z.strictObject({
-  actor: OperationActorSchema,
-  domain: z.string().nullable(),
-  released: z.boolean(),
-  organizationDeleted: z.literal(true).optional(),
-  workosOrganizationId: z.string().optional(),
-});
 
 export const webAuthorityPayloads = {
   revoke: SubjectOperationRequestSchema.omit(common).extend({
@@ -38,19 +27,11 @@ export const webAuthorityPayloads = {
     reason: z.enum(UTS_SUBJECT_OPERATIONS['revoke-api-credentials'].reasons),
   }),
   email: EmailSyncRequestSchema.omit(common),
-  membership: MembershipSyncRequestSchema.omit(common),
   'credential-removal': CredentialRemovalRequestSchema.omit(common),
-  'sso-organization': z.union([
-    SsoOrganizationSyncRequestSchema.omit({
-      operation_id: true,
-      source_version: true,
-      app_organization_id: true,
-    }),
-    ssoAuthorityIntentSchema,
-  ]),
 };
 
 type WebAuthorityKind = keyof typeof webAuthorityPayloads;
+
 export type WebAuthorityEvent = {
   [Kind in WebAuthorityKind]: { kind: Kind; body: z.input<(typeof webAuthorityPayloads)[Kind]> };
 }[WebAuthorityKind];
@@ -65,7 +46,7 @@ export function webAuthorityEnabled(): boolean {
   return webAccountCopyEnabled() || legacyWebAuthorityEnabled();
 }
 
-export function isSubjectOperation(kind: WebAuthorityKind): kind is SubjectOperation {
+export function isSubjectOperation(kind: string): kind is SubjectOperation {
   return Object.hasOwn(UTS_SUBJECT_OPERATIONS, kind);
 }
 
@@ -82,8 +63,6 @@ export function invalidatesWebAccountCopy(
       return true;
     case 'email':
       return event.body.move?.kind === 'unconfirmed';
-    case 'membership':
-      return event.body.role === null;
     default:
       return false;
   }

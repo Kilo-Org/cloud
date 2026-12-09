@@ -20,6 +20,8 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
+import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   OrganizationPlan,
@@ -36,12 +38,14 @@ import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/up
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { modelDoesNotExistResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
-  extractHeaderAndLimitLength,
-  makeErrorReadable,
-  modelDoesNotExistResponse,
   credentialUnreadableResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+  byokKiloCreditsFallbackRefusedResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import {
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
@@ -144,8 +148,12 @@ export type UsageEndpoint<Body> = {
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
     /** The organization's gateway settings; the pipeline checks the chosen route against them. */
     gatewaySettings: OrganizationGatewaySettings;
+    /** The owner's `resolveByokKiloCreditsFallback` setting. */
+    kiloCreditsFallback: boolean;
   }): Promise<
-    { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean } | ByokKeysUnreadable
+    | { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }
+    | ByokKeysUnreadable
+    | NonChatKiloCreditsFallbackRefused
   >;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
@@ -275,8 +283,19 @@ export async function handleUsageEndpointRequest<Body>(
     organizationId,
     organizationDecision,
     gatewaySettings,
+    kiloCreditsFallback:
+      caller.kind === 'signed-in' &&
+      resolveByokKiloCreditsFallback(
+        organizationId
+          ? { kind: 'organization', settings: account?.settings }
+          : { kind: 'user', user: caller.user }
+      ),
   });
-  if ('kind' in resolved) return credentialUnreadableResponse('byok');
+  if ('kind' in resolved) {
+    return resolved.kind === 'unreadable'
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
+      : byokKiloCreditsFallbackRefusedResponse(resolved.reasons, organizationId);
+  }
   const { provider, userByok, isFree } = resolved;
 
   const bouncerIp = bareIpLiteral(ipAddress);

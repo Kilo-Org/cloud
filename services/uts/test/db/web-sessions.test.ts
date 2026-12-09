@@ -23,6 +23,10 @@ import {
   insertGatePass,
   sqlStateOf,
 } from './harness';
+import { AuthorityFixture, type OrgRole } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The browser-session statements of the web BFF (migration 0013) through the Worker's own
@@ -43,10 +47,12 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  sessions = identityStoreWebSessions(new IdentityStore(app));
-  grants = identityStoreGrants(new IdentityStore(app));
-  subjects = identityStoreSubjects(new IdentityStore(app));
-  tickets = identityStoreTickets(new IdentityStore(app));
+  sessions = identityStoreWebSessions(new IdentityStore(app), authorityFixture.ports);
+  grants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports);
+  subjects = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+    sso: authorityFixture.sso,
+  });
+  tickets = identityStoreTickets(new IdentityStore(app), authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -91,11 +97,17 @@ type WebCode = { code: string; verifier: string; challenge: string };
 async function issueWebCode(
   accountId: string,
   browserSessionId: string,
-  options: { authTime?: Date; codeChallenge?: string } = {}
+  options: {
+    authTime?: Date;
+    codeChallenge?: string;
+    orgId?: string;
+    scopes?: string[];
+  } = {}
 ): Promise<WebCode> {
   const code = token();
   const verifier = token();
   const challenge = options.codeChallenge ?? sha256(verifier).toString('base64url');
+  const scopes = options.scopes ?? [SCOPE];
   const outcome = await grants.issueCode({
     environment,
     codeHash: sha256(code),
@@ -103,14 +115,14 @@ async function issueWebCode(
     accountId,
     browserSessionId,
     redirectUri: REDIRECT,
-    audiences: ['uts'],
-    scopes: [SCOPE],
-    orgId: null,
+    audiences: [...new Set(scopes.map(scope => scope.split(':', 1)[0]))],
+    scopes,
+    orgId: options.orgId ?? null,
     codeChallenge: challenge,
     authTime: options.authTime ?? new Date(Date.now() - 120_000),
     amr: ['oauth'],
   });
-  expect(outcome).toEqual({ outcome: 'issued', orgRole: null });
+  expect(outcome).toMatchObject({ outcome: 'issued' });
   return { code, verifier, challenge };
 }
 
@@ -151,6 +163,20 @@ async function webSession() {
   return { accountId, sessionId, handle, code };
 }
 
+/** A stored passkey under a gate pass of `sessionId`, for a step-up of that session. */
+async function insertStepUpPasskey(accountId: string, sessionId: string): Promise<string> {
+  const passId = await insertGatePass(owner, accountId, 'passkey_add', sessionId);
+  const {
+    rows: [{ id }],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+       backed_up, rp_id, name, user_handle, gate_pass_id)
+     VALUES ($1, $2, $3, false, false, 'localhost', 'key', $4, $5) RETURNING id`,
+    [accountId, randomBytes(32), randomBytes(32), randomBytes(32), passId]
+  );
+  return id;
+}
+
 const handleInput = (handle: string) => ({
   environment,
   handleHash: sha256(handle),
@@ -188,8 +214,18 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
     },
   });
   if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
-  expect((await mint()).outcome).toBe('invalid_session');
-  expect((await exchange(pendingCode, token())).outcome).toBe('invalid_grant');
+  // The hold masks the account, not the session: mint answers a retry, not a terminal refusal.
+  expect((await mint()).outcome).toBe('temporarily_unavailable');
+  // The hold masks the account, not the session: a read retries without losing the handle.
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('temporarily_unavailable');
+  // A valid callback code behind the same hold answers its own retry and stays unconsumed, so
+  // the browser can reload the callback once the hold aborts.
+  expect(await exchange(pendingCode, token())).toEqual({ outcome: 'account_held' });
+  const stored = await owner.query<{ status: string }>(
+    'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+    [sha256(pendingCode.code)]
+  );
+  expect(stored.rows).toEqual([{ status: 'issued' }]);
   expect(
     await subjects.authorityHold({
       environment,
@@ -203,6 +239,209 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
     })
   ).toMatchObject({ outcome: 'aborted' });
   expect((await mint()).outcome).toBe('issued');
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('active');
+  // The same code completes the sign-in: the hold consumed and rotated nothing.
+  const exchangeHandle = token();
+  expect(await exchange(pendingCode, exchangeHandle)).toMatchObject({ outcome: 'issued' });
+  expect(await sessions.read(handleInput(exchangeHandle))).toMatchObject({ outcome: 'active' });
+});
+
+it('keeps expired, mismatched and spent callback codes terminal under a prepared hold', async () => {
+  const { accountId, sessionId } = await webSession();
+  const expired = await issueWebCode(accountId, sessionId);
+  await owner.query(
+    `UPDATE uts.authorization_codes SET created_at = now() - interval '2 minutes',
+       expires_at = now() - interval '1 minute' WHERE code_hash = $1`,
+    [sha256(expired.code)]
+  );
+  const mismatched = await issueWebCode(accountId, sessionId);
+  const spent = await issueWebCode(accountId, sessionId);
+  const spentHandle = token();
+  expect(await exchange(spent, spentHandle)).toMatchObject({ outcome: 'issued' });
+  const held = await prepareCredentialRemoval(accountId);
+  expect((await sessions.read(handleInput(spentHandle))).outcome).toBe('temporarily_unavailable');
+  // The hold answers only a code that is otherwise complete: a dead one stays terminal.
+  expect((await exchange(expired, token())).outcome).toBe('invalid_grant');
+  expect((await exchange(mismatched, token(), { challenge: token() })).outcome).toBe(
+    'invalid_grant'
+  );
+  // A spent code retried under another handle names no session, held or not.
+  expect((await exchange(spent, token())).outcome).toBe('invalid_grant');
+  // Its own retry is still a retry: the hold answers it without consuming what is already spent.
+  expect(await exchange(spent, spentHandle)).toEqual({ outcome: 'account_held' });
+  await abortCredentialRemoval(accountId, held);
+  expect((await sessions.read(handleInput(spentHandle))).outcome).toBe('active');
+  expect(await exchange(spent, spentHandle)).toMatchObject({ outcome: 'issued' });
+});
+
+it('answers a retryable 503 for a due-for-touch mint and ticket during a hold, and resumes after abort', async () => {
+  const { accountId, sessionId, handle } = await webSession();
+  // Due for a touch: a hold must mask the session before any touch write. The idle window moves
+  // with the last-seen clock so the session's own lifetime check still holds.
+  await owner.query(
+    `UPDATE uts.browser_sessions
+       SET last_seen_at = now() - interval '6 minutes',
+           idle_expires_at = least(expires_at, now() + interval '14 days' - interval '6 minutes')
+     WHERE id = $1`,
+    [sessionId]
+  );
+  const before = await sessionRow(sessionId);
+  const held = await subjects.authorityHold({
+    environment,
+    workload: 'web',
+    action: 'prepare',
+    request: {
+      intent_id: randomUUID(),
+      subject: accountId,
+      predecessor_version: 0,
+      mutation_digest: 'a'.repeat(64),
+      effects: [
+        {
+          kind: 'email',
+          body: {
+            operation_id: randomUUID(),
+            subject: accountId,
+            actor: 'system:test',
+            primary_email: 'new@example.test',
+            source_version: 1,
+          },
+        },
+      ],
+    },
+  });
+  if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
+
+  const mint = () =>
+    sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null });
+  const issueTicket = () =>
+    sessions.issueTicket({
+      ...handleInput(handle),
+      ticketHash: sha256(token()),
+      purpose: 'stream',
+      audience: 'cloud-agent-stream',
+      resource: 'stream:session-1',
+      scope: 'cloud-agent-next:stream',
+      orgId: null,
+    });
+  expect((await mint()).outcome).toBe('temporarily_unavailable');
+  expect((await issueTicket()).outcome).toBe('temporarily_unavailable');
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('temporarily_unavailable');
+  // A retryable answer writes nothing: the session keeps its idle clock and no ticket exists.
+  expect(await sessionRow(sessionId)).toEqual(before);
+  const ticketRows = await owner.query<{ count: number }>(
+    'SELECT count(*)::int AS count FROM uts.tickets WHERE account_id = $1',
+    [accountId]
+  );
+  expect(ticketRows.rows[0].count).toBe(0);
+
+  expect(
+    await subjects.authorityHold({
+      environment,
+      workload: 'web',
+      action: 'abort',
+      request: { intent_id: held.intent_id, subject: accountId, batch_digest: held.batch_digest },
+    })
+  ).toMatchObject({ outcome: 'aborted' });
+  expect((await mint()).outcome).toBe('issued');
+  expect((await issueTicket()).outcome).toBe('issued');
+});
+
+async function prepareCredentialRemoval(subject: string) {
+  const held = await subjects.authorityHold({
+    environment,
+    workload: 'web',
+    action: 'prepare',
+    request: {
+      intent_id: randomUUID(),
+      subject,
+      predecessor_version: 0,
+      mutation_digest: 'a'.repeat(64),
+      effects: [
+        {
+          kind: 'email',
+          body: {
+            operation_id: randomUUID(),
+            subject,
+            actor: 'system:test',
+            primary_email: 'new@example.test',
+            source_version: 1,
+          },
+        },
+      ],
+    },
+  });
+  if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
+  return held;
+}
+
+async function abortCredentialRemoval(
+  subject: string,
+  held: { intent_id: string; batch_digest: string }
+) {
+  expect(
+    await subjects.authorityHold({
+      environment,
+      workload: 'web',
+      action: 'abort',
+      request: { intent_id: held.intent_id, subject, batch_digest: held.batch_digest },
+    })
+  ).toMatchObject({ outcome: 'aborted' });
+}
+
+it('keeps invalid_session for an ended or expired session during a prepared hold', async () => {
+  for (const ending of ['revoked', 'expired'] as const) {
+    const { accountId, sessionId, handle } = await webSession();
+    const held = await prepareCredentialRemoval(accountId);
+    if (ending === 'revoked') {
+      await owner.query(
+        `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+           revoke_reason = 'session_ended' WHERE id = $1`,
+        [sessionId]
+      );
+    } else {
+      await owner.query(
+        `UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second'
+         WHERE id = $1`,
+        [sessionId]
+      );
+    }
+    // The session's own end comes first: the hold never revives it.
+    expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
+    expect(
+      (await sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null }))
+        .outcome
+    ).toBe('invalid_session');
+    expect(
+      (
+        await sessions.issueTicket({
+          ...handleInput(handle),
+          ticketHash: sha256(token()),
+          purpose: 'stream',
+          audience: 'cloud-agent-stream',
+          resource: 'stream:session-1',
+          scope: 'cloud-agent-next:stream',
+          orgId: null,
+        })
+      ).outcome
+    ).toBe('invalid_session');
+    await abortCredentialRemoval(accountId, held);
+  }
+});
+
+it('keeps invalid_session for a blocked account, even under a hold that began blocked', async () => {
+  const { accountId, handle } = await webSession();
+  await owner.query(
+    `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+    [accountId]
+  );
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
+  await owner.query(
+    `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+       batch_digest, state, saved_status)
+     VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'blocked')`,
+    [randomUUID(), accountId]
+  );
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
 });
 
 async function firstPartyGrant(accountId: string, clientClass: 'desktop' | 'mobile') {
@@ -484,6 +723,226 @@ describe('kilo-web code exchange', () => {
     expect(
       (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome
     ).toBe('active');
+  });
+
+  it('refuses a code issued before a passkey step-up, and keeps the stepped-up handle', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    // The code is issued first; the session then completes a passkey step-up, which moves its
+    // handle proof forward without touching the code. Exchanging the older code must be refused
+    // before it consumes itself or rotates the handle the step-up just strengthened.
+    const stale = await issueWebCode(accountId, sessionId);
+    const passId = await insertGatePass(owner, accountId, 'passkey_add', sessionId);
+    const passkey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+         backed_up, rp_id, name, user_handle, gate_pass_id)
+       VALUES ($1, $2, $3, false, false, 'localhost', 'key', $4, $5) RETURNING id`,
+      [accountId, randomBytes(32), randomBytes(32), randomBytes(32), passId]
+    );
+    const {
+      rows: [stepUpRow],
+    } = await owner.query<{ completed_at: Date }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes') RETURNING completed_at`,
+      [accountId, sessionId, passkey.rows[0].id]
+    );
+    const {
+      rows: [stepUp],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions
+       SET handle_auth_time = $2,
+           handle_amr = array(
+             SELECT DISTINCT method FROM unnest(handle_amr || '{passkey}'::uts.auth_method[]) method
+           )
+       WHERE id = $1 RETURNING handle_auth_time AS auth_time`,
+      [sessionId, stepUpRow.completed_at]
+    );
+    expect(await exchange(stale, token())).toEqual({ outcome: 'invalid_grant' });
+    // Neither the code nor the stepped-up handle was touched.
+    const codes = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+      [sha256(stale.code)]
+    );
+    expect(codes.rows).toEqual([{ status: 'issued' }]);
+    const stored = await sessionRow(sessionId);
+    expect(stored.handle_hash).toEqual(sha256(handle));
+    expect(stored.handle_auth_time).toEqual(stepUp.auth_time);
+    expect(stored.handle_amr).toContain('passkey');
+    const read = await sessions.read({ handleHash: sha256(handle), assertion: assertion() });
+    expect(read).toMatchObject({ outcome: 'active' });
+    if (read.outcome !== 'active') return;
+    expect(read.session.authTime).toEqual(stepUp.auth_time);
+    expect(read.session.amr).toContain('passkey');
+
+    // A code issued after the passkey step-up folds the step-up and exchanges cleanly.
+    const next = token();
+    const issued = await exchange(await issueWebCode(accountId, sessionId), next);
+    expect(issued.outcome).toBe('issued');
+    if (issued.outcome !== 'issued') return;
+    expect(issued.session.authTime).toEqual(stepUp.auth_time);
+    expect(issued.session.amr).toContain('passkey');
+  });
+
+  it('refuses a code issued 100 microseconds before a step-up, and keeps both untouched', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const stale = await issueWebCode(accountId, sessionId);
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    // The step-up completes 100 microseconds after the code was issued: inside one millisecond,
+    // so either side rounded to a JavaScript `Date` would hide the newer proof.
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       SELECT $1, $2, 'gate', $3, code.created_at + interval '100 microseconds',
+         code.created_at + interval '10 minutes'
+       FROM uts.authorization_codes AS code WHERE code.code_hash = $4
+       RETURNING id`,
+      [accountId, sessionId, passkeyId, sha256(stale.code)]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions AS session SET
+         handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
+         handle_amr = array(
+           SELECT DISTINCT method
+           FROM unnest(session.handle_amr || '{passkey}'::uts.auth_method[]) method
+         )
+       WHERE session.id = $1`,
+      [sessionId, stepUpId]
+    );
+    const before = await owner.query<{ auth_time: string; amr: string }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    // Postgres sees the 100 microseconds: the code predates the handle proof.
+    const newer = await owner.query<{ newer: boolean }>(
+      `SELECT handle_auth_time > (
+         SELECT created_at FROM uts.authorization_codes WHERE code_hash = $2
+       ) AS newer FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId, sha256(stale.code)]
+    );
+    expect(newer.rows).toEqual([{ newer: true }]);
+    expect(await exchange(stale, token())).toEqual({ outcome: 'invalid_grant' });
+    const after = await owner.query<{ auth_time: string; amr: string }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(after.rows).toEqual(before.rows);
+    const codes = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+      [sha256(stale.code)]
+    );
+    expect(codes.rows).toEqual([{ status: 'issued' }]);
+    expect(
+      (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
+    ).toBe('active');
+  });
+
+  it('keeps a handle proof newer than the folded step-up when a later code exchanges', async () => {
+    const { accountId, sessionId } = await webSession();
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    // The secret-CRUD confirmation wrote the step-up in one statement and the session's handle
+    // proof in another, 50 ms later. A code issued after both folds the older step-up.
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() - interval '1 minute', now() + interval '8 minutes')
+       RETURNING id`,
+      [accountId, sessionId, passkeyId]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions AS session SET
+         handle_auth_time = (
+           SELECT completed_at + interval '50 milliseconds' FROM uts.step_ups WHERE id = $2
+         ),
+         handle_amr = array(
+           SELECT DISTINCT method
+           FROM unnest(session.handle_amr || '{passkey}'::uts.auth_method[]) method
+         )
+       WHERE session.id = $1`,
+      [sessionId, stepUpId]
+    );
+    const issued = await exchange(await issueWebCode(accountId, sessionId), token());
+    expect(issued.outcome).toBe('issued');
+    if (issued.outcome !== 'issued') return;
+    expect(issued.session).toMatchObject({ sessionId, amr: expect.arrayContaining(['passkey']) });
+    const kept = await owner.query<{ kept: boolean; amr: string }>(
+      `SELECT handle_auth_time = (
+         SELECT completed_at + interval '50 milliseconds' FROM uts.step_ups WHERE id = $2
+       ) AS kept, handle_amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId, stepUpId]
+    );
+    expect(kept.rows[0]?.kept).toBe(true);
+    expect(kept.rows[0]?.amr).toContain('passkey');
+  });
+
+  it('keeps the handle proof after the step-up row is cleaned up, when a later code exchanges', async () => {
+    const { accountId, sessionId } = await webSession();
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() - interval '1 minute', now() + interval '8 minutes')
+       RETURNING id`,
+      [accountId, sessionId, passkeyId]
+    );
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: string }>(
+      `UPDATE uts.browser_sessions AS session SET
+         handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
+         handle_amr = array(
+           SELECT DISTINCT method
+           FROM unnest(session.handle_amr || '{passkey}'::uts.auth_method[]) method
+         )
+       WHERE session.id = $1
+       RETURNING handle_auth_time::text AS auth_time`,
+      [sessionId, stepUpId]
+    );
+    // The maintenance sweep deletes the expired step-up row; the session keeps its proof.
+    await owner.query('DELETE FROM uts.step_ups WHERE id = $1', [stepUpId]);
+    const issued = await exchange(await issueWebCode(accountId, sessionId), token());
+    expect(issued.outcome).toBe('issued');
+    if (issued.outcome !== 'issued') return;
+    expect(issued.session.amr).toContain('passkey');
+    const stored = await owner.query<{ auth_time: string; amr: string }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(stored.rows[0]?.auth_time).toBe(proofAuthTime);
+    expect(stored.rows[0]?.amr).toContain('passkey');
+  });
+
+  it('refuses a per-session-only runtime control scope before consuming the code or rotating the handle', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const before = await sessionRow(sessionId);
+    const scope = PERSONAL_RUNTIME_CONTROL_SCOPES.interruptSession;
+    const code = await issueWebCode(accountId, sessionId, { scopes: [scope] });
+    expect(await exchange(code, token())).toEqual({ outcome: 'invalid_scope' });
+    // Neither the code nor the working browser handle was touched.
+    const stored = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+      [sha256(code.code)]
+    );
+    expect(stored.rows).toEqual([{ status: 'issued' }]);
+    const after = await sessionRow(sessionId);
+    expect(after.handle_hash).toEqual(before.handle_hash);
+    expect(after.handle_amr).toEqual(before.handle_amr);
+    expect(
+      (await sessions.read({ handleHash: sha256(handle), assertion: assertion() })).outcome
+    ).toBe('active');
+    // The live browser session still mints the same scope through its own route.
+    expect(
+      await sessions.mint({ ...handleInput(handle), scope, stepUp: false, orgId: null })
+    ).toMatchObject({ outcome: 'issued', scopes: [scope] });
   });
 
   it('refuses a code whose browser session ended or a subject revocation covers', async () => {
@@ -810,32 +1269,28 @@ describe('an organization-bound token from the browser session', () => {
   /** `ai-attribution:identity.read` allows owners and members only (`uts.scope_org_roles`). */
   const ROLE_SCOPE = 'ai-attribution:identity.read';
 
-  async function joinOrg(accountId: string, role: string, enforcement?: 'required') {
+  async function joinOrg(accountId: string, role: OrgRole, enforcement?: 'required') {
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)`,
-      [orgId, accountId, role]
-    );
+    authorityFixture.member(accountId, orgId, role);
     if (enforcement !== undefined) {
-      await owner.query(
-        `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, $2, 1)`,
-        [orgId, enforcement]
-      );
+      authorityFixture.policy(orgId, enforcement);
     }
     return orgId;
   }
 
   /** A required-SSO organization and its active connection, with the proof a sign-in records. */
-  async function joinSsoOrg(accountId: string, role: string) {
+  async function joinSsoOrg(accountId: string, role: OrgRole) {
     const orgId = await joinOrg(accountId, role, 'required');
     const connection = `conn_${randomUUID()}`;
     const organization = `org_${randomUUID()}`;
-    const result = await owner.query<{ activation: string }>(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
-      [orgId, connection, organization]
-    );
-    return { orgId, proof: { connection, organization, activation: result.rows[0].activation } };
+    const { selectedSsoActivation } = authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: organization,
+    });
+    return {
+      orgId,
+      proof: { connection, organization, activation: selectedSsoActivation },
+    };
   }
 
   async function proveSso(
@@ -958,6 +1413,32 @@ describe('an organization-bound token from the browser session', () => {
     await proveSso(sessionId, first.proof);
     expect((await mint(handle, ORG_SCOPE, first.orgId)).outcome).toBe('issued');
     expect((await mint(handle, ORG_SCOPE, second.orgId)).outcome).toBe('org_denied');
+  });
+
+  it('refuses a removed member’s organization mint, code exchange and ticket', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const orgId = await joinOrg(accountId, 'member');
+    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('issued');
+    const code = await issueWebCode(accountId, sessionId, { orgId });
+    const ticketHash = sha256(token());
+    expect(
+      await sessions.issueTicket({
+        ...handleInput(handle),
+        ticketHash,
+        purpose: 'stream',
+        audience: 'cloud-agent-stream',
+        resource: 'stream:org',
+        scope: 'cloud-agent-next:stream',
+        orgId,
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    authorityFixture.removeMember(accountId, orgId);
+    // The membership alone admitted the member before: every organization-bound step now refuses.
+    expect((await mint(handle, ORG_SCOPE, orgId)).outcome).toBe('org_denied');
+    expect((await exchange(code, token())).outcome).toBe('invalid_grant');
+    expect(
+      await tickets.redeem(environment, ticketHash, 'cloud-agent-stream', 'stream', 'stream:org')
+    ).toEqual({ outcome: 'unknown' });
   });
 
   it('holds a role-limited scope to its roles, with or without an organization', async () => {

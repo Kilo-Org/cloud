@@ -166,22 +166,16 @@ describe('answerQuestion', () => {
     });
   });
 
-  it('resolves a fresh control-plane stub for each retry of the answer RPC', async () => {
+  it('fails one control-plane answer RPC without an application retry', async () => {
     fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
-    const firstAnswer = vi.fn().mockRejectedValueOnce(
+    const answer = vi.fn().mockRejectedValue(
       Object.assign(new Error('retryable answer failure'), {
         retryable: true,
       })
     );
-    const secondAnswer = vi.fn().mockResolvedValue('sent');
     const sandboxSessions = {
       idFromName: vi.fn((name: string) => name),
-      // A distinct stub per resolution, so the retry can only succeed through a
-      // freshly built stub rather than the failed one.
-      get: vi
-        .fn()
-        .mockReturnValueOnce({ answer: firstAnswer })
-        .mockReturnValueOnce({ answer: secondAnswer }),
+      get: vi.fn(() => ({ answer })),
     };
     const context = {
       userId: 'user_owner',
@@ -196,16 +190,15 @@ describe('answerQuestion', () => {
 
     await expect(
       caller.answerQuestion({ sessionId: SESSION_ID, questionId: 'q_1', answers: [['yes']] })
-    ).resolves.toEqual({ success: true });
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
 
     expect(fetchSessionMetadataMock).toHaveBeenCalledWith(
       expect.objectContaining({ SANDBOX_SESSION: sandboxSessions }),
       'user_owner',
       SESSION_ID
     );
-    expect(sandboxSessions.get).toHaveBeenCalledTimes(2);
-    expect(firstAnswer).toHaveBeenCalledTimes(1);
-    expect(secondAnswer).toHaveBeenCalledTimes(1);
+    expect(sandboxSessions.get).toHaveBeenCalledOnce();
+    expect(answer).toHaveBeenCalledOnce();
   });
 
   it('reports a refused settled answer as the payer balance error', async () => {

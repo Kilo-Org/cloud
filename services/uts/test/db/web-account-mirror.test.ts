@@ -8,6 +8,10 @@ import { registerPasskey } from '../../src/signin/passkey/store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { runWebMirrorImport } from '../../src/subjects/operations';
 import { insertBrowserSession, insertGatePass, sqlStateOf, TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 type Snapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
 const linkedAt = '2024-01-01T00:00:00.000Z';
@@ -21,8 +25,24 @@ let authority: SubjectStore;
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  app = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
-  authority = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  app = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: authorityFixture.sso,
+    }
+  );
+  authority = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: authorityFixture.sso,
+    }
+  );
 });
 afterAll(() => db?.drop());
 
@@ -485,25 +505,16 @@ it('publishes the new block and unblock feed entries across repeated cycles', as
   }
 });
 
-it('binds a WorkOS subject to the matching verified domain, connection and membership', async () => {
+it('binds a WorkOS subject to the matching verified domain and connection', async () => {
   const org = randomUUID();
   const externalOrg = `org_${randomUUID()}`;
   const connection = `conn_${randomUUID()}`;
-  const {
-    rows: [bound],
-  } = await owner.query<{ id: string }>(
-    'insert into uts.sso_connections (org_id, workos_organization_id, workos_connection_id) values ($1,$2,$3) returning id',
-    [org, externalOrg, connection]
-  );
-  await owner.query(
-    `insert into uts.org_sso_policies (org_id, enforcement, event_version) values ($1,'required',1)`,
-    [org]
-  );
-  await owner.query(
-    `insert into uts.sso_domains (org_id, domain, status, verified_at)
-    values ($1,'company.example.test','verified',now())`,
-    [org]
-  );
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, 'company.example.test');
   const subject = randomUUID();
   const ssoAuthority = {
     app_organization_id: org,
@@ -540,14 +551,19 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
   expect(
     (
       await owner.query(
-        `select m.sso_connection_id, o.org_id, o.status, o.role
-      from uts.sign_in_methods m join uts.org_memberships o on o.account_id=m.account_id
-      where m.account_id=$1 and m.provider_subject=$2`,
+        `select workos_connection_id from uts.sign_in_methods
+         where account_id = $1 and provider_subject = $2`,
         [snapshot.app_user_id, subject]
       )
     ).rows
-  ).toEqual([{ sso_connection_id: bound.id, org_id: org, status: 'active', role: 'member' }]);
-  const methods = identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_a')));
+  ).toEqual([{ workos_connection_id: connection }]);
+  // Web is the authority the ports answer with; the following flow reads this membership live.
+  authorityFixture.member(snapshot.app_user_id, org, 'member');
+  const methods = identityStoreProviderSignIn(
+    new IdentityStore(await db.connect('uts_app_a')),
+    authorityFixture.sso,
+    { orgs: authorityFixture.orgs }
+  );
   const stateHash = randomBytes(32);
   const binderHash = randomBytes(32);
   const environment = 'development';
@@ -586,114 +602,68 @@ it('binds a WorkOS subject to the matching verified domain, connection and membe
     signedIn: { accountId: snapshot.app_user_id, accountCreated: false },
   });
 
-  const currentMembership = async () =>
+  // A later snapshot of the same authority applies; the mirror keeps no membership row to
+  // reconcile, and the import path never writes one.
+  expect(await write({ ...snapshot, source_version: 102 })).toMatchObject({ outcome: 'imported' });
+});
+
+it('settles a required-policy credential removal from the WorkOS answers its pre-read resolved', async () => {
+  const org = randomUUID();
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  const domain = `${randomUUID().slice(0, 8)}.company.test`;
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, domain);
+  const subject = randomUUID();
+  const workos = {
+    provider: 'workos' as const,
+    provider_subject: subject,
+    linked_at: linkedAt,
+    verified_email: null,
+    workos_connection_id: connection,
+  };
+  const github = randomUUID();
+  const snapshot: Snapshot = {
+    ...account(),
+    primary_email: `member-${randomUUID().slice(0, 8)}@${domain}`,
+    sso_authority: {
+      app_organization_id: org,
+      workos_connection_id: connection,
+      workos_organization_id: externalOrg,
+      role: 'member',
+    },
+    verified_identities: [
+      workos,
+      {
+        provider: 'github',
+        provider_subject: github,
+        linked_at: linkedAt,
+        verified_email: null,
+        workos_connection_id: null,
+      },
+    ],
+  };
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  // The removal keeps a valid WorkOS method for the required organization's domain: the mirror
+  // settles it from the answers it read before the transaction instead of retrying forever.
+  expect(
+    await write({ ...snapshot, source_version: 101, verified_identities: [workos] })
+  ).toMatchObject({ outcome: 'imported' });
+  expect(
     (
       await owner.query(
-        `select role, status, event_version from uts.org_memberships where org_id=$1 and account_id=$2`,
-        [org, snapshot.app_user_id]
+        `select provider from uts.sign_in_methods where account_id=$1 order by provider::text`,
+        [snapshot.app_user_id]
       )
-    ).rows;
-  expect(await write({ ...snapshot, source_version: 102 })).toMatchObject({ outcome: 'imported' });
+    ).rows
+  ).toEqual([{ provider: 'workos' }]);
   expect(
-    await authority.syncMembership({
-      ...caller,
-      subject: snapshot.app_user_id,
-      orgId: org,
-      role: 'admin',
-      actor: 'system:web',
-      operationId: randomUUID(),
-      sourceVersion: 101,
-    })
-  ).toMatchObject({ outcome: 'already_applied' });
-  expect(await currentMembership()).toEqual([
-    { role: 'member', status: 'active', event_version: 102n },
-  ]);
-
-  const prepareMembership = async (predecessor: number, role: 'member' | 'admin') => {
-    const accountId = snapshot.app_user_id;
-    const operationId = randomUUID();
-    const sourceVersion = predecessor + 1;
-    const actor = 'system:web';
-    const prepared = await authority.authorityHold({
-      ...caller,
-      action: 'prepare',
-      request: {
-        subject: accountId,
-        intent_id: randomUUID(),
-        predecessor_version: predecessor,
-        mutation_digest: 'a'.repeat(64),
-        effects: [
-          {
-            kind: 'membership',
-            body: {
-              subject: accountId,
-              app_organization_id: org,
-              role,
-              actor,
-              operation_id: operationId,
-              source_version: sourceVersion,
-            },
-          },
-        ],
-      },
-    });
-    if (prepared.outcome !== 'prepared') throw new Error(JSON.stringify(prepared));
-    return {
-      deliver: () =>
-        authority.syncMembership({
-          ...caller,
-          subject: accountId,
-          orgId: org,
-          role,
-          actor,
-          operationId,
-          sourceVersion,
-        }),
-      commit: () =>
-        authority.authorityHold({
-          ...caller,
-          action: 'commit',
-          request: {
-            subject: accountId,
-            intent_id: prepared.intent_id,
-            batch_digest: prepared.batch_digest,
-          },
-        }),
-    };
-  };
-  const initialHold = await prepareMembership(102, 'member');
-  expect(await initialHold.deliver()).toMatchObject({ outcome: 'already_applied' });
-  expect(await initialHold.commit()).toMatchObject({ outcome: 'committed' });
-  const unchanged = { ...snapshot, source_version: 104 };
-  expect(await write(unchanged)).toMatchObject({ outcome: 'imported' });
-  expect(await currentMembership()).toEqual([
-    { role: 'member', status: 'active', event_version: 103n },
-  ]);
-
-  const changed: Snapshot = {
-    ...unchanged,
-    source_version: 106,
-    sso_authority: { ...ssoAuthority, role: 'admin' },
-  };
-  const reconcile = () =>
-    runWebMirrorImport(
-      {
-        environment,
-        rpId,
-        subjects: work => work(app),
-        publish: async () => 'published',
-      },
-      changed
-    );
-  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
-  const changedHold = await prepareMembership(104, 'admin');
-  expect(await changedHold.deliver()).toMatchObject({ outcome: 'applied' });
-  expect(await reconcile()).toMatchObject({ outcome: 'unavailable' });
-  expect(await changedHold.commit()).toMatchObject({ outcome: 'committed' });
-  expect(await reconcile()).toMatchObject({ outcome: 'imported' });
-  expect(await currentMembership()).toEqual([
-    { role: 'admin', status: 'active', event_version: 105n },
-  ]);
+    (await owner.query('select status from uts.accounts where id=$1', [snapshot.app_user_id])).rows
+  ).toEqual([{ status: 'active' }]);
 });
 
 it('reconciles an attached method where ordinary import only acknowledges the existing ID', async () => {
@@ -731,7 +701,9 @@ it('does not bypass an existing bulk readiness fence in mirror mode', async () =
   const bulk = identityStoreSubjects(
     new IdentityStore(await db.connect('uts_import')),
     undefined,
-    []
+    [],
+    false,
+    { sso: authorityFixture.sso }
   );
   const snapshot = account();
   expect(await bulk.reconcileWebAccount(snapshot, 'development', rpId)).toEqual({
@@ -755,11 +727,7 @@ it('denies the ordinary login import proof and mirror write authority', async ()
     )
   ).resolves.toBe('42501');
   await expect(
-    sqlStateOf(() =>
-      ordinary.query(
-        `update uts.sign_in_methods set verified_email = null, sso_connection_id = null`
-      )
-    )
+    sqlStateOf(() => ordinary.query(`update uts.sign_in_methods set verified_email = null`))
   ).resolves.toBe('42501');
   await expect(
     sqlStateOf(() =>
@@ -918,10 +886,14 @@ it.each([
       [subject, provider, key]
     );
     const appStore = new IdentityStore(await db.connect('uts_app_a'));
-    const methods = identityStoreProviderSignIn(appStore);
+    const methods = identityStoreProviderSignIn(appStore, authorityFixture.sso, {
+      orgs: authorityFixture.orgs,
+    });
     expect(await methods.localSignInOwner(provider, key)).toBe(subject);
     expect(
-      await identityStoreSubjects(appStore).syncCredentialRemoval({
+      await identityStoreSubjects(appStore, undefined, undefined, false, {
+        sso: authorityFixture.sso,
+      }).syncCredentialRemoval({
         workload: 'web',
         environment: 'development',
         request: {
@@ -1027,7 +999,15 @@ it('adopts an exact overlapping method and republishes subject revocation for ea
     { provider: 'discord', mirrored: false },
     { provider: 'google', mirrored: true },
   ]);
-  const ordinary = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  const ordinary = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: authorityFixture.sso,
+    }
+  );
   const remove = (provider: 'google' | 'github', providerSubject: string, version: number) =>
     ordinary.syncCredentialRemoval({
       workload: 'web',
@@ -1089,7 +1069,11 @@ it('keeps a native passkey through an exact lazy replay', async () => {
       )
     ).rows
   ).toEqual([{ name: 'Native key', imported_at: null }]);
-  const methods = identityStoreProviderSignIn(new IdentityStore(await db.connect('uts_app_a')));
+  const methods = identityStoreProviderSignIn(
+    new IdentityStore(await db.connect('uts_app_a')),
+    authorityFixture.sso,
+    { orgs: authorityFixture.orgs }
+  );
   const stateHash = randomBytes(32);
   const binderHash = randomBytes(32);
   const environment = 'development';
@@ -1170,4 +1154,233 @@ it('republishes the same recovery feed when its first publication fails', async 
     expect.arrayContaining([expect.objectContaining({ kind: 'subject' })])
   );
   expect(published[1]).toEqual(published[0]);
+});
+
+it('refuses a first enrollment that drops the passkey a removal fence recorded', async () => {
+  const subject = randomUUID();
+  expect(
+    await authority.syncCredentialRemoval({
+      workload: 'web',
+      environment: 'development',
+      request: {
+        operation_id: randomUUID(),
+        subject,
+        actor: 'system:web',
+        source_version: 90,
+        credential: { kind: 'passkey', credential_id: randomBytes(32).toString('base64url') },
+        assurance: { kind: 'not_attested' },
+      },
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const first = account();
+  const emailOnly: Snapshot = { ...first, app_user_id: subject, source_version: 100 };
+  expect(await write(emailOnly)).toEqual({
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+  });
+  expect((await owner.query('select 1 from uts.accounts where id = $1', [subject])).rows).toEqual(
+    []
+  );
+  // A passkey carries the strength the fence recorded, so the same enrollment admits.
+  expect(
+    await write({
+      ...emailOnly,
+      passkeys: [
+        {
+          credential_id: randomBytes(32).toString('base64url'),
+          public_key: 'AQID',
+          sign_count: 0,
+          transports: ['internal'],
+          backup_eligible: false,
+          backed_up: false,
+          aaguid: null,
+          name: 'Restored passkey',
+          user_handle: Buffer.alloc(32, 1).toString('base64url'),
+          created_at: linkedAt,
+        },
+      ],
+    })
+  ).toMatchObject({ outcome: 'imported' });
+  expect(
+    (await owner.query('select status::text from uts.accounts where id = $1', [subject])).rows
+  ).toEqual([{ status: 'active' }]);
+});
+
+it('refuses a first enrollment that drops the SSO strength a removal fence recorded', async () => {
+  const subject = randomUUID();
+  expect(
+    await authority.syncCredentialRemoval({
+      workload: 'web',
+      environment: 'development',
+      request: {
+        operation_id: randomUUID(),
+        subject,
+        actor: 'system:web',
+        source_version: 90,
+        credential: { kind: 'identity', provider: 'workos', provider_subject: randomUUID() },
+        assurance: { kind: 'not_attested' },
+      },
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const first = account();
+  const emailOnly: Snapshot = { ...first, app_user_id: subject, source_version: 100 };
+  expect(await write(emailOnly)).toEqual({
+    outcome: 'refused',
+    error: 'credential_recovery_required',
+  });
+  expect(
+    await write({
+      ...emailOnly,
+      passkeys: [
+        {
+          credential_id: randomBytes(32).toString('base64url'),
+          public_key: 'AQID',
+          sign_count: 0,
+          transports: ['internal'],
+          backup_eligible: false,
+          backed_up: false,
+          aaguid: null,
+          name: 'Restored passkey',
+          user_handle: Buffer.alloc(32, 1).toString('base64url'),
+          created_at: linkedAt,
+        },
+      ],
+    })
+  ).toMatchObject({ outcome: 'imported' });
+});
+
+it('reuses validated authority.connection for an absent-account SSO fence without a second lookup', async () => {
+  const subject = randomUUID();
+  expect(
+    await authority.syncCredentialRemoval({
+      workload: 'web',
+      environment: 'development',
+      request: {
+        operation_id: randomUUID(),
+        subject,
+        actor: 'system:web',
+        source_version: 90,
+        credential: { kind: 'identity', provider: 'workos', provider_subject: randomUUID() },
+        assurance: { kind: 'not_attested' },
+      },
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  const domain = `${subject.slice(0, 8)}.example.test`;
+  const email = `user@${domain}`;
+  const orgId = randomUUID();
+  const workosOrgId = `org_${subject.slice(0, 8)}`;
+  const connId = `conn_${subject.slice(0, 8)}`;
+  authorityFixture
+    .organization(orgId)
+    .policy(orgId, 'optional')
+    .domain(orgId, domain, 'verified')
+    .connection(orgId, { workosConnectionId: connId, workosOrganizationId: workosOrgId });
+  let connectionCalls = 0;
+  const countingStore = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: async input => {
+        if (input.kind === 'connection') connectionCalls += 1;
+        return await authorityFixture.sso(input);
+      },
+    }
+  );
+  const snapshot: Snapshot = {
+    ...account(),
+    app_user_id: subject,
+    primary_email: email,
+    source_version: 100,
+    sso_authority: {
+      app_organization_id: orgId,
+      workos_organization_id: workosOrgId,
+      workos_connection_id: connId,
+      role: 'member',
+    },
+    verified_identities: [
+      {
+        provider: 'workos',
+        provider_subject: `workos_${subject}`,
+        linked_at: linkedAt,
+        verified_email: email,
+        workos_connection_id: connId,
+      },
+    ],
+  };
+  expect(await countingStore.reconcileWebAccount(snapshot, 'development', rpId)).toMatchObject({
+    outcome: 'imported',
+  });
+  expect(connectionCalls).toBe(1);
+});
+
+it('migrates an existing non-SSO account to required WorkOS SSO in one snapshot with a single connection lookup', async () => {
+  const initial = account();
+  const subject = initial.app_user_id;
+  const domain = `${subject.slice(0, 8)}.example.test`;
+  const email = `user@${domain}`;
+  const orgId = randomUUID();
+  const workosOrgId = `org_${subject.slice(0, 8)}`;
+  const connId = `conn_${subject.slice(0, 8)}`;
+  expect(
+    await write({
+      ...initial,
+      primary_email: email,
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: subject,
+          linked_at: linkedAt,
+          verified_email: email,
+          workos_connection_id: null,
+        },
+      ],
+    })
+  ).toMatchObject({ outcome: 'imported' });
+  authorityFixture
+    .organization(orgId)
+    .policy(orgId, 'required')
+    .domain(orgId, domain, 'verified')
+    .connection(orgId, { workosConnectionId: connId, workosOrganizationId: workosOrgId });
+  let connectionCalls = 0;
+  const countingStore = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: async input => {
+        if (input.kind === 'connection') connectionCalls += 1;
+        return await authorityFixture.sso(input);
+      },
+    }
+  );
+  expect(
+    await countingStore.reconcileWebAccount(
+      {
+        ...initial,
+        primary_email: email,
+        source_version: 101,
+        sso_authority: {
+          app_organization_id: orgId,
+          workos_organization_id: workosOrgId,
+          workos_connection_id: connId,
+          role: 'member',
+        },
+        verified_identities: [
+          {
+            provider: 'workos',
+            provider_subject: `workos_${subject}`,
+            linked_at: linkedAt,
+            verified_email: email,
+            workos_connection_id: connId,
+          },
+        ],
+      },
+      'development',
+      rpId
+    )
+  ).toMatchObject({ outcome: 'imported' });
+  expect(connectionCalls).toBe(1);
 });

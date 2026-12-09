@@ -366,7 +366,7 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     }
   );
 
-  it('retries bot registration storage resets against the same reserved allocation', async () => {
+  it('fails closed after one bot registration storage reset', async () => {
     const runtime = resetRuntime();
     const reset = Object.assign(
       new Error(
@@ -377,40 +377,30 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
         durableObjectReset: true,
       }
     );
-    session.register.mockRejectedValueOnce(reset).mockRejectedValueOnce(reset);
+    session.register.mockRejectedValueOnce(reset);
 
     const response = await request('prepareSession', await launchToken(), prepareBody);
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(500);
     const reservation = (await runtime.read())?.reservation;
     expect(reservation).toBeDefined();
-    if (!reservation) throw new Error('Expected the granted allocation to be reserved');
-    await expect(response.json()).resolves.toMatchObject({
-      result: {
-        data: { cloudAgentSessionId: sessionId, kiloSessionId: reservation.kiloSessionId },
-      },
-    });
     expect(session.reserve).toHaveBeenCalledOnce();
     expect(active.issues).toBe(1);
-    expect(session.register).toHaveBeenCalledTimes(3);
-    const [first, ...replays] = session.register.mock.calls;
+    expect(session.register).toHaveBeenCalledOnce();
+    const [first] = session.register.mock.calls;
     expect(first?.[0]).toMatchObject({
       metadata: {
         identity: { sessionId },
-        auth: { kiloSessionId: reservation.kiloSessionId, botRuntime: true },
-        initialMessage: { id: reservation.initialMessageId },
+        auth: { kiloSessionId: reservation?.kiloSessionId, botRuntime: true },
+        initialMessage: { id: reservation?.initialMessageId },
       },
     });
     expect(first?.[1]).toMatchObject({
-      sessionId: reservation.kiloSessionId,
+      sessionId: reservation?.kiloSessionId,
       cloudAgentSessionId: sessionId,
       kiloUserId: subject,
       organizationId: org,
     });
-    for (const [input, ownership] of replays) {
-      expect(input).toBe(first?.[0]);
-      expect(ownership).toBe(first?.[1]);
-    }
   });
 
   it('refuses installation grants on human writes and user grants on bot preparation', async () => {

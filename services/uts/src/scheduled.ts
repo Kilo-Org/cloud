@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import { errorFields, runMaintenance, step } from './audit/maintenance';
 import { AUDIT_SHARD_COUNT } from './audit/relay';
 import { withIdentityStore } from './db/client';
@@ -15,13 +14,7 @@ import { type MailSettings, logMisconfigured, mailSettingsFor } from './signin/p
 export async function startRelays(env: Env, config: UtsConfig): Promise<void> {
   const shards = Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) => shard);
   const results = await Promise.allSettled(
-    shards.map(shard =>
-      withDORetry(
-        () => getAuditRelayStub(env, config, shard),
-        stub => stub.ensureStarted(),
-        'uts.audit_relay.ensureStarted'
-      )
-    )
+    shards.map(shard => getAuditRelayStub(env, config, shard).ensureStarted())
   );
   results.forEach((result, shard) => {
     if (result.status === 'rejected' || !result.value) {

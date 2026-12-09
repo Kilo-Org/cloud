@@ -1,6 +1,8 @@
 import type { UtsEnvironment } from './environment';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
 import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
+import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
@@ -71,6 +73,12 @@ export type UtsScopeEntry = {
    * through their scope registry port and compare the claim with the request (design 5.8, 7).
    */
   requiresOrgClaim: boolean;
+  /**
+   * Whether a mint that names an organization is refused outright. Unlike `accountOnly`, the
+   * refusal is about the request, not the subject: a personal read whose grant may still be
+   * organization-bound must never be minted as an organization actor.
+   */
+  forbidsOrgClaim?: true;
   /**
    * Whether the scope acts for the account alone: a mint that names an organization is refused
    * and no token for it carries an `org` claim. Absent means the scope may be organization-bound.
@@ -391,7 +399,10 @@ const ACCOUNT_API = {
 /**
  * A first-party scope of a Kilo service that no PAT carries and no delegated token carries: any
  * user unless `orgRoles` limits it to the members of the bound organization, no step-up, not
- * privileged, 10 minutes unless `lifetimeSeconds` says less.
+ * privileged, 10 minutes unless `lifetimeSeconds` says less. A `staffList` names the people who
+ * may hold it instead of a user class. A privileged scope needs a passkey step-up at this mint,
+ * unless the Web action that alone mints it binds a target-bound step-up itself
+ * (`UTS_RECOVERY_CLEAR_SCOPE`).
  */
 function firstPartyScope(
   audience: string,
@@ -402,6 +413,9 @@ function firstPartyScope(
     orgRoles?: 'any' | readonly UtsOrgRole[];
     delegatesTo?: readonly string[];
     accountOnly?: boolean;
+    staffList?: string;
+    stepUp?: boolean;
+    privileged?: boolean;
   }
 ): UtsScopeEntry {
   return {
@@ -409,13 +423,15 @@ function firstPartyScope(
     maxLifetimeSeconds: options.lifetimeSeconds ?? UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
     allowedClients,
     subjects:
-      options.orgRoles === undefined
-        ? { kind: 'any_user' }
-        : { kind: 'org_member', roles: options.orgRoles },
+      options.staffList !== undefined
+        ? { kind: 'staff', list: options.staffList }
+        : options.orgRoles === undefined
+          ? { kind: 'any_user' }
+          : { kind: 'org_member', roles: options.orgRoles },
     thirdPartySafe: false,
-    stepUp: false,
+    stepUp: options.stepUp ?? false,
     patEligible: false,
-    privileged: false,
+    privileged: options.privileged ?? false,
     requiresSession: options.requiresSession,
     requiresOrgClaim: options.orgRoles !== undefined,
     ...(options.accountOnly === true ? { accountOnly: true } : {}),
@@ -489,13 +505,58 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
   [KILO_API_WATCH_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
-  // The routes check that the caller is an owner or admin of the organization in the path.
-  [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
+  // Only the web BFF mints an organization bot key, and only for the organization its session
+  // acts in. UTS no longer reads the organization membership mirror, so the BFF's own effective
+  // membership check is the only authority check a bot key mint can rely on.
+  [UTS_BOT_KEYS_MANAGE_SCOPE]: {
+    ...ACCOUNT_API,
+    allowedClients: [BFF],
+    // The route acts for the organization the token names, and the BFF minted it for a member.
+    requiresOrgClaim: true,
+    subjects: { kind: 'org_member', roles: 'any' },
+  },
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
+  // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session and
+  // forwards it to STS, which verifies the staff member (and, for approvals, super-admin
+  // allowlist membership and fresh `auth_time`) itself. Session-bound, five minutes.
+  'sts:secret-crud': firstPartyScope('sts', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+  }),
+  // The approval half of the same surface: UTS refuses this mint without a fresh passkey
+  // step-up on the staff session, so an approval decision always rides a token the issuer
+  // itself gated on the ceremony. Privileged so every mint is a high-severity audit event.
+  'sts:secret-crud.approve': {
+    ...firstPartyScope('sts', [BFF], { requiresSession: true, lifetimeSeconds: 300 }),
+    stepUp: true,
+    privileged: true,
+  },
   [UTS_BROWSER_SESSION_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
+  }),
+  // The emergency signing-key removal (design 5.7): a staff action behind a passkey step-up,
+  // minted only from a live web browser session, and never held by a grant, a PAT or a third
+  // party. `POST /internal/keys/revoke-kid` admits it for the `web` workload alone.
+  [UTS_KEYS_REVOKE_KID_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+    staffList: UTS_KEYS_STAFF_LIST,
+    stepUp: true,
+    privileged: true,
+  }),
+  // The credential-recovery clear (0051): the staff action that lifts one account's quarantine
+  // after an authority sync refused to prove its credentials. A staff list, a per-browser-session
+  // mint, and `POST /internal/recovery/clear` admits it for the `web` workload alone. No UTS
+  // step-up: the Web repair binds its own target-bound passkey step-up to the exact account before
+  // it mints this token, and the route still re-reads the live session, the staff list and the
+  // account's revocation state.
+  [UTS_RECOVERY_CLEAR_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+    staffList: UTS_KEYS_STAFF_LIST,
+    privileged: true,
   }),
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,
@@ -634,12 +695,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     accountOnly: true,
   }),
-  // Mutual organization writes: the mobile app and the BFF, plus the CLI's stored grants. The
-  // CLI is kept out of the Web tRPC admission (kilo-api-uts-procedures) and reports MCP
-  // guardrails through its dedicated REST scope.
+  // Organization writes: the mobile app and the BFF, plus the CLI's stored grants. The grant is
+  // personal, so a sign-in needs no organization claim; the receiving route re-reads the target
+  // organization and the caller's live membership and role before it writes. The CLI is kept out
+  // of the Web tRPC admission (kilo-api-uts-procedures) and reports MCP guardrails through its
+  // dedicated REST scope.
   'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF, MOBILE], {
     requiresSession: true,
-    orgRoles: 'any',
   }),
   [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
@@ -705,6 +767,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF, CLI], {
     requiresSession: true,
   }),
+  // The cumulative diff of one personal session, minted only for the mobile app's managed
+  // Agents view. The scope is personal no matter how the grant was bound.
+  'session-ingest:sessions.diff': {
+    ...firstPartyScope('session-ingest', [MOBILE], { requiresSession: true }),
+    forbidsOrgClaim: true,
+  },
   [SESSION_INGEST_RENAME_NOTIFY_SCOPE]: firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
   }),

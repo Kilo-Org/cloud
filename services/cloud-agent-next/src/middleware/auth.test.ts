@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
+import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   createUtsFixture,
@@ -13,6 +14,8 @@ import {
   type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
 import type * as ValidateKiloTokenModule from '../validate-kilo-token.js';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
+import type * as InternalServiceAuthModule from '../internal-service-auth.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
@@ -32,6 +35,18 @@ vi.mock('../validate-kilo-token.js', async () => {
 
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
 
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
+
+const verifyServiceToken = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+vi.mock('../internal-service-auth.js', async importOriginal => ({
+  ...(await importOriginal<typeof InternalServiceAuthModule>()),
+  verifyServiceToken,
+}));
+
 vi.mock('../logger.js', () => {
   const logger = {
     setTags: vi.fn(),
@@ -39,8 +54,10 @@ vi.mock('../logger.js', () => {
     warn: vi.fn(),
     error: vi.fn(),
     withFields: vi.fn(),
+    withTags: vi.fn(),
   };
   logger.withFields.mockReturnValue(logger);
+  logger.withTags.mockReturnValue(logger);
   return {
     logger,
     withLogTags: async (_tags: unknown, fn: () => Promise<unknown>) => fn(),
@@ -65,6 +82,10 @@ const utsFixture = createUtsFixture();
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 const { logger } = await import('../logger.js');
 const fixture = utsFixture;
+
+beforeEach(() => {
+  admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+});
 
 describe('authMiddleware', () => {
   beforeEach(() => {
@@ -376,6 +397,91 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
+  it('admits hosted personal send and turn result only under their own scope', async () => {
+    const read = await mint({ client_id: 'kilo-cli' });
+    const write = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
+    const boundWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    for (const [token, path, method, status] of [
+      [write, '/trpc/send', 'POST', 200],
+      [read, '/trpc/send', 'POST', 403],
+      [boundWrite, '/trpc/send', 'POST', 403],
+      [read, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 200],
+      [write, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 403],
+      [boundWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET', 403],
+    ] as const) {
+      const { response, internalToken } = await request(token, { path, method });
+      expect(response.status, `${method} ${path}`).toBe(status);
+      if (status === 200) expect(internalToken).toBeDefined();
+      else expect(internalToken).toBeUndefined();
+    }
+  });
+
+  it('refuses an organization request on the personal send and turn-result routes', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const personalWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+    });
+    const boundWrite = await mint({
+      client_id: 'kilo-cli',
+      scope: 'cloud-agent-next:sessions.write',
+      org: organization,
+    });
+    for (const [token, path, method] of [
+      [personalWrite, '/trpc/send', 'POST'],
+      [personalWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET'],
+      [boundWrite, '/trpc/send', 'POST'],
+      [boundWrite, '/trpc/getHostedTurnResult?input=%7B%7D', 'GET'],
+    ] as const) {
+      const { response, internalToken } = await request(token, {
+        path,
+        method,
+        headers: { 'x-kilocode-organizationid': organization },
+      });
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect(internalToken).toBeUndefined();
+    }
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('logs a fixed label for a refused unknown path that carries an id', async () => {
+    const token = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
+    const id = `ses_${crypto.randomUUID()}`;
+    const app = new Hono<HonoContext>();
+    app.all('*', async c => {
+      const hosted = await hostedCliAuth(c, new URL(c.req.url));
+      return hosted instanceof Response ? hosted : c.notFound();
+    });
+    const response = await app.request(
+      `/kilo/session/${id}/unknown`,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` } },
+      {
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'uts-only',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env
+    );
+    expect(response.status).toBe(403);
+    expect(logger.withTags).toHaveBeenCalledWith({ path: 'unknown' });
+    expect(logger.withFields).toHaveBeenCalledWith({
+      event: 'cloud_agent_next_hosted_cli_refused',
+      operation: 'unknown',
+      reason: 'operation_not_permitted',
+    });
+    const logged = JSON.stringify([
+      vi.mocked(logger.withTags).mock.calls,
+      vi.mocked(logger.withFields).mock.calls,
+      vi.mocked(logger.warn).mock.calls,
+    ]);
+    expect(logged).not.toContain(id);
+    expect(logged).not.toContain('/kilo/session');
+  });
+
   it('keeps a lookup outage retryable and admits the next request without changing credentials', async () => {
     const token = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
     vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('synthetic database outage'));
@@ -538,6 +644,24 @@ describe('UTS session-reader admission', () => {
     });
     const legacy = await request('legacy', { path });
     expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
+  });
+
+  it('ignores an organization header on the personal pending-interactions read', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    // A policy that would refuse every organization credential: the personal route must not ask.
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mint({ scope: 'cloud-agent-next:pending-interactions.read' });
+    const { response } = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 
   it('admits only an exact message-result GET with its own personal scope', async () => {
@@ -748,6 +872,101 @@ describe('UTS session-reader admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
+  it('refuses an interactive organization read the live SSO policy does not admit', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mint({ org: organization });
+    const { response } = await request(token, {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toMatchObject({
+      error: { message: 'Session access denied' },
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+  });
+
+  it('admits an interactive organization read that signed in through SSO', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const token = await mint({ org: organization, amr: ['sso'] });
+    const { response } = await request(token, {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scoped: claims.sub,
+      organization,
+      hasToken: false,
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+    });
+  });
+
+  it('returns an uncached retryable 503 when the live SSO policy read fails', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const { response } = await request(await mint({ org: organization }), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('applies the live SSO policy to a mobile organization pending-interactions read', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const path = '/trpc/getPendingInteractions';
+    const token = await mint({
+      aud: 'kilo-api',
+      scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      client_id: 'kilo-mobile',
+      org: organization,
+    });
+    const headers = { 'x-kilocode-organizationid': organization };
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await request(token, { path, headers });
+    expect(refused.response.status).toBe(403);
+    expect(refused.response.headers.get('cache-control')).toBe('no-store');
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const unavailable = await request(token, { path, headers });
+    expect(unavailable.response.status).toBe(503);
+    expect(unavailable.response.headers.get('cache-control')).toBe('no-store');
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    expect((await request(token, { path, headers })).response.status).toBe(200);
+  });
+
+  it('admits a mobile organization pending-interactions read that signed in through SSO', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const token = await mint({
+      aud: 'kilo-api',
+      scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      client_id: 'kilo-mobile',
+      org: organization,
+      amr: ['sso'],
+    });
+    const { response } = await request(token, {
+      path: '/trpc/getPendingInteractions',
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+    });
+  });
+
   it('refuses a personal token when the request names an organization', async () => {
     const token = await mint();
     const { response } = await request(token, {
@@ -922,10 +1141,12 @@ describe('UTS environment build-read admission', () => {
       path = '/trpc/getEnvironmentBuildStatus',
       method = 'GET',
       overrides = {},
+      headers = {},
     }: {
       path?: string;
       method?: string;
       overrides?: Partial<Env>;
+      headers?: Record<string, string>;
     } = {}
   ) {
     const secret = { get: vi.fn(async () => 'synthetic-legacy-secret') };
@@ -951,7 +1172,7 @@ describe('UTS environment build-read admission', () => {
     } as Env;
     const response = await app.request(
       path,
-      { method, headers: { authorization: `Bearer ${token}` } },
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
       env,
       {
         waitUntil: promise => void pending.push(promise),
@@ -995,6 +1216,19 @@ describe('UTS environment build-read admission', () => {
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
     expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('ignores an organization header on a personal build read without consulting SSO', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    // A policy that would refuse every organization credential: the personal route must not ask.
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response, read } = await request(await mint(), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 
   it.each<[string, Partial<FixtureClaims>, number]>([
@@ -1283,6 +1517,26 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     const noHeader = await request(signed);
     expect(noHeader.status).toBe(200);
     expect(await noHeader.json()).toMatchObject({ organization });
+  });
+
+  it('answers the live SSO policy for the organization a personal grant selects', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const token = await mint();
+    const headers = { 'x-kilocode-organizationid': organization };
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await request(token, { headers });
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const unavailable = await request(token, { headers });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('cache-control')).toBe('no-store');
   });
 
   it('refuses a blocked account after the gate', async () => {
@@ -1646,5 +1900,36 @@ describe('UTS worktree-chat browser admission', () => {
     // A UTS credential is never retried through the legacy verifier once this deployment
     // accepts UTS; it is refused as an unadmitted route.
     expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization launch the live SSO policy does not admit', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response, body } = await request(await mint({ org: organization }), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(body.admission).toBeUndefined();
+  });
+
+  it('admits an organization launch that signed in through SSO', async () => {
+    const { response } = await request(await mint({ org: organization, amr: ['sso'] }), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+    });
+  });
+
+  it('returns an uncached retryable 503 when the live SSO read fails', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const { response, body } = await request(await mint({ org: organization }), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(body.admission).toBeUndefined();
   });
 });

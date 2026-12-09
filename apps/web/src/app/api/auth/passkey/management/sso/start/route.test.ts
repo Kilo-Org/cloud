@@ -84,6 +84,7 @@ describe('POST /api/auth/passkey/management/sso/start', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 

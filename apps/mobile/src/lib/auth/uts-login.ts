@@ -45,7 +45,17 @@ export async function createWidgetSigner(
   }
 }
 
-export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
+/** The sign-in the app asks the browser page to start. */
+export type MobileBrowserSignInHint =
+  /** Start this provider at once instead of the UTS chooser. */
+  | { kind: 'provider'; provider: 'google' }
+  /** Show the company SSO form first, optionally naming the address's domain. */
+  | { kind: 'sso'; domain?: string };
+
+export async function authorizeMobile(
+  signal: AbortSignal,
+  hint?: MobileBrowserSignInHint
+): Promise<MobileUtsSession | null> {
   const { environment, issuer, scopes, unattestedLoopback } = mobileUtsConfig();
   if (!unattestedLoopback && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
@@ -73,6 +83,7 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
       verifier,
       state,
       challenge,
+      hint,
     });
     return session;
   } finally {
@@ -104,6 +115,7 @@ async function authorizeWithKey(
     verifier,
     state,
     challenge,
+    hint,
   }: {
     issuer: string;
     scopes: readonly string[];
@@ -113,6 +125,7 @@ async function authorizeWithKey(
     verifier: string;
     state: string;
     challenge: string;
+    hint: MobileBrowserSignInHint | undefined;
   }
 ): Promise<MobileUtsSession | null> {
   if (!isSignInActive(signal)) {
@@ -128,6 +141,14 @@ async function authorizeWithKey(
   auth.set('code_challenge_method', 'S256');
   auth.set('code_challenge', challenge);
   auth.set('dpop_jkt', jkt);
+  if (hint?.kind === 'provider') {
+    auth.set('provider', hint.provider);
+  } else if (hint?.kind === 'sso') {
+    auth.set('sso', 'true');
+    if (hint.domain !== undefined && hint.domain !== '') {
+      auth.set('domain', hint.domain);
+    }
+  }
   const result = await openMobileUtsBrowser(
     `${issuer + UTS_AUTHORIZE_PATH}?${auth.toString()}`,
     state,

@@ -3618,7 +3618,8 @@
       "alreadyMember": "Orang ini sudah menjadi ahli organisasi ini.",
       "seatsFull": "Semua tempat duduk sedang digunakan ({{used}}/{{total}}). Minta pemilik organisasi menambah tempat duduk sebelum menjemput lebih ramai ahli.",
       "seatsFullCanInviteBilling": "Semua tempat duduk sedang digunakan ({{used}}/{{total}}). Anda masih boleh menjemput pengurus pengebilan, yang tidak menggunakan tempat duduk.",
-      "noSeatsAvailable": "Semua tempat duduk sedang digunakan. Minta pemilik organisasi menambah tempat duduk sebelum menjemput lebih ramai ahli."
+      "noSeatsAvailable": "Semua tempat duduk sedang digunakan. Minta pemilik organisasi menambah tempat duduk sebelum menjemput lebih ramai ahli.",
+      "oneTimeLinkNote": "Kongsi atau salin pautan jemputan ini sebelum menutup."
     },
     "invoices": {
       "downloadA11y": "Muat turun invois {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3831,7 +3832,9 @@
     "retryableAdmission": "Peranti ini tidak dapat disahkan. Cuba lagi.",
     "couldNotOpenBrowser": "Tidak dapat membuka penyemak imbas. Sila cuba lagi.",
     "signInTimedOut": "Masa untuk log masuk telah tamat. Sila cuba lagi.",
-    "tooManySignInAttempts": "Terlalu banyak percubaan log masuk. Sila tunggu dan cuba lagi."
+    "tooManySignInAttempts": "Terlalu banyak percubaan log masuk. Sila tunggu dan cuba lagi.",
+    "emailLinkSent": "Kami telah menghantar pautan log masuk ke e-mel anda. Buka pautan itu untuk log masuk, atau gunakan '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kod log masuk tidak tersedia buat sementara waktu untuk e-mel ini. Gunakan pautan log masuk dalam peti masuk anda atau '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

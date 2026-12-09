@@ -7,14 +7,16 @@ import {
   resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   credentialUnreadableResponse,
-  extractHeaderAndLimitLength,
-  inferenceProvidersNotAllowedResponse,
-  makeErrorReadable,
-  providerOptionsNotSupportedResponse,
-  wrapInSafeNextResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+  byokKiloCreditsFallbackRefusedResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   isOrganizationBot,
@@ -33,6 +35,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { getRouteInferenceRegion } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { resolveEmbeddingOrDecisionRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
@@ -258,8 +261,15 @@ export async function handleSystemOneRequest(request: NextRequest) {
         ? new Set()
         : organizationDecision?.eligibleProviderRoutes,
     openRouterDisabled: gatewaySettings.openRouterDisabled,
+    kiloCreditsFallback: resolveByokKiloCreditsFallback(
+      organizationId ? { kind: 'organization', settings } : { kind: 'user', user }
+    ),
   });
-  if ('kind' in resolvedRoute) return credentialUnreadableResponse('byok');
+  if ('kind' in resolvedRoute) {
+    return resolvedRoute.kind === 'unreadable'
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
+      : byokKiloCreditsFallbackRefusedResponse(resolvedRoute.reasons, organizationId);
+  }
   const route = resolvedRoute;
   const gatewayRejection = gatewaySettingsRejection(gatewaySettings, route);
   if (gatewayRejection) return gatewayRejection;

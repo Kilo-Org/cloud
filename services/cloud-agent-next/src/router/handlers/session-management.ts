@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { getSandboxAllocationProvider } from '@kilocode/worker-utils/sandbox-allocation';
 import * as z from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
@@ -8,7 +9,6 @@ import type { SessionId, InterruptResult, TRPCContext, SandboxId } from '../../t
 import { fetchSessionMetadata } from '../../session/metadata.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { interruptControlSession } from '../control-plane-session.js';
 import {
@@ -38,6 +38,12 @@ import type { CloudAgentSessionState } from '../../persistence/types.js';
 import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import {
+  getSandboxSelectionCapabilities,
+  isSandboxAllocationAvailable,
+  resolveVercelSelectionReadiness,
+} from '../../sandbox-selection.js';
+import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
 import { authorizeBotExecution } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
 import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
@@ -206,11 +212,7 @@ async function deletePersonalSession(
   if (kiloSessionId === undefined) throw new TRPCError({ code: 'BAD_REQUEST' });
   const getStub = () => getSandboxSessionStub(env, userId, sessionId);
   const identity = { ownerId: userId, cloudAgentSessionId: sessionId, kiloSessionId };
-  const target = await withDORetry(
-    getStub,
-    async stub => stub.preparePersonalSessionDeletion(identity),
-    'preparePersonalSessionDeletion'
-  );
+  const target = await getStub().preparePersonalSessionDeletion(identity);
   if (target === null)
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
   const expectedRuntime = {
@@ -239,12 +241,7 @@ async function deletePersonalSession(
     }
     throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'session_deletion_unavailable' });
   }
-  const deleted = await withDORetry(
-    getStub,
-    (stub): Promise<boolean | 'revocation-pending'> =>
-      stub.deletePersonalSessionIfCurrent({ ...target.receipt, generation }),
-    'deletePersonalSessionIfCurrent'
-  );
+  const deleted = await getStub().deletePersonalSessionIfCurrent({ ...target.receipt, generation });
   if (deleted === 'revocation-pending') {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
@@ -274,10 +271,7 @@ async function deleteSessionResources(
     const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 
     const metadata = await fetchSessionMetadata(env, userId, sessionId);
-    if (
-      !metadata &&
-      !(await withDORetry(getStub, stub => stub.hasBotReservation(), 'hasBotReservation'))
-    ) {
+    if (!metadata && !(await getStub().hasBotReservation())) {
       logger.info('Session not found or already deleted');
       return { success: true, message: 'Session not found or already deleted' };
     }
@@ -289,7 +283,7 @@ async function deleteSessionResources(
     }
 
     try {
-      const result = await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      const result = await getStub().deleteSession();
       if (result === 'revocation-pending') {
         throw new TRPCError({
           code: 'SERVICE_UNAVAILABLE',
@@ -490,11 +484,7 @@ export function createSessionManagementHandlers() {
 
           try {
             const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-            return await withDORetry(
-              getStub,
-              stub => stub.cancelQueuedMessage(input.messageId),
-              'cancelQueuedMessage'
-            );
+            return await getStub().cancelQueuedMessage(input.messageId);
           } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.withFields({ error: errorMsg }).error('Failed to cancel queued message');
@@ -751,19 +741,8 @@ export function createSessionManagementHandlers() {
         });
 
         try {
-          return await withDORetry(
-            () => () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-            async getStub => {
-              try {
-                return GetSandboxStatusOutput.parse(await getStub().getSandboxStatus());
-              } catch (error) {
-                throw Object.assign(new Error('Sandbox status unavailable'), {
-                  retryable:
-                    error instanceof Error && 'retryable' in error && error.retryable === true,
-                });
-              }
-            },
-            'getSandboxStatus'
+          return GetSandboxStatusOutput.parse(
+            await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).getSandboxStatus()
           );
         } catch {
           return {
@@ -848,11 +827,11 @@ export function createSessionManagementHandlers() {
           const sandboxStatus: 'healthy' | 'destroyed' | 'unreachable' | 'unknown' =
             await (async (): Promise<'healthy' | 'destroyed' | 'unreachable' | 'unknown'> => {
               try {
-                const snapshot = await withDORetry(
-                  () => getSandboxSessionStub(env, userId, sessionId),
-                  stub => stub.getSandboxStatus(),
-                  'getSandboxStatus'
-                );
+                const snapshot = await getSandboxSessionStub(
+                  env,
+                  userId,
+                  sessionId
+                ).getSandboxStatus();
                 return sandboxStatusFromLifecycle(snapshot.status);
               } catch (error) {
                 logger
@@ -862,6 +841,59 @@ export function createSessionManagementHandlers() {
               }
             })();
 
+          const storedAllocation = metadata.workspace?.sandboxAllocation;
+          // Continuation reuses only compute the owner can still select. The
+          // default placement needs no check, and a non-review session has no
+          // review allocation to authorize.
+          const isCodeReviewSession =
+            metadata.identity.billingOrigin === CODE_REVIEW_PLATFORM ||
+            metadata.identity.createdOnPlatform === CODE_REVIEW_PLATFORM;
+          let sandboxAllocationAuthorized: boolean | undefined;
+          if (isCodeReviewSession) {
+            if (storedAllocation === undefined) {
+              sandboxAllocationAuthorized = true;
+            } else {
+              try {
+                const owner = {
+                  userId: metadata.identity.userId,
+                  ...(metadata.identity.orgId === undefined
+                    ? {}
+                    : { orgId: metadata.identity.orgId }),
+                };
+                // Reuse needs an allocation the owner can use now, including a
+                // Vercel runtime that carries the review publishing tools.
+                const readiness =
+                  getSandboxAllocationProvider(storedAllocation) === 'vercel'
+                    ? await resolveVercelSelectionReadiness(env, owner, 'review', ctx.executionCtx)
+                    : {};
+                const capabilities = await getSandboxSelectionCapabilities(env, owner, {
+                  ...(metadata.repository === undefined
+                    ? {}
+                    : { repositoryType: metadata.repository.type }),
+                  capability: 'review',
+                  ...readiness,
+                  ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+                });
+                sandboxAllocationAuthorized = isSandboxAllocationAvailable(
+                  capabilities,
+                  storedAllocation
+                );
+              } catch (error) {
+                // Keep authorization fail-closed, but make a failed lookup
+                // distinguishable from a revoked allocation in telemetry.
+                logger
+                  .withFields({
+                    logTag: 'sandbox_allocation_authorization_lookup_failed',
+                    orgId: metadata.identity.orgId ?? '(personal)',
+                    sandboxAllocation: storedAllocation,
+                    error: error instanceof Error ? error.message : String(error),
+                  })
+                  .warn('Sandbox allocation authorization lookup failed');
+                sandboxAllocationAuthorized = false;
+              }
+            }
+          }
+
           return {
             cloudAgentSessionId: sessionId,
             sandboxId,
@@ -869,6 +901,8 @@ export function createSessionManagementHandlers() {
             executionHealth,
             activeExecutionId: activeExecutionId ?? undefined,
             activeExecutionStatus,
+            ...(storedAllocation === undefined ? {} : { sandboxAllocation: storedAllocation }),
+            ...(sandboxAllocationAuthorized === undefined ? {} : { sandboxAllocationAuthorized }),
           };
         });
       }),

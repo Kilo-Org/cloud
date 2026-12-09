@@ -70,6 +70,15 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendSignInMethodChangeCodeEmail: jest.fn(async () => ({ sent: true })),
 }));
 
+const mockDeliverAccountImport = jest.fn<Promise<{ result: { outcome: string } }>, [unknown]>();
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
+  webMirrorAccountOperator: () => ({
+    emailExists: jest.fn(async () => null),
+    deliverAccountImport: mockDeliverAccountImport,
+  }),
+}));
+
 import { encode, type JWT } from 'next-auth/jwt';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -78,6 +87,7 @@ import {
   device_sessions,
   magic_link_tokens,
   organization_audit_logs,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
   type User,
@@ -104,6 +114,7 @@ import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { AccountLinkingProviders } from '@/lib/auth/provider-metadata';
 import { linkAccountToExistingUser } from '@/lib/user';
+import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { SIGN_IN_METHOD_CHANGE_REFUSAL_CODES } from '@/lib/auth/sign-in-method-change-codes';
 import { SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
@@ -172,10 +183,7 @@ async function insertSsoMember(fields: Partial<User> = {}) {
   const domain = `sso-${randomUUID().slice(0, 8)}.example.com`;
   const creator = await insertUser();
   const organization = await createTestOrganization('SSO org', creator.id, 0);
-  await db
-    .update(organizations)
-    .set({ sso_domain: domain })
-    .where(eq(organizations.id, organization.id));
+  await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
   const member = await insertUser({ google_user_email: `member@${domain}`, ...fields });
   return { member, organization };
 }
@@ -875,6 +883,40 @@ describe('user.unlinkAuthProvider', () => {
         message: 'User unlinked a GitHub sign-in method',
       }),
     ]);
+  });
+
+  it('keeps the one-time code when the account copy must retry', async () => {
+    const user = await insertUser({
+      google_user_email: `copy-code-${randomUUID()}@gmail.com`,
+    });
+    // A Google row whose address is the account's own proves the mirror's primary.
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'google',
+      provider_account_id: `google-${user.id}`,
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+    await addProvider(user.id, 'github');
+    await enqueueUtsAccountImport(user.id);
+    await setSessionCookie(user);
+    const caller = await createSessionCallerForUser(user.id);
+    const { code, challengeId } = await requestCode(caller, 'unlink', 'github');
+
+    mockDeliverAccountImport
+      .mockResolvedValue({ result: { outcome: 'imported' } })
+      .mockResolvedValueOnce({ result: { outcome: 'unavailable' } });
+
+    await expect(
+      caller.user.unlinkAuthProvider({ provider: 'github', code, challengeId })
+    ).rejects.toEqual(refusedWith(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.copyPending));
+    expect(await providersOf(user.id)).toEqual(['github', 'google']);
+
+    // The retry settles the copy and succeeds with the same code: it was never spent.
+    await expect(
+      caller.user.unlinkAuthProvider({ provider: 'github', code, challengeId })
+    ).resolves.toEqual({ success: true });
+    expect(await providersOf(user.id)).toEqual(['google']);
   });
 });
 

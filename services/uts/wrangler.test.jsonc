@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration for vitest-pool-workers. Every value is local and synthetic.
+  // Test configuration for @cloudflare/vitest-plugin. Every value is local and synthetic.
   "name": "uts-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-10",
@@ -47,6 +47,11 @@
       "binding": "IDENTITY_STORE_PAT",
       "id": "uts-test-identity-store-pat",
       "localConnectionString": "postgres://uts_pat_a:unused@127.0.0.1:1/uts",
+    },
+    {
+      "binding": "IDENTITY_STORE_OPERATOR",
+      "id": "uts-test-identity-store-operator",
+      "localConnectionString": "postgres://uts_kid_revoker_a:unused@127.0.0.1:1/uts",
     },
   ],
   // The mint Worker's SignerKeys and FeedReads entrypoints as the development feed Worker binds

@@ -71,11 +71,11 @@ describe('ai-gateway route facades', () => {
   );
 
   test.each([
-    ['[...path]', llmProxy.maxDuration, 800],
-    ['audio/transcriptions', audioTranscriptions.maxDuration, 800],
-    ['embeddings', embeddings.maxDuration, 800],
-    ['fim/completions', fimCompletions.maxDuration, 800],
-    ['systemone', systemOne.maxDuration, 800],
+    ['[...path]', llmProxy.maxDuration, 1800],
+    ['audio/transcriptions', audioTranscriptions.maxDuration, 1800],
+    ['embeddings', embeddings.maxDuration, 1800],
+    ['fim/completions', fimCompletions.maxDuration, 1800],
+    ['systemone', systemOne.maxDuration, 1800],
   ])('%s keeps its route duration limit', (_route, maxDuration, expected) => {
     expect(maxDuration).toBe(expected);
   });

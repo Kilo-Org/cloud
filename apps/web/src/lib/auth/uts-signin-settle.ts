@@ -1,4 +1,4 @@
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, isNull, ne } from 'drizzle-orm';
 import {
   kilocode_users as users,
   organization_memberships,
@@ -37,7 +37,8 @@ export async function pendingAuthority(tx: DrizzleTransaction, subject: string) 
     where: and(
       eq(effects.stream, 'user'),
       eq(effects.subject, subject),
-      ne(effects.kind, 'membership')
+      ne(effects.kind, 'membership'),
+      isNull(effects.dead_reason)
     ),
     columns: { operation_id: true },
   });

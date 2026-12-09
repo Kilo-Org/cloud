@@ -4,31 +4,23 @@ import {
   UTS_RUNTIME_HANDLE_AUDIENCE,
   type RuntimeHandleBinding,
 } from '@kilocode/uts-contracts';
-import { and, eq, exists, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
-import { accounts, orgMemberships, runtimeHandles, sandboxGrants } from '../db/schema';
+import { accounts, runtimeHandles, sandboxGrants } from '../db/schema';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
+import { orgAuthorityIsMember } from '../subjects/selected-sso';
 
-function liveAuthority(db: UtsDb) {
+/** The account and its revocation cut-off still admit the handle's grant. */
+function liveSubject(db: UtsDb) {
   return and(
     eq(accounts.status, 'active'),
-    subjectNotRevoked(db, accounts.id, sandboxGrants.createdAt),
-    or(
-      isNull(sandboxGrants.orgId),
-      exists(
-        db
-          .select({ id: orgMemberships.orgId })
-          .from(orgMemberships)
-          .where(
-            and(
-              eq(orgMemberships.orgId, sandboxGrants.orgId),
-              eq(orgMemberships.accountId, sandboxGrants.accountId),
-              eq(orgMemberships.status, 'active')
-            )
-          )
-      )
-    )
+    subjectNotRevoked(db, accounts.id, sandboxGrants.createdAt)
   );
 }
 
@@ -46,7 +38,8 @@ export async function issueRuntimeHandle(
   environment: string,
   hash: Buffer,
   previousHash: Buffer | null,
-  binding: RuntimeHandleBinding
+  binding: RuntimeHandleBinding,
+  authority: OrgAuthorityAnswer | null
 ) {
   if (
     !binding.sandboxSessionKey ||
@@ -55,7 +48,7 @@ export async function issueRuntimeHandle(
     return null;
 
   const deadline = sql`least(to_timestamp(${binding.exp}::double precision), date_trunc('second', ${sandboxGrants.expiresAt}), to_timestamp(${binding.iat}::double precision) + interval '24 hours')`;
-  const [authority] = await tx
+  const [grant] = await tx
     .select({
       id: sandboxGrants.id,
       accountId: sandboxGrants.accountId,
@@ -75,22 +68,22 @@ export async function issueRuntimeHandle(
       )
     )
     .for('update');
-  if (!authority || authority.status !== 'active' || !authority.validTime) return null;
+  if (!grant || grant.status !== 'active' || !grant.validTime) return null;
 
   const [live] = await tx
     .select({ id: accounts.id })
     .from(sandboxGrants)
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
-    .where(and(eq(sandboxGrants.id, authority.id), liveAuthority(tx)));
-  if (!live) return null;
+    .where(and(eq(sandboxGrants.id, grant.id), liveSubject(tx)));
+  if (!live || !orgAuthorityIsMember(authority)) return null;
 
   const json = sql`${JSON.stringify(binding)}::jsonb`;
-  const newExpiry = sql`least(${runtimeHandles.expiresAt}, ${authority.expiry}::timestamptz)`;
+  const newExpiry = sql`least(${runtimeHandles.expiresAt}, ${grant.expiry}::timestamptz)`;
   const [held] = await tx
     .select({
       deadline: sql<string>`${newExpiry}::text`,
       expiry: sql<number>`extract(epoch FROM ${newExpiry})::bigint::double precision`,
-      acceptable: sql<boolean>`(${runtimeHandles.expiresAt} > ${authority.requestTime}::timestamptz
+      acceptable: sql<boolean>`(${runtimeHandles.expiresAt} > ${grant.requestTime}::timestamptz
       AND (${runtimeHandles.binding} - 'exp') #- '{fence,connectionId}' #- '{fence,connectionOrdinal}'
         = (${json} - 'exp') #- '{fence,connectionId}' #- '{fence,connectionOrdinal}'
       AND ((${runtimeHandles.binding} -> 'fence') IS NOT DISTINCT FROM (${json} -> 'fence') OR (
@@ -101,57 +94,71 @@ export async function issueRuntimeHandle(
       reused: sql<boolean>`coalesce(${runtimeHandles.credentialHash} = ${previousHash} AND ${runtimeHandles.binding} = jsonb_set(${json}, '{exp}', to_jsonb(extract(epoch FROM ${newExpiry})::bigint)), false)`,
     })
     .from(runtimeHandles)
-    .where(eq(runtimeHandles.sandboxGrantId, authority.id));
+    .where(eq(runtimeHandles.sandboxGrantId, grant.id));
   if (held && !held.acceptable) return null;
-  const checked = { ...binding, exp: held?.expiry ?? authority.expiryEpoch };
+  const checked = { ...binding, exp: held?.expiry ?? grant.expiryEpoch };
   if (!held?.reused) {
     const values = {
       credentialHash: hash,
       binding: checked,
-      expiresAt: held?.deadline ?? authority.expiry,
+      expiresAt: held?.deadline ?? grant.expiry,
     };
     await tx
       .insert(runtimeHandles)
-      .values({ sandboxGrantId: authority.id, ...values })
+      .values({ sandboxGrantId: grant.id, ...values })
       .onConflictDoUpdate({ target: runtimeHandles.sandboxGrantId, set: values });
   }
   await writeSessionAudit(tx, {
     environment,
     type: 'ai.kilo.uts.runtime_handle.issued',
     activity: held ? 2 : 1,
-    accountId: authority.accountId,
+    accountId: grant.accountId,
     system: true,
     attributes: {
-      grantId: authority.id,
+      grantId: grant.id,
       runtimeGrantId: checked.grantId,
       workload: 'cloud-agent-next',
-      org: authority.orgId,
+      org: grant.orgId,
     },
   });
   return {
-    claims: claims(checked, authority.accountId, authority.orgId),
+    claims: claims(checked, grant.accountId, grant.orgId),
     reused: held?.reused ?? false,
   };
 }
 
-export async function verifyRuntimeHandle(db: UtsDb, hash: Buffer, expiryOnly: boolean) {
+export async function verifyRuntimeHandle(
+  db: UtsDb,
+  ports: AuthorityPorts,
+  hash: Buffer,
+  expiryOnly: boolean
+) {
+  // The handle names its organization; that is all the pre-read may depend on, so the authority
+  // is resolved before the liveness check. The check itself runs after the Web answer, so a
+  // handle, grant or account revoked while the read was in flight is observed, never cached.
   const [row] = await db
     .select({ binding: runtimeHandles.binding, accountId: accounts.id, orgId: sandboxGrants.orgId })
+    .from(runtimeHandles)
+    .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
+    .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
+    .where(eq(runtimeHandles.credentialHash, hash));
+  if (row === undefined) return null;
+  if (expiryOnly) return claims(row.binding, row.accountId, row.orgId);
+  const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
+  const [live] = await db
+    .select({ binding: runtimeHandles.binding })
     .from(runtimeHandles)
     .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(
       and(
         eq(runtimeHandles.credentialHash, hash),
-        expiryOnly
-          ? undefined
-          : and(
-              gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
-              gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
-              eq(sandboxGrants.status, 'active'),
-              liveAuthority(db)
-            )
+        gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
+        gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
+        eq(sandboxGrants.status, 'active'),
+        liveSubject(db)
       )
     );
-  return row ? claims(row.binding, row.accountId, row.orgId) : null;
+  if (live === undefined) return null;
+  return orgAuthorityIsMember(authority) ? claims(live.binding, row.accountId, row.orgId) : null;
 }

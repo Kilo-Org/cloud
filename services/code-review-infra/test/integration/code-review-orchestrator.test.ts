@@ -3,6 +3,7 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare
 import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import type { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
+import { app } from '../../src/index';
 import {
   buildGitHubCloudReviewSkillCue,
   GITHUB_CLOUD_REVIEW_SKILL_NAME,
@@ -11,7 +12,7 @@ import {
   BITBUCKET_CLOUD_REVIEW_SKILL_NAME,
   buildBitbucketCloudReviewSkillCue,
 } from '../../src/bitbucket-cloud-review-skill';
-import type { CodeReview, Owner, SessionInput } from '../../src/types';
+import type { CodeReview, Env, Owner, SessionInput } from '../../src/types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
 import {
   CODE_REVIEW_STS_AUDIENCE,
@@ -94,11 +95,11 @@ function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
 
 let signer: TestSigner;
 
-async function fetchReview(
-  route: ReviewRouteName,
-  path: string,
-  init?: RequestInit
-): Promise<Response> {
+beforeAll(async () => {
+  signer = await testSigner();
+});
+
+async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): Promise<Headers> {
   const token = await signToken(
     signer,
     serviceClaims({
@@ -111,7 +112,10 @@ async function fetchReview(
   );
   const headers = new Headers(init?.headers);
   headers.set('Authorization', `Bearer ${token}`);
+  return headers;
+}
 
+async function withStsJwksFetch<T>(run: () => Promise<T>): Promise<T> {
   const upstreamFetch = globalThis.fetch;
   globalThis.fetch = async (input, options) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -119,10 +123,36 @@ async function fetchReview(
     return upstreamFetch(input, options);
   };
   try {
-    return await SELF.fetch(`https://worker.test${path}`, { ...init, headers });
+    return await run();
   } finally {
     globalThis.fetch = upstreamFetch;
   }
+}
+
+async function fetchReview(
+  route: ReviewRouteName,
+  path: string,
+  init?: RequestInit
+): Promise<Response> {
+  const headers = await signedReviewHeaders(route, init);
+  return withStsJwksFetch(() => SELF.fetch(`https://worker.test${path}`, { ...init, headers }));
+}
+
+/**
+ * Run one review route against a fake orchestrator namespace. The failure is injected on the
+ * Worker side of the stub, so the route's own call count is what the test observes.
+ */
+async function fetchReviewWithOrchestrator(
+  route: ReviewRouteName,
+  path: string,
+  init: RequestInit | undefined,
+  orchestrator: Env['CODE_REVIEW_ORCHESTRATOR']
+): Promise<Response> {
+  const headers = await signedReviewHeaders(route, init);
+  const bindings = { ...env, CODE_REVIEW_ORCHESTRATOR: orchestrator } as unknown as Env;
+  return withStsJwksFetch(() =>
+    app.request(`https://worker.test${path}`, { ...init, headers }, bindings)
+  );
 }
 
 function postReview(
@@ -356,10 +386,6 @@ async function expectPrepareFailureSchedulesFreshRetry(
 
 describe('CodeReviewOrchestrator recovery', () => {
   const originalFetch = globalThis.fetch;
-
-  beforeAll(async () => {
-    signer = await testSigner();
-  });
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -2827,6 +2853,102 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(updateBody).not.toHaveProperty('gitlabCodeReviewRepositoryUrl');
   });
 
+  function followupFetchMock(input: { health: Record<string, unknown> }) {
+    return vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/getSessionHealth')) {
+        return trpcSuccess({
+          cloudAgentSessionId: 'agent_previous_allocation',
+          sandboxStatus: 'healthy',
+          executionHealth: 'none',
+          ...input.health,
+        });
+      }
+      if (url.includes('/trpc/updateSession')) {
+        return trpcSuccess({ success: true });
+      }
+      if (url.includes('/trpc/sendMessageV2')) {
+        return trpcSuccess({ executionId: 'exec-followup', status: 'running' });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcSuccess({
+          cloudAgentSessionId: 'agent-fresh-allocation',
+          kiloSessionId: 'ses_fresh_allocation',
+        });
+      }
+      if (url.includes('/trpc/initiateFromKilocodeSessionV2')) {
+        return trpcSuccess({ executionId: 'exec-fresh', status: 'running' });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+  }
+
+  async function runFollowupWith(input: SessionInput): Promise<void> {
+    const stub = getReviewStub();
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({
+          previousCloudAgentSessionId: 'agent_previous_allocation',
+          sessionInput: input,
+        })
+      );
+      await state.storage.setAlarm(Date.now() + 30_000);
+    });
+    const ran = await runDurableObjectAlarm(stub);
+    expect(ran).toBe(true);
+  }
+
+  it('continues a follow-up when the stored allocation matches and is authorized', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: true },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(true);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(false);
+  });
+
+  it('starts a fresh session when the review chose a new allocation', async () => {
+    const fetchMock = followupFetchMock({ health: {} });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
+    expect(hasFetchCall(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toBe(true);
+  });
+
+  it('starts a fresh session when the review resets to the Kilo default', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: true },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith(gitlabSessionInput());
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
+  });
+
+  it('starts a fresh session when the stored allocation is no longer authorized', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: false },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
+  });
+
   it('skips continuation and prepares a fresh session when previous sandbox is unreachable', async () => {
     const stub = getReviewStub();
     const previousSessionId = 'agent_previous_unreachable';
@@ -3515,7 +3637,40 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('terminal cleanup alarm still deletes storage', async () => {
+  it('keeps the queued state when the status write fails', async () => {
+    const stub = getReviewStub();
+    const review = codeReview();
+    const fetchMock = vi.fn(
+      async () => new Response('cloud-agent should not be called', { status: 500 })
+    );
+    globalThis.fetch = fetchMock;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put('state', review);
+      });
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const fault = vi
+          .spyOn(state.storage, 'put')
+          .mockRejectedValue(new Error('state write failed'));
+        try {
+          await expect(instance.runReview()).rejects.toThrow('state write failed');
+          // A failed write leaves storage and the cache on the previous state.
+          expect(await state.storage.get<CodeReview>('state')).toEqual(review);
+          expect((await instance.getStatus())?.status).toBe('queued');
+        } finally {
+          fault.mockRestore();
+        }
+      });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('terminal cleanup alarm deletes storage and the warm cache', async () => {
     const stub = getReviewStub();
 
     await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
@@ -3526,6 +3681,7 @@ describe('CodeReviewOrchestrator recovery', () => {
           completedAt: new Date().toISOString(),
         })
       );
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
       await state.storage.setAlarm(Date.now() + 60_000);
     });
 
@@ -3534,8 +3690,142 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(ran).toBe(true);
     const stored = await runInDurableObject(
       stub,
-      async (_instance: CodeReviewOrchestrator, state) => state.storage.get('state')
+      async (_instance: CodeReviewOrchestrator, state) => ({
+        keys: [...(await state.storage.list()).keys()],
+        alarm: await state.storage.getAlarm(),
+      })
     );
-    expect(stored).toBeUndefined();
+    expect(stored).toEqual({ keys: [], alarm: null });
+
+    // The object stays warm; it must not answer for the deleted review from memory.
+    await expect(stub.getStatus()).resolves.toBeNull();
+    // Read the rejection in-process: a rejected RPC promise warns as an unhandled rejection in
+    // workerd even when the assertion catches it.
+    await expect(
+      runInDurableObject(stub, async instance => {
+        try {
+          await instance.status();
+          return null;
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
+      })
+    ).resolves.toBe('Review not found');
+  });
+});
+
+describe('native Durable Object retry policy', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('repeats empty getStatus and status reads without writing', async () => {
+    const stub = getReviewStub();
+
+    await expect(stub.getStatus()).resolves.toBeNull();
+    await expect(stub.getStatus()).resolves.toBeNull();
+    try {
+      await stub.status();
+      expect.unreachable('status() must reject when no state exists');
+    } catch (error) {
+      expect(String(error)).toContain('Review not found');
+    }
+    await expect(stub.getStatus()).resolves.toBeNull();
+
+    await expect(storedReview(stub)).resolves.toBeUndefined();
+    await expect(storedAlarm(stub)).resolves.toBeNull();
+  });
+
+  it('returns identical state on repeated getStatus and status reads', async () => {
+    const stub = getReviewStub();
+    const review = codeReview({
+      status: 'running',
+      sessionId: 'agent-reading',
+      cliSessionId: 'ses_reading',
+      startedAt: '2026-12-07T10:00:00.000Z',
+    });
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', review);
+    });
+
+    const first = await stub.getStatus();
+    const second = await stub.getStatus();
+    const third = await stub.status();
+
+    expect(first).toMatchObject({
+      reviewId: review.reviewId,
+      status: 'running',
+      sessionId: 'agent-reading',
+      cliSessionId: 'ses_reading',
+    });
+    expect(second).toEqual(first);
+    expect(third).toEqual(first);
+    await expect(storedReview(stub)).resolves.toEqual(review);
+    await expect(storedAlarm(stub)).resolves.toBeNull();
+  });
+
+  const failureModes: Array<{ retryable?: boolean; overloaded?: boolean }> = [
+    { retryable: true },
+    { retryable: true, overloaded: true },
+    { overloaded: true },
+  ];
+
+  function fakeOrchestrator(
+    method: 'start' | 'cancel',
+    failure: { retryable?: boolean; overloaded?: boolean }
+  ) {
+    const operation = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('transient DO failure'), failure));
+    const namespace = {
+      idFromName: vi.fn((name: string) => `fake:${name}`),
+      get: vi.fn(() => ({ [method]: operation })),
+    } as unknown as Env['CODE_REVIEW_ORCHESTRATOR'];
+    return { namespace, operation };
+  }
+
+  it.each(failureModes)('runs start once when the DO fails with %o', async failure => {
+    const { namespace, operation } = fakeOrchestrator('start', failure);
+
+    const response = await fetchReviewWithOrchestrator(
+      'dispatch',
+      '/review',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewId: crypto.randomUUID(),
+          authToken: 'test-auth-token',
+          sessionInput: sessionInput(),
+          owner: personalOwner(),
+          agentVersion: 'v2',
+        }),
+      },
+      namespace
+    );
+
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
+  });
+
+  it.each(failureModes)('runs cancel once when the DO fails with %o', async failure => {
+    const { namespace, operation } = fakeOrchestrator('cancel', failure);
+
+    const response = await fetchReviewWithOrchestrator(
+      'cancel',
+      `/reviews/${crypto.randomUUID()}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'stop' }),
+      },
+      namespace
+    );
+
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
   });
 });

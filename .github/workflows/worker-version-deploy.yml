@@ -30,6 +30,7 @@ on:
           - latency-ingest
           - model-eval-ingest
           - models-health-check
+          - web-health-check
           - notifications
           - nteract-pages-outputs
           - o11y
@@ -56,7 +57,7 @@ permissions: {}
 
 jobs:
   deploy:
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker != 'o11y'
     # The called job keeps deploy-workers.yml's existing STS identity and environment.
     uses: ./.github/workflows/deploy-workers.yml
     permissions:
@@ -65,5 +66,23 @@ jobs:
       id-token: write
     with:
       pinned_worker: ${{ inputs.worker }}
+      pinned_version_id: ${{ inputs.version_id }}
+      pinned_reason: ${{ inputs.reason }}
+
+  # o11y needs the account-wide Workers Scripts Write group for its Pipelines bindings, so its pin
+  # runs in its own workflow, under its own STS policy, and never through deploy-workers.yml.
+  deploy-o11y:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.worker == 'o11y'
+    # Queue on the shared Worker deploy lock the deploy-workers.yml call would take.
+    concurrency:
+      group: deploy-workers-production
+      cancel-in-progress: false
+      queue: max
+    uses: ./.github/workflows/deploy-o11y.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    with:
       pinned_version_id: ${{ inputs.version_id }}
       pinned_reason: ${{ inputs.reason }}

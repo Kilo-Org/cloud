@@ -1,4 +1,6 @@
 import { AdmitExportSchema, DownloadRequestSchema } from './contracts';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
+import { clientGeoHashKey } from './secrets';
 import type { ExportEnv } from './worker';
 import type { ExportQueueMessage } from './contracts';
 import { dispatchExport } from './dispatch';
@@ -300,10 +302,21 @@ export default {
       );
     }
     if (authentication.status !== 'authenticated') {
-      logExportEvent('warn', 'export_http_unauthorized', {
-        method: request.method,
-        path: url.pathname,
-      });
+      // The refusal is already decided. The line is scheduled, never awaited: a cold STS bundle
+      // must not delay it, and a request that presented the retired shared key must not read the
+      // bundle at all (its line then omits the network hash).
+      const log = (async () => {
+        const hashKey = request.headers.has(LEGACY_SERVICE_HEADER)
+          ? undefined
+          : await clientGeoHashKey(env, ctx);
+        logExportEvent('warn', 'export_http_unauthorized', {
+          method: request.method,
+          path: url.pathname,
+          ...(await clientGeoContext(request, { hashKey })),
+        });
+      })();
+      if (ctx !== undefined) ctx.waitUntil(log);
+      else void log;
       return authentication.status === 'refused'
         ? authentication.response
         : Response.json({ error: 'Unauthorized' }, { status: 401 });

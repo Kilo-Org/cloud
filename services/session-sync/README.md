@@ -455,6 +455,73 @@ same permanent tombstone and quota-release path as explicit deletion. The servic
 had no stored sessions before this retention-enabled cutover, so every session is
 created with its own retention alarm.
 
+### Hosted session lifecycle
+
+A hosted Cloud Agent session is created before its sandbox exists. The Cloud Agent
+control plane call to `POST /internal/sessions/:id/precreate` reserves the tenant
+quota and the creator's summary index entry first, then writes the session with
+`source_id = null`, `producer_epoch` 0 or 1, `retention_policy = 'hosted_explicit'`,
+and its Cloud Agent binding. An identical replay is a no-op; a different creator,
+tenant, allocation, or Cloud Agent session ID fails with `source_conflict`, and a
+tombstone returns `session_deleted`.
+
+Hosted write authority is the authenticated runtime allocation, never a null
+`source_id`. The Cloud Agent upload credential carries an optional `allocationID`
+and `producerEpoch`; the Worker keeps them beside the principal. Every hosted
+mutation (`PUT /v1/sessions/:id`, batches, status, blob begin/abort/commit) requires
+`hosted_allocation_id` to equal that allocation and, when supplied, `producer_epoch`
+to equal the committed epoch. A human or local CLI credential never authors one, and
+a hosted allocation never creates its own session. The first runner registration
+binds `source_id` only after that check; an identical retry is a no-op.
+
+A sandbox replacement is a compare-and-set transition:
+`POST /internal/sessions/:id/advance-lease` with `{expectedEpoch, transitionId,
+nextAllocationID}` advances the epoch by one, installs the next allocation, clears
+`source_id`, clears the receipt tail, and restarts the capture position at zero. The
+monotonic revision, the entities, and the lifetime batch count survive. The
+persisted `transitionId` replays the committed epoch after a lost reply; a
+mismatched expected epoch fails with `epoch_conflict`. A stale allocation is
+rejected on its next write, before any token expiry. A blob attempt records its
+producer epoch, and `commitBlob` revalidates the lease and epoch inside SQLite after
+the R2 `HEAD`; a fenced attempt is refused with `producer_fenced` and only that
+attempt's object is deleted.
+
+Hosted retention never auto-expires: `retention_policy = 'hosted_explicit'`
+schedules no idle deadline and the alarm never tombstones it. Explicit hosted
+deletion (`DELETE /internal/sessions/:id`) and account erasure still tombstone it,
+fence the epoch, purge the relay, release tenant admission, and clean up R2.
+
+Hosted metadata (`PATCH /internal/sessions/:id/metadata`) owns a user rename, a
+hosted status, and an activity mark. `title_override` wins over the CLI's
+auto-generated `session` entity title, and `null` or an empty title clears it. The
+session object writes the tenant summary index only on create, rename, status
+transition, a coalesced activity mark (at most once per 30 seconds), or delete; it
+never writes one per streamed part.
+
+The internal hosted routes admit only STS service tokens, on their own contracts:
+`session-sync:hosted-lifecycle.write` for the `cloud-agent-next` workload, and
+`session-sync:summaries.read` for `web` and `cloud-agent-next`. A mixed credential
+is refused, and there is no legacy arm.
+
+### Per-user summary index
+
+The personal `SessionSyncTenantDO` of each creator stores one compact summary row
+per created session in any tenant: title, status and status time, updated and last
+activity times, Cloud Agent session ID, creating platform, and deletion time. Three
+reads are internal STS routes, all tenant-checked where they return a tenant-scoped
+result:
+
+| Method | Path | Result |
+|---|---|---|
+| POST | `/internal/users/:userID/sessions/summaries` | Up to 200 named sessions, in input order, scoped to `tenant`. |
+| POST | `/internal/users/:userID/sessions/list` | Activity-ordered page filtered by `activeOrRecentSince`, case-insensitive title `search`, `createdOnPlatform`, and `cloudAgentOnly`; `limit` 50 by default, 200 maximum; opaque `nextCursor`. |
+| POST | `/internal/users/:userID/sessions/lookup` | The summary for a `sessionID` or `cloudAgentSessionId`, or JSON `null`. |
+
+A summary update applies only when its `updated_at` is at least the stored value, so
+an out-of-order delivery cannot regress a newer summary. An erased account reads
+empty summaries, and the saved responses never include transcript or credential
+data.
+
 
 ### Request admission
 
@@ -666,11 +733,11 @@ in Logpush-visible URLs. Never log authorization or subprotocol headers.
 
 | Method | Path | Input / result |
 |---|---|---|
-| POST | `/v1/sessions/:id/live-ticket` | `{role:"runner"|"viewer"|"controller"}` → `{ticket,expiresAt}` |
+| POST | `/v1/sessions/:id/live-ticket` | `{role:"runner" | "viewer" | "controller"}` → `{ticket,expiresAt}` |
 | GET | `/v1/sessions/:id/live` | WebSocket upgrade, session-relay ticket |
 | POST | `/v1/sessions/:id/commands` | Same command frame as the controller socket |
 | GET | `/v1/sessions/:id/commands/:commandID` | Command delivery status, never payload |
-| POST | `/v1/presence/ticket` | `{role:"runner"|"viewer"|"controller"}` → `{ticket,expiresAt}` |
+| POST | `/v1/presence/ticket` | `{role:"runner" | "viewer" | "controller"}` → `{ticket,expiresAt}` |
 | GET | `/v1/presence` | WebSocket upgrade, session-presence ticket |
 | POST | `/v1/presence/instances/:instanceID/commands` | Opaque live-only instance command, awaiting reply up to ten seconds |
 | GET | `/v1/sessions?limit=50&cursor=…` | Creator-index page `{version:1,items,cursor}` |

@@ -4067,7 +4067,6 @@
                         "cohere",
                         "deepseek",
                         "fireworks",
-                        "gmicloud",
                         "google",
                         "openai",
                         "minimax",
@@ -4151,342 +4150,850 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "definition": {
-          "type": "object",
-          "properties": {
-            "name": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 100
-            },
-            "base_url": {
-              "type": "string",
-              "format": "uri"
-            },
-            "request_format": {
-              "type": "string",
-              "enum": [
-                "standard",
-                "vertex-anthropic",
-                "vertex-mistral"
-              ]
-            },
-            "api_kinds": {
-              "minItems": 1,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "chat_completions",
-                  "messages",
-                  "responses"
-                ]
-              }
-            },
-            "client_provider": {
-              "type": "string",
-              "enum": [
-                "anthropic",
-                "openai",
-                "openrouter"
-              ]
-            },
-            "reasoning_format": {
-              "type": "string",
-              "enum": [
-                "reasoning-details",
-                "reasoning-content",
-                "reasoning",
-                "gemini-thought",
-                "mistral-thinking"
-              ]
-            },
-            "send_prompt_cache_key": {
-              "type": "boolean"
-            },
-            "disable_url_suffix": {
-              "type": "boolean"
-            },
-            "extra_headers": {
+          "oneOf": [
+            {
               "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1000,
-                "pattern": "^[\\x20-\\x7e]+$"
-              }
-            },
-            "extra_body": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {}
-            },
-            "remove_from_body": {
-              "maxItems": 20,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "maxLength": 200
-              }
-            },
-            "reasoning_effort_map": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "minimal",
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh",
-                  "max"
-                ]
-              },
-              "additionalProperties": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "minimal",
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh",
-                  "max"
-                ]
-              }
-            },
-            "models": {
-              "minItems": 1,
-              "maxItems": 500,
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "flags": {
-                    "readOnly": true,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "recommended",
-                        "vision",
-                        "reasoning"
-                      ]
-                    }
-                  },
-                  "id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200,
-                    "pattern": "^[a-z0-9._/-]+$"
-                  },
-                  "internal_id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 500
-                  },
-                  "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
-                  },
-                  "context_length": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "max_completion_tokens": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "serve_catalog_models": {
-                    "type": "boolean"
-                  },
-                  "reasoning_options": {
-                    "minItems": 1,
-                    "maxItems": 2,
-                    "type": "array",
-                    "items": {
-                      "oneOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string",
-                              "const": "toggle"
-                            }
-                          },
-                          "required": [
-                            "type"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string",
-                              "const": "effort"
-                            },
-                            "values": {
-                              "type": "array",
-                              "items": {
-                                "anyOf": [
-                                  {
-                                    "type": "null"
-                                  },
-                                  {
-                                    "type": "string",
-                                    "enum": [
-                                      "none",
-                                      "minimal",
-                                      "low",
-                                      "medium",
-                                      "high",
-                                      "xhigh",
-                                      "max"
-                                    ]
-                                  },
-                                  {
-                                    "type": "string",
-                                    "const": "default"
-                                  }
-                                ]
-                              }
-                            }
-                          },
-                          "required": [
-                            "type",
-                            "values"
-                          ]
-                        }
-                      ]
-                    }
-                  },
-                  "base_url": {
-                    "type": "string",
-                    "format": "uri"
-                  },
-                  "request_format": {
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "standard"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "api_key",
+                    "x-api-key",
+                    "service_account"
+                  ]
+                },
+                "base_url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "api_kinds": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
                     "type": "string",
                     "enum": [
-                      "standard",
-                      "vertex-anthropic",
-                      "vertex-mistral"
+                      "chat_completions",
+                      "messages",
+                      "responses"
                     ]
-                  },
-                  "api_kinds": {
-                    "minItems": 1,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "chat_completions",
-                        "messages",
-                        "responses"
-                      ]
-                    }
-                  },
-                  "client_provider": {
-                    "type": "string",
-                    "enum": [
-                      "anthropic",
-                      "openai",
-                      "openrouter"
-                    ]
-                  },
-                  "reasoning_format": {
-                    "type": "string",
-                    "enum": [
-                      "reasoning-details",
-                      "reasoning-content",
-                      "reasoning",
-                      "gemini-thought",
-                      "mistral-thinking"
-                    ]
-                  },
-                  "send_prompt_cache_key": {
-                    "type": "boolean"
-                  },
-                  "disable_url_suffix": {
-                    "type": "boolean"
-                  },
-                  "extra_headers": {
-                    "type": "object",
-                    "propertyNames": {
-                      "type": "string"
-                    },
-                    "additionalProperties": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 1000,
-                      "pattern": "^[\\x20-\\x7e]+$"
-                    }
-                  },
-                  "extra_body": {
-                    "type": "object",
-                    "propertyNames": {
-                      "type": "string"
-                    },
-                    "additionalProperties": {}
-                  },
-                  "remove_from_body": {
-                    "maxItems": 20,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "maxLength": 200
-                    }
-                  },
-                  "reasoning_effort_map": {
-                    "type": "object",
-                    "propertyNames": {
-                      "type": "string",
-                      "enum": [
-                        "none",
-                        "minimal",
-                        "low",
-                        "medium",
-                        "high",
-                        "xhigh",
-                        "max"
-                      ]
-                    },
-                    "additionalProperties": {
-                      "type": "string",
-                      "enum": [
-                        "none",
-                        "minimal",
-                        "low",
-                        "medium",
-                        "high",
-                        "xhigh",
-                        "max"
-                      ]
-                    }
                   }
                 },
-                "required": [
-                  "id",
-                  "internal_id",
-                  "context_length",
-                  "max_completion_tokens"
-                ]
-              }
+                "client_api": {
+                  "type": "string",
+                  "enum": [
+                    "chat_completions",
+                    "messages",
+                    "responses"
+                  ]
+                },
+                "disable_url_suffix": {
+                  "type": "boolean"
+                },
+                "reasoning_format": {
+                  "type": "string",
+                  "enum": [
+                    "reasoning-details",
+                    "reasoning-content",
+                    "reasoning",
+                    "gemini-thought",
+                    "mistral-thinking"
+                  ]
+                },
+                "send_prompt_cache_key": {
+                  "type": "boolean"
+                },
+                "send_max_completion_tokens": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "extra_headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                    "pattern": "^[\\x20-\\x7e]+$"
+                  }
+                },
+                "extra_body": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "remove_from_body": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "reasoning_effort_map": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "models": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "flags": {
+                        "readOnly": true,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "recommended",
+                            "vision",
+                            "reasoning"
+                          ]
+                        }
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "pattern": "^[a-z0-9._/-]+$"
+                      },
+                      "internal_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "context_length": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "max_completion_tokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "serve_catalog_models": {
+                        "type": "boolean"
+                      },
+                      "reasoning_options": {
+                        "minItems": 1,
+                        "maxItems": 2,
+                        "type": "array",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "toggle"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "effort"
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "null"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "none",
+                                          "minimal",
+                                          "low",
+                                          "medium",
+                                          "high",
+                                          "xhigh",
+                                          "max"
+                                        ]
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "default"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "values"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "extra_headers": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1000,
+                          "pattern": "^[\\x20-\\x7e]+$"
+                        }
+                      },
+                      "extra_body": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "remove_from_body": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 200
+                        }
+                      },
+                      "reasoning_effort_map": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "internal_id",
+                      "context_length",
+                      "max_completion_tokens"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "base_url",
+                "api_kinds",
+                "client_api",
+                "disable_url_suffix",
+                "reasoning_format",
+                "send_prompt_cache_key",
+                "send_max_completion_tokens",
+                "name",
+                "models"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "bedrock"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "aws_bedrock",
+                    "api_key"
+                  ]
+                },
+                "region": {
+                  "type": "string",
+                  "pattern": "^[a-z]{2}(-[a-z]+)+-\\d{1,2}$"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "extra_headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                    "pattern": "^[\\x20-\\x7e]+$"
+                  }
+                },
+                "extra_body": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "remove_from_body": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "reasoning_effort_map": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "models": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "flags": {
+                        "readOnly": true,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "recommended",
+                            "vision",
+                            "reasoning"
+                          ]
+                        }
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "pattern": "^[a-z0-9._/-]+$"
+                      },
+                      "internal_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "context_length": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "max_completion_tokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "serve_catalog_models": {
+                        "type": "boolean"
+                      },
+                      "reasoning_options": {
+                        "minItems": 1,
+                        "maxItems": 2,
+                        "type": "array",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "toggle"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "effort"
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "null"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "none",
+                                          "minimal",
+                                          "low",
+                                          "medium",
+                                          "high",
+                                          "xhigh",
+                                          "max"
+                                        ]
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "default"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "values"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "extra_headers": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1000,
+                          "pattern": "^[\\x20-\\x7e]+$"
+                        }
+                      },
+                      "extra_body": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "remove_from_body": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 200
+                        }
+                      },
+                      "reasoning_effort_map": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        }
+                      },
+                      "endpoint": {
+                        "type": "string",
+                        "enum": [
+                          "runtime-anthropic",
+                          "mantle-chat",
+                          "mantle-openai",
+                          "runtime-openai",
+                          "runtime-responses"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "internal_id",
+                      "context_length",
+                      "max_completion_tokens",
+                      "endpoint"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "region",
+                "name",
+                "models"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "vertex"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "service_account"
+                  ]
+                },
+                "project": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+                },
+                "location": {
+                  "type": "string",
+                  "pattern": "^(global|[a-z]+-[a-z]+\\d+)$"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "extra_headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                    "pattern": "^[\\x20-\\x7e]+$"
+                  }
+                },
+                "extra_body": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "remove_from_body": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "reasoning_effort_map": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "models": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "flags": {
+                        "readOnly": true,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "recommended",
+                            "vision",
+                            "reasoning"
+                          ]
+                        }
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "pattern": "^[a-z0-9._/-]+$"
+                      },
+                      "internal_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "context_length": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "max_completion_tokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "serve_catalog_models": {
+                        "type": "boolean"
+                      },
+                      "reasoning_options": {
+                        "minItems": 1,
+                        "maxItems": 2,
+                        "type": "array",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "toggle"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "effort"
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "null"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "none",
+                                          "minimal",
+                                          "low",
+                                          "medium",
+                                          "high",
+                                          "xhigh",
+                                          "max"
+                                        ]
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "default"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "values"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "extra_headers": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1000,
+                          "pattern": "^[\\x20-\\x7e]+$"
+                        }
+                      },
+                      "extra_body": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "remove_from_body": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 200
+                        }
+                      },
+                      "reasoning_effort_map": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        }
+                      },
+                      "family": {
+                        "type": "string",
+                        "enum": [
+                          "gemini",
+                          "claude",
+                          "mistral",
+                          "other",
+                          "other-responses"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "internal_id",
+                      "context_length",
+                      "max_completion_tokens",
+                      "family"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "project",
+                "location",
+                "name",
+                "models"
+              ]
             }
-          },
-          "required": [
-            "name",
-            "base_url",
-            "api_kinds",
-            "client_provider",
-            "reasoning_format",
-            "models"
           ]
         },
         "credentials": {
@@ -4532,10 +5039,6 @@
                   "type": "string",
                   "const": "aws_bedrock"
                 },
-                "region": {
-                  "type": "string",
-                  "minLength": 1
-                },
                 "access_key_id": {
                   "type": "string",
                   "minLength": 1
@@ -4547,7 +5050,6 @@
               },
               "required": [
                 "type",
-                "region",
                 "access_key_id",
                 "secret_access_key"
               ]
@@ -4663,6 +5165,28 @@
     ],
     "searchBlob": "byok.delete Remove a stored BYOK provider API key belonging to the current user or an organization. Deletes the saved credential so it can no longer be used for inference. byok delete organizationid id organizationId id"
   },
+  "byok.getKiloCreditsFallback": {
+    "path": "byok.getKiloCreditsFallback",
+    "kind": "query",
+    "summary": "Read whether requests that the current user's or an organization's BYOK keys, ChatGPT connection or Claude link cannot serve continue on Kilo credits. Returns whether it is enabled.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
+    "tags": [
+      "byok",
+      "getkilocreditsfallback",
+      "organizationid"
+    ],
+    "searchBlob": "byok.getKiloCreditsFallback Read whether requests that the current user's or an organization's BYOK keys, ChatGPT connection or Claude link cannot serve continue on Kilo credits. Returns whether it is enabled. byok getkilocreditsfallback organizationid organizationId"
+  },
   "byok.list": {
     "path": "byok.list",
     "kind": "query",
@@ -4734,9 +5258,134 @@
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
-        "base_url": {
-          "type": "string",
-          "format": "uri"
+        "connection": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "standard"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "api_key",
+                    "x-api-key",
+                    "service_account"
+                  ]
+                },
+                "base_url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "api_kinds": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "chat_completions",
+                      "messages",
+                      "responses"
+                    ]
+                  }
+                },
+                "client_api": {
+                  "type": "string",
+                  "enum": [
+                    "chat_completions",
+                    "messages",
+                    "responses"
+                  ]
+                },
+                "disable_url_suffix": {
+                  "type": "boolean"
+                },
+                "reasoning_format": {
+                  "type": "string",
+                  "enum": [
+                    "reasoning-details",
+                    "reasoning-content",
+                    "reasoning",
+                    "gemini-thought",
+                    "mistral-thinking"
+                  ]
+                },
+                "send_prompt_cache_key": {
+                  "type": "boolean"
+                },
+                "send_max_completion_tokens": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "base_url",
+                "api_kinds",
+                "client_api",
+                "disable_url_suffix",
+                "reasoning_format",
+                "send_prompt_cache_key",
+                "send_max_completion_tokens"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "bedrock"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "aws_bedrock",
+                    "api_key"
+                  ]
+                },
+                "region": {
+                  "type": "string",
+                  "pattern": "^[a-z]{2}(-[a-z]+)+-\\d{1,2}$"
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "region"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "vertex"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "service_account"
+                  ]
+                },
+                "project": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+                },
+                "location": {
+                  "type": "string",
+                  "pattern": "^(global|[a-z]+-[a-z]+\\d+)$"
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "project",
+                "location"
+              ]
+            }
+          ]
         },
         "credentials": {
           "oneOf": [
@@ -4781,10 +5430,6 @@
                   "type": "string",
                   "const": "aws_bedrock"
                 },
-                "region": {
-                  "type": "string",
-                  "minLength": 1
-                },
                 "access_key_id": {
                   "type": "string",
                   "minLength": 1
@@ -4796,7 +5441,6 @@
               },
               "required": [
                 "type",
-                "region",
                 "access_key_id",
                 "secret_access_key"
               ]
@@ -4873,18 +5517,18 @@
       },
       "required": [
         "organizationId",
-        "base_url"
+        "connection"
       ]
     },
     "tags": [
       "byok",
       "listmodelsfromprivateprovider",
       "organizationid",
-      "base_url",
+      "connection",
       "credentials",
       "id"
     ],
-    "searchBlob": "byok.listModelsFromPrivateProvider Fetch the models a private provider's upstream lists, using entered credentials or, for the same origin, the stored ones. Use to discover models before adding them to a private provider. byok listmodelsfromprivateprovider organizationid base_url credentials id organizationId base_url credentials id"
+    "searchBlob": "byok.listModelsFromPrivateProvider Fetch the models a private provider's upstream lists, using entered credentials or, for the same origin, the stored ones. Use to discover models before adding them to a private provider. byok listmodelsfromprivateprovider organizationid connection credentials id organizationId connection credentials id"
   },
   "byok.listPrivateProviderCatalogModelIds": {
     "path": "byok.listPrivateProviderCatalogModelIds",
@@ -5248,342 +5892,850 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "definition": {
-          "type": "object",
-          "properties": {
-            "name": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 100
-            },
-            "base_url": {
-              "type": "string",
-              "format": "uri"
-            },
-            "request_format": {
-              "type": "string",
-              "enum": [
-                "standard",
-                "vertex-anthropic",
-                "vertex-mistral"
-              ]
-            },
-            "api_kinds": {
-              "minItems": 1,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "chat_completions",
-                  "messages",
-                  "responses"
-                ]
-              }
-            },
-            "client_provider": {
-              "type": "string",
-              "enum": [
-                "anthropic",
-                "openai",
-                "openrouter"
-              ]
-            },
-            "reasoning_format": {
-              "type": "string",
-              "enum": [
-                "reasoning-details",
-                "reasoning-content",
-                "reasoning",
-                "gemini-thought",
-                "mistral-thinking"
-              ]
-            },
-            "send_prompt_cache_key": {
-              "type": "boolean"
-            },
-            "disable_url_suffix": {
-              "type": "boolean"
-            },
-            "extra_headers": {
+          "oneOf": [
+            {
               "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 1000,
-                "pattern": "^[\\x20-\\x7e]+$"
-              }
-            },
-            "extra_body": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {}
-            },
-            "remove_from_body": {
-              "maxItems": 20,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "maxLength": 200
-              }
-            },
-            "reasoning_effort_map": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "minimal",
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh",
-                  "max"
-                ]
-              },
-              "additionalProperties": {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "minimal",
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh",
-                  "max"
-                ]
-              }
-            },
-            "models": {
-              "minItems": 1,
-              "maxItems": 500,
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "flags": {
-                    "readOnly": true,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "recommended",
-                        "vision",
-                        "reasoning"
-                      ]
-                    }
-                  },
-                  "id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200,
-                    "pattern": "^[a-z0-9._/-]+$"
-                  },
-                  "internal_id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 500
-                  },
-                  "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
-                  },
-                  "context_length": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "max_completion_tokens": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "serve_catalog_models": {
-                    "type": "boolean"
-                  },
-                  "reasoning_options": {
-                    "minItems": 1,
-                    "maxItems": 2,
-                    "type": "array",
-                    "items": {
-                      "oneOf": [
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string",
-                              "const": "toggle"
-                            }
-                          },
-                          "required": [
-                            "type"
-                          ]
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "type": {
-                              "type": "string",
-                              "const": "effort"
-                            },
-                            "values": {
-                              "type": "array",
-                              "items": {
-                                "anyOf": [
-                                  {
-                                    "type": "null"
-                                  },
-                                  {
-                                    "type": "string",
-                                    "enum": [
-                                      "none",
-                                      "minimal",
-                                      "low",
-                                      "medium",
-                                      "high",
-                                      "xhigh",
-                                      "max"
-                                    ]
-                                  },
-                                  {
-                                    "type": "string",
-                                    "const": "default"
-                                  }
-                                ]
-                              }
-                            }
-                          },
-                          "required": [
-                            "type",
-                            "values"
-                          ]
-                        }
-                      ]
-                    }
-                  },
-                  "base_url": {
-                    "type": "string",
-                    "format": "uri"
-                  },
-                  "request_format": {
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "standard"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "api_key",
+                    "x-api-key",
+                    "service_account"
+                  ]
+                },
+                "base_url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "api_kinds": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
                     "type": "string",
                     "enum": [
-                      "standard",
-                      "vertex-anthropic",
-                      "vertex-mistral"
+                      "chat_completions",
+                      "messages",
+                      "responses"
                     ]
-                  },
-                  "api_kinds": {
-                    "minItems": 1,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "chat_completions",
-                        "messages",
-                        "responses"
-                      ]
-                    }
-                  },
-                  "client_provider": {
-                    "type": "string",
-                    "enum": [
-                      "anthropic",
-                      "openai",
-                      "openrouter"
-                    ]
-                  },
-                  "reasoning_format": {
-                    "type": "string",
-                    "enum": [
-                      "reasoning-details",
-                      "reasoning-content",
-                      "reasoning",
-                      "gemini-thought",
-                      "mistral-thinking"
-                    ]
-                  },
-                  "send_prompt_cache_key": {
-                    "type": "boolean"
-                  },
-                  "disable_url_suffix": {
-                    "type": "boolean"
-                  },
-                  "extra_headers": {
-                    "type": "object",
-                    "propertyNames": {
-                      "type": "string"
-                    },
-                    "additionalProperties": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 1000,
-                      "pattern": "^[\\x20-\\x7e]+$"
-                    }
-                  },
-                  "extra_body": {
-                    "type": "object",
-                    "propertyNames": {
-                      "type": "string"
-                    },
-                    "additionalProperties": {}
-                  },
-                  "remove_from_body": {
-                    "maxItems": 20,
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "maxLength": 200
-                    }
-                  },
-                  "reasoning_effort_map": {
-                    "type": "object",
-                    "propertyNames": {
-                      "type": "string",
-                      "enum": [
-                        "none",
-                        "minimal",
-                        "low",
-                        "medium",
-                        "high",
-                        "xhigh",
-                        "max"
-                      ]
-                    },
-                    "additionalProperties": {
-                      "type": "string",
-                      "enum": [
-                        "none",
-                        "minimal",
-                        "low",
-                        "medium",
-                        "high",
-                        "xhigh",
-                        "max"
-                      ]
-                    }
                   }
                 },
-                "required": [
-                  "id",
-                  "internal_id",
-                  "context_length",
-                  "max_completion_tokens"
-                ]
-              }
+                "client_api": {
+                  "type": "string",
+                  "enum": [
+                    "chat_completions",
+                    "messages",
+                    "responses"
+                  ]
+                },
+                "disable_url_suffix": {
+                  "type": "boolean"
+                },
+                "reasoning_format": {
+                  "type": "string",
+                  "enum": [
+                    "reasoning-details",
+                    "reasoning-content",
+                    "reasoning",
+                    "gemini-thought",
+                    "mistral-thinking"
+                  ]
+                },
+                "send_prompt_cache_key": {
+                  "type": "boolean"
+                },
+                "send_max_completion_tokens": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "extra_headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                    "pattern": "^[\\x20-\\x7e]+$"
+                  }
+                },
+                "extra_body": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "remove_from_body": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "reasoning_effort_map": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "models": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "flags": {
+                        "readOnly": true,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "recommended",
+                            "vision",
+                            "reasoning"
+                          ]
+                        }
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "pattern": "^[a-z0-9._/-]+$"
+                      },
+                      "internal_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "context_length": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "max_completion_tokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "serve_catalog_models": {
+                        "type": "boolean"
+                      },
+                      "reasoning_options": {
+                        "minItems": 1,
+                        "maxItems": 2,
+                        "type": "array",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "toggle"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "effort"
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "null"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "none",
+                                          "minimal",
+                                          "low",
+                                          "medium",
+                                          "high",
+                                          "xhigh",
+                                          "max"
+                                        ]
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "default"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "values"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "extra_headers": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1000,
+                          "pattern": "^[\\x20-\\x7e]+$"
+                        }
+                      },
+                      "extra_body": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "remove_from_body": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 200
+                        }
+                      },
+                      "reasoning_effort_map": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "internal_id",
+                      "context_length",
+                      "max_completion_tokens"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "base_url",
+                "api_kinds",
+                "client_api",
+                "disable_url_suffix",
+                "reasoning_format",
+                "send_prompt_cache_key",
+                "send_max_completion_tokens",
+                "name",
+                "models"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "bedrock"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "aws_bedrock",
+                    "api_key"
+                  ]
+                },
+                "region": {
+                  "type": "string",
+                  "pattern": "^[a-z]{2}(-[a-z]+)+-\\d{1,2}$"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "extra_headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                    "pattern": "^[\\x20-\\x7e]+$"
+                  }
+                },
+                "extra_body": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "remove_from_body": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "reasoning_effort_map": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "models": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "flags": {
+                        "readOnly": true,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "recommended",
+                            "vision",
+                            "reasoning"
+                          ]
+                        }
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "pattern": "^[a-z0-9._/-]+$"
+                      },
+                      "internal_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "context_length": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "max_completion_tokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "serve_catalog_models": {
+                        "type": "boolean"
+                      },
+                      "reasoning_options": {
+                        "minItems": 1,
+                        "maxItems": 2,
+                        "type": "array",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "toggle"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "effort"
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "null"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "none",
+                                          "minimal",
+                                          "low",
+                                          "medium",
+                                          "high",
+                                          "xhigh",
+                                          "max"
+                                        ]
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "default"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "values"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "extra_headers": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1000,
+                          "pattern": "^[\\x20-\\x7e]+$"
+                        }
+                      },
+                      "extra_body": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "remove_from_body": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 200
+                        }
+                      },
+                      "reasoning_effort_map": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        }
+                      },
+                      "endpoint": {
+                        "type": "string",
+                        "enum": [
+                          "runtime-anthropic",
+                          "mantle-chat",
+                          "mantle-openai",
+                          "runtime-openai",
+                          "runtime-responses"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "internal_id",
+                      "context_length",
+                      "max_completion_tokens",
+                      "endpoint"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "region",
+                "name",
+                "models"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "vertex"
+                },
+                "credentials_type": {
+                  "type": "string",
+                  "enum": [
+                    "service_account"
+                  ]
+                },
+                "project": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+                },
+                "location": {
+                  "type": "string",
+                  "pattern": "^(global|[a-z]+-[a-z]+\\d+)$"
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "extra_headers": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000,
+                    "pattern": "^[\\x20-\\x7e]+$"
+                  }
+                },
+                "extra_body": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "remove_from_body": {
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "reasoning_effort_map": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "minimal",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ]
+                  }
+                },
+                "models": {
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "flags": {
+                        "readOnly": true,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "recommended",
+                            "vision",
+                            "reasoning"
+                          ]
+                        }
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "pattern": "^[a-z0-9._/-]+$"
+                      },
+                      "internal_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      "context_length": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "max_completion_tokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "serve_catalog_models": {
+                        "type": "boolean"
+                      },
+                      "reasoning_options": {
+                        "minItems": 1,
+                        "maxItems": 2,
+                        "type": "array",
+                        "items": {
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "toggle"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "const": "effort"
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "anyOf": [
+                                      {
+                                        "type": "null"
+                                      },
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "none",
+                                          "minimal",
+                                          "low",
+                                          "medium",
+                                          "high",
+                                          "xhigh",
+                                          "max"
+                                        ]
+                                      },
+                                      {
+                                        "type": "string",
+                                        "const": "default"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "type",
+                                "values"
+                              ]
+                            }
+                          ]
+                        }
+                      },
+                      "extra_headers": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1000,
+                          "pattern": "^[\\x20-\\x7e]+$"
+                        }
+                      },
+                      "extra_body": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {}
+                      },
+                      "remove_from_body": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 200
+                        }
+                      },
+                      "reasoning_effort_map": {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "minimal",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh",
+                            "max"
+                          ]
+                        }
+                      },
+                      "family": {
+                        "type": "string",
+                        "enum": [
+                          "gemini",
+                          "claude",
+                          "mistral",
+                          "other",
+                          "other-responses"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "internal_id",
+                      "context_length",
+                      "max_completion_tokens",
+                      "family"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "type",
+                "credentials_type",
+                "project",
+                "location",
+                "name",
+                "models"
+              ]
             }
-          },
-          "required": [
-            "name",
-            "base_url",
-            "api_kinds",
-            "client_provider",
-            "reasoning_format",
-            "models"
           ]
         },
         "credentials": {
@@ -5629,10 +6781,6 @@
                   "type": "string",
                   "const": "aws_bedrock"
                 },
-                "region": {
-                  "type": "string",
-                  "minLength": 1
-                },
                 "access_key_id": {
                   "type": "string",
                   "minLength": 1
@@ -5644,7 +6792,6 @@
               },
               "required": [
                 "type",
-                "region",
                 "access_key_id",
                 "secret_access_key"
               ]
@@ -6464,6 +7611,51 @@
     ],
     "searchBlob": "cliSessions.update Update an existing CLI session owned by the user, such as changing its title or other saved fields. clisessions update session_id title git_url version last_mode last_model organization_id session_id title git_url version last_mode last_model organization_id"
   },
+  "cliSessionsV2.closeWorkspaceTab": {
+    "path": "cliSessionsV2.closeWorkspaceTab",
+    "kind": "mutation",
+    "summary": "Close a chat tab in a workspace so it stops appearing among the open tabs, while remembering it as closed so it can be restored later.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktreeId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "organizationId",
+        "worktreeId",
+        "sessionId"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "closeworkspacetab",
+      "organizationid",
+      "worktreeid",
+      "sessionid"
+    ],
+    "searchBlob": "cliSessionsV2.closeWorkspaceTab Close a chat tab in a workspace so it stops appearing among the open tabs, while remembering it as closed so it can be restored later. clisessionsv2 closeworkspacetab organizationid worktreeid sessionid organizationId worktreeId sessionId"
+  },
   "cliSessionsV2.delete": {
     "path": "cliSessionsV2.delete",
     "kind": "mutation",
@@ -6935,6 +8127,67 @@
     ],
     "searchBlob": "cliSessionsV2.getWithRuntimeState Get a session record together with its current cloud agent runtime state and any associated GitHub pull request metadata for the session's branch. clisessionsv2 getwithruntimestate session_id session_id"
   },
+  "cliSessionsV2.importWorkspaceTabs": {
+    "path": "cliSessionsV2.importWorkspaceTabs",
+    "kind": "mutation",
+    "summary": "Bulk import a workspace's closed chat tabs and per-workspace tab ordering, for example to sync locally held tab state to the server.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "closedSessionIds": {
+          "maxItems": 10000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "sessionOrderByWorktree": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "additionalProperties": {
+            "maxItems": 2000,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        }
+      },
+      "required": [
+        "organizationId",
+        "closedSessionIds",
+        "sessionOrderByWorktree"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "importworkspacetabs",
+      "organizationid",
+      "closedsessionids",
+      "sessionorderbyworktree"
+    ],
+    "searchBlob": "cliSessionsV2.importWorkspaceTabs Bulk import a workspace's closed chat tabs and per-workspace tab ordering, for example to sync locally held tab state to the server. clisessionsv2 importworkspacetabs organizationid closedsessionids sessionorderbyworktree organizationId closedSessionIds sessionOrderByWorktree"
+  },
   "cliSessionsV2.list": {
     "path": "cliSessionsV2.list",
     "kind": "query",
@@ -6964,6 +8217,10 @@
           ]
         },
         "includeChildren": {
+          "default": false,
+          "type": "boolean"
+        },
+        "standaloneOnly": {
           "default": false,
           "type": "boolean"
         },
@@ -7040,6 +8297,7 @@
       "limit",
       "orderby",
       "includechildren",
+      "standaloneonly",
       "sharedonly",
       "createdonplatform",
       "organizationid",
@@ -7049,7 +8307,7 @@
       "version",
       "fetchreviewdecision"
     ],
-    "searchBlob": "cliSessionsV2.list List the current user's CLI/agent sessions with pagination, filtering by organization, worktree, git URL, platform, shared/public status, version, or recent updates. clisessionsv2 list cursor limit orderby includechildren sharedonly createdonplatform organizationid worktreeid giturl updatedsince version fetchreviewdecision cursor limit orderBy includeChildren sharedOnly createdOnPlatform organizationId worktreeId gitUrl updatedSince version fetchReviewDecision"
+    "searchBlob": "cliSessionsV2.list List the current user's CLI/agent sessions with pagination, filtering by organization, worktree, git URL, platform, shared/public status, version, or recent updates. clisessionsv2 list cursor limit orderby includechildren standaloneonly sharedonly createdonplatform organizationid worktreeid giturl updatedsince version fetchreviewdecision cursor limit orderBy includeChildren standaloneOnly sharedOnly createdOnPlatform organizationId worktreeId gitUrl updatedSince version fetchReviewDecision"
   },
   "cliSessionsV2.listWorkspaces": {
     "path": "cliSessionsV2.listWorkspaces",
@@ -7346,6 +8604,162 @@
     ],
     "searchBlob": "cliSessionsV2.renameWorktree Rename a cloud agent worktree owned by the user or their organization. Return the new worktree name. clisessionsv2 renameworktree worktreeid organizationid name worktreeId organizationId name"
   },
+  "cliSessionsV2.reopenWorkspaceTab": {
+    "path": "cliSessionsV2.reopenWorkspaceTab",
+    "kind": "mutation",
+    "summary": "Restore a previously closed chat tab in a workspace, bringing the chat back into the open tab list and order.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktreeId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "organizationId",
+        "worktreeId",
+        "sessionId"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "reopenworkspacetab",
+      "organizationid",
+      "worktreeid",
+      "sessionid"
+    ],
+    "searchBlob": "cliSessionsV2.reopenWorkspaceTab Restore a previously closed chat tab in a workspace, bringing the chat back into the open tab list and order. clisessionsv2 reopenworkspacetab organizationid worktreeid sessionid organizationId worktreeId sessionId"
+  },
+  "cliSessionsV2.reorderWorkspaceTab": {
+    "path": "cliSessionsV2.reorderWorkspaceTab",
+    "kind": "mutation",
+    "summary": "Move a chat tab to a different position in a workspace's tab order, optionally placing it before another chat.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktreeId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "beforeSessionId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "worktreeId",
+        "sessionId",
+        "beforeSessionId"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "reorderworkspacetab",
+      "organizationid",
+      "worktreeid",
+      "sessionid",
+      "beforesessionid"
+    ],
+    "searchBlob": "cliSessionsV2.reorderWorkspaceTab Move a chat tab to a different position in a workspace's tab order, optionally placing it before another chat. clisessionsv2 reorderworkspacetab organizationid worktreeid sessionid beforesessionid organizationId worktreeId sessionId beforeSessionId"
+  },
+  "cliSessionsV2.replaceWorkspaceTab": {
+    "path": "cliSessionsV2.replaceWorkspaceTab",
+    "kind": "mutation",
+    "summary": "Swap one chat tab for another in a workspace, replacing the old chat slot with the newly opened chat while marking the old one closed.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "worktreeId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "oldSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "newSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "organizationId",
+        "worktreeId",
+        "oldSessionId",
+        "newSessionId"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "replaceworkspacetab",
+      "organizationid",
+      "worktreeid",
+      "oldsessionid",
+      "newsessionid"
+    ],
+    "searchBlob": "cliSessionsV2.replaceWorkspaceTab Swap one chat tab for another in a workspace, replacing the old chat slot with the newly opened chat while marking the old one closed. clisessionsv2 replaceworkspacetab organizationid worktreeid oldsessionid newsessionid organizationId worktreeId oldSessionId newSessionId"
+  },
   "cliSessionsV2.resumeWatchPr": {
     "path": "cliSessionsV2.resumeWatchPr",
     "kind": "mutation",
@@ -7589,6 +9003,175 @@
       "session_id"
     ],
     "searchBlob": "cliSessionsV2.unshare Stop sharing a CLI session and revoke its public link. Return success. clisessionsv2 unshare session_id session_id"
+  },
+  "cliSessionsV2.workspaceChats": {
+    "path": "cliSessionsV2.workspaceChats",
+    "kind": "query",
+    "summary": "List chats in a workspace. Pass nextCursor unchanged when requesting another page; tabState requires the cursor's tabOrderVersion. On CONFLICT, restart without a cursor.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "worktreeId": {
+          "type": "string",
+          "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "default": 50,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tabOrderVersion": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "sessionId"
+          ],
+          "description": "Pass nextCursor unchanged. With tabState, tabOrderVersion is required. On CONFLICT, restart without a cursor."
+        },
+        "tabState": {
+          "type": "string",
+          "enum": [
+            "open",
+            "closed"
+          ]
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "worktreeId",
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "workspacechats",
+      "worktreeid",
+      "organizationid",
+      "limit",
+      "cursor",
+      "tabstate",
+      "sessionid"
+    ],
+    "searchBlob": "cliSessionsV2.workspaceChats List chats in a workspace. Pass nextCursor unchanged when requesting another page; tabState requires the cursor's tabOrderVersion. On CONFLICT, restart without a cursor. clisessionsv2 workspacechats worktreeid organizationid limit cursor tabstate sessionid worktreeId organizationId limit cursor tabState sessionId"
+  },
+  "cliSessionsV2.workspaceSummaries": {
+    "path": "cliSessionsV2.workspaceSummaries",
+    "kind": "query",
+    "summary": "Fetch summary details for one or more workspaces, including optional ancestor workspaces, filterable by platform, repository, and search text.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "worktreeIds": {
+          "maxItems": 200,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^worktree_([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "includeAncestors": {
+          "type": "boolean"
+        },
+        "createdOnPlatform": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            },
+            {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          ]
+        },
+        "gitUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "minItems": 1,
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "worktreeIds",
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "clisessionsv2",
+      "workspacesummaries",
+      "worktreeids",
+      "organizationid",
+      "includeancestors",
+      "createdonplatform",
+      "giturl",
+      "search"
+    ],
+    "searchBlob": "cliSessionsV2.workspaceSummaries Fetch summary details for one or more workspaces, including optional ancestor workspaces, filterable by platform, repository, and search text. clisessionsv2 workspacesummaries worktreeids organizationid includeancestors createdonplatform giturl search worktreeIds organizationId includeAncestors createdOnPlatform gitUrl search"
   },
   "cliSessionsV2.worktreeDetails": {
     "path": "cliSessionsV2.worktreeDetails",
@@ -9156,6 +10739,7 @@
             },
             "cloneFromKiloSessionId": {},
             "cloneUpToMessageId": {},
+            "workspaceContinuation": {},
             "callbackTarget": {
               "anyOf": [
                 {
@@ -9206,6 +10790,11 @@
               "description": "GitLab project path (e.g., group/project or group/subgroup/project)",
               "type": "string",
               "pattern": "^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$"
+            },
+            "expectedGitLabInstanceUrl": {
+              "type": "string",
+              "maxLength": 2048,
+              "format": "uri"
             },
             "bitbucketRepo": {
               "type": "object",
@@ -9868,6 +11457,10 @@
               "type": "string",
               "pattern": "^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$"
             },
+            "workspaceContinuation": {
+              "type": "boolean",
+              "const": true
+            },
             "autoInitiate": {
               "type": "boolean",
               "const": true
@@ -9927,6 +11520,11 @@
               "description": "GitLab project path (e.g., group/project or group/subgroup/project)",
               "type": "string",
               "pattern": "^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$"
+            },
+            "expectedGitLabInstanceUrl": {
+              "type": "string",
+              "maxLength": 2048,
+              "format": "uri"
             },
             "bitbucketRepo": {
               "type": "object",
@@ -10441,10 +12039,12 @@
       "kilosessionid",
       "clonefromkilosessionid",
       "cloneuptomessageid",
+      "workspacecontinuation",
       "callbacktarget",
       "githubrepo",
       "githubintegrationid",
       "gitlabproject",
+      "expectedgitlabinstanceurl",
       "bitbucketrepo",
       "publicrepourl",
       "mode",
@@ -10465,7 +12065,7 @@
       "attachments",
       "devcontainer"
     ],
-    "searchBlob": "cloudAgentNext.prepareSession Set up a new cloud agent session before it starts, including the repository, model, and any attached files or images. cloudagentnext preparesession egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid callbacktarget githubrepo githubintegrationid gitlabproject bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit attachments devcontainer egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId callbackTarget githubRepo githubIntegrationId gitlabProject bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit attachments devcontainer"
+    "searchBlob": "cloudAgentNext.prepareSession Set up a new cloud agent session before it starts, including the repository, model, and any attached files or images. cloudagentnext preparesession egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid workspacecontinuation callbacktarget githubrepo githubintegrationid gitlabproject expectedgitlabinstanceurl bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit attachments devcontainer egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId workspaceContinuation callbackTarget githubRepo githubIntegrationId gitlabProject expectedGitLabInstanceUrl bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit attachments devcontainer"
   },
   "cloudAgentNext.refreshTerminalTicket": {
     "path": "cloudAgentNext.refreshTerminalTicket",
@@ -14710,6 +16310,52 @@
     ],
     "searchBlob": "feedback.submit Submit feedback, a bug report, or a feature request about the Kilo platform to the Kilo team. Batch everything into one submission; the endpoint accepts one submission per user per minute. feedback submit feedback_text feedback_for feedback_batch source context_json feedback_text feedback_for feedback_batch source context_json"
   },
+  "githubApps.assignReviewRepository": {
+    "path": "githubApps.assignReviewRepository",
+    "kind": "mutation",
+    "summary": "Assign a GitHub repository on a shared installation to an organization in the installation family for Code Review.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "integrationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "repositoryId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "targetOrganizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "integrationId",
+        "repositoryId",
+        "targetOrganizationId"
+      ]
+    },
+    "tags": [
+      "githubapps",
+      "assignreviewrepository",
+      "organizationid",
+      "integrationid",
+      "repositoryid",
+      "targetorganizationid"
+    ],
+    "searchBlob": "githubApps.assignReviewRepository Assign a GitHub repository on a shared installation to an organization in the installation family for Code Review. githubapps assignreviewrepository organizationid integrationid repositoryid targetorganizationid organizationId integrationId repositoryId targetOrganizationId"
+  },
   "githubApps.beginConnection": {
     "path": "githubApps.beginConnection",
     "kind": "mutation",
@@ -15088,6 +16734,38 @@
     ],
     "searchBlob": "githubApps.listRepositories List the GitHub repositories accessible through a GitHub app integration, optionally forcing a refresh. githubapps listrepositories organizationid integrationid forcerefresh organizationId integrationId forceRefresh"
   },
+  "githubApps.listReviewRepositoryAssignments": {
+    "path": "githubApps.listReviewRepositoryAssignments",
+    "kind": "query",
+    "summary": "List the GitHub repositories assigned to organizations in a shared installation's family for Code Review, including assignable organizations and current repository ownership.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "integrationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "integrationId"
+      ]
+    },
+    "tags": [
+      "githubapps",
+      "listreviewrepositoryassignments",
+      "organizationid",
+      "integrationid"
+    ],
+    "searchBlob": "githubApps.listReviewRepositoryAssignments List the GitHub repositories assigned to organizations in a shared installation's family for Code Review, including assignable organizations and current repository ownership. githubapps listreviewrepositoryassignments organizationid integrationid organizationId integrationId"
+  },
   "githubApps.mintInstallState": {
     "path": "githubApps.mintInstallState",
     "kind": "mutation",
@@ -15172,6 +16850,45 @@
       "installationid"
     ],
     "searchBlob": "githubApps.selectConnectionInstallation Choose which GitHub installation to use when connecting a GitHub App. Returns the authorization URL to confirm the selected installation. githubapps selectconnectioninstallation attemptid installationid attemptId installationId"
+  },
+  "githubApps.unassignReviewRepository": {
+    "path": "githubApps.unassignReviewRepository",
+    "kind": "mutation",
+    "summary": "Remove an organization's Code Review assignment for a GitHub repository, returning the repository to the installation's default reviewer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "integrationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "repositoryId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "organizationId",
+        "integrationId",
+        "repositoryId"
+      ]
+    },
+    "tags": [
+      "githubapps",
+      "unassignreviewrepository",
+      "organizationid",
+      "integrationid",
+      "repositoryid"
+    ],
+    "searchBlob": "githubApps.unassignReviewRepository Remove an organization's Code Review assignment for a GitHub repository, returning the repository to the installation's default reviewer. githubapps unassignreviewrepository organizationid integrationid repositoryid organizationId integrationId repositoryId"
   },
   "githubApps.uninstallApp": {
     "path": "githubApps.uninstallApp",
@@ -19509,6 +21226,17 @@
     ],
     "searchBlob": "linear.updateModel Change which AI model the Linear integration uses for a user or organization. linear updatemodel organizationid modelslug organizationId modelSlug"
   },
+  "maintenance.active": {
+    "path": "maintenance.active",
+    "kind": "query",
+    "summary": "List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times.",
+    "inputSchema": {},
+    "tags": [
+      "maintenance",
+      "active"
+    ],
+    "searchBlob": "maintenance.active List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times. maintenance active"
+  },
   "modelPreferences.addFavorite": {
     "path": "modelPreferences.addFavorite",
     "kind": "mutation",
@@ -20250,6 +21978,9 @@
               "organization.user.revoke_invite",
               "organization.settings.change",
               "organization.settings.auto_change",
+              "organization.billing.update_customer",
+              "organization.billing.add_tax_id",
+              "organization.billing.remove_tax_id",
               "organization.purchase_credits",
               "organization.promo_credit_granted",
               "organization.member.remove",
@@ -20259,6 +21990,8 @@
               "organization.sso.auto_provision",
               "organization.sso.set_domain",
               "organization.sso.remove_domain",
+              "organization.directory.bind",
+              "organization.directory.unbind",
               "organization.domain_claim.create",
               "organization.domain_claim.verify",
               "organization.domain_claim.lose_verification",
@@ -20657,6 +22390,294 @@
       "organizationid"
     ],
     "searchBlob": "organizations.awsCompute.getStatus Get the current AWS compute connection status: whether no setup exists, a setup draft is pending, or the AWS account role is ready, including account and verification details. organizations awscompute getstatus organizationid organizationId"
+  },
+  "organizations.billingDetails.addTaxId": {
+    "path": "organizations.billingDetails.addTaxId",
+    "kind": "mutation",
+    "summary": "Add a tax ID of a given Stripe type to an organization's billing customer (at most five).",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "ad_nrt",
+            "ae_trn",
+            "al_tin",
+            "am_tin",
+            "ao_tin",
+            "ar_cuit",
+            "au_abn",
+            "au_arn",
+            "aw_tin",
+            "az_tin",
+            "ba_tin",
+            "bb_tin",
+            "bd_bin",
+            "bf_ifu",
+            "bg_uic",
+            "bh_vat",
+            "bj_ifu",
+            "bo_tin",
+            "br_cnpj",
+            "br_cpf",
+            "bs_tin",
+            "by_tin",
+            "ca_bn",
+            "ca_gst_hst",
+            "ca_pst_bc",
+            "ca_pst_mb",
+            "ca_pst_sk",
+            "ca_qst",
+            "cd_nif",
+            "ch_uid",
+            "ch_vat",
+            "cl_tin",
+            "cm_niu",
+            "cn_tin",
+            "co_nit",
+            "cr_tin",
+            "cv_nif",
+            "de_stn",
+            "do_rcn",
+            "ec_ruc",
+            "eg_tin",
+            "es_cif",
+            "et_tin",
+            "eu_oss_vat",
+            "eu_vat",
+            "fo_vat",
+            "gb_vat",
+            "ge_vat",
+            "gi_tin",
+            "gn_nif",
+            "hk_br",
+            "hr_oib",
+            "hu_tin",
+            "ic_nif",
+            "id_npwp",
+            "il_vat",
+            "in_gst",
+            "is_vat",
+            "it_cf",
+            "jp_cn",
+            "jp_rn",
+            "jp_trn",
+            "ke_pin",
+            "kg_tin",
+            "kh_tin",
+            "kr_brn",
+            "kz_bin",
+            "la_tin",
+            "li_uid",
+            "li_vat",
+            "lk_vat",
+            "ma_vat",
+            "md_vat",
+            "me_pib",
+            "mk_vat",
+            "mr_nif",
+            "mx_rfc",
+            "my_frp",
+            "my_itn",
+            "my_sst",
+            "ng_tin",
+            "no_vat",
+            "no_voec",
+            "np_pan",
+            "nz_gst",
+            "om_vat",
+            "pe_ruc",
+            "ph_tin",
+            "pl_nip",
+            "py_ruc",
+            "ro_tin",
+            "rs_pib",
+            "ru_inn",
+            "ru_kpp",
+            "sa_vat",
+            "sg_gst",
+            "sg_uen",
+            "si_tin",
+            "sn_ninea",
+            "sr_fin",
+            "sv_nit",
+            "th_vat",
+            "tj_tin",
+            "tr_tin",
+            "tw_vat",
+            "tz_vat",
+            "ua_vat",
+            "ug_tin",
+            "us_ein",
+            "uy_ruc",
+            "uz_tin",
+            "uz_vat",
+            "ve_rif",
+            "vn_tin",
+            "za_vat",
+            "zm_tin",
+            "zw_tin"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "organizationId",
+        "type",
+        "value"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "addtaxid",
+      "organizationid",
+      "type",
+      "value"
+    ],
+    "searchBlob": "organizations.billingDetails.addTaxId Add a tax ID of a given Stripe type to an organization's billing customer (at most five). organizations billingdetails addtaxid organizationid type value organizationId type value"
+  },
+  "organizations.billingDetails.deleteTaxId": {
+    "path": "organizations.billingDetails.deleteTaxId",
+    "kind": "mutation",
+    "summary": "Remove a tax ID from an organization's billing customer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "taxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      },
+      "required": [
+        "organizationId",
+        "taxId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "deletetaxid",
+      "organizationid",
+      "taxid"
+    ],
+    "searchBlob": "organizations.billingDetails.deleteTaxId Remove a tax ID from an organization's billing customer. organizations billingdetails deletetaxid organizationid taxid organizationId taxId"
+  },
+  "organizations.billingDetails.get": {
+    "path": "organizations.billingDetails.get",
+    "kind": "query",
+    "summary": "Get an organization's Stripe billing details: legal name, billing address, and tax IDs.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "get",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.billingDetails.get Get an organization's Stripe billing details: legal name, billing address, and tax IDs. organizations billingdetails get organizationid organizationId"
+  },
+  "organizations.billingDetails.updateCustomer": {
+    "path": "organizations.billingDetails.updateCustomer",
+    "kind": "mutation",
+    "summary": "Update the legal name and billing address on an organization's Stripe customer.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "address": {
+          "type": "object",
+          "properties": {
+            "line1": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "line2": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "city": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "state": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "postal_code": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "country": {
+              "type": "string",
+              "maxLength": 2
+            }
+          },
+          "required": [
+            "line1",
+            "line2",
+            "city",
+            "state",
+            "postal_code",
+            "country"
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "name",
+        "address"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "billingdetails",
+      "updatecustomer",
+      "organizationid",
+      "name",
+      "address"
+    ],
+    "searchBlob": "organizations.billingDetails.updateCustomer Update the legal name and billing address on an organization's Stripe customer. organizations billingdetails updatecustomer organizationid name address organizationId name address"
   },
   "organizations.bitbucket.connect": {
     "path": "organizations.bitbucket.connect",
@@ -21772,6 +23793,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 500
+        },
+        "capability": {
+          "type": "string",
+          "const": "review"
         }
       },
       "required": [
@@ -21785,9 +23810,10 @@
       "organizationid",
       "devcontainer",
       "repositorytype",
-      "repositoryfullname"
+      "repositoryfullname",
+      "capability"
     ],
-    "searchBlob": "organizations.cloudAgentNext.getSandboxSelectionOptions List the sandbox options available for a cloud agent, such as selectable environments and container capabilities. Use this to find which sandbox choices an agent can pick for an organization. organizations cloudagentnext getsandboxselectionoptions organizationid devcontainer repositorytype repositoryfullname organizationId devcontainer repositoryType repositoryFullName"
+    "searchBlob": "organizations.cloudAgentNext.getSandboxSelectionOptions List the sandbox options available for a cloud agent, such as selectable environments and container capabilities. Use this to find which sandbox choices an agent can pick for an organization. organizations cloudagentnext getsandboxselectionoptions organizationid devcontainer repositorytype repositoryfullname capability organizationId devcontainer repositoryType repositoryFullName capability"
   },
   "organizations.cloudAgentNext.getSandboxStatus": {
     "path": "organizations.cloudAgentNext.getSandboxStatus",
@@ -23013,6 +25039,7 @@
                 },
                 "cloneFromKiloSessionId": {},
                 "cloneUpToMessageId": {},
+                "workspaceContinuation": {},
                 "callbackTarget": {
                   "anyOf": [
                     {
@@ -23063,6 +25090,11 @@
                   "description": "GitLab project path (e.g., group/project or group/subgroup/project)",
                   "type": "string",
                   "pattern": "^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$"
+                },
+                "expectedGitLabInstanceUrl": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "format": "uri"
                 },
                 "bitbucketRepo": {
                   "type": "object",
@@ -23731,6 +25763,10 @@
                   "type": "string",
                   "pattern": "^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$"
                 },
+                "workspaceContinuation": {
+                  "type": "boolean",
+                  "const": true
+                },
                 "autoInitiate": {
                   "type": "boolean",
                   "const": true
@@ -23790,6 +25826,11 @@
                   "description": "GitLab project path (e.g., group/project or group/subgroup/project)",
                   "type": "string",
                   "pattern": "^[a-zA-Z0-9_.-]+(?:\\/[a-zA-Z0-9_.-]+)+$"
+                },
+                "expectedGitLabInstanceUrl": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "format": "uri"
                 },
                 "bitbucketRepo": {
                   "type": "object",
@@ -24309,10 +26350,12 @@
       "kilosessionid",
       "clonefromkilosessionid",
       "cloneuptomessageid",
+      "workspacecontinuation",
       "callbacktarget",
       "githubrepo",
       "githubintegrationid",
       "gitlabproject",
+      "expectedgitlabinstanceurl",
       "bitbucketrepo",
       "publicrepourl",
       "mode",
@@ -24333,7 +26376,7 @@
       "attachments",
       "devcontainer"
     ],
-    "searchBlob": "organizations.cloudAgentNext.prepareSession Prepare a new cloud agent coding session for an organization before it starts. Use to set up a session from a repository. organizations cloudagentnext preparesession organizationid egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid callbacktarget githubrepo githubintegrationid gitlabproject bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit attachments devcontainer organizationId egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId callbackTarget githubRepo githubIntegrationId gitlabProject bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit attachments devcontainer"
+    "searchBlob": "organizations.cloudAgentNext.prepareSession Prepare a new cloud agent coding session for an organization before it starts. Use to set up a session from a repository. organizations cloudagentnext preparesession organizationid egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid workspacecontinuation callbacktarget githubrepo githubintegrationid gitlabproject expectedgitlabinstanceurl bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit attachments devcontainer organizationId egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId workspaceContinuation callbackTarget githubRepo githubIntegrationId gitlabProject expectedGitLabInstanceUrl bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit attachments devcontainer"
   },
   "organizations.cloudAgentNext.refreshTerminalTicket": {
     "path": "organizations.cloudAgentNext.refreshTerminalTicket",
@@ -31227,6 +33270,29 @@
             ]
           }
         },
+        "sandboxAllocation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "isolated-standard",
+                "cloudflare-single",
+                "cloudflare-shared",
+                "cloudflare-containers-standard-3",
+                "cloudflare-containers-standard-4",
+                "vercel-small",
+                "vercel-large",
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "autoConfigureWebhooks": {
           "type": "boolean"
         }
@@ -31260,9 +33326,10 @@
       "gatethreshold",
       "council",
       "councilenabledrepositoryids",
+      "sandboxallocation",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.patchReviewConfig Update specific settings on an existing organization code review agent configuration. Use to tweak the review agent without replacing the whole config. organizations reviewagent patchreviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold council councilenabledrepositoryids sandboxallocation autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold council councilEnabledRepositoryIds sandboxAllocation autoConfigureWebhooks"
   },
   "organizations.reviewAgent.reconcileGitLabWebhooks": {
     "path": "organizations.reviewAgent.reconcileGitLabWebhooks",
@@ -31646,6 +33713,29 @@
             ]
           }
         },
+        "sandboxAllocation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "isolated-standard",
+                "cloudflare-single",
+                "cloudflare-shared",
+                "cloudflare-containers-standard-3",
+                "cloudflare-containers-standard-4",
+                "vercel-small",
+                "vercel-large",
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "autoConfigureWebhooks": {
           "default": true,
           "type": "boolean"
@@ -31682,9 +33772,10 @@
       "gatethreshold",
       "council",
       "councilenabledrepositoryids",
+      "sandboxallocation",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "organizations.reviewAgent.saveReviewConfig Save the full configuration for an organization's code review agent, including repositories, model, and review style. Use to set up the review agent. organizations reviewagent savereviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold council councilenabledrepositoryids autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold council councilEnabledRepositoryIds autoConfigureWebhooks"
+    "searchBlob": "organizations.reviewAgent.saveReviewConfig Save the full configuration for an organization's code review agent, including repositories, model, and review style. Use to set up the review agent. organizations reviewagent savereviewconfig organizationid platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold council councilenabledrepositoryids sandboxallocation autoconfigurewebhooks organizationId platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold council councilEnabledRepositoryIds sandboxAllocation autoConfigureWebhooks"
   },
   "organizations.reviewAgent.toggleReviewAgent": {
     "path": "organizations.reviewAgent.toggleReviewAgent",
@@ -33290,6 +35381,32 @@
     ],
     "searchBlob": "organizations.settings.getGatewaySettings Get an organization's AI gateway settings, including whether OpenRouter or the Vercel AI Gateway are disabled and which data region is configured. organizations settings getgatewaysettings organizationid organizationId"
   },
+  "organizations.settings.getKiloByokOnlyProviderRules": {
+    "path": "organizations.settings.getKiloByokOnlyProviderRules",
+    "kind": "query",
+    "summary": "List the model and provider rules that make a provider BYOK-only for an organization, meaning Kilo does not route those models to that provider with Kilo credits and only the organization's own key serves them.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "settings",
+      "getkilobyokonlyproviderrules",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.settings.getKiloByokOnlyProviderRules List the model and provider rules that make a provider BYOK-only for an organization, meaning Kilo does not route those models to that provider with Kilo credits and only the organization's own key serves them. organizations settings getkilobyokonlyproviderrules organizationid organizationId"
+  },
   "organizations.settings.getModelGatewayAvailability": {
     "path": "organizations.settings.getModelGatewayAvailability",
     "kind": "query",
@@ -33681,10 +35798,10 @@
     ],
     "searchBlob": "organizations.settings.updateRecommendationsDigest Enable or disable the organization's recommendations digest emails. Use to control whether cost-saving recommendations are emailed. organizations settings updaterecommendationsdigest organizationid enabled organizationId enabled"
   },
-  "organizations.sso.clearSsoDomain": {
-    "path": "organizations.sso.clearSsoDomain",
+  "organizations.sso.addSsoDomain": {
+    "path": "organizations.sso.addSsoDomain",
     "kind": "mutation",
-    "summary": "Remove the SSO domain from an organization. Use to clear the single sign-on domain.",
+    "summary": "Add an email domain to an organization's SSO domains. Use to require single sign-on for users on that domain.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -33693,19 +35810,24 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "domain": {
+          "type": "string"
         }
       },
       "required": [
-        "organizationId"
+        "organizationId",
+        "domain"
       ]
     },
     "tags": [
       "organizations",
       "sso",
-      "clearssodomain",
-      "organizationid"
+      "addssodomain",
+      "organizationid",
+      "domain"
     ],
-    "searchBlob": "organizations.sso.clearSsoDomain Remove the SSO domain from an organization. Use to clear the single sign-on domain. organizations sso clearssodomain organizationid organizationId",
+    "searchBlob": "organizations.sso.addSsoDomain Add an email domain to an organization's SSO domains. Use to require single sign-on for users on that domain. organizations sso addssodomain organizationid domain organizationId domain",
     "admin": true
   },
   "organizations.sso.createConfig": {
@@ -33779,6 +35901,7 @@
           "type": "string",
           "enum": [
             "sso",
+            "dsync",
             "domain-verification"
           ]
         }
@@ -33824,10 +35947,10 @@
     ],
     "searchBlob": "organizations.sso.getConfig Get an organization's SSO configuration including domain verification status and whether SSO connections exist. organizations sso getconfig organizationid organizationId"
   },
-  "organizations.sso.updateSsoDomain": {
-    "path": "organizations.sso.updateSsoDomain",
+  "organizations.sso.removeSsoDomain": {
+    "path": "organizations.sso.removeSsoDomain",
     "kind": "mutation",
-    "summary": "Set the email domain that an organization's SSO applies to. Use to assign an SSO domain.",
+    "summary": "Remove an email domain from an organization's SSO domains. Use to stop requiring single sign-on for users on that domain.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -33837,23 +35960,24 @@
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
-        "ssoDomain": {
-          "type": "string"
+        "domain": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
         "organizationId",
-        "ssoDomain"
+        "domain"
       ]
     },
     "tags": [
       "organizations",
       "sso",
-      "updatessodomain",
+      "removessodomain",
       "organizationid",
-      "ssodomain"
+      "domain"
     ],
-    "searchBlob": "organizations.sso.updateSsoDomain Set the email domain that an organization's SSO applies to. Use to assign an SSO domain. organizations sso updatessodomain organizationid ssodomain organizationId ssoDomain",
+    "searchBlob": "organizations.sso.removeSsoDomain Remove an email domain from an organization's SSO domains. Use to stop requiring single sign-on for users on that domain. organizations sso removessodomain organizationid domain organizationId domain",
     "admin": true
   },
   "organizations.subOrganizations.credits": {
@@ -35319,6 +37443,26 @@
             "critical"
           ]
         },
+        "sandboxAllocation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "cloudflare-containers-standard-3",
+                "cloudflare-containers-standard-4",
+                "vercel-small",
+                "vercel-large",
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "autoConfigureWebhooks": {
           "type": "boolean"
         }
@@ -35345,9 +37489,10 @@
       "skipbotpullrequests",
       "autoresolvefixedthreads",
       "gatethreshold",
+      "sandboxallocation",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.patchReviewConfig Update individual fields of an existing personal code review agent configuration without replacing the whole config. Use it to change one or a few settings, including adding or removing selected repositories. personalreviewagent patchreviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids selectedrepositorydelta manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold sandboxallocation autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds selectedRepositoryDelta manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold sandboxAllocation autoConfigureWebhooks"
   },
   "personalReviewAgent.reconcileGitLabWebhooks": {
     "path": "personalReviewAgent.reconcileGitLabWebhooks",
@@ -35556,6 +37701,26 @@
             "critical"
           ]
         },
+        "sandboxAllocation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "cloudflare-containers-standard-3",
+                "cloudflare-containers-standard-4",
+                "vercel-small",
+                "vercel-large",
+                "aws-ec2-4g",
+                "aws-ec2-8g",
+                "aws-ec2-8g-4vcpu",
+                "aws-ec2-16g"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "autoConfigureWebhooks": {
           "default": true,
           "type": "boolean"
@@ -35587,9 +37752,10 @@
       "skipbotpullrequests",
       "autoresolvefixedthreads",
       "gatethreshold",
+      "sandboxallocation",
       "autoconfigurewebhooks"
     ],
-    "searchBlob": "personalReviewAgent.saveReviewConfig Save or replace the personal code review agent settings, such as review style, focus areas, custom instructions, model, and which repositories to review. Use it to create the review configuration for a user. personalreviewagent savereviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold autoConfigureWebhooks"
+    "searchBlob": "personalReviewAgent.saveReviewConfig Save or replace the personal code review agent settings, such as review style, focus areas, custom instructions, model, and which repositories to review. Use it to create the review configuration for a user. personalreviewagent savereviewconfig platform reviewstyle focusareas custominstructions modelslug thinkingeffort repositoryselectionmode selectedrepositoryids manuallyaddedrepositories repositorymodeloverrides excludedbasebranches repositoryexcludedbasebranches disablereviewmd reviewguidelinesourcerepositories skipbotpullrequests autoresolvefixedthreads gatethreshold sandboxallocation autoconfigurewebhooks platform reviewStyle focusAreas customInstructions modelSlug thinkingEffort repositorySelectionMode selectedRepositoryIds manuallyAddedRepositories repositoryModelOverrides excludedBaseBranches repositoryExcludedBaseBranches disableReviewMd reviewGuidelineSourceRepositories skipBotPullRequests autoResolveFixedThreads gateThreshold sandboxAllocation autoConfigureWebhooks"
   },
   "personalReviewAgent.toggleReviewAgent": {
     "path": "personalReviewAgent.toggleReviewAgent",
@@ -37629,6 +39795,108 @@
       "threadid"
     ],
     "searchBlob": "providerReview.unresolveThread Reopen a previously resolved review comment thread on a pull request or merge request. providerreview unresolvethread platform organizationid projectpath mriid instancehint discussionid operationkey workspace reposlug prid threadid platform organizationId projectPath mrIid instanceHint discussionId operationKey workspace repoSlug prId threadId"
+  },
+  "requestLogs.getDetails": {
+    "path": "requestLogs.getDetails",
+    "kind": "query",
+    "summary": "Get full details for one of your personal request log entries, including model, provider, status code, finish reason, streaming, session, editor, mode, region, and how the request was routed.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "usageId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "usageId"
+      ]
+    },
+    "tags": [
+      "requestlogs",
+      "getdetails",
+      "usageid"
+    ],
+    "searchBlob": "requestLogs.getDetails Get full details for one of your personal request log entries, including model, provider, status code, finish reason, streaming, session, editor, mode, region, and how the request was routed. requestlogs getdetails usageid usageId"
+  },
+  "requestLogs.list": {
+    "path": "requestLogs.list",
+    "kind": "query",
+    "summary": "List your own recent personal API or AI requests, made outside any organization, with model, provider, cost, token counts, errors, latency, and project, newest first.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "startTime": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "modelPrefix": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "autoModel": {
+          "type": "string",
+          "enum": [
+            "kilo-auto/efficient",
+            "kilo-auto/frontier"
+          ]
+        },
+        "taskType": {
+          "type": "string",
+          "enum": [
+            "implementation",
+            "debugging",
+            "refactoring",
+            "planning_design",
+            "investigation",
+            "agentic_execution"
+          ]
+        },
+        "subtask": {
+          "type": "string",
+          "enum": [
+            "feature_development",
+            "code_generation",
+            "test_creation",
+            "bug_fixing",
+            "test_repair",
+            "root_cause_analysis",
+            "code_cleanup",
+            "architecture_improvement",
+            "migration",
+            "architecture_design",
+            "technical_planning",
+            "system_design",
+            "repo_exploration",
+            "codebase_understanding",
+            "external_research",
+            "tool_usage",
+            "terminal_operations",
+            "multi_step_execution"
+          ]
+        }
+      }
+    },
+    "tags": [
+      "requestlogs",
+      "list",
+      "starttime",
+      "modelprefix",
+      "projectid",
+      "automodel",
+      "tasktype",
+      "subtask"
+    ],
+    "searchBlob": "requestLogs.list List your own recent personal API or AI requests, made outside any organization, with model, provider, cost, token counts, errors, latency, and project, newest first. requestlogs list starttime modelprefix projectid automodel tasktype subtask startTime modelPrefix projectId autoModel taskType subtask"
   },
   "reviewMemory.approveAndOpenChangeRequest": {
     "path": "reviewMemory.approveAndOpenChangeRequest",
@@ -42433,12 +44701,23 @@
     "path": "user.signOutBrowserSessions",
     "kind": "mutation",
     "summary": "Sign the user out of all active web browser sessions.",
-    "inputSchema": {},
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "attemptId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      }
+    },
     "tags": [
       "user",
-      "signoutbrowsersessions"
+      "signoutbrowsersessions",
+      "attemptid"
     ],
-    "searchBlob": "user.signOutBrowserSessions Sign the user out of all active web browser sessions. user signoutbrowsersessions"
+    "searchBlob": "user.signOutBrowserSessions Sign the user out of all active web browser sessions. user signoutbrowsersessions attemptid attemptId"
   },
   "user.skipCustomerSource": {
     "path": "user.skipCustomerSource",
@@ -43975,7 +46254,7 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "worktreeIds": {
-          "maxItems": 200,
+          "maxItems": 500,
           "type": "array",
           "items": {
             "type": "string",

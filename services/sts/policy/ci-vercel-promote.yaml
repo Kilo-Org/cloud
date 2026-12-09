@@ -17,4 +17,4 @@ identity:
     - Kilo-Org/cloud/.github/workflows/redeploy-web.yml@refs/heads/main
     - Kilo-Org/cloud/.github/workflows/deploy-ai-gateway-secure-proxy.yml@refs/heads/main
   events: [workflow_run, schedule, workflow_dispatch]
-secrets: [VERCEL_TOKEN, AXIOM_ANNOTATION_TOKEN]
+secrets: [AXIOM_ANNOTATION_TOKEN]

@@ -1,4 +1,3 @@
-// admin-router.ts
 import {
   apiRequestLogExporterProcedure,
   sessionViewerProcedure,
@@ -6,6 +5,8 @@ import {
 } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { adminUtsAccountRouter } from './admin/uts-account-router';
+import { adminUtsRecoveryRouter } from './admin/uts-recovery-router';
+import { adminUtsSigningKeysRouter } from './admin/uts-signing-keys-router';
 import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
@@ -21,6 +22,8 @@ import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { userCanManageCredits } from '@/lib/admin/credit-management';
 import { isEligibleForPlatformAdmin, platformAdminDomains } from '@/lib/admin/platform-admin';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { adminSessionViewAuditRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '@kilocode/db';
 import {
@@ -41,11 +44,15 @@ import {
   modelsByProvider,
   ai_gateway_sync_providers_state,
   ai_gateway_metadata_cache,
-  api_request_log_2,
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
-import { fetchSessionTranscript } from '@/lib/session-transcript';
+import {
+  fetchSessionIngestHistory,
+  fetchSessionTranscript,
+  type SessionTranscript,
+} from '@/lib/session-transcript';
+import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
 import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
@@ -86,6 +93,7 @@ import { adminAutoFreeConfigRouter } from '@/routers/admin/auto-free-config-rout
 import { adminGatewayModelListsRouter } from '@/routers/admin/gateway-model-lists-router';
 import { adminVercelModelIdOverridesRouter } from '@/routers/admin/vercel-model-id-overrides-router';
 import { adminPreferredProviderOrderRouter } from '@/routers/admin/preferred-provider-order-router';
+import { adminByokOnlyProvidersRouter } from '@/routers/admin/byok-only-providers-router';
 import { adminCustomPricingRouter } from '@/routers/admin/custom-pricing-router';
 import { adminBlacklistDomainsRouter } from '@/routers/admin/blacklist-domains-router';
 import { adminRequestLoggingOptInsRouter } from '@/routers/admin/request-logging-opt-ins-router';
@@ -95,9 +103,11 @@ import { adminServiceFeeRollbackRouter } from '@/routers/admin/service-fee-rollb
 import { adminImpactReferralsRouter } from '@/routers/admin/impact-referrals-router';
 import { adminStripeDisputesRouter } from '@/routers/admin/stripe-disputes-router';
 import { adminStripeEarlyFraudWarningsRouter } from '@/routers/admin/stripe-early-fraud-warnings-router';
+import { adminMaintenanceRouter } from '@/routers/admin/maintenance-router';
 import { adminActionAuditLogsRouter } from '@/routers/admin/admin-action-audit-logs-router';
 import { adminShellSecurityContentRouter } from '@/routers/admin/shell-security-content-router';
 import { adminWebhookTriggersRouter } from '@/routers/admin-webhook-triggers-router';
+import { adminSecretsRouter } from '@/routers/admin-secrets-router';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
 import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
@@ -120,7 +130,6 @@ import {
   sql,
   isNull,
   inArray,
-  count,
   min,
   max,
 } from 'drizzle-orm';
@@ -147,7 +156,15 @@ import { TRPCError } from '@trpc/server';
 import { assertNoError, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+  utsSignOutEnvironment,
+} from '@/lib/auth/uts-sign-out-everywhere';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -366,6 +383,11 @@ const ResetAPIKeySchema = z.object({
   userId: z.string(),
 });
 
+const SignOutBrowserSessionsSchema = z.object({
+  userId: z.string(),
+  attemptId: z.uuid().optional(),
+});
+
 const CheckKiloPassSchema = z.object({
   userId: z.string(),
 });
@@ -575,22 +597,100 @@ function adminRoleSnapshot(user: User) {
   };
 }
 
+// A reason is operator-typed text that every platform admin can read in the
+// audit table. NUL, C0 controls and lone surrogates break a text round trip and
+// have no place in it; an email address is redacted before the value is stored.
+const sessionViewReasonSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine(
+    value =>
+      value.isWellFormed() &&
+      !Array.from(value).some(character => {
+        const code = character.codePointAt(0) ?? 0;
+        return code < 0x20 || code === 0x7f;
+      }),
+    'A reason must be well-formed text without control characters'
+  )
+  .optional();
+
+// A session page refetches its content, so one admin reading one stored
+// session can otherwise write hundreds of rows a minute. A reasonless view
+// checks a short Redis window; a repeat inside it is the same access event and
+// is not recorded again. The key names the stored session, so opening a second
+// session always records, and a view that carries a `reason` is never
+// coalesced: the admin stated a new justification.
+//
+// The window opens only after the row is durable. Two requests that overlap
+// therefore both audit, and a failed insert never leaves a window that would
+// suppress its own retry; a concurrent duplicate is far safer than a skipped
+// durable row. A Redis failure reads as "not coalesced", so the audit is
+// attempted.
+const SESSION_VIEW_AUDIT_WINDOW_MS = 60_000;
+
+async function sessionViewAuditWindowOpen(
+  ctx: AdminActionContext,
+  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
+  sessionId: string
+): Promise<boolean> {
+  try {
+    const redis = await getRedisClient();
+    return (
+      (await redis.get(
+        adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId })
+      )) !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function openSessionViewAuditWindow(
+  ctx: AdminActionContext,
+  action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
+  sessionId: string
+): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.set(
+      adminSessionViewAuditRedisKey({ adminUserId: ctx.user.id, action, sessionId }),
+      '1',
+      { px: SESSION_VIEW_AUDIT_WINDOW_MS }
+    );
+  } catch {
+    // The row is durable already; a lost window only records the next view again.
+  }
+}
+
 // Viewing a session's conversation exposes customer content, so each content
-// fetch is recorded against the session owner.
+// view is recorded against the session owner. It records before the transcript
+// read on purpose: the attempt is the audited fact, and a failed or slow fetch
+// must not erase it. `reason` is optional because current UI callers send only
+// the session id; a caller that has a justification (a support ticket, say)
+// attaches it here.
 async function recordSessionContentView(
   ctx: AdminActionContext,
   action: 'cloud_agent_session.messages.view' | 'cloud_agent_session.api_history.view',
-  { sessionId, ownerKiloUserId }: { sessionId: string; ownerKiloUserId: string }
+  {
+    sessionId,
+    ownerKiloUserId,
+    reason: rawReason,
+  }: { sessionId: string; ownerKiloUserId: string; reason?: string }
 ) {
-  await recordAdminAction(ctx, {
+  const reason = rawReason === undefined ? undefined : redactEmailAddressesInAuditText(rawReason);
+  if (reason === undefined && (await sessionViewAuditWindowOpen(ctx, action, sessionId))) return;
+  const persisted = await recordAdminAction(ctx, {
     action,
     target: userActionTarget(ownerKiloUserId),
     message:
       action === 'cloud_agent_session.messages.view'
         ? 'Viewed session messages'
         : 'Viewed session API conversation history',
-    metadata: { sessionId },
+    metadata: { sessionId, ...(reason === undefined ? {} : { reason }) },
   });
+  if (persisted && reason === undefined) await openSessionViewAuditWindow(ctx, action, sessionId);
 }
 
 export const adminRouter = createTRPCRouter({
@@ -611,8 +711,11 @@ export const adminRouter = createTRPCRouter({
     };
   }),
   utsAccount: adminUtsAccountRouter,
+  utsRecovery: adminUtsRecoveryRouter,
+  signingKeys: adminUtsSigningKeysRouter,
   impactReferrals: adminImpactReferralsRouter,
   webhookTriggers: adminWebhookTriggersRouter,
+  secrets: adminSecretsRouter,
   github: createTRPCRouter({
     lookupOrganizationInstallation: adminProcedure
       .meta({
@@ -792,22 +895,46 @@ export const adminRouter = createTRPCRouter({
 
     signOutBrowserSessions: adminProcedure
       .meta({ adminAudit: { kind: 'handler', actions: ['user.browser_sessions.revoke'] } })
-      .input(ResetAPIKeySchema)
+      .input(SignOutBrowserSessionsSchema)
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
+        // UTS ends the account's browser sessions before the pepper rotates and before the
+        // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
+        // A copy, an authority or any registered deployment this sign-out can reach still holds
+        // UTS sessions to end, so only a deployment with none skips the confirmation.
+        if (requiresUtsSignOutConfirmation()) {
+          const environment = utsSignOutEnvironment();
+          // One `attemptId` per staff confirmation keys the exact batch that confirmation
+          // committed, so its retry republishes that batch while a separate sign-out names a new
+          // one and ends any session that appeared in between. Without it (an older client), the
+          // primary pepper keys the operation, exactly as the web and mobile sign-outs do: while
+          // UTS is unconfirmed the pepper has not rotated, so every retry names the batch the
+          // first attempt committed and UTS republishes it. The `staff:` prefix keeps this batch
+          // distinct from a mobile or web sign-out on the same pepper, and the admin keeps a staff
+          // sign-out of the same pepper from colliding with another admin's.
+          const endedSession =
+            input.attemptId === undefined
+              ? `staff:${ctx.user.id}:pepper:${
+                  (await readWebSessionPepper(input.userId)) ?? 'none'
+                }`
+              : `staff:${ctx.user.id}:attempt:${input.attemptId}`;
+          if (
+            environment === null ||
+            !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
+              actor: `admin:${ctx.user.id}`,
+              reason: 'staff_signout',
+            }))
+          ) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message:
+                'Could not confirm browser sign-out with the token service. Please try again.',
+            });
+          }
+        }
         // The recipient comes from the revoking update itself, so no read
         // after the rotation can fail the action or skip the audit write.
-        const revocation = webAuthorityEnabled()
-          ? await withWebAuthorityWriter(async tx => {
-              const updated = await revokeWebSessions(input.userId, tx);
-              if (updated)
-                await enqueueUserAuthority(tx, input.userId, {
-                  kind: 'end-browser-sessions',
-                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
-                });
-              return updated;
-            })
-          : await revokeWebSessions(input.userId);
+        const revocation = await revokeWebSessions(input.userId);
         if (revocation) {
           await scheduleSecurityNotice(
             revocation.user,
@@ -1249,12 +1376,10 @@ export const adminRouter = createTRPCRouter({
           eq(stytch_fingerprints.kilo_user_id, userId)
         );
 
-        // Get all unique fingerprints of the selected type
         const uniqueFingerprints = [
           ...new Set(userFingerprints.map(fp => fp[fingerprintType]).filter(fp => fp != 'UNKNOWN')),
         ];
 
-        // Find all other users with the same fingerprints (excluding current user)
         const relatedFingerprints =
           uniqueFingerprints.length > 0
             ? await fingerprintsQuery
@@ -1271,7 +1396,6 @@ export const adminRouter = createTRPCRouter({
 
         const usersById = await findUsersByIds(relatedFingerprints.map(fp => fp.kilo_user_id));
 
-        // Map over unique user IDs to build result
         const relatedUsers = relatedFingerprints.map(fp => {
           const user = toNonNullish(usersById.get(fp.kilo_user_id));
           return {
@@ -1317,7 +1441,6 @@ export const adminRouter = createTRPCRouter({
           };
         }
 
-        // Fetch all issuances with their items for this subscription
         const issuanceRows = await db
           .select({
             issueMonth: kilo_pass_issuances.issue_month,
@@ -1335,7 +1458,6 @@ export const adminRouter = createTRPCRouter({
           .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.subscriptionId))
           .orderBy(desc(kilo_pass_issuances.issue_month), asc(kilo_pass_issuance_items.created_at));
 
-        // Find the most recent base credit issuance to compute usage since
         const latestBaseIssuance = issuanceRows.find(
           r => r.itemKind === KiloPassIssuanceItemKind.Base
         );
@@ -1470,7 +1592,6 @@ export const adminRouter = createTRPCRouter({
       const hasAccess = earlybirdState.hasAccess || accessReason !== null;
       const effectiveAccessReason = earlybirdState.hasAccess ? 'earlybird' : accessReason;
 
-      // Build instance lookup for per-subscription context
       const instancesById = new Map(allInstances.map(inst => [inst.id, inst]));
 
       const subscriptions = allSubscriptions.map(sub => ({
@@ -1571,7 +1692,6 @@ export const adminRouter = createTRPCRouter({
           isReset = subscription.status === 'canceled';
           const previousTrialEndsAt = subscription.trial_ends_at;
           if (isReset) {
-            // Reset canceled subscription to a new trial
             const [updatedSubscription] = await tx
               .update(kiloclaw_subscriptions)
               .set({
@@ -1639,7 +1759,6 @@ export const adminRouter = createTRPCRouter({
                 )
               );
           } else {
-            // Just update the trial end date for an active trial
             const [updatedSubscription] = await tx
               .update(kiloclaw_subscriptions)
               .set({ trial_ends_at: input.trial_ends_at })
@@ -2068,7 +2187,6 @@ export const adminRouter = createTRPCRouter({
         // SQL expression for random jitter ±$1 (evaluated per-row)
         const jitterSql = sql`(random() - 0.5) * 2000000`;
 
-        // Jitter user balance
         await db
           .update(kilocode_users)
           .set({
@@ -2077,7 +2195,6 @@ export const adminRouter = createTRPCRouter({
           })
           .where(eq(kilocode_users.id, input.userId));
 
-        // Jitter all baselines for this user's personal credit transactions (each row gets different jitter)
         await db
           .update(credit_transactions)
           .set({
@@ -2876,19 +2993,7 @@ export const adminRouter = createTRPCRouter({
   }),
 
   apiRequestLog: createTRPCRouter({
-    getSummary: apiRequestLogExporterProcedure.query(async () => {
-      const [summary] = await db
-        .select({
-          recordCount: count(),
-          sizeBytes: sql<number>`pg_total_relation_size('api_request_log_2'::regclass)`.mapWith(
-            Number
-          ),
-          oldestCreatedAt: min(api_request_log_2.created_at),
-        })
-        .from(api_request_log_2);
-
-      return summary;
-    }),
+    checkAccess: apiRequestLogExporterProcedure.query(() => ({ ok: true as const })),
   }),
 
   alerting: adminAlertingRouter,
@@ -3036,7 +3141,7 @@ export const adminRouter = createTRPCRouter({
       }),
 
     getMessages: sessionViewerProcedure
-      .input(z.object({ session_id: sessionIdSchema }))
+      .input(z.object({ session_id: sessionIdSchema, reason: sessionViewReasonSchema }))
       .query(async ({ input, ctx }) => {
         if (isNewSession(input.session_id)) {
           const [session] = await db
@@ -3045,6 +3150,7 @@ export const adminRouter = createTRPCRouter({
               userId: cli_sessions_v2.kilo_user_id,
               organizationId: cli_sessions_v2.organization_id,
               version: cli_sessions_v2.version,
+              cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
             })
             .from(cli_sessions_v2)
             .where(eq(cli_sessions_v2.session_id, input.session_id))
@@ -3058,34 +3164,109 @@ export const adminRouter = createTRPCRouter({
           }
 
           await recordSessionContentView(ctx, 'cloud_agent_session.messages.view', {
-            sessionId: input.session_id,
+            sessionId: session.sessionId,
             ownerKiloUserId: session.userId,
+            reason: input.reason,
           });
 
+          let transcript: SessionTranscript | null | undefined;
+          let transcriptError: unknown;
           try {
-            const transcript = await fetchSessionTranscript(session);
-            return {
-              messages:
-                transcript?.source === 'ingest'
-                  ? sortSessionMessagesForDisplay(transcript.messages)
-                  : (transcript?.messages ?? []),
-              ...(transcript?.source === 'sync' && transcript.incompleteMessageCount > 0
-                ? { incompleteMessageCount: transcript.incompleteMessageCount }
-                : {}),
-              format: 'v2' as const,
-            };
+            transcript = await fetchSessionTranscript(session);
           } catch (error) {
+            transcriptError = error;
             console.error('[SessionTraces] Failed to fetch v2 session snapshot', {
               sessionId: input.session_id,
               error,
             });
-            return { messages: [], format: 'v2' as const };
           }
+
+          // A mirror with no record, no messages, or an error is not proof of
+          // an empty session: read the bounded source the transcript UI uses.
+          // `null` is a Session Sync tombstone and is left empty.
+          if (transcript && transcript.source !== 'missing' && transcript.messages.length > 0) {
+            return {
+              messages:
+                transcript.source === 'ingest'
+                  ? sortSessionMessagesForDisplay(transcript.messages)
+                  : transcript.messages,
+              ...(transcript.source === 'sync' && transcript.incompleteMessageCount > 0
+                ? { incompleteMessageCount: transcript.incompleteMessageCount }
+                : {}),
+              format: 'v2' as const,
+            };
+          }
+
+          if (transcript !== null || transcriptError !== undefined) {
+            try {
+              if (session.cloudAgentSessionId?.startsWith('workspace_')) {
+                const cloudAgentHistory = await fetchCloudAgentSessionHistory({
+                  ownerUserId: session.userId,
+                  organizationId: session.organizationId,
+                  cloudAgentSessionId: session.cloudAgentSessionId,
+                  kiloSessionId: session.sessionId,
+                });
+                if (
+                  cloudAgentHistory &&
+                  (cloudAgentHistory.messages.length > 0 || cloudAgentHistory.omittedItemCount > 0)
+                ) {
+                  return {
+                    messages: cloudAgentHistory.messages,
+                    ...(cloudAgentHistory.omittedItemCount > 0
+                      ? { incompleteMessageCount: cloudAgentHistory.omittedItemCount }
+                      : {}),
+                    format: 'v2' as const,
+                  };
+                }
+              } else {
+                const ingestHistory = await fetchSessionIngestHistory(
+                  session.sessionId,
+                  session.userId
+                );
+                if (
+                  ingestHistory &&
+                  (ingestHistory.messages.length > 0 || ingestHistory.omittedItemCount > 0)
+                ) {
+                  return {
+                    messages: sortSessionMessagesForDisplay(ingestHistory.messages),
+                    ...(ingestHistory.omittedItemCount > 0
+                      ? { incompleteMessageCount: ingestHistory.omittedItemCount }
+                      : {}),
+                    format: 'v2' as const,
+                  };
+                }
+              }
+            } catch (error) {
+              console.error('[SessionTraces] Failed to fetch v2 session history', {
+                sessionId: input.session_id,
+                error,
+              });
+              transcriptError ??= error;
+            }
+          }
+
+          if (transcriptError !== undefined) {
+            throw new TRPCError({
+              code: 'BAD_GATEWAY',
+              message: 'Failed to load the session transcript',
+            });
+          }
+
+          return {
+            messages: [],
+            ...(transcript?.source === 'sync' && transcript.incompleteMessageCount > 0
+              ? { incompleteMessageCount: transcript.incompleteMessageCount }
+              : {}),
+            format: 'v2' as const,
+          };
         }
 
         // V1 session — original logic
         const [session] = await db
           .select({
+            // The uuid column returns its canonical spelling, so an uppercase
+            // request never splits the coalescing key or the audit metadata.
+            sessionId: cliSessions.session_id,
             ui_messages_blob_url: cliSessions.ui_messages_blob_url,
             kilo_user_id: cliSessions.kilo_user_id,
           })
@@ -3101,8 +3282,9 @@ export const adminRouter = createTRPCRouter({
         }
 
         await recordSessionContentView(ctx, 'cloud_agent_session.messages.view', {
-          sessionId: input.session_id,
+          sessionId: session.sessionId,
           ownerKiloUserId: session.kilo_user_id,
+          reason: input.reason,
         });
 
         if (!session.ui_messages_blob_url) {
@@ -3118,7 +3300,7 @@ export const adminRouter = createTRPCRouter({
       }),
 
     getApiConversationHistory: sessionViewerProcedure
-      .input(z.object({ session_id: sessionIdSchema }))
+      .input(z.object({ session_id: sessionIdSchema, reason: sessionViewReasonSchema }))
       .query(async ({ input, ctx }) => {
         if (isNewSession(input.session_id)) {
           // V2 sessions have no separate raw API conversation history
@@ -3128,6 +3310,7 @@ export const adminRouter = createTRPCRouter({
         // V1 session — original logic
         const [session] = await db
           .select({
+            sessionId: cliSessions.session_id,
             api_conversation_history_blob_url: cliSessions.api_conversation_history_blob_url,
             kilo_user_id: cliSessions.kilo_user_id,
           })
@@ -3147,8 +3330,9 @@ export const adminRouter = createTRPCRouter({
         }
 
         await recordSessionContentView(ctx, 'cloud_agent_session.api_history.view', {
-          sessionId: input.session_id,
+          sessionId: session.sessionId,
           ownerKiloUserId: session.kilo_user_id,
+          reason: input.reason,
         });
 
         try {
@@ -3183,6 +3367,7 @@ export const adminRouter = createTRPCRouter({
   enkryptCalls: adminEnkryptCallsRouter,
   vercelModelIdOverrides: adminVercelModelIdOverridesRouter,
   preferredProviderOrder: adminPreferredProviderOrderRouter,
+  byokOnlyProviders: adminByokOnlyProvidersRouter,
   customPricing: adminCustomPricingRouter,
   blacklistDomains: adminBlacklistDomainsRouter,
   requestLoggingOptIns: adminRequestLoggingOptInsRouter,
@@ -3192,6 +3377,7 @@ export const adminRouter = createTRPCRouter({
   disputes: adminStripeDisputesRouter,
   earlyFraudWarnings: adminStripeEarlyFraudWarningsRouter,
   actionAuditLogs: adminActionAuditLogsRouter,
+  maintenance: adminMaintenanceRouter,
   // Key kept as `securityAdvisorContent` for tRPC client compatibility —
   // admin UI consumers reference `trpc.admin.securityAdvisorContent.*`.
   // Backing router renamed to `adminShellSecurityContentRouter` as part of

@@ -10,6 +10,7 @@ import {
   STS_UTS_PAT_LOOKUP,
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
+  STS_UTS_RECOVERY_CLEAR,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -20,7 +21,10 @@ import { policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
-import { GATEWAY_PRODUCTION_SECRET_NAMES } from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
+import {
+  GATEWAY_OPTIONAL_SECRET_NAMES,
+  GATEWAY_PRODUCTION_SECRET_NAMES,
+} from '../../../../packages/web-shared/src/lib/ai-gateway/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -97,6 +101,21 @@ const WEB_CUSTOM_STAGING_SECRETS = [
   'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
   'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
 ];
+/** The read-only installation token the production Web target mints for its admin GitHub reads. */
+const WEB_PRODUCTION_DYNAMIC = [
+  {
+    grant: 'github-app-token',
+    installation: 'kilo-maintainer',
+    repositories: [
+      'Kilo-Org/kilocode',
+      'Kilo-Org/cloud',
+      'Kilo-Org/kilo-marketplace',
+      'Kilo-Org/kilocode-legacy',
+    ],
+    permissions: { members: 'read', pull_requests: 'read' },
+    maxPerHour: 60,
+  },
+];
 /** Staging STS serves the union of its Vercel targets; only the custom target grants the cohort key. */
 const WEB_STAGING_SECRETS = WEB_CUSTOM_STAGING_SECRETS;
 const WEB_PRODUCTION_SECRETS = [
@@ -104,6 +123,7 @@ const WEB_PRODUCTION_SECRETS = [
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
   'CODE_REVIEW_HEALTH_SECRET',
   'UPTIME_PROBE_SECRET',
+  'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
   'AI_GATEWAY_PROVIDER_API_KEY',
   'ANACONDA_CLIENT_SECRET',
   'APPLE_IAP_PRIVATE_KEY',
@@ -131,7 +151,6 @@ const WEB_PRODUCTION_SECRETS = [
   'ENKRYPT_API_KEY',
   'EXA_API_KEY',
   'FACTORY_DATABASE_URL',
-  'GITHUB_ADMIN_STATS_TOKEN',
   'GITHUB_APP_CLIENT_SECRET',
   'GITHUB_APP_PRIVATE_KEY',
   'GITHUB_APP_WEBHOOK_SECRET',
@@ -158,15 +177,19 @@ const WEB_PRODUCTION_SECRETS = [
   'OPENAI_CHATGPT_API_KEY',
   'OPENAI_CLIENT_SECRET',
   'OPENROUTER_API_KEY',
-  'PAGES_DEV_AUTH_SECRET',
   'POSTHOG_PERSONAL_API_KEY',
   'POSTHOG_QUERY_API_KEY',
   'PYLON_API_KEY',
   'PYLON_IDENTITY_SECRET',
   'QDRANT_API_KEY',
+  'R2_ACCESS_KEY_ID',
+  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
   'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
+  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
   'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY',
   'R2_SECRET_ACCESS_KEY',
+  'R2_WEBHOOK_EVENTS_ACCESS_KEY_ID',
+  'R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY',
   'REDIS_URL',
   'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
   'SLACK_CLIENT_SECRET',
@@ -184,8 +207,6 @@ const WEB_PRODUCTION_SECRETS = [
   'USER_DELETION_ENCRYPTION_KEY',
   'UTS_BROWSER_COHORT_KEY',
   'UTS_KILO_WEB_CLIENT_KEY',
-  'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
-  'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
   'WORKOS_API_KEY',
 ];
 
@@ -213,6 +234,9 @@ const WEB_PRODUCTION_AUDIENCES = [
   'ai-attribution',
   'uts-feed',
   'git-token-service',
+  'github-egress-rest',
+  'github-egress-git',
+  'sts',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -233,12 +257,14 @@ const WEB_PRODUCTION_SCOPES = [
   'session-ingest:account-erasure.delete-leaf',
   'session-ingest:active-sessions.read',
   'session-ingest:session-rename.notify',
+  'session-ingest:workspace-updates.notify',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
   'security-auto-analysis:internal.call',
   'model-eval-ingest:internal.call',
   'webhook-agent-ingest:internal.call',
   'session-sync:internal.call',
+  'session-sync:summaries.read',
   'notifications:internal.call',
   'auto-routing:admin.read',
   'auto-routing:admin.write',
@@ -261,8 +287,13 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:accounts.import',
   'uts:accounts.read',
   'uts:ci-bot-account.provision',
+  'uts:token-exchange',
   'uts:work-grant.revoke',
   'uts:grants.live.read',
+  'uts:workflow-token.mint',
+  'uts:workflow-grant.migrate-git-forge',
+  'uts:keys.revoke-kid',
+  'uts:recovery.clear',
   'uts:browser-sessions.end',
   'uts:authority.sync',
   'uts:subjects.revoke',
@@ -280,6 +311,9 @@ const WEB_PRODUCTION_SCOPES = [
   'git-token-service:bitbucket.pull-request.read',
   'git-token-service:bitbucket.webhooks.ensure',
   'git-token-service:bitbucket.webhooks.delete',
+  'github-egress-rest:web',
+  'github-egress-git:web',
+  'sts:secret-crud',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -326,7 +360,9 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'OPENAI_CHATGPT_API_KEY',
   'OPENAI_CLIENT_SECRET',
   'OPENROUTER_API_KEY',
+  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
   'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
+  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
   'R2_API_REQUEST_LOG_SECRET_ACCESS_KEY',
   'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
   'STRIPE_SECRET_KEY',
@@ -485,6 +521,44 @@ scopes: ['o11y:alerts.read']
     });
   });
 
+  it('says so when no Worker version can be attributed', () => {
+    const event = policyChangedEvent({
+      environment: 'production',
+      policyHash: 'after',
+      previousPolicyHash: 'before',
+      previous: [],
+      current: [],
+      previousAliases: [],
+      currentAliases: [],
+    });
+    expect(event.data.attributes).toMatchObject({ attributionSource: 'unspecified' });
+    expect(event.data.attributes).not.toHaveProperty('scriptVersionId');
+    expect(event.data.attributes).not.toHaveProperty('gitSha');
+  });
+
+  it('names the Worker version and the deploy git SHA that recomputed the policy', () => {
+    const event = policyChangedEvent({
+      environment: 'production',
+      policyHash: 'after',
+      previousPolicyHash: 'before',
+      previous: [],
+      current: [],
+      previousAliases: [],
+      currentAliases: [],
+      attribution: {
+        attributionSource: 'worker-version-metadata',
+        scriptVersionId: '5c1b0b5e-0d5e-4f3a-9a0e-6b0d7f4e2a11',
+        gitSha: '0123456789abcdef0123456789abcdef01234567',
+      },
+    });
+    expect(event.data.attributes).toMatchObject({
+      attributionSource: 'worker-version-metadata',
+      scriptVersionId: '5c1b0b5e-0d5e-4f3a-9a0e-6b0d7f4e2a11',
+      gitSha: '0123456789abcdef0123456789abcdef01234567',
+    });
+    expect(event.data.attributes).not.toHaveProperty('buildTag');
+  });
+
   it('moves the policy hash when a deploy grant changes its intended scripts or routes', async () => {
     const deploy = (lists: string) => `workload: ci-deploy-x
 environments: [production]
@@ -520,6 +594,53 @@ ${lists}    maxActive: 2
     );
     expect(await base.hash('production')).not.toBe(await scripts.hash('production'));
     expect(await base.hash('production')).not.toBe(await routes.hash('production'));
+  });
+
+  it('moves the policy hash when a migration lease statement timeout changes', async () => {
+    const lease = (timeouts: string) => `workload: ci-prod-operator-x
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: staging-operator-scripts-x
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/db-operator.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: app-readonly
+    ttlSeconds: 1800
+    maxPerRun: 2
+    maxPerHour: 30
+${timeouts}`;
+    const base = loadPolicies({
+      'ci-prod-operator-x.yaml': lease(
+        '    defaultStatementTimeoutMs: 120000\n    maxStatementTimeoutMs: 1800000\n'
+      ),
+    });
+    const defaultChanged = loadPolicies({
+      'ci-prod-operator-x.yaml': lease(
+        '    defaultStatementTimeoutMs: 60000\n    maxStatementTimeoutMs: 1800000\n'
+      ),
+    });
+    const maxChanged = loadPolicies({
+      'ci-prod-operator-x.yaml': lease(
+        '    defaultStatementTimeoutMs: 120000\n    maxStatementTimeoutMs: 900000\n'
+      ),
+    });
+    // The snapshot's dynamic key names both timeouts, so a change moves the hash even though
+    // the grant's bounds and target are unchanged.
+    expect(base.snapshot('staging')[0]?.dynamic).not.toEqual(
+      defaultChanged.snapshot('staging')[0]?.dynamic
+    );
+    expect(base.snapshot('staging')[0]?.dynamic).not.toEqual(
+      maxChanged.snapshot('staging')[0]?.dynamic
+    );
+    expect(await base.hash('staging')).not.toBe(await defaultChanged.hash('staging'));
+    expect(await base.hash('staging')).not.toBe(await maxChanged.hash('staging'));
   });
 
   it('moves the policy hash when a permission group is renamed', async () => {
@@ -1610,6 +1731,7 @@ secrets: [APP_TWO_SECRET]
     const auditRelay = policyIndex.get('production', 'audit-relay');
     expect([...(auditRelay?.secrets ?? [])].sort()).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
+      'INFISICAL_EU_AUDIT_READ_TOKEN',
       'O11Y_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.get('staging', 'o11y')?.secrets).toEqual([
@@ -1618,6 +1740,7 @@ secrets: [APP_TWO_SECRET]
     ]);
     expect(policyIndex.get('staging', 'audit-relay')?.secrets).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
+      'INFISICAL_EU_AUDIT_READ_TOKEN',
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.has('audit-relay')).toBe(true);
@@ -1756,7 +1879,9 @@ describe('dual-accept grants of the shipped policies', () => {
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {
     const granted = policyIndex.get('production', 'ai-gateway')?.secrets ?? [];
-    expect([...granted].sort()).toEqual([...GATEWAY_PRODUCTION_SECRET_NAMES].sort());
+    expect([...granted].sort()).toEqual(
+      [...GATEWAY_PRODUCTION_SECRET_NAMES, ...GATEWAY_OPTIONAL_SECRET_NAMES].sort()
+    );
   });
 
   it('grants the cohort key in production and only the staging custom target', () => {
@@ -1847,6 +1972,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'session-ingest:security-analysis.result.read': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:models-health.read': ['models-health-check'],
+    'web:uptime.read': ['web-health-check'],
+    'web:code-reviews-health.read': ['web-health-check'],
+    'web:dispatch-health.read': ['web-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
     'web:auto-routing.production-profile.read': ['auto-routing-benchmark'],
     'web:usage.benchmark-grader.record': ['auto-routing-benchmark'],
@@ -1864,6 +1992,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
+    'session-sync:hosted-lifecycle.write': ['cloud-agent-next'],
+    'session-sync:summaries.read': ['cloud-agent-next', 'web'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
     'cloud-agent-next:session.prepare': [
       'cloudflare-webhook-agent-ingest',
@@ -1899,6 +2029,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'session-ingest:account-erasure.delete-leaf': ['web'],
     'session-ingest:active-sessions.read': ['web'],
     'session-ingest:session-rename.notify': ['web'],
+    'session-ingest:workspace-updates.notify': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
     'security-auto-analysis:internal.call': ['web'],
@@ -1925,12 +2056,22 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'ai-attribution:admin.write': ['web'],
     'git-token-service:github-user-authorizations.disconnect': ['web'],
     'git-token-service:github-user-authorizations.token': ['web'],
+    'github-egress-rest:git-token-service': ['git-token-service'],
+    'github-egress-git:git-token-service': ['git-token-service'],
+    'github-egress-rest:cloud-agent-next': ['cloud-agent-next'],
+    'github-egress-rest:web': ['web'],
+    'github-egress-git:web': ['web'],
+    'github-egress-rest:cloudflare-security-sync': ['cloudflare-security-sync'],
+    'github-egress-git:cloudflare-security-sync': ['cloudflare-security-sync'],
+    'github-egress-rest:security-auto-analysis': ['security-auto-analysis'],
+    'github-egress-git:security-auto-analysis': ['security-auto-analysis'],
     'git-token-service:gitlab-credentials.resolve': ['web'],
     'git-token-service:bitbucket.repositories.read': ['web'],
     'git-token-service:bitbucket.workspace-access-token': ['web'],
     'git-token-service:bitbucket.pull-request.read': ['web'],
     'git-token-service:bitbucket.webhooks.ensure': ['web'],
     'git-token-service:bitbucket.webhooks.delete': ['web'],
+    'sts:secret-crud': ['web'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding. */
   const ACTIVATED = [
@@ -1939,6 +2080,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'user-data-export',
     'cloudflare-security-sync',
     'models-health-check',
+    'web-health-check',
     'security-auto-analysis',
     'auto-routing-benchmark',
     'auto-routing',
@@ -1974,11 +2116,17 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:bot-link.validate': 'UTS bot enrollment verification',
     'web:uts-sign-in.resolve': 'UTS exact Web account lookup',
     'web:uts-sign-in.create': 'UTS first-time Web account creation',
+    'web:uts-sso.resolve': 'UTS live organization SSO authority',
+    'web:uts-orgs.list': 'UTS live organization picker',
     'uts:bot-token.mint': 'UTS',
     'uts:ci-bot-account.provision': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
     'uts:grants.live.read': 'UTS',
+    'uts:workflow-token.mint': 'UTS',
+    'uts:workflow-grant.migrate-git-forge': 'UTS',
+    'uts:keys.revoke-kid': 'UTS',
+    'uts:recovery.clear': 'UTS credential-recovery clear',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -2004,27 +2152,16 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'retired Web bot-mint bridge; no shipped grant',
-    'uts:workflow-token.mint': 'workflow grant mint; grant requires rollout approval',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
-    'github-egress-rest:git-token-service': 'egress caller scope; its grant lands with the caller',
-    'github-egress-rest:cloud-agent-next': 'egress caller scope; its grant lands with the caller',
-    'github-egress-rest:web': 'egress caller scope; its grant lands with the caller',
-    'github-egress-rest:cloudflare-security-sync':
-      'egress caller scope; its grant lands with the caller',
-    'github-egress-rest:security-auto-analysis':
-      'egress caller scope; its grant lands with the caller',
-    'github-egress-git:git-token-service': 'egress caller scope; its grant lands with the caller',
-    'github-egress-git:cloud-agent-next': 'egress caller scope; its grant lands with the caller',
-    'github-egress-git:web': 'egress caller scope; its grant lands with the caller',
-    'github-egress-git:cloudflare-security-sync':
-      'egress caller scope; its grant lands with the caller',
-    'github-egress-git:security-auto-analysis':
-      'egress caller scope; its grant lands with the caller',
+    'github-egress-git:cloud-agent-next':
+      'no cloud-agent-next caller; sandbox traffic keeps its provider route',
   };
 
-  it('addresses Security Sync notification dispatch only to Web', () => {
-    expect(policyIndex.get('production', 'cloudflare-security-sync')?.audiences).toEqual(['web']);
+  it('grants Security Sync the Web dispatch audience and the two egress audiences', () => {
+    const policy = policyIndex.get('production', 'cloudflare-security-sync');
+    expect(policy?.audiences).toEqual(['web', 'github-egress-rest', 'github-egress-git']);
+    expect(policy?.scopes).toContain('web:security-notifications.dispatch');
   });
 
   it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {
@@ -2137,9 +2274,10 @@ describe('MCP catalog token mint grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no dynamic grant', () => {
+  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no alias or dynamic grant', () => {
     const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
-    expect(policyIndex.get('production', 'bouncer-watch')).toMatchObject({
+    const production = policyIndex.get('production', 'bouncer-watch');
+    expect(production).toMatchObject({
       audiences: ['uts', 'web'],
       scopes: mintScopes,
       identity: { kind: 'worker-binding' },
@@ -2149,9 +2287,10 @@ describe('Bouncer Watch credentials', () => {
         'BOUNCER_WATCH_SLACK_BOT_TOKEN',
         'BOUNCER_WATCH_SLACK_FISHY_WEBHOOK_URL',
       ],
-      aliases: { BOUNCER_WATCH_REPLICA_URL: 'POSTGRES_REPLICA_EU_URL' },
       dynamic: [],
     });
+    // The column-scoped reporting login's own row: no alias to the Web runtime replica URL.
+    expect(production?.aliases).toBeUndefined();
     expect(policyIndex.get('staging', 'bouncer-watch')).toBeNull();
     const productionHolders: Readonly<Record<string, readonly string[]>> = {
       'uts:bot-token.mint': [
@@ -2200,18 +2339,20 @@ describe('the shipped kilo-mcp policy', () => {
   });
 
   it.each(STS_ENVIRONMENTS)(
-    'limits STS exchange enrollment to the exact Workers in %s; UTS admission is separate',
+    'limits STS exchange enrollment to the exact workloads in %s; UTS admission is separate',
     environment => {
       const exchangeCallers = policyIndex
         .forEnvironment(environment)
         .filter(policy => policy.scopes.includes('uts:token-exchange'));
       expect(exchangeCallers.map(policy => policy.workload).sort()).toEqual(
         environment === 'production'
-          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp'].sort()
+          ? [...WORKFLOW_EXCHANGE_WORKERS, 'cloud-agent-next', 'kilo-mcp', 'web'].sort()
           : []
       );
       for (const policy of exchangeCallers) {
-        expect(policy.identity).toEqual({ kind: 'worker-binding' });
+        expect(policy.identity.kind).toBe(
+          policy.workload === 'web' ? 'vercel-oidc' : 'worker-binding'
+        );
         expect(policy.audiences).toContain('uts');
       }
     }
@@ -2246,7 +2387,11 @@ describe('the shipped kilo-mcp policy', () => {
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
   const CI_BOT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
-  const WEB_UTS_SCOPES = [...WEB_STAGING_UTS_SCOPES, CI_BOT_PROVISION_SCOPE];
+  const WEB_UTS_SCOPES = [
+    ...WEB_STAGING_UTS_SCOPES,
+    CI_BOT_PROVISION_SCOPE,
+    'uts:workflow-grant.migrate-git-forge',
+  ];
 
   it('registers both scopes under the uts audience', () => {
     expect(STS_UTS_ACCOUNTS_IMPORT.audience).toBe('uts');
@@ -2260,8 +2405,13 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       ...ACCOUNT_SCOPES,
       CI_BOT_PROVISION_SCOPE,
+      'uts:token-exchange',
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
+      'uts:workflow-token.mint',
+      'uts:workflow-grant.migrate-git-forge',
+      'uts:keys.revoke-kid',
+      STS_UTS_RECOVERY_CLEAR.scope,
       'uts:browser-sessions.end',
       'uts:authority.sync',
       'uts:subjects.revoke',
@@ -2531,10 +2681,6 @@ scopes: ['gateway:models.read']
       `${allEnvironments}environmentGrants:\n  development:\n    secrets: [APP_ONE_EXTRA]\n`,
       'does not match the policy schema'
     );
-    expectEnvironmentThrow(
-      `${allEnvironments}environmentGrants:\n  staging:\n    dynamic: []\n`,
-      'does not match the policy schema'
-    );
   });
 
   it('holds an environment grant to every rule of a base grant', () => {
@@ -2651,9 +2797,14 @@ scopes: ['gateway:models.read']
       CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
       IMPACT_ADVOCATE_AUTH_TOKEN: 'IMPACT_AUTH_TOKEN',
     });
-    // Preserve the ordered production grants, including no dynamic grants.
+    // Preserve the ordered production grants, the read-only installation-token grant included.
     expect(JSON.stringify([audiences, scopes, secrets, dynamic])).toBe(
-      JSON.stringify([WEB_PRODUCTION_AUDIENCES, WEB_PRODUCTION_SCOPES, WEB_PRODUCTION_SECRETS, []])
+      JSON.stringify([
+        WEB_PRODUCTION_AUDIENCES,
+        WEB_PRODUCTION_SCOPES,
+        WEB_PRODUCTION_SECRETS,
+        WEB_PRODUCTION_DYNAMIC,
+      ])
     );
   });
 });
@@ -2678,5 +2829,46 @@ describe('the UTS grant liveness grant of the shipped policies', () => {
     expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
       STS_UTS_GRANTS_LIVE_READ.scope,
     ]);
+  });
+});
+
+describe('the workflow-token mint grant of the shipped policies', () => {
+  const SCOPE = 'uts:workflow-token.mint';
+
+  it.each(STS_ENVIRONMENTS)('grants it to Web in production only (%s)', environment => {
+    expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.scopes.includes(SCOPE))
+      .map(policy => policy.workload)
+      .sort();
+    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+
+  it('pairs it with the uts audience the Web mint presents', () => {
+    expect(policyIndex.get('production', 'web')).toMatchObject({
+      audiences: expect.arrayContaining(['uts']),
+      scopes: expect.arrayContaining([SCOPE]),
+    });
+  });
+});
+
+describe('the audited git-forge migration grant of the shipped policies', () => {
+  const SCOPE = 'uts:workflow-grant.migrate-git-forge';
+
+  it.each(STS_ENVIRONMENTS)('grants it to Web in production only (%s)', environment => {
+    expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.scopes.includes(SCOPE))
+      .map(policy => policy.workload)
+      .sort();
+    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+
+  it('keeps it out of every custom staging target', () => {
+    for (const policy of policyIndex.forEnvironment('staging')) {
+      expect(policy.scopes).not.toContain(SCOPE);
+    }
   });
 });

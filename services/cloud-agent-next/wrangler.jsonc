@@ -66,6 +66,7 @@
     "GITHUB_LITE_APP_SLUG": "kiloconnect-lite",
     "GITHUB_LITE_APP_BOT_USER_ID": "257753004",
     "WORKER_URL": "https://cloud-agent-next.kilosessions.ai",
+    "CLOUD_AGENT_SENTRY_DSN": "https://df8ec0d2b1218b4445eabb7c18e14595@o4506633492365312.ingest.us.sentry.io/4512260752146432",
     "R2_ENDPOINT": "https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com",
     "CLI_TIMEOUT_SECONDS": "900",
     "REAPER_INTERVAL_MS": "300000",
@@ -84,6 +85,10 @@
     "WORKSPACE_SNAPSHOT_IDS": "*",
     "PREVIEW_HOST_SUFFIX": "cloud-agent.kiloapps.ai",
     "BYOC_VERCEL_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
+    // A `vars` entry, not an STS secret: `sandboxAllocationUnavailableReason` reads it
+    // synchronously (src/sandbox-selection.ts) and a deployment replaces the old secret of the
+    // same name in the same version.
+    "BYOC_AWS_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "VERCEL_SANDBOX_RUNTIME": "node24",
     "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
@@ -98,6 +103,8 @@
     // shared secret, and the Hono `/internal/*` routes take only STS in production and have no
     // selector here. src/internal-route-auth.ts and src/internal-service-auth.ts.
     "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
+    "GITHUB_EGRESS_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
     // metadata document answers only while a guard above admits STS.
     "STS_ENVIRONMENT": "production",
@@ -156,6 +163,11 @@
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+    },
+    {
+      "binding": "GIT_COMMIT_SIGNER",
+      "service": "git-token-service",
+      "entrypoint": "GitCommitSigningRPCEntrypoint",
     },
     {
       "binding": "SECURITY_AUTO_ANALYSIS",
@@ -491,6 +503,11 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+        },
+        {
+          "binding": "GIT_COMMIT_SIGNER",
+          "service": "git-token-service-dev",
+          "entrypoint": "GitCommitSigningRPCEntrypoint",
         },
         {
           "binding": "NOTIFICATIONS",

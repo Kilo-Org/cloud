@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       target_environment:
-        description: 'Vercel environment to deploy to: production or staging'
+        description: 'Vercel environment to deploy to: production'
         required: true
         type: string
       vercel_project:
@@ -33,12 +33,12 @@ permissions:
   contents: read
 
 jobs:
-  # The job reads the project token from STS and has no fallback. It uses the
-  # checked CLI handoff from install-vercel-cli.yml and installs no packages.
-  # ci-vercel-stage-<environment>-<project>, one per Vercel environment and
-  # project, each bound to GitHub environment <environment>-vercel-<project> and
-  # holding only that project's token, so this job's OIDC token opens no other
-  # project's token. D53/M112.
+  # The job exchanges its GitHub OIDC token for the project's Vercel token and
+  # has no fallback. It uses the checked CLI handoff from install-vercel-cli.yml
+  # and installs no packages. There is one Vercel OIDC policy per Vercel
+  # environment and project, each bound to GitHub environment
+  # <environment>-vercel-<project> and granting deploy on only that project, so
+  # this job's OIDC token opens no other project.
   stage:
     # Guard: this reusable workflow stages a Vercel deployment with a production
     # credential. It is only ever called by guarded caller jobs, but the guard is
@@ -47,7 +47,7 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
-    # The STS policy names this environment; its branch policy keeps it to main.
+    # The Vercel OIDC policy names this environment; its branch policy keeps it to main.
     environment: ${{ format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) }}
     permissions:
       contents: read
@@ -72,36 +72,44 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /.github/actions/sts-bundle/
+            /.github/actions/vercel-oidc-token/
             /scripts/workflow-fingerprint.mjs
 
-      # The bundle key and project variable of the project this job stages; a
-      # project without a policy in this environment stops here.
+      # The Vercel OIDC policy and project variable of the project this job
+      # stages; a project without a policy in this environment stops here.
       - name: Resolve the Vercel project
         id: project
         env:
           VERCEL_PROJECT: ${{ inputs.vercel_project }}
         run: |
           case "$TARGET_ENVIRONMENT/$VERCEL_PROJECT" in
-            production/app | staging/app) suffix=APP ;;
-            production/ai-gateway | staging/ai-gateway) suffix=AI_GATEWAY ;;
-            production/ai-gateway-secure-proxy) suffix=AI_GATEWAY_SECURE_PROXY ;;
+            production/app)
+              suffix=APP
+              policy_id=pol_be65556d-990a-4727-9d29-f5c4b29bb9c0
+              ;;
+            production/ai-gateway)
+              suffix=AI_GATEWAY
+              policy_id=pol_d24dfd11-4a37-4c51-9279-65823be1897d
+              ;;
+            production/ai-gateway-secure-proxy)
+              suffix=AI_GATEWAY_SECURE_PROXY
+              policy_id=pol_65d1bd78-be61-4e15-880d-be04b60aa017
+              ;;
             *)
-              echo "::error::No Vercel stage policy for $VERCEL_PROJECT in $TARGET_ENVIRONMENT"
+              echo "::error::No Vercel OIDC policy for $VERCEL_PROJECT in $TARGET_ENVIRONMENT"
               exit 1
               ;;
           esac
-          echo "token_key=VERCEL_TOKEN_$suffix" >> "$GITHUB_OUTPUT"
+          echo "policy_id=$policy_id" >> "$GITHUB_OUTPUT"
           echo "project_id_var=VERCEL_PROJECT_ID_$suffix" >> "$GITHUB_OUTPUT"
 
       # No fallback: this step has no continue-on-error, and the action fails on
-      # any error, so a refused or failed read stops the stage job.
-      - name: Read the Vercel project token from STS
-        id: sts
-        uses: ./sts-action/.github/actions/sts-bundle
+      # any error, so a refused exchange stops the stage job.
+      - name: Exchange the GitHub OIDC token for a Vercel token
+        id: vercel_oidc
+        uses: ./sts-action/.github/actions/vercel-oidc-token
         with:
-          workload: ${{ format('ci-vercel-stage-{0}-{1}', inputs.target_environment, inputs.vercel_project) }}
-          secrets: ${{ steps.project.outputs.token_key }}
+          policy-id: ${{ steps.project.outputs.policy_id }}
 
       # Fingerprint the stage workflow and CLI installer at the running
       # workflow revision, not at the candidate checkout. The app gate rejects
@@ -165,7 +173,7 @@ jobs:
         env:
           VERCEL_BIN: ${{ runner.temp }}/vercel-cli/bin/vercel
           VERCEL_PROJECT_ID: ${{ vars[steps.project.outputs.project_id_var] }}
-          VERCEL_PROJECT_TOKEN: ${{ steps.sts.outputs[steps.project.outputs.token_key] }}
+          VERCEL_PROJECT_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
         run: |
@@ -187,11 +195,7 @@ jobs:
             meta+=(--meta "kiloWorkflowSha=$WORKFLOW_FINGERPRINT")
           fi
 
-          if [ "$TARGET_ENVIRONMENT" = "production" ]; then
-            deployment_output=$("$VERCEL_BIN" deploy --prod --skip-domain --archive=tgz "${meta[@]}" --token="$VERCEL_PROJECT_TOKEN")
-          else
-            deployment_output=$("$VERCEL_BIN" deploy --target="$TARGET_ENVIRONMENT" --archive=tgz "${meta[@]}" --token="$VERCEL_PROJECT_TOKEN")
-          fi
+          deployment_output=$("$VERCEL_BIN" deploy --prod --skip-domain --archive=tgz "${meta[@]}" --token="$VERCEL_PROJECT_TOKEN")
 
           deployment_url=$(printf '%s\n' "$deployment_output" | tail -n 1)
           if [[ ! "$deployment_url" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?/?$ ]]; then

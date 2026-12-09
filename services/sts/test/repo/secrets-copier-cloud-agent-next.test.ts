@@ -52,7 +52,12 @@ const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|STAGING|TEST)$/;
 const NAMES: readonly CloudAgentNextSecretName[] = [
   'NEXTAUTH_SECRET',
   'AGENT_ENV_VARS_PRIVATE_KEY',
+  'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
   'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
+  'AWS_BYOC_CREDENTIALS',
+  'AWS_BYOC_KILO_ROLE_ARN',
+  'AWS_EC2_BYOC_RELEASE',
+  'AWS_EC2_HOST_AMI_IDS',
 ];
 
 /** One row of the copier table: the four columns the PR body publishes. */
@@ -87,10 +92,40 @@ const PUBLISHED_ROWS: readonly CopierRow[] = [
     policyEntry: 'AGENT_ENV_VARS_PRIVATE_KEY',
   },
   {
+    oldBinding: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
+    policyEntry: 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID',
+  },
+  {
     oldBinding: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
     storeSecretName: '—',
     stsLookup: '/workloads/cloud-agent-next/R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
     policyEntry: 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
+  },
+  {
+    oldBinding: 'AWS_BYOC_CREDENTIALS',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/AWS_BYOC_CREDENTIALS',
+    policyEntry: 'AWS_BYOC_CREDENTIALS',
+  },
+  {
+    oldBinding: 'AWS_BYOC_KILO_ROLE_ARN',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/AWS_BYOC_KILO_ROLE_ARN',
+    policyEntry: 'AWS_BYOC_KILO_ROLE_ARN',
+  },
+  {
+    oldBinding: 'AWS_EC2_BYOC_RELEASE',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/AWS_EC2_BYOC_RELEASE',
+    policyEntry: 'AWS_EC2_BYOC_RELEASE',
+  },
+  {
+    oldBinding: 'AWS_EC2_HOST_AMI_IDS',
+    storeSecretName: '—',
+    stsLookup: '/workloads/cloud-agent-next/AWS_EC2_HOST_AMI_IDS',
+    policyEntry: 'AWS_EC2_HOST_AMI_IDS',
   },
 ];
 

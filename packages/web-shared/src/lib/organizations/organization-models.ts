@@ -33,6 +33,14 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import type { Organization } from '@kilocode/db/schema';
+import { kiloRoutesExhaustedFor } from '@kilocode/web-shared/lib/ai-gateway/kilo-routes-exhausted';
+import { kiloRouteIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
+import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import { getVercelLanguageModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import {
   getEnkryptBenchmarks,
   publishEnkryptModels,
@@ -98,12 +106,14 @@ export async function getAvailableModelsForOrganization(
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const restrictionCandidates = [...responseData.data];
 
-  const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
-    policy,
-    restrictionCandidates,
-    byokProviderIds,
-    new Set(directByokCatalogServing.keys())
-  );
+  const { filteredModels, allowedProvidersByModel, keyOnlyModelIds } =
+    await applyModelPolicyToCatalog(
+      policy,
+      restrictionCandidates,
+      byokProviderIds,
+      new Set(directByokCatalogServing.keys()),
+      organization
+    );
 
   let availableModels = addDirectByokCatalogAvailability(
     await addUserByokAvailability(filteredModels, byokProviderIds, modelId =>
@@ -137,6 +147,10 @@ export async function getAvailableModelsForOrganization(
     { kind: 'organization', organizationId },
     availableModels
   );
+  availableModels = availableModels.filter(
+    model => !keyOnlyModelIds.has(model.id) || model.hasUserByokAvailable === true
+  );
+  availableModels = await withoutModelsGatewaySettingsRefuse(organization, policy, availableModels);
 
   const snapshot = await getEnkryptBenchmarks({ fromDb });
   return {
@@ -149,6 +163,51 @@ export async function getAvailableModelsForOrganization(
 }
 
 /**
+ * Leaves out the models the organization's gateway settings refuse: with OpenRouter off, directly
+ * or through an inference region, those no route Kilo pays for serves (through Vercel, pinned to the
+ * region when set), unless the caller's own key or connection serves them, since the settings
+ * exempt those (see `getGatewaySettingsRefusal`).
+ */
+async function withoutModelsGatewaySettingsRefuse(
+  organization: Pick<Organization, 'id' | 'plan' | 'settings'>,
+  policy: EffectiveOrganizationModelPolicy,
+  models: OpenRouterCatalogModel[]
+): Promise<OpenRouterCatalogModel[]> {
+  // Skips the feature lookup for the organizations the settings could never apply to.
+  if (
+    organization.plan !== 'enterprise' ||
+    !(organization.settings.disable_openrouter || organization.settings.data_region)
+  ) {
+    return models;
+  }
+  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(
+    await getRuntimeOrganizationFeatures(),
+    organization
+  );
+  if (!openRouterDisabled) return models;
+  // Without Vercel's catalog every model would look unservable; list them all rather than none.
+  if ((await getVercelLanguageModelIdsFromDatabase()).size === 0) return models;
+  let isNonTrialEnterprise: Promise<boolean> | undefined;
+  const ineligible = new Set(
+    await kiloRouteIneligibleCandidates(
+      {
+        region: dataRegion,
+        // The list is not tied to one chat API.
+        apiKind: null,
+        policy,
+        settings: organization.settings,
+        requestProvider: undefined,
+        effectivePrivacy: getEffectiveProviderPrivacy(undefined, policy.dataCollection),
+        isNonTrialEnterprise: () =>
+          (isNonTrialEnterprise ??= isNonTrialEnterpriseOrganization(organization.id, readDb)),
+      },
+      models.filter(model => model.hasUserByokAvailable !== true).map(model => model.id)
+    )
+  );
+  return models.filter(model => !ineligible.has(model.id));
+}
+
+/**
  * Applies the effective model policy to the catalog. An unrestricted grant admits
  * every catalog model and records no provider routes, so a per-model decision would
  * only discard its own result: skip the walk and keep the request independent of the
@@ -158,17 +217,30 @@ async function applyModelPolicyToCatalog(
   policy: EffectiveOrganizationModelPolicy,
   candidates: readonly OpenRouterCatalogModel[],
   byokProviderIds: readonly UserByokProviderId[],
-  directByokCatalogModelIds: ReadonlySet<string>
+  directByokCatalogModelIds: ReadonlySet<string>,
+  organization: Pick<Organization, 'id' | 'plan'>
 ): Promise<{
   filteredModels: OpenRouterCatalogModel[];
   allowedProvidersByModel: Map<string, ReadonlySet<string>>;
+  /** Allowed models whose allowed providers are all BYOK-only, so only a key can serve them. */
+  keyOnlyModelIds: Set<string>;
 }> {
   const filteredModels: OpenRouterCatalogModel[] = [];
   const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
+  const keyOnlyModelIds = new Set<string>();
   if (policy.memberGrant.mode === 'unrestricted') {
     filteredModels.push(...candidates);
-    return { filteredModels, allowedProvidersByModel };
+    return { filteredModels, allowedProvidersByModel, keyOnlyModelIds };
   }
+
+  let isNonTrialEnterprise: Promise<boolean> | undefined;
+  const kiloRoutesExhausted = kiloRoutesExhaustedFor(
+    () =>
+      (isNonTrialEnterprise ??=
+        organization.plan === 'enterprise'
+          ? isNonTrialEnterpriseOrganization(organization.id, readDb)
+          : Promise.resolve(false))
+  );
 
   const inferenceCheck = { checked: 0, withoutProviders: 0 };
   for (const model of candidates) {
@@ -190,6 +262,12 @@ async function applyModelPolicyToCatalog(
     filteredModels.push(model);
     if (decision.eligibleProviderRoutes) {
       allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
+      if (
+        decision.allowed &&
+        (await kiloRoutesExhausted(model.id, decision.eligibleProviderRoutes))
+      ) {
+        keyOnlyModelIds.add(model.id);
+      }
     }
   }
   // One record per pass: this loop touches every catalog model, so a per-model
@@ -199,5 +277,5 @@ async function applyModelPolicyToCatalog(
       `[applyModelPolicyToCatalog] no user byok providers for ${inferenceCheck.withoutProviders} of ${inferenceCheck.checked} models`
     );
   }
-  return { filteredModels, allowedProvidersByModel };
+  return { filteredModels, allowedProvidersByModel, keyOnlyModelIds };
 }

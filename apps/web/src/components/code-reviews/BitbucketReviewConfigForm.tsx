@@ -25,12 +25,14 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import type { CodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { useTRPC } from '@/lib/trpc/utils';
 import { RepositoryMultiSelect } from './RepositoryMultiSelect';
 import { FOCUS_AREAS, REVIEW_STYLES } from './ReviewConfigForm';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
+import { CodeReviewComputeField } from './CodeReviewComputeField';
 import { GlobalSkipBranchesEditor, type BranchExclusionRepositoryEntry } from './BranchExclusions';
 import {
   buildRepositoryOverrideCards,
@@ -66,6 +68,8 @@ type BitbucketReviewConfig = {
   repositoryModelOverrides: StoredRepositoryModelOverride[];
   excludedBaseBranches: string[];
   repositoryExcludedBaseBranches: BranchExclusionRepositoryEntry[];
+  /** Organization compute choice; null keeps the dedicated Kilo review container. */
+  sandboxAllocation: CodeReviewSandboxAllocation | null;
 };
 
 type BitbucketReviewConfigFormProps = {
@@ -82,6 +86,7 @@ const DEFAULT_CONFIG: BitbucketReviewConfig = {
   repositoryModelOverrides: [],
   excludedBaseBranches: [],
   repositoryExcludedBaseBranches: [],
+  sandboxAllocation: null,
 };
 
 function configFingerprint(config: BitbucketReviewConfig): string {
@@ -159,6 +164,7 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       ),
       excludedBaseBranches: configQuery.data.excludedBaseBranches ?? [],
       repositoryExcludedBaseBranches: configQuery.data.repositoryExcludedBaseBranches ?? [],
+      sandboxAllocation: configQuery.data.sandboxAllocation ?? null,
     };
     setDraft(nextConfig);
     setBaseline(nextConfig);
@@ -538,6 +544,9 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
       repositoryModelOverrides: overridePayload.repositoryModelOverrides,
       repositoryExcludedBaseBranches: overridePayload.repositoryExcludedBaseBranches,
       disableReviewMd: true,
+      ...(draft.sandboxAllocation !== baseline.sandboxAllocation
+        ? { sandboxAllocation: draft.sandboxAllocation }
+        : {}),
     };
 
     if (selectionChanged) {
@@ -601,7 +610,20 @@ export function BitbucketReviewConfigForm({ organizationId }: BitbucketReviewCon
             handleSave();
           }}
         >
-          <CodeReviewComputeNotice organizationId={organizationId} />
+          <CodeReviewComputeNotice
+            organizationId={organizationId}
+            repositoryType="bitbucket"
+            allocation={draft.sandboxAllocation}
+          />
+          <CodeReviewComputeField
+            organizationId={organizationId}
+            repositoryType="bitbucket"
+            savedAllocation={configQuery.data?.sandboxAllocation ?? null}
+            value={draft.sandboxAllocation}
+            onChange={allocation =>
+              setDraft(current => ({ ...current, sandboxAllocation: allocation }))
+            }
+          />
           <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <Label htmlFor="bitbucket-code-reviewer-enabled" className="type-body-lg font-medium">

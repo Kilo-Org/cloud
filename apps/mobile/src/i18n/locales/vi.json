@@ -3683,7 +3683,8 @@
       "alreadyMember": "Người này đã là thành viên của tổ chức này.",
       "seatsFull": "Tất cả chỗ đã được sử dụng ({{used}}/{{total}}). Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên.",
       "seatsFullCanInviteBilling": "Tất cả chỗ đã được sử dụng ({{used}}/{{total}}). Bạn vẫn có thể mời người quản lý thanh toán vì họ không chiếm chỗ.",
-      "noSeatsAvailable": "Tất cả chỗ đã được sử dụng. Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên."
+      "noSeatsAvailable": "Tất cả chỗ đã được sử dụng. Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên.",
+      "oneTimeLinkNote": "Hãy chia sẻ hoặc sao chép liên kết lời mời này trước khi đóng."
     },
     "invoices": {
       "downloadA11y": "Tải xuống hóa đơn {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Không thể xác minh thiết bị này. Hãy thử lại.",
     "couldNotOpenBrowser": "Không thể mở trình duyệt. Vui lòng thử lại.",
     "signInTimedOut": "Đã hết thời gian chờ đăng nhập. Vui lòng thử lại.",
-    "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại."
+    "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại.",
+    "emailLinkSent": "Chúng tôi đã gửi liên kết đăng nhập đến email của bạn. Mở liên kết để đăng nhập, hoặc dùng '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Mã đăng nhập tạm thời không khả dụng cho email này. Hãy dùng liên kết đăng nhập trong hộp thư của bạn hoặc '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

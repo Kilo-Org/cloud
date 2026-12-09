@@ -99,7 +99,10 @@ beforeAll(async () => {
       runtime_locations jsonb NOT NULL DEFAULT '[]'::jsonb,
       deletion_manifest jsonb,
       deletion_sole_root_session_id text,
-      deleted_session_ids text[] NOT NULL DEFAULT '{}'::text[]
+      deleted_session_ids text[] NOT NULL DEFAULT '{}'::text[],
+      closed_session_ids text[] NOT NULL DEFAULT '{}',
+      tab_order text[] NOT NULL DEFAULT '{}',
+      last_activity_at timestamptz
     );
     CREATE TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -113,6 +116,7 @@ beforeAll(async () => {
       cloud_agent_session_id text,
       cloud_agent_session_scope_id text,
       cloud_agent_worktree_id text,
+      ingest_scope_revision uuid,
       created_on_platform text NOT NULL DEFAULT 'unknown',
       git_url text,
       git_branch text,

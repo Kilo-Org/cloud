@@ -1,17 +1,15 @@
-import { and, eq, exists, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
+import { accounts, browserSessions, gatePasses, signInFlows, signInMethods } from '../../db/schema';
 import {
-  accounts,
-  browserSessions,
-  gatePasses,
-  orgSsoPolicies,
-  signInFlows,
-  signInMethods,
-  ssoConnections,
-  ssoDomains,
-} from '../../db/schema';
+  type OrgAuthority,
+  type OrgAuthorityAnswer,
+  type SsoAuthority,
+  ssoAuthorityForConnection,
+  ssoAuthorityForDomain,
+} from '../../sso-authority/ports';
 import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
-import { selectedCliOrgAuthority } from '../../subjects/selected-sso';
+import { localSsoActivation, selectedCliOrgAuthority } from '../../subjects/selected-sso';
 import {
   addSignInMethod,
   bytes,
@@ -47,200 +45,162 @@ function linkPass(id: string, accountId: string, sessionId: string) {
   );
 }
 
-/**
- * The one active connection of the org that verified `domain`, or undefined when there is none or
- * more than one. The SSO start and the sign-in page's address dispatch both read it.
- */
-export async function ssoConnectionOf(db: UtsDb, domain: string | null) {
-  const matches = await db
-    .select({
-      id: ssoConnections.id,
-      orgId: ssoConnections.orgId,
-      externalId: ssoConnections.workosConnectionId,
-    })
-    .from(ssoDomains)
-    .innerJoin(
-      ssoConnections,
-      and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
-    )
-    .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
-    .limit(2);
-  return matches.length === 1 ? matches[0] : undefined;
+/** What a started flow records about the organization — and the connection — it belongs to. */
+export type SsoFlowConnection = { appOrganizationId: string; workosConnectionId: string };
+
+function flowConnectionOf(authority: OrgAuthority): SsoFlowConnection | undefined {
+  return authority.kind === 'ok' && authority.workosConnectionId !== null
+    ? {
+        appOrganizationId: authority.appOrganizationId,
+        workosConnectionId: authority.workosConnectionId,
+      }
+    : undefined;
 }
 
 /**
- * The connection an IdP-initiated SSO start names (`connection_id`): active, on an org whose SSO
- * policy is enforced (`required` or `optional`, so a policy turned `off` and a deleted org both
- * answer nothing), with a verified domain and a WorkOS organization. Undefined otherwise, which
- * the start answers exactly like a domain that names no connection: the ordinary sign-in page. A
- * connection without an organization would start a flow whose return can never name the
- * authority the employee saw.
+ * The one connection the organization whose policy holds `domain` offers. The SSO start and the
+ * sign-in page's address dispatch both read it; an organization with no policy that claims the
+ * domain, or with more than one connection, answers nothing.
  */
-export async function ssoConnectionById(db: UtsDb, connectionId: string) {
-  const matches = await db
-    .select({
-      id: ssoConnections.id,
-      orgId: ssoConnections.orgId,
-      externalId: ssoConnections.workosConnectionId,
-    })
-    .from(ssoConnections)
-    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoConnections.orgId))
-    .where(
-      and(
-        eq(ssoConnections.workosConnectionId, connectionId),
-        eq(ssoConnections.status, 'active'),
-        sql`${ssoConnections.workosOrganizationId} is not null`,
-        sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`,
-        exists(
-          db
-            .select({ domain: ssoDomains.domain })
-            .from(ssoDomains)
-            .where(
-              and(eq(ssoDomains.orgId, ssoConnections.orgId), eq(ssoDomains.status, 'verified'))
-            )
-        )
-      )
-    )
-    .limit(2);
-  return matches.length === 1 ? matches[0] : undefined;
+export async function ssoConnectionOf(
+  sso: SsoAuthority,
+  domain: string | null
+): Promise<SsoFlowConnection | undefined> {
+  if (domain === null) return undefined;
+  return flowConnectionOf(await ssoAuthorityForDomain(sso, domain));
+}
+
+/**
+ * The connection an IdP-initiated SSO start names (`connection_id`): a live connection of an
+ * organization whose SSO policy the authority serves. Undefined otherwise, which the start answers
+ * exactly like a domain that names no connection: the ordinary sign-in page.
+ */
+export async function ssoConnectionById(
+  sso: SsoAuthority,
+  connectionId: string
+): Promise<SsoFlowConnection | undefined> {
+  const authority = await ssoAuthorityForConnection(sso, connectionId);
+  return authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)
+    ? { appOrganizationId: authority.appOrganizationId, workosConnectionId: connectionId }
+    : undefined;
 }
 
 /** The connection an IdP-initiated sign-in names, as its confirmation card shows it. */
 export type SsoConnectionCard = {
   connectionId: string;
-  /** The org's WorkOS organization; the card is never shown without one. */
+  /** The organization's WorkOS organization; the card is never shown without one. */
   organizationId: string;
-  /** The org's verified domains, ascending; never empty for a served connection. */
+  /** The organization's verified domains, ascending; never empty for a served connection. */
   domains: string[];
+  appOrganizationId: string;
 };
 
 /**
- * The card of an IdP-initiated sign-in's connection: the same validity the start enforces (active,
- * policy `required`/`optional`, a WorkOS organization, at least one verified domain), with what
- * the card shows. Undefined for a connection this issuer must not offer.
+ * The card of an IdP-initiated sign-in's connection: a live connection whose organization's
+ * policy the authority serves, with a WorkOS organization and at least one verified domain.
+ * Undefined for a connection this issuer must not offer.
  */
 export async function ssoConnectionCard(
-  db: UtsDb,
+  sso: SsoAuthority,
   connectionId: string
 ): Promise<SsoConnectionCard | undefined> {
-  const [card] = await db
-    .select({
-      connectionId: ssoConnections.workosConnectionId,
-      organizationId: ssoConnections.workosOrganizationId,
-      domains: sql<string[]>`array_agg(${ssoDomains.domain} order by ${ssoDomains.domain})`,
-    })
-    .from(ssoConnections)
-    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoConnections.orgId))
-    .innerJoin(
-      ssoDomains,
-      and(eq(ssoDomains.orgId, ssoConnections.orgId), eq(ssoDomains.status, 'verified'))
-    )
-    .where(
-      and(
-        eq(ssoConnections.workosConnectionId, connectionId),
-        eq(ssoConnections.status, 'active'),
-        sql`${ssoConnections.workosOrganizationId} is not null`,
-        sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`
-      )
-    )
-    .groupBy(ssoConnections.workosConnectionId, ssoConnections.workosOrganizationId)
-    .limit(1);
-  // The query serves only a connection whose organization is present; the null case names the
-  // type, so the card is either complete or absent.
-  if (card === undefined || card.organizationId === null) return undefined;
-  return { ...card, organizationId: card.organizationId };
+  const authority = await ssoAuthorityForConnection(sso, connectionId);
+  if (
+    authority.kind !== 'ok' ||
+    authority.verifiedDomains.length === 0 ||
+    !authority.workosConnectionIds.includes(connectionId)
+  )
+    return undefined;
+  return {
+    connectionId,
+    organizationId: authority.workosOrganizationId,
+    domains: [...authority.verifiedDomains].sort(),
+    appOrganizationId: authority.appOrganizationId,
+  };
 }
 
 /**
- * How the sign-in page's address dispatch sends `domain` (src/signin/email/routes.ts): the same
- * single active connection, with the org's enforcement. Only an org that requires SSO starts it at
- * once; an org that enforces SSO optionally offers the choice, and an `off` policy (the sync keeps
- * the connection and domain when enforcement is turned off) leaves the email sign-in as the only
- * way in.
+ * How the sign-in page's address dispatch sends `domain` (src/signin/email/routes.ts): only an
+ * organization whose policy requires SSO starts it at once, and an organization whose policy
+ * enforces it optionally offers the choice. A domain no policy claims keeps the email sign-in as
+ * the only way in.
  */
-export async function ssoDispatchOf(db: UtsDb, domain: string): Promise<SsoDispatch> {
-  const matches = await db
-    .select({ enforcement: orgSsoPolicies.enforcement })
-    .from(ssoDomains)
-    .innerJoin(
-      ssoConnections,
-      and(eq(ssoConnections.orgId, ssoDomains.orgId), eq(ssoConnections.status, 'active'))
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoDomains.orgId))
-    .where(and(eq(ssoDomains.domain, sql`${domain}`), eq(ssoDomains.status, 'verified')))
-    .limit(2);
-  if (matches.length !== 1) return 'none';
-  if (matches[0].enforcement === 'required') return 'sso';
-  return matches[0].enforcement === 'optional' ? 'optional' : 'none';
+export async function ssoDispatchOf(sso: SsoAuthority, domain: string): Promise<SsoDispatch> {
+  const authority = await ssoAuthorityForDomain(sso, domain);
+  if (authority.kind !== 'ok') return 'none';
+  return authority.enforcement === 'required' ? 'sso' : 'optional';
 }
 
 /**
- * Whether the connection still shows exactly the organization and verified domains the
- * confirmation card named, on the organization whose lock the start holds, with an active
- * connection and an enforced policy. A connection that lost either, gained another, was
+ * Whether the authority the start just resolved still shows exactly the organization and verified
+ * domains the confirmation card named. A connection that lost either, gained another, was
  * disabled, whose policy was turned off, or was reassigned to another organization is no longer
  * the authority the employee confirmed.
  */
-async function stillConfirmed(
-  tx: UtsDb,
-  connection: { id: string; orgId: string },
+export function stillConfirmed(
+  authority: OrgAuthority,
   confirmed: { organizationId: string; domains: readonly string[] }
-): Promise<boolean> {
-  const [current] = await tx
-    .select({
-      organizationId: ssoConnections.workosOrganizationId,
-      domains: sql<string[]>`array_agg(${ssoDomains.domain} order by ${ssoDomains.domain})`,
-    })
-    .from(ssoConnections)
-    .innerJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, ssoConnections.orgId))
-    .innerJoin(
-      ssoDomains,
-      and(eq(ssoDomains.orgId, ssoConnections.orgId), eq(ssoDomains.status, 'verified'))
-    )
-    .where(
-      and(
-        eq(ssoConnections.id, sql`${connection.id}`),
-        eq(ssoConnections.orgId, connection.orgId),
-        eq(ssoConnections.status, 'active'),
-        sql`${orgSsoPolicies.enforcement} IN ('required', 'optional')`
-      )
-    )
-    .groupBy(ssoConnections.workosOrganizationId);
+): boolean {
+  if (authority.kind !== 'ok') return false;
+  const domains = [...authority.verifiedDomains].sort();
   return (
-    current !== undefined &&
-    current.organizationId === confirmed.organizationId &&
-    current.domains.length === confirmed.domains.length &&
-    current.domains.every((domain, index) => domain === confirmed.domains[index])
+    authority.workosOrganizationId === confirmed.organizationId &&
+    domains.length === confirmed.domains.length &&
+    domains.every((domain, index) => domain === confirmed.domains[index])
   );
 }
 
-export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<StartFlowResult> {
-  let connection: { id: string; orgId: string; externalId: string } | undefined;
+export async function startFlow(
+  tx: UtsDb,
+  input: StartFlowInput,
+  authority: OrgAuthority | null,
+  cliAuthority: OrgAuthorityAnswer | null
+): Promise<StartFlowResult> {
+  let connection:
+    | {
+        appOrganizationId: string;
+        workosConnectionId: string;
+        workosOrganizationId: string | null;
+      }
+    | undefined;
   const cliOrgSso = input.intent.kind === 'sign_in' ? input.intent.cliOrgSso : undefined;
   if (cliOrgSso !== undefined) {
     if (input.provider !== 'workos') return { outcome: 'sso_changed' };
-    const source = await cliOrgSsoSource(tx, cliOrgSso);
+    const source = await cliOrgSsoSource(tx, cliOrgSso, cliAuthority);
     if (!source) return { outcome: 'sso_changed' };
     connection = {
-      id: source.authority.id,
-      orgId: cliOrgSso.orgId,
-      externalId: source.authority.connection,
+      // The flow records the policy source that owns the connection: a child organization that
+      // inherits its parent's policy names the parent here, while the child stays bound on the
+      // continuation and the live membership check.
+      appOrganizationId: source.authority.appOrganizationId,
+      workosConnectionId: source.authority.connection,
+      workosOrganizationId: source.authority.organization,
     };
   } else if (input.provider === 'workos') {
-    connection =
+    // A failed live read is not an absence: the caller answers retryably instead of telling the
+    // employee their domain has no connection.
+    if (authority?.kind === 'unavailable') return { outcome: 'sso_unavailable' };
+    if (authority === null || authority.kind !== 'ok') return { outcome: 'no_sso_connection' };
+    const target =
       input.ssoConnectionId === null
-        ? await ssoConnectionOf(tx, input.ssoDomain)
-        : await ssoConnectionById(tx, input.ssoConnectionId);
-    if (connection === undefined) return { outcome: 'no_sso_connection' };
-    // The confirmation card named the authority the employee saw. The shared organization lock
-    // serializes with authority sync (which holds the exclusive lock over the same key before it
-    // writes), so the check and the flow insert below are one window: a sync or a disable either
-    // committed before it and is seen as `sso_changed`, or waits until this flow has started for
-    // exactly the authority the card showed.
-    if (input.ssoConfirmed !== null) {
-      await lockOrganizationAuthorityShared(tx, connection.orgId);
-      if (!(await stillConfirmed(tx, connection, input.ssoConfirmed)))
-        return { outcome: 'sso_changed' };
+        ? flowConnectionOf(authority)
+        : authority.workosConnectionIds.includes(input.ssoConnectionId)
+          ? {
+              appOrganizationId: authority.appOrganizationId,
+              workosConnectionId: input.ssoConnectionId,
+            }
+          : undefined;
+    if (target === undefined) return { outcome: 'no_sso_connection' };
+    connection = {
+      appOrganizationId: target.appOrganizationId,
+      workosConnectionId: target.workosConnectionId,
+      workosOrganizationId: authority.workosOrganizationId,
+    };
+    // The card named the organization and domains the employee saw. A sync that changed either
+    // meanwhile is no longer the authority they confirmed, so the caller shows the card again.
+    if (input.ssoConfirmed !== null && !stillConfirmed(authority, input.ssoConfirmed)) {
+      await lockOrganizationAuthorityShared(tx, authority.appOrganizationId);
+      return { outcome: 'sso_changed' };
     }
   }
   let sessionId: string | null = null;
@@ -265,20 +225,42 @@ export async function startFlow(tx: UtsDb, input: StartFlowInput): Promise<Start
     sessionId = live.id;
     gatePassId = input.intent.gatePassId;
   }
+  // The marker binds this flow to its session and its grants locally; it is compared only against
+  // other UTS rows. No WorkOS flow writes one of its own: a CLI flow carries the marker its
+  // preflight answered only for its own start check, never into this row.
   await tx.execute(sql`
     insert into ${f} (${col(f.stateHash)}, ${col(f.provider)}, ${col(f.binderHash)}, ${col(f.intent)},
-      ${col(f.linkSessionId)}, ${col(f.gatePassId)}, ${col(f.ssoConnectionId)}, ${col(f.returnTo)}, ${col(f.expiresAt)})
+      ${col(f.linkSessionId)}, ${col(f.gatePassId)},
+      ${col(f.workosConnectionId)}, ${col(f.workosOrganizationId)}, ${col(f.appOrganizationId)},
+      ${col(f.selectedSsoActivation)}, ${col(f.returnTo)}, ${col(f.expiresAt)})
     values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind},
-      ${sessionId}, ${gatePassId}, ${connection?.id ?? null}, ${input.returnTo}, now() + interval '10 minutes')
+      ${sessionId}, ${gatePassId}, ${connection?.workosConnectionId ?? null},
+      ${connection?.workosOrganizationId ?? null}, ${connection?.appOrganizationId ?? null},
+      ${null}, ${input.returnTo}, now() + interval '10 minutes')
   `);
-  return { outcome: 'started', workosConnectionId: connection?.externalId ?? null };
+  return { outcome: 'started', workosConnectionId: connection?.workosConnectionId ?? null };
 }
 
-async function cliOrgSsoSource(tx: UtsDb, binding: NonNullable<CompleteFlowInput['cliOrgSso']>) {
+async function cliOrgSsoSource(
+  tx: UtsDb,
+  binding: NonNullable<CompleteFlowInput['cliOrgSso']>,
+  cliAuthority: OrgAuthorityAnswer | null
+) {
   const live = await liveBrowserSession(tx, binding.sessionTokenHash);
   if (live?.id !== binding.sessionId) return;
-  const authority = await selectedCliOrgAuthority(tx, live.accountId, binding.orgId);
-  if (authority.kind !== 'required' || authority.activation !== binding.activation) return;
+  const authority = selectedCliOrgAuthority(cliAuthority);
+  if (authority.kind !== 'required') return;
+  // A session that already proved this organization answers its own marker; the start must echo
+  // exactly that (its local derived marker when the flow pinned none). Before the session proves
+  // it, the marker comes from the signed continuation the preflight answered: a PR 2b local marker
+  // or a PR 2a mirror marker both stand, and the flow row keeps neither (the pin trigger decides).
+  if (
+    live.ssoConnectionId === authority.connection &&
+    live.ssoOrganizationId === authority.organization
+  ) {
+    const marker = live.selectedSsoActivation ?? localSsoActivation(live.id, binding.orgId);
+    if (binding.activation !== marker) return;
+  }
   return { accountId: live.accountId, authority };
 }
 
@@ -302,22 +284,19 @@ export async function readFlow(
     .select({
       intent: f.intent,
       returnTo: f.returnTo,
-      connection: ssoConnections.workosConnectionId,
-      organization: ssoConnections.workosOrganizationId,
-      appOrganizationId: ssoConnections.orgId,
+      connection: f.workosConnectionId,
+      organization: f.workosOrganizationId,
+      appOrganizationId: f.appOrganizationId,
     })
     .from(f)
-    .leftJoin(
-      ssoConnections,
-      and(eq(ssoConnections.id, f.ssoConnectionId), eq(ssoConnections.status, 'active'))
-    )
     .where(liveFlow(state, binder, provider));
   return flow ?? null;
 }
 
 export async function completeFlow(
   tx: UtsDb,
-  input: CompleteFlowInput
+  input: CompleteFlowInput,
+  cliAuthority: OrgAuthorityAnswer | null
 ): Promise<CompleteFlowResult> {
   const { provider, identity, environment } = input;
   requireInputs(
@@ -329,6 +308,10 @@ export async function completeFlow(
     identity.emailProven,
     input.sessionTokenHash
   );
+  // The live authority read failed: answer retryably and leave the flow issued, so a retry can
+  // still complete it. Marking it consumed would turn a transient outage into a terminal refusal.
+  if (provider === 'workos' && input.authority?.kind === 'unavailable')
+    return { outcome: 'authority_unavailable' };
   const verifiedEmail = identity.emailProven || provider === 'workos' ? identity.email : null;
   const [flow] = await tx
     .update(f)
@@ -340,7 +323,9 @@ export async function completeFlow(
     })
     .where(liveFlow(input.stateHash, input.binderHash, provider))
     .returning({
-      connectionId: f.ssoConnectionId,
+      workosConnectionId: f.workosConnectionId,
+      workosOrganizationId: f.workosOrganizationId,
+      appOrganizationId: f.appOrganizationId,
       returnTo: f.returnTo,
       intent: f.intent,
       linkSessionId: f.linkSessionId,
@@ -352,13 +337,13 @@ export async function completeFlow(
   const { returnTo } = flow;
   let expectedAccount = input.expectedAccount;
   if (input.cliOrgSso !== undefined) {
-    const source = await cliOrgSsoSource(tx, input.cliOrgSso);
+    const source = await cliOrgSsoSource(tx, input.cliOrgSso, cliAuthority);
     if (
       provider !== 'workos' ||
       flow.intent !== 'sign_in' ||
       !source ||
-      flow.connectionId !== source.authority.id ||
-      flow.activation !== source.authority.activation ||
+      flow.workosConnectionId !== source.authority.connection ||
+      flow.workosOrganizationId !== source.authority.organization ||
       identity.workosConnectionId !== source.authority.connection ||
       identity.workosOrganizationId !== source.authority.organization
     )
@@ -367,30 +352,26 @@ export async function completeFlow(
   }
   let activation: string | null = null;
   if (provider === 'workos') {
-    const s = ssoConnections;
-    const d = ssoDomains;
-    const [connection] = await tx
-      .select({
-        activation: s.selectedSsoActivation,
-        orgMatches: sql<boolean>`(${s.workosOrganizationId} = ${identity.workosOrganizationId}) is true`,
-      })
-      .from(s)
-      .innerJoin(
-        d,
-        and(eq(d.orgId, s.orgId), eq(d.status, 'verified'), eq(d.domain, ssoDomain(identity.email)))
-      )
-      .where(
-        and(
-          eq(s.id, sql`${flow.connectionId}`),
-          eq(s.workosConnectionId, sql`${identity.workosConnectionId}`),
-          eq(s.status, 'active')
-        )
-      );
-    if (!connection) return { outcome: 'sso_refused', returnTo };
-    if (expectedAccount !== undefined && !connection.orgMatches)
+    const authority = input.authority ?? null;
+    const domain = ssoDomain(identity.email);
+    if (
+      authority === null ||
+      authority.kind !== 'ok' ||
+      flow.workosConnectionId === null ||
+      flow.workosConnectionId !== identity.workosConnectionId ||
+      flow.appOrganizationId !== authority.appOrganizationId ||
+      flow.workosOrganizationId !== authority.workosOrganizationId ||
+      !authority.workosConnectionIds.includes(identity.workosConnectionId) ||
+      domain === '' ||
+      !authority.verifiedDomains.includes(domain)
+    )
       return { outcome: 'sso_refused', returnTo };
-    if (connection.orgMatches && connection.activation === flow.activation)
-      activation = flow.activation;
+    if (
+      expectedAccount !== undefined &&
+      identity.workosOrganizationId !== flow.workosOrganizationId
+    )
+      return { outcome: 'sso_refused', returnTo };
+    if (identity.workosOrganizationId === flow.workosOrganizationId) activation = flow.activation;
   }
 
   if (flow.intent === 'link') {
@@ -451,7 +432,7 @@ export async function completeFlow(
         provider,
         providerSubject: identity.subject,
         verifiedEmail,
-        ssoConnectionId: flow.connectionId,
+        workosConnectionId: flow.workosConnectionId,
         gatePassId: pass.id,
       },
       input.stateHash
@@ -466,10 +447,16 @@ export async function completeFlow(
       provider,
       subject: identity.subject,
       email: identity.email,
-      connectionId: flow.connectionId,
+      connectionId: identity.workosConnectionId,
+      // The verified profile's own organization, never the flow's: an imported account may only
+      // sign in when the person proved this organization, whatever account the flow expected.
+      workosOrganizationId: identity.workosOrganizationId,
     },
     provider === 'workos' ? 'sso' : 'oauth',
-    expectedAccount
+    expectedAccount,
+    input.sso ?? { checkedAccountId: null, checkedDomain: '', required: false },
+    input.authority ?? null,
+    input.membership ?? null
   );
   if (result.outcome === 'signed_in' && provider === 'workos') {
     await tx

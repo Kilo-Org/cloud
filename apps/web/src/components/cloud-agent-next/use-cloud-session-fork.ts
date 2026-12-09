@@ -5,11 +5,21 @@ import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { toast } from 'sonner';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import {
   runCloudForkFlow,
   buildCloudChatSessionPath,
+  isGitHubForkUrl,
+  readPendingCloudClone,
+  writePendingCloudClone,
+  clearPendingCloudClone,
+  pendingCloneDisposition,
+  findModelOption,
+  CLONE_REFUSAL_CODES,
+  PendingCloneStorageError,
   type CloudSessionForkCreateInput,
+  type ReadOnlyForkSettings,
 } from './cloud-session-fork';
 import { invalidateSessionQueries } from './session-deletion';
 
@@ -30,39 +40,48 @@ function readForkErrorCode(error: unknown): string | undefined {
  * omitted, an organization otherwise) and decides both which `prepareSession`
  * endpoint runs and where the new session opens.
  *
- * Idempotency is best-effort: the key is held in memory so an in-page retry
- * after an ambiguous failure replays the same create, but a page reload mints
- * a fresh key and may duplicate the session.
+ * For read-only continuation, keep the exact create request across reloads.
  */
-export function useCloudSessionFork(organizationId?: string) {
+export function useCloudSessionFork(organizationId?: string, currentUserId?: string) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const [forkingSessionId, setForkingSessionId] = useState<string | null>(null);
+  const inFlight = useRef(false);
   // Reuse one `operationKey` per (context, session) while an attempt may have
   // committed server-side: after an ambiguous failure a retry with the same
   // key replays the settled create instead of minting a second session. The
-  // key rotates once the fork reports a settled outcome. Typed rejections
-  // return `false` from the flow without a create call, so they settle too.
-  const pendingOperationRef = useRef<{ fingerprint: string; operationKey: string } | null>(null);
+  // key rotates after a successful create.
+  const pendingOperationRef = useRef<{
+    fingerprint: string;
+    operationKey: string;
+  } | null>(null);
 
   const forkSessionToNewCloudSession = useCallback(
-    async (sessionId: string): Promise<boolean> => {
+    async (sessionId: string, readOnlySettings?: ReadOnlyForkSettings): Promise<boolean> => {
+      if (inFlight.current) return false;
+      inFlight.current = true;
       setForkingSessionId(sessionId);
       const fingerprint = `${organizationId ?? 'personal'}:${sessionId}`;
-      const pending = pendingOperationRef.current;
-      const operationKey =
-        pending?.fingerprint === fingerprint ? pending.operationKey : crypto.randomUUID();
-      pendingOperationRef.current = { fingerprint, operationKey };
-
-      const rotateOperationKey = () => {
-        if (pendingOperationRef.current?.fingerprint === fingerprint) {
-          pendingOperationRef.current = null;
-        }
-      };
+      const storageKey =
+        readOnlySettings && currentUserId
+          ? `cloud-session-continuation:${currentUserId}:${fingerprint}`
+          : undefined;
+      let attemptedCreate = false;
 
       try {
+        const pending =
+          !readOnlySettings && pendingOperationRef.current?.fingerprint === fingerprint
+            ? pendingOperationRef.current
+            : undefined;
+        const pendingInput = storageKey
+          ? readPendingCloudClone(sessionStorage, storageKey, sessionId)
+          : undefined;
+        const operationKey =
+          pendingInput?.operationKey ?? pending?.operationKey ?? crypto.randomUUID();
+        if (!readOnlySettings) pendingOperationRef.current = { fingerprint, operationKey };
+
         const createSession = organizationId
           ? (input: CloudSessionForkCreateInput) =>
               trpcClient.organizations.cloudAgentNext.prepareSession.mutate({
@@ -76,6 +95,37 @@ export function useCloudSessionFork(organizationId?: string) {
           sessionId,
           organizationId,
           operationKey,
+          pendingInput,
+          getReadOnlySettings: readOnlySettings
+            ? async gitUrl => {
+                const [{ data }, gitLabInstanceUrl] = await Promise.all([
+                  queryClient.fetchQuery(
+                    trpc.models.selectorList.queryOptions(
+                      { organizationId, audience: 'member' },
+                      { staleTime: CLOUD_AGENT_METADATA_STALE_TIME }
+                    )
+                  ),
+                  isGitHubForkUrl(gitUrl)
+                    ? undefined
+                    : trpcClient.gitlab.getInstallation
+                        .query({ organizationId })
+                        .then(result =>
+                          result.installed ? result.installation?.instanceUrl : undefined
+                        ),
+                ]);
+                const model = findModelOption(data, readOnlySettings.model);
+                const variant = readOnlySettings.variant;
+                return {
+                  mode: readOnlySettings.mode,
+                  model: model?.id,
+                  gitLabInstanceUrl,
+                  variant:
+                    variant && model && Object.hasOwn(model.opencode?.variants ?? {}, variant)
+                      ? variant
+                      : undefined,
+                };
+              }
+            : undefined,
           deps: {
             getRuntimeState: async id => {
               const result = await trpcClient.cliSessionsV2.getWithRuntimeState.query({
@@ -86,11 +136,23 @@ export function useCloudSessionFork(organizationId?: string) {
                   session_id: result.session_id,
                   cloud_agent_session_id: result.cloud_agent_session_id,
                   organization_id: result.organization_id,
+                  git_url: result.git_url,
                 },
                 runtimeState: result.runtimeState,
               };
             },
-            createSession,
+            createSession: async input => {
+              if (readOnlySettings) {
+                if (!storageKey) throw new PendingCloneStorageError();
+                writePendingCloudClone(sessionStorage, storageKey, input);
+              }
+              attemptedCreate = true;
+              const result = await createSession(input);
+              if (input.workspaceContinuation && !result.worktreeId) {
+                throw new Error('Workspace continuation returned no worktree');
+              }
+              return result;
+            },
             invalidateSessionQueries: () => invalidateSessionQueries({ queryClient, trpc }),
             navigateToSession: (kiloSessionId: string) =>
               router.push(buildCloudChatSessionPath(organizationId, kiloSessionId)),
@@ -98,21 +160,46 @@ export function useCloudSessionFork(organizationId?: string) {
           },
         });
         if (settled) {
-          rotateOperationKey();
+          if (!readOnlySettings) pendingOperationRef.current = null;
+          if (storageKey) clearPendingCloudClone(sessionStorage, storageKey);
         }
         return settled;
       } catch (error) {
-        // The error is ambiguous: the server may have committed the create but
-        // the response was lost. Keep the operation key so a user retry replays
-        // the same intent instead of duplicating the session. A missing or
-        // unreadable source session cannot have committed anything, but
-        // reusing the key there is harmless.
-        console.error('Failed to fork session into a new Cloud Agent session:', error);
+        // A definite refusal of a dispatched create is final for this intent, so
+        // its stored request is dropped. An ambiguous failure keeps both the
+        // request and the operation key, so a retry replays the same intent
+        // instead of duplicating the session.
         const code = readForkErrorCode(error);
-        if (code === 'NOT_FOUND') {
+        const settledFailure =
+          code === 'BAD_REQUEST' &&
+          error instanceof TRPCClientError &&
+          error.message === 'session_creation_failed';
+        if (
+          storageKey &&
+          pendingCloneDisposition({
+            tracked: true,
+            attemptedCreate,
+            settledFailure,
+            code,
+          }) === 'clear'
+        ) {
+          clearPendingCloudClone(sessionStorage, storageKey);
+        }
+        if (error instanceof PendingCloneStorageError) {
+          toast.error(error.message);
+        } else if (settledFailure) {
+          toast.error('Cloud Agent could not create the workspace. Please try again.');
+        } else if (code === 'NOT_FOUND') {
           toast.error('This session no longer exists, so it cannot be forked.');
         } else if (code === 'FORBIDDEN') {
           toast.error('You do not have access to fork this session.');
+        } else if (
+          readOnlySettings &&
+          code &&
+          CLONE_REFUSAL_CODES.has(code) &&
+          error instanceof TRPCClientError
+        ) {
+          toast.error(error.message);
         } else {
           toast.error(
             'Failed to fork the session into a new Cloud Agent session. Please try again.'
@@ -120,10 +207,11 @@ export function useCloudSessionFork(organizationId?: string) {
         }
         return false;
       } finally {
+        inFlight.current = false;
         setForkingSessionId(null);
       }
     },
-    [organizationId, queryClient, router, trpc, trpcClient]
+    [currentUserId, organizationId, queryClient, router, trpc, trpcClient]
   );
 
   return { forkSessionToNewCloudSession, forkingSessionId };

@@ -3,11 +3,24 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "name": "kilo-code-review-worker",
   "main": "src/index.ts",
-  "compatibility_date": "2025-01-20",
-  // The review routes verify STS tokens with jose (@kilocode/verify); before 2026-03-03 this flag
-  // keeps a caught verification failure from surfacing as an unhandled rejection (panva/jose#892).
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "compatibility_date": "2026-06-03",
+  // The review routes verify STS tokens with jose (@kilocode/verify). Rejection processing at the
+  // microtask checkpoint, which keeps a caught verification failure from surfacing as an unhandled
+  // rejection (panva/jose#892), is the default from 2026-03-03; workerd refuses the old flag there.
+  "compatibility_flags": ["nodejs_compat"],
   "upload_source_maps": true,
+  // The deploy attaches the custom domain beside the script's `workers.dev` name, so a request
+  // reaches the same Worker at either hostname. Callers still address the `workers.dev` name and
+  // the receiver's STS resource origin still names it (src/backend-auth.ts), so `workers_dev` stays
+  // on: the subdomain turns off only after every caller moves to this domain (IMP-20).
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "code-review.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
   "observability": {
     "enabled": true,
     // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
@@ -52,7 +65,6 @@
       {
         "name": "CODE_REVIEW_ORCHESTRATOR",
         "class_name": "CodeReviewOrchestrator",
-        "script_name": "kilo-code-review-worker",
       },
     ],
   },

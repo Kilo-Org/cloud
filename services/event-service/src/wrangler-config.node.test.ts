@@ -32,12 +32,6 @@ describe('event-service wrangler.jsonc', () => {
         props: { caller: 'event-service' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'NEXTAUTH_SECRET',
-        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-        secret_name: 'NEXTAUTH_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
   });
 });

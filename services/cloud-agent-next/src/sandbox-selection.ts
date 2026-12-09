@@ -2,6 +2,7 @@ import { enrolledByocVercelOwner } from './byoc/vercel-owner.js';
 import { enrolledByocOwner } from './byoc/owner.js';
 import { fetchAwsByocConnection } from './byoc/aws-credential-resolver.js';
 import {
+  ByocCredentialMissingError,
   fetchByocVercelEnrollment,
   fetchByocVercelEnrollmentForUser,
   type ByocVercelEnrollment,
@@ -26,11 +27,28 @@ import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabi
 import { PROVIDER_DESCRIPTORS } from './shared/sandbox-provider.js';
 import { getDefaultSandboxDestination, isOrgInList } from './sandbox-id.js';
 import { containersBillingIdentity } from './container-usage-context.js';
+import { logger } from './logger.js';
 import type { Env } from './types.js';
 
 export { isSandboxAllocationAvailable } from '@kilocode/worker-utils/sandbox-allocation';
 
 type SelectionOwner = { userId: string; orgId?: string };
+/** The account whose enrollment decides eligibility; `undefined` fields are not consulted. */
+type EligibilityOwner = { userId?: string; orgId?: string };
+
+/**
+ * The account whose enrollment decides eligibility for an offer. Review compute
+ * is an organization entitlement: the signed-in administrator's own allowlist
+ * entry (or personal BYOC account) never grants it, because the review runs as
+ * the code-review workload. Other capabilities keep the personal rule.
+ */
+function eligibilityOwnerFor(
+  owner: SelectionOwner,
+  capability: SandboxAllocationCapability | undefined
+): EligibilityOwner {
+  if (capability !== 'review') return owner;
+  return owner.orgId === undefined ? {} : { orgId: owner.orgId };
+}
 
 export type SessionRepositoryType = 'github' | 'gitlab' | 'bitbucket' | 'git';
 
@@ -84,12 +102,20 @@ export async function assertVercelRuntimeSupports(
   if (reason) throw new TRPCError({ code: 'BAD_REQUEST', message: reason });
 }
 
+export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
+  'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
+
 export function sandboxAllocationProviderCapabilityReason(
   allocation: SandboxAllocation,
   capability: SandboxAllocationCapability | undefined
 ): string | undefined {
   if (capability === undefined) return undefined;
   const provider = getSandboxAllocationProvider(allocation);
+  // A review runs on the dedicated Kilo review container or the customer's own
+  // BYOC compute. Kilo-hosted container sizes are not a review choice.
+  if (capability === 'review' && provider === 'cloudflare-containers') {
+    return KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE;
+  }
   if (providerSupports(provider, 'scmCliTools')) return undefined;
   const { label } = PROVIDER_DESCRIPTORS[provider];
   return capability === 'review'
@@ -99,7 +125,7 @@ export function sandboxAllocationProviderCapabilityReason(
 
 export function sandboxAllocationUnavailableReason(
   env: Env,
-  owner: SelectionOwner,
+  owner: EligibilityOwner,
   allocation: SandboxAllocation,
   capability?: SandboxAllocationCapability,
   vercelUnavailableReason?: string
@@ -139,31 +165,38 @@ export async function getSandboxSelectionCapabilities(
     ctx?: SecretsExecutionContext;
   }
 ): Promise<SandboxSelectionCapabilities> {
-  const selectionAllowed =
-    isOrgInList(env.SANDBOX_SELECTION_IDS, owner.userId) ||
-    isOrgInList(env.SANDBOX_SELECTION_IDS, owner.orgId) ||
-    enrolledByocVercelOwner(env, owner) !== undefined ||
-    enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined;
-
   const capability = options?.capability;
+  // A review always belongs to an organization. Return no review offer before
+  // any billing lookup, so a paid personal account cannot receive review
+  // compute through the paid-container path.
+  if (capability === 'review' && owner.orgId === undefined) {
+    return {
+      enabled: false,
+      defaultDestination: getDefaultSandboxDestination(env, owner),
+      options: [],
+    };
+  }
+  const eligibility = eligibilityOwnerFor(owner, capability);
+  const selectionAllowed = selectionAllowedFor(env, eligibility);
+
   // Report every selectable allocation with its unavailability reasons so the
   // picker can show disabled entries; a reason-bearing option is unavailable.
   const offered = SELECTABLE_SANDBOX_ALLOCATIONS.filter(
     allocation =>
       getSandboxAllocationProvider(allocation) !== 'aws-ec2' ||
-      enrolledByocOwner(env.BYOC_AWS_IDS, owner) !== undefined
+      enrolledByocOwner(env.BYOC_AWS_IDS, eligibility) !== undefined
   );
   // Every AWS size shares one connection, so read it once for the whole offer.
   const awsReady = offered.some(
     allocation => getSandboxAllocationProvider(allocation) === 'aws-ec2'
   )
-    ? await awsConnectionReady(env, owner, options?.ctx)
+    ? await awsConnectionReady(env, eligibility, options?.ctx)
     : true;
   const candidates = await Promise.all(
     offered.map(async allocation => {
       let unavailableReason = sandboxAllocationUnavailableReason(
         env,
-        owner,
+        eligibility,
         allocation,
         capability,
         options?.vercelUnavailableReason
@@ -176,8 +209,13 @@ export async function getSandboxSelectionCapabilities(
         unavailableReason = 'AWS compute setup is not ready';
       }
       const instance = getSandboxAllocationInstance(allocation);
+      // A review never runs on a Kilo-hosted container size, so its policy reason
+      // is final. A billing lookup would replace that reason and a billing outage
+      // would fail the whole offer, including the trusted ledger prepare that
+      // drops the saved size to the default.
       // Billing enrollment is service-scoped; use the same identity as usage recording.
       if (
+        capability !== 'review' &&
         !selectionAllowed &&
         instance !== undefined &&
         (await billingModeForOwner(env, owner, containersBillingIdentity(instance).service)) !==
@@ -199,18 +237,34 @@ export async function getSandboxSelectionCapabilities(
   };
 }
 
+/**
+ * Whether the owner has sandbox selection at all. A review passes only the
+ * organization here (see `eligibilityOwnerFor`); other offers keep the personal
+ * allowlist and BYOC rule.
+ */
+function selectionAllowedFor(env: Env, eligibility: EligibilityOwner): boolean {
+  return (
+    isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.userId) ||
+    isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.orgId) ||
+    enrolledByocVercelOwner(env, eligibility) !== undefined ||
+    enrolledByocOwner(env.BYOC_AWS_IDS, eligibility) !== undefined
+  );
+}
+
 async function awsConnectionReady(
   env: Env,
-  owner: SelectionOwner,
+  owner: EligibilityOwner,
   ctx?: SecretsExecutionContext
 ): Promise<boolean> {
+  const subject =
+    owner.orgId !== undefined
+      ? { organizationId: owner.orgId }
+      : owner.userId !== undefined
+        ? { userId: owner.userId }
+        : undefined;
+  if (subject === undefined) return false;
   try {
-    const connection = await fetchAwsByocConnection(
-      env,
-      owner.orgId !== undefined ? { organizationId: owner.orgId } : { userId: owner.userId },
-      undefined,
-      ctx
-    );
+    const connection = await fetchAwsByocConnection(env, subject, undefined, ctx);
     return connection.setupStatus === 'ready';
   } catch {
     return false;
@@ -258,7 +312,9 @@ export async function resolveVercelSelectionReadiness(
   capability?: SandboxAllocationCapability,
   ctx?: SecretsExecutionContext
 ): Promise<VercelSelectionReadiness> {
-  const byocOwner = enrolledByocVercelOwner(env, owner);
+  // A review reads the organization's enrollment; the administrator's own
+  // Vercel account never decides whether an organization's review can use it.
+  const byocOwner = enrolledByocVercelOwner(env, eligibilityOwnerFor(owner, capability));
   if (byocOwner === undefined) return {};
   let enrollment: ByocVercelEnrollment;
   try {
@@ -266,7 +322,19 @@ export async function resolveVercelSelectionReadiness(
       byocOwner.organizationId !== undefined
         ? await fetchByocVercelEnrollment(env, byocOwner.organizationId, ctx)
         : await fetchByocVercelEnrollmentForUser(env, byocOwner.userId, ctx);
-  } catch {
+  } catch (error) {
+    // A review hides a Vercel allocation either way, but an unexpected lookup
+    // failure must be distinguishable from an enrollment that is not ready. A
+    // missing credential is the expected "not enrolled" answer, not a failure.
+    if (capability === 'review' && !(error instanceof ByocCredentialMissingError)) {
+      logger
+        .withFields({
+          logTag: 'vercel_selection_readiness_lookup_failed',
+          orgId: owner.orgId ?? '(personal)',
+          error: error instanceof Error ? error.message : String(error),
+        })
+        .warn('Vercel selection readiness lookup failed');
+    }
     return { vercelUnavailableReason: VERCEL_NOT_READY_REASON };
   }
   if (enrollment.setupStatus !== 'ready')
@@ -288,9 +356,18 @@ export async function assertSandboxAllocationAvailable(
   if (isRetiredSandboxAllocation(allocation)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
+  // A review needs the publishing tools in its snapshot, so a Vercel allocation
+  // carries the same runtime readiness as the settings picker. A session without
+  // a tool capability, or one that stays on another provider, keeps the static
+  // check and reads no Vercel credential.
+  const readiness =
+    capability === 'review' && getSandboxAllocationProvider(allocation) === 'vercel'
+      ? await resolveVercelSelectionReadiness(env, owner, capability, ctx)
+      : {};
   const capabilities = await getSandboxSelectionCapabilities(env, owner, {
     ...(repositoryType ? { repositoryType } : {}),
     ...(capability ? { capability } : {}),
+    ...readiness,
     ...(ctx === undefined ? {} : { ctx }),
   });
   if (!capabilities.enabled) {
@@ -310,7 +387,13 @@ export async function assertSandboxAllocationAvailable(
     message:
       option?.unavailableReason ??
       option?.repositoryUnavailableReason ??
-      sandboxAllocationUnavailableReason(env, owner, effectiveAllocation, capability) ??
+      sandboxAllocationUnavailableReason(
+        env,
+        owner,
+        effectiveAllocation,
+        capability,
+        readiness.vercelUnavailableReason
+      ) ??
       'Sandbox allocation is unavailable',
   });
 }

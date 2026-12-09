@@ -90,11 +90,12 @@ Each object:
   (`/.well-known/jwks.json` on the feed Worker) lists the signer's new next `kid`; removing at once
   leaves that signer's new tokens unverifiable for up to that time. The result is
   the revocation-feed entry: verifiers reject the `kid` until `revokeUntil`. The object stores the
-  entry with the key change and keeps it until `revokeUntil`, so a repeated call for the same `kid`
+  entry with the key change and keeps it for 24 hours and 5 seconds after the removal (longer than
+  `revokeUntil`), so a repeated call for the same `kid`
   (after a lost answer, or an alarm write that failed behind a stored removal) answers the same
   entry and changes nothing. The feed carries such an entry as kind `kid` in `uts.revocations`
-  ("Revocation feed" below). No route calls `removeKid` yet: it stays unreachable until the
-  operator route exists, which writes that entry, audits and alerts on each removal;
+  ("Revocation feed" below). `POST /internal/keys/revoke-kid` calls it on a stepped-up staff
+  request and writes that entry (Revocation feed, "Emergency key removal");
 - logs each rotation and removal as `uts.signer.key_event` (`SignerKeyEvent`, public `kid`s only),
   the event the UTS audit pipeline will carry (design 8.3).
 
@@ -195,7 +196,33 @@ family, session and sandbox grant → `revoked_sids`; PAT and bot key → `revok
 it removes the account's `blocked_account` entry unless that block is newer, and keeps an older
 copy of the block out while it lasts (`mergeEntry`, migration 0014). A PAT entry stays 15 minutes;
 a grant or family entry 20 minutes. The feed objects' public keys reach the key set through the
-key-set shards, beside the signers'. The feed Worker reads heads and lists through the `FeedReads`
+key-set shards, beside the signers'.
+
+**Emergency key removal.** `POST /internal/keys/revoke-kid` (`src/keys/revoke-kid.ts`) removes one
+signing key. Two credentials are required, so neither side alone can remove a production key: an
+STS token for `uts:keys.revoke-kid` from the `web` workload in production alone, and the approving
+operator's own UTS access token for the same scope in `X-Uts-Staff-Authorization`. The scope is
+behind a passkey step-up, held only from a live browser session, never by a grant, PAT or
+third-party client (`UTS_SCOPE_REGISTRY`), and minted only for an account on
+`UTS_STAFF_ACCOUNT_IDS` (an empty list mints it for no one). The route checks the account against
+that list and re-reads its browser session: it must be active and signed in with a passkey within
+10 minutes. The route parses `{kid}`
+(`UtsTokenKidSchema`) and resolves the signer from it, then calls `removeKid` first: a
+`misconfigured` signer answers 500 and an unknown `kid` 404, both without a write. It then records
+the `kid` revocation row and the `ai.kilo.uts.kid.revoked` audit row (the operator's account and
+staff session) in one transaction (`src/keys/revoke-store.ts`) on the operator binding
+(`IDENTITY_STORE_OPERATOR`, logins `uts_kid_revoker_a`/`_b` — the 0048 capability role holding
+EXECUTE on the one `uts_owner`-owned routine that writes a `kid` revocation under 0028's guard
+(roles provisioned by `scripts/provision-kid-revoker-roles.sql`, never by a migration);
+while it is unbound the route answers 503 `operator_store_unconfigured` before the
+signer removes anything) and publishes the entry. The row's
+expiry is floored at 24 hours plus the head skew, the window a verifier may hold a key set, so a
+verifier with a stale key set cannot accept the compromised key again. A signer that cannot be
+called, a failed store write, or a publish no feed object confirmed answers 503, never 200.
+Because `removeKid` is idempotent, a retry answers the same removal, and an existing row only ever
+moves its expiry later. The route logs `uts.keys.revoke_kid` on each removal,
+`uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
+`uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint, which answers only the feed Worker's `props.caller` and gives each object call 800 ms.
 Without an `IDENTITY_STORE` binding (staging and production today) no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.
@@ -561,10 +588,14 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   consent and confirm pages show the whole redirect URI, and `/authorize` checks a cached URI
   against the same rule again. A blocked client is never served and keeps its
   status through a refresh. Each isolate runs one fetch per client id at a time, and after a
-  failure it waits 60 seconds before it fetches that id again. Every fetch also counts against the
-  requesting network's anonymous-write allowance (10 a minute per network per isolate, its own
-  window, `src/signin/limits.ts`); past it `/authorize` answers `429 temporarily_unavailable` with
-  `Retry-After`, and a cached client costs nothing. The minute cron deletes an active client that
+  failure it waits 60 seconds before it fetches that id again, doubling per consecutive failure up
+  to an hour (`FAILED_FETCH_PAUSE_MS`, `FAILED_FETCH_MAX_PAUSE_MS`). Every fetch also draws on the
+  isolate's outbound budget: 120 a minute across every client id and address
+  (`CLIENT_METADATA_FETCH_BUDGET`), so rotating source addresses cannot turn UTS into an outbound
+  beacon. A fetch also counts against the requesting network's anonymous-write allowance (10 a
+  minute per network per isolate, its own window, `src/signin/limits.ts`). Past either limit
+  `/authorize` answers `429 temporarily_unavailable` with `Retry-After`, and a cached client costs
+  nothing. The minute cron deletes an active client that
   no consent names one day after its cache time ended (`uts.maintain_third_party_client_rows`,
   migration 0021). Only `uts.save_third_party_client` and `uts.extend_third_party_client` write a
   client; the app login has no DML on the table. A Worker cannot see the address a name resolves
@@ -586,6 +617,15 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   under an existing consent: it shows the confirm page, whose same-origin POST approves (RFC 8252
   section 8.6). The sign-in hand-off applies the same rule to the first-party clients, the CLI's
   loopback redirect included.
+- **Device sign-in** is off unless `UTS_THIRD_PARTY_DEVICE_GRANTS=on` and the device endpoint is
+  enabled. A public client must explicitly declare `urn:ietf:params:oauth:grant-type:device_code`
+  in `grant_types`. The approval page shows the app name, metadata URL and requested access, and
+  warns the user to proceed only if they started the sign-in themselves on another device.
+  Approval requires tier B and creates a revocable consent family; the client redeems the code once.
+- With `UTS_THIRD_PARTY_CONSENT_ORG_PICKER=on`, authorization-code consent pages offer an organization
+  choice when the user has memberships and the request permits a choice. The most recent active
+  consent for this app preselects its organization if the user still belongs to it. Requests that
+  require proof for a specific organization stay bound to that organization.
 - **Apps page** (`GET`/`POST /signin/apps`): it lists the account's consents, and a same-origin
   form POST withdraws one. `uts.withdraw_third_party_consent` revokes the consent and ends each
   live family with a `third_party_family` feed entry. It never writes `revoked_before`. The page
@@ -988,7 +1028,7 @@ organization a request names against the subject itself.
   session-bound, no account change), `kilo-api:profile.read` (access tokens only), the CLI's Kilo API
   route scopes
   (`kilo-api:notifications.read`, `organizations.read`, `auto-routing.read`; session-bound
-  `organizations.write` for organization members, `auto-routing.write`, `sessions.write`,
+  `organizations.write`, `auto-routing.write`, `sessions.write`,
   `shell-security.analyze`, `feedback.write`, `credits.redeem`; no generic write scope), and the
   phase 4 service scopes of session ingest, cloud agent, data export, the git token service,
   ai-attribution (org owners and members), session sync, notifications, events and chat. The
@@ -1057,6 +1097,12 @@ The page also:
   `POST /signin/passkey/options` once per page load, an anonymous write in the passkey window, so
   page views never use up an email or provider start. The passkey tile aborts it and stays for
   other browsers.
+- explains a passkey refusal of an account whose organization requires single sign-on. The
+  refusal answers `sso_required` with the verified address only after the assertion verified;
+  the page shows it in a notice at the top of the card, fills the address field, and, where the
+  page offers SSO, offers "Continue with SSO", which submits that field's own form; the server
+  hands an SSO domain to its organization before any Turnstile check. Nothing redirects, so
+  every other method and passkey stays available.
 - holds a submit of the address form until Turnstile's token exists ("Checking your browser…"),
   then posts it. Without JavaScript the form posts at once.
 - ends with the terms line of Web's sign-in, linking `https://kilo.ai/terms` and
@@ -1113,7 +1159,10 @@ DPoP proof and its App Attest or Play Integrity proof, exactly as after a browse
 grant table, the revocation feed and the audit trail are therefore the same as for every other
 UTS grant, and the organization pending-interactions read stays a browser sign-in's grant (it
 needs the selected WorkOS connection the app cannot prove). Its contract is
-`packages/uts-contracts/src/native-signin.ts`.
+`packages/uts-contracts/src/native-signin.ts`. The native passkey route accepts the assertion's
+origin from `WEBAUTHN_ORIGINS`, the registered `WEBAUTHN_ANDROID_ORIGINS`, and
+`https://<WEBAUTHN_RP_ID>`, the origin iOS reports for a passkey held under the app host; a browser
+ceremony accepts only `WEBAUTHN_ORIGINS`.
 
 Every provider callback makes one SQL statement, after the provider calls. A flow's `state` and
 binder are 32 random bytes each; the identity store keeps only their SHA-256, and the binder lives
@@ -1915,6 +1964,11 @@ config's connection limit changes the var in the same deploy. Staging and produc
 start without a valid var; development may leave it out (cap 100).
 
 Staging and production bind the primary, PAT lookup, import and replica configs in `wrangler.jsonc`.
+Production additionally binds `IDENTITY_STORE_OPERATOR`, the cache-disabled config whose login
+`uts_kid_revoker_a` inherits the `uts_kid_revoker` capability role of migration 0048: only the
+emergency key removal (`POST /internal/keys/revoke-kid`) reads it, and that route answers 503
+`operator_store_unconfigured` while the binding is absent (staging, which has no `uts_kid_revoker`
+cluster roles, stays unbound).
 `test/repo` fails a deployed block whose Hyperdrive bindings differ from
 `IDENTITY_STORE_HYPERDRIVE` in `test/repo/worker-configs.ts`, or that names a local connection
 string. Apply a new migration to both stores before the deploy that needs it.
@@ -1998,6 +2052,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `IDENTITY_STORE` | Hyperdrive binding | The identity store's primary config (design 5.2); unset, no OAuth or sign-in endpoint is served |
 | `IDENTITY_STORE_PAT` | Hyperdrive binding | The PAT lookup config (logins `uts_pat_a`, `uts_pat_b`); unset, no PAT lookup is served |
 | `IDENTITY_STORE_IMPORT` | Hyperdrive binding | Separate primary config using `uts_import`, exclusively for account import; absent, import fails closed. Production prerequisite: provision that login's password and bind its distinct Hyperdrive config before enabling copy. |
+| `IDENTITY_STORE_OPERATOR` | Hyperdrive binding | Separate primary config using `uts_kid_revoker_a`/`_b`, exclusively for the emergency signing-key revocation write; absent, that route fails closed with 503 `operator_store_unconfigured`. Production prerequisite: run `scripts/provision-kid-revoker-roles.sql` once per cluster (an admin holding CREATEROLE; the migration workflow's lease cannot create roles) and bind its distinct Hyperdrive config before enabling key removal. |
 | `IDENTITY_STORE_REPLICA` | Hyperdrive binding | The read-replica config (logins `uts_reader_a`, `uts_reader_b`) for the account views |
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); the issuer host in staging (`uts-staging.kiloapps.io`), which keeps its own passkeys |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
@@ -2366,14 +2421,8 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   trust policies, third-party consents and device approval arrive in later pull requests, and
   until then none of these flows has a write path.
 - A PAT bound to an organization, and every org bot key, needs an active membership (owner or
-  admin for a bot key). The write step locks the account row first, then holds the membership row
-  `FOR SHARE` until commit, so a member removal that runs at the same time waits for the new
-  credential. The removal sees it only if it updates the membership row in one statement and
-  revokes the member's org-bound PATs and flags the member's keys in later statements of a
-  VOLATILE function (each statement takes a fresh snapshot), or does that from a row trigger on
-  `uts.org_memberships`; `uts.remove_org_member` (migration 0005) does the former. A removal
-  written as one statement, with data-modifying CTEs, keeps the snapshot it took before the wait
-  and misses the new credential. An account holds at most 100 live PATs and an organization at
+  admin for a bot key), which the account statements read from Web's live authority; the identity
+  store keeps no membership row. An account holds at most 100 live PATs and an organization at
   most 100 live bot keys, counted behind a lock; behind the same lock an account creates at most 20
   PATs and an organization gets at most 20 bot keys in any hour (migration 0019), which bounds the
   feed entries a create-and-revoke loop can add.
@@ -2447,14 +2496,19 @@ The relay (`src/audit/relay.ts`) is one Durable Object per shard (`UtsAuditRelay
 `<environment>:audit-relay:<shard>`). It finds its shard by comparing its id with the id of each
 shard's name, not by `ctx.id.name`, which an alarm after an eviction or a deploy does not carry;
 an object whose id is no shard's in this environment and jurisdiction refuses to run. Its alarm
-runs every 5 seconds: it reads up to 500 rows past
+runs every 5 seconds while it sends rows: it reads up to 500 rows past
 the watermark, sends them as one gzipped `AuditBatch` to `AUDIT_QUEUE`, the environment's UTS
 audit queue `kilo-audit-uts[-staging|-local]` (halving any batch the encoder refuses, so each
 message stays under 60 KB), and moves the watermark after each message the queue accepted, only
 from the `last_seq` it read. Only UTS sends to that queue, so the audit relay service accepts only
 the 8 `uts:<environment>:<shard>` streams from it (design decision Q66). A run reads at most 10
 times; one that reached that budget runs again at once. A failed run leaves the watermark in place.
-What comes next depends on the failure (`src/audit/relay-schedule.ts`):
+An idle run's only work is that one read, so a shard that finds nothing waits 10 and then 20
+seconds after idle runs in a row, and a run that sends rows starts the 5-second period again: the
+longest wait is a third of the 60-second lag alert, which leaves 40 seconds for a row that becomes
+readable just after an idle read. An empty read asks whether any committed row stands past the
+watermark behind the oldest open transaction; while one does, the shard keeps the 5-second interval
+and never backs off. What comes next depends on the failure (`src/audit/relay-schedule.ts`):
 
 - **Retryable** (a connection, lock or statement timeout, or a queue send that threw): the next run
   waits 5 seconds, doubling per failed run in a row up to 60.
@@ -2465,10 +2519,13 @@ What comes next depends on the failure (`src/audit/relay-schedule.ts`):
   nothing failed, so the next run comes after the usual 5 seconds, the failure count stays as it
   was, and the run logs only a `uts.audit_relay.superseded` warning.
 
-The object keeps its count of failed runs in a row in its storage, so the backoff holds when the
-runtime evicts it between alarms; a good run deletes the count. A batch the queue took before a
-failure is sent again under the same sequence numbers, and the audit relay service dedupes it
-against its archive, so a shard has no gap and no lost row.
+The object keeps its counts of failed runs and of idle runs in a row in its storage, so the
+backoff holds when the runtime evicts it between alarms; a good run deletes both, and the idle
+count stops at its longest delay so an idle shard writes nothing. It also answers `wake()`, which
+drops the idle backoff and arms a run at once; the write path has no relay binding today, so
+nothing calls it yet. A batch the queue took before a failure is sent again under the same
+sequence numbers, and the audit relay service dedupes it against its archive, so a shard has no gap
+and no lost row.
 
 The watermark moves only through `uts.advance_audit_watermark()` (migration 0002, SECURITY
 DEFINER); the app login has no UPDATE on the watermarks. The function locks the shard's row and
@@ -2654,8 +2711,8 @@ primary-key probes for the rows that hang off it (`test/db/index-probes.test.ts`
 
 | Read | Indexes |
 |---|---|
-| Mint and first-party refresh (`uts.read_refresh_grant`) | `refresh_grants_token_hash_key`, then `device_sessions_pkey`, `accounts_pkey`, `org_memberships_pkey`, `org_sso_policies_pkey` |
-| Third-party refresh (`uts.read_third_party_refresh_token`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey`, `org_memberships_pkey`, `org_sso_policies_pkey` |
+| Mint and first-party refresh (`uts.read_refresh_grant`) | `refresh_grants_token_hash_key`, then `device_sessions_pkey`, `accounts_pkey` |
+| Third-party refresh (`uts.read_third_party_refresh_token`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey` |
 | Replaced third-party token (`uts.read_rotated_third_party_token`), only when the hash is no current token | `third_party_rotated_tokens_pkey`, then `third_party_grant_families_pkey` |
 | PAT lookup (`uts.lookup_pat`) | `personal_access_tokens_token_hash_key`, then `accounts_pkey` |
 | Org bot key lookup (`uts.lookup_bot_key`) | `org_bot_keys_token_hash_key` |
@@ -2764,43 +2821,6 @@ ledger unchanged.
 Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
 earlier migrations can have committed. Read the live ledger again and get approval for the new
 pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
-
-#### Staging migrations from CI
-
-The workflow `UTS staging migrations` (`.github/workflows/uts-staging-migrations.yml`) applies the
-pending staging migrations of the commit it is given; a dispatch uses `main`'s tip. The rollout
-has two steps:
-
-1. **This change** ships the workflow, the staging STS lease target
-   (`services/sts/policy/ci-uts-migrate-staging.yaml`, `DB_MIGRATION_LEASE_UTS` in the `staging`
-   block of `services/sts/wrangler.jsonc`) and the `uts_db_changed` output of
-   `check-deployment-changes.yml`. After the release that deploys `sts-staging`, dispatch
-   `UTS staging migrations` on `main` with `mode: apply` (or confirm `mode: status` reports zero
-   pending migrations after any pending files are applied) and confirm the lease is revoked so the
-   recorded staging baseline has no unapplied migrations.
-2. **Only after the staging ledger has zero pending migrations at that baseline**,
-   `deploy-staging.yml` gains a `uts-migrations` job that calls this workflow with the candidate's
-   SHA when `check-deployment-changes.yml` reports `uts_db_changed`, and `deploy-workers` waits for
-   it. From then on a release never deploys a
-   `uts-staging` Worker ahead of that commit's migrations, and a failed apply stops the Worker
-   deploy and the release record. The window starts at the last completed release, so a commit
-   whose migration run failed is included in the next run's diff, and the launcher applies
-   everything pending either way. Step 2 needs no STS redeploy: the policy already accepts
-   `workflow_run`, `schedule` and `workflow_dispatch`.
-
-The workflow runs the same launcher and modes as the production run below, in the GitHub
-environment `staging`, which admits deployments from `main` only. The staging identity store's
-project reference and the Supabase Root 2021 CA digest are pinned in the workflow revision, so a
-scheduled or manual staging deploy that selects an older CI-green commit still migrates. The run
-issues its short-lived migration login from staging STS through `.github/actions/sts-db-lease`
-(workload `ci-uts-migrate-staging`, `services/sts/policy/ci-uts-migrate-staging.yaml`) and
-revokes it at job end, so CI holds no stored database password. A read-only `status` dispatch uses
-its own concurrency group, so it never evicts a queued `apply`. Dispatch `UTS staging migrations`
-on `main` with `mode: status` to read the ledger, or `mode: apply` to apply everything pending.
-
-STS creates the staging lease login through `kilo_lease_issuer` and the `kilo_mig_lease` functions
-installed on the staging identity store, so staging needs the same
-`services/sts/sql/setup-lease-issuer-uts.sql` run its production database has.
 
 #### Production migrations from CI
 

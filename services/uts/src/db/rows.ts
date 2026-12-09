@@ -59,51 +59,12 @@ export const AccountRowSchema = z.strictObject({
   credential_recovery_required: z.boolean(),
 });
 
-export const SsoConnectionRowSchema = z.strictObject({
-  id: uuid,
-  org_id: uuid,
-  workos_connection_id: z.string(),
-  status: z.enum(enums.SSO_CONNECTION_STATUSES),
-  created_at: timestamp,
-  updated_at: timestamp,
-  workos_organization_id: z.string().nullable(),
-  selected_sso_activation: uuid,
-});
-
-export const SsoDomainRowSchema = z.strictObject({
-  id: uuid,
-  org_id: uuid,
-  domain: z.string(),
-  status: z.enum(enums.SSO_DOMAIN_STATUSES),
-  dns_challenge_hash: sha256.nullable(),
-  requested_at: timestamp,
-  verified_at: timestamp.nullable(),
-});
-
-export const OrgSsoPolicyRowSchema = z.strictObject({
-  org_id: uuid,
-  enforcement: z.enum(enums.SSO_ENFORCEMENTS),
-  event_version: z.bigint(),
-  updated_at: timestamp,
-});
-
-export const OrgMembershipRowSchema = z.strictObject({
-  org_id: uuid,
-  account_id: z.string(),
-  role: z.enum(enums.ORG_ROLES),
-  status: z.enum(enums.MEMBERSHIP_STATUSES),
-  removed_at: timestamp.nullable(),
-  event_version: z.bigint(),
-  updated_at: timestamp,
-});
-
 export const SignInMethodRowSchema = z.strictObject({
   id: uuid,
   account_id: z.string(),
   provider: z.enum(enums.SIGN_IN_PROVIDERS),
   provider_subject: z.string(),
   verified_email: z.string().nullable(),
-  sso_connection_id: uuid.nullable(),
   added_at: timestamp,
   last_used_at: timestamp.nullable(),
   gate_pass_id: uuid.nullable(),
@@ -111,6 +72,7 @@ export const SignInMethodRowSchema = z.strictObject({
   legacy_credential_ref: sha256.nullable(),
   provider_flow_hash: sha256.nullable(),
   email_code_id: uuid.nullable(),
+  workos_connection_id: z.string().nullable(),
 });
 
 export const PasskeyCredentialRowSchema = z.strictObject({
@@ -208,6 +170,24 @@ export const StepUpRowSchema = z.strictObject({
   sso_auth_time: timestamp.nullable(),
   client_ip: z.string().nullable(),
   challenge_hash: sha256.nullable(),
+});
+
+export const SecretCrudConfirmationRowSchema = z.strictObject({
+  id: uuid,
+  account_id: z.string(),
+  browser_session_id: uuid,
+  // Plain text in the catalog (the CHECK constraint owns the value set), so the row
+  // schema mirrors the column type like every other constrained text column.
+  action: z.string(),
+  request_id: uuid,
+  nonce: z.string(),
+  target: z.string(),
+  challenge_hash: sha256,
+  confirmation_code_hash: sha256.nullable(),
+  status: z.string(),
+  created_at: timestamp,
+  expires_at: timestamp,
+  consumed_at: timestamp.nullable(),
 });
 
 export const RefreshGrantRowSchema = z.strictObject({
@@ -416,7 +396,6 @@ export const SignInFlowRowSchema = z.strictObject({
   intent: z.enum(enums.SIGN_IN_INTENTS),
   link_session_id: uuid.nullable(),
   gate_pass_id: uuid.nullable(),
-  sso_connection_id: uuid.nullable(),
   return_to: z.string(),
   created_at: timestamp,
   expires_at: timestamp,
@@ -424,6 +403,9 @@ export const SignInFlowRowSchema = z.strictObject({
   consumed_at: timestamp.nullable(),
   selected_sso_activation: uuid.nullable(),
   method_proof_hash: sha256.nullable(),
+  workos_connection_id: z.string().nullable(),
+  workos_organization_id: z.string().nullable(),
+  app_organization_id: uuid.nullable(),
 });
 
 export const SignInPendingSignUpRowSchema = z.strictObject({
@@ -462,6 +444,23 @@ export const NetworkEmailCodeFailureRowSchema = z.strictObject({
   client_network: z.string(),
   failures: z.number().int(),
   window_started_at: timestamp,
+});
+
+export const NetworkEmailSignInStartRowSchema = z.strictObject({
+  client_network: z.string(),
+  starts: z.number().int(),
+  window_started_at: timestamp,
+});
+
+export const NetworkEmailStartAttestationRowSchema = z.strictObject({
+  client_network: z.string(),
+  attempts: z.number().int(),
+  window_started_at: timestamp,
+});
+
+export const EmailStartPlayDecodeBudgetRowSchema = z.strictObject({
+  budget_day: timestamp,
+  decodes: z.number().int(),
 });
 
 export const PersonalAccessTokenRowSchema = z.strictObject({
@@ -565,6 +564,7 @@ export const WorkflowGrantRowSchema = z.strictObject({
   status: z.enum(enums.GRANT_STATUSES),
   revoked_at: timestamp.nullable(),
   source_bound: z.boolean(),
+  server_migration: z.boolean(),
 });
 
 export const RevocationRowSchema = z.strictObject({
@@ -740,16 +740,13 @@ export const IDENTITY_STORE_TABLES = {
     provider_subject: z.string(),
     xid: z.bigint(),
   }),
-  sso_connections: SsoConnectionRowSchema,
-  sso_domains: SsoDomainRowSchema,
-  org_sso_policies: OrgSsoPolicyRowSchema,
-  org_memberships: OrgMembershipRowSchema,
   sign_in_methods: SignInMethodRowSchema,
   passkey_credentials: PasskeyCredentialRowSchema,
   browser_sessions: BrowserSessionRowSchema,
   device_sessions: DeviceSessionRowSchema,
   gate_passes: GatePassRowSchema,
   step_ups: StepUpRowSchema,
+  secret_crud_confirmations: SecretCrudConfirmationRowSchema,
   refresh_grants: RefreshGrantRowSchema,
   runtime_delegation_pepper_generations: z.strictObject({
     environment: z.enum(['production', 'development']),
@@ -827,6 +824,9 @@ export const IDENTITY_STORE_TABLES = {
   account_user_code_failures: AccountUserCodeFailureRowSchema,
   network_user_code_failures: NetworkUserCodeFailureRowSchema,
   network_email_code_failures: NetworkEmailCodeFailureRowSchema,
+  network_email_sign_in_starts: NetworkEmailSignInStartRowSchema,
+  network_email_start_attestations: NetworkEmailStartAttestationRowSchema,
+  email_start_play_decode_budget: EmailStartPlayDecodeBudgetRowSchema,
   personal_access_tokens: PersonalAccessTokenRowSchema,
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,
@@ -845,6 +845,11 @@ export const IDENTITY_STORE_TABLES = {
   }),
   session_ingest_runtime_parents: SessionIngestRuntimeParentRowSchema,
   workflow_grants: WorkflowGrantRowSchema,
+  retired_workflow_migrations: z.strictObject({
+    grant_id: uuid,
+    account_id: z.string(),
+    retired_at: timestamp,
+  }),
   work_sources: z.strictObject({
     grant_id: uuid,
     environment: UtsEnvironmentSchema,
@@ -907,11 +912,6 @@ export const IDENTITY_STORE_TABLES = {
     mailbox_action: z.enum(['confirm_with_existing_method', 'assisted_recovery']).nullable(),
     expires_at: timestamp,
   }),
-  absent_membership_receipts: z.strictObject({
-    operation_id: uuid,
-    subject: z.string(),
-    effect_digest: sha256,
-  }),
   web_account_mirrors: z.strictObject({
     subject: z.string(),
     source_version: z.bigint(),
@@ -929,16 +929,6 @@ export const IDENTITY_STORE_TABLES = {
     fresh_until: timestamp,
     generation: z.bigint(),
   }),
-  web_organization_authority_holds: z.strictObject({
-    intent_id: uuid,
-    org_id: uuid,
-    predecessor_version: z.bigint(),
-    operation_id: uuid,
-    effect: z.json().nullable(),
-    batch_digest: sha256,
-    state: z.enum(['prepared', 'committed', 'aborted']),
-  }),
-  web_organization_authority_domains: z.strictObject({ domain: z.string(), intent_id: uuid }),
   audit_events: AuditEventRowSchema,
   audit_relay_watermarks: AuditRelayWatermarkRowSchema,
   app_attest_keys: AppAttestKeyRowSchema,

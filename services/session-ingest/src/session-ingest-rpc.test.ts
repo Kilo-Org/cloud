@@ -1,4 +1,5 @@
 import type * as DrizzleOrm from 'drizzle-orm';
+import type * as PersonalSessionTree from './services/personal-session-tree';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -51,6 +52,10 @@ vi.mock('./services/user-session-admission', () => ({
   USER_SESSION_ADMISSION_ERROR: 'User session creation is not allowed',
 }));
 vi.mock('./ingest/metadata', () => ({ applyMetadataChanges: vi.fn() }));
+vi.mock('./services/personal-session-tree', async importOriginal => {
+  const actual = await importOriginal<typeof PersonalSessionTree>();
+  return { ...actual, commitPersonalSessionErase: vi.fn() };
+});
 
 import { getWorkerDb } from '@kilocode/db/client';
 import {
@@ -92,6 +97,7 @@ import { SessionIngestRPC } from './session-ingest-rpc';
 import { notifyUserSessionEvent } from './session-events';
 import { canCreateCliSessionForUser } from './services/user-session-admission';
 import { applyMetadataChanges } from './ingest/metadata';
+import { commitPersonalSessionErase } from './services/personal-session-tree';
 
 describe('publishCloudAgentSessionStatus', () => {
   const input = {
@@ -2904,6 +2910,44 @@ describe('createSessionForCloudAgent clone path', () => {
   });
 });
 
+describe('SessionIngestRPC.eraseManagedPersonalSession', () => {
+  const ownerId = 'usr_managed_owner';
+  const sessionId = 'ses_12345678901234567890123456';
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('rejects with a fixed code when the erase worklist query fails', async () => {
+    vi.mocked(commitPersonalSessionErase).mockResolvedValue({
+      kind: 'deleted',
+      ids: [],
+      rows: [],
+    });
+    const queryError = Object.assign(
+      new Error(`erase worklist query failed for ${ownerId} / ${sessionId}`),
+      { kiloUserId: ownerId, sessionId }
+    );
+    const db = {
+      select: vi.fn(() => {
+        throw queryError;
+      }),
+    };
+    const rpc = makeRpc(db as never);
+
+    const rejection = await rpc
+      .eraseManagedPersonalSession({ kiloUserId: ownerId, sessionId, cloudAgentSessionId })
+      .catch((error: unknown) => error);
+
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toBe('session_erase_query_failed');
+    expect((rejection as Error).message).not.toContain(ownerId);
+    expect((rejection as Error).message).not.toContain(sessionId);
+    expect((rejection as Error).message).not.toContain('erase worklist query failed');
+  });
+});
+
 describe('deleteSessionForCloudAgent clone rollback', () => {
   const sourceSessionId = 'ses_12345678901234567890123456';
   const destinationSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
@@ -2921,6 +2965,7 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
     const db = {
       select: vi.fn(() => select),
       delete: deleteFn,
+      transaction: vi.fn(async callback => callback(db)),
     };
     return { db, selectResult, deleteFn };
   }

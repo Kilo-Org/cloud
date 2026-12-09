@@ -137,13 +137,19 @@ export class UtsSignerDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#config = readConfig(env);
-    // A load that throws (a storage failure) resets the object, and the next call loads again; the
-    // catch only keeps that rejection from surfacing as unhandled.
-    ctx
-      .blockConcurrencyWhile(() => this.#load())
-      .catch((error: unknown) => {
+    // A load that throws (a storage failure, or a stored state that does not parse) leaves the
+    // object refusing every call with `misconfigured`. The catch stays inside the block because
+    // workerd resets an object whose block callback rejects, and a reset object would only load
+    // into the same failure; this instance keeps answering until the runtime evicts or restarts it,
+    // which loads again.
+    void ctx.blockConcurrencyWhile(async () => {
+      try {
+        await this.#load();
+      } catch (error) {
         console.error(JSON.stringify({ event: 'uts.signer.load_failed', error: String(error) }));
-      });
+        this.#phase = { status: 'refused', reason: 'load failed' };
+      }
+    });
   }
 
   async publicKeys(): Promise<PublicKeysResult> {
@@ -294,10 +300,11 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   /**
    * Emergency removal of one `kid` from this signer's published keys. An internal operation: only
-   * the mint Worker binds this namespace, and no route calls it until the operator route that
-   * audits and alerts on it exists. The result is the entry the revocation feed carries. The
-   * entry is stored with the key change, so a caller whose answer was lost gets the same entry
-   * when it calls again, until the entry's `revokeUntil`.
+   * the mint Worker binds this namespace, and the mint Worker's stepped-up staff route
+   * `POST /internal/keys/revoke-kid` is its one caller (src/keys/revoke-kid.ts). The result is the
+   * entry the revocation feed carries. The entry is stored with the key change, so a caller whose
+   * answer was lost gets the same entry when it calls again, for 24 hours and 5 seconds: long
+   * after the feed entry's own `revokeUntil`, so a late retry still records and publishes it.
    */
   async removeKid(kid: string): Promise<RemoveKidResult> {
     const target = KidSchema.parse(kid);

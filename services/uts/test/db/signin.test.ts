@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { UTS_KEYS_REVOKE_KID_SCOPE } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -16,14 +17,21 @@ import {
   type RegistrationInput,
   identityStoreSignIn,
 } from '../../src/signin/store';
+import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
+import { mintBrowserToken } from '../../src/token/browser-store';
 import {
   TestDatabase,
   insertAccount,
   insertDeviceSession,
   insertGatePass,
   sqlStateOf,
+  waitForLockWaiters,
 } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The sign-in, device-grant and ticket functions (migration 0008) through the Worker's own
@@ -46,9 +54,11 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
-  signIn = identityStoreSignIn(store);
-  grants = identityStoreGrants(store);
-  tickets = identityStoreTickets(store);
+  signIn = identityStoreSignIn(store, authorityFixture.sso, {
+    freshOrgs: authorityFixture.orgs,
+  });
+  grants = identityStoreGrants(store, authorityFixture.ports);
+  tickets = identityStoreTickets(store, authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -109,6 +119,21 @@ async function browserSession(accountId: string, authMinutesAgo = 0) {
     [accountId, sha256(value), authMinutesAgo]
   );
   return { value, hash: sha256(value), id: result.rows[0].id };
+}
+
+/** An SSO browser session that carries a BFF handle, as the Web exchange leaves it. */
+async function handleBrowserSession(accountId: string) {
+  const value = token();
+  const handleHash = sha256(`handle:${value}`);
+  const result = await owner.query<{ id: string }>(
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+       expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
+     VALUES ($1, $2, now(), '{sso}', now() + interval '14 days', now() + interval '29 days',
+             $3, now(), now() - interval '30 minutes', '{sso}')
+     RETURNING id`,
+    [accountId, sha256(value), handleHash]
+  );
+  return { value, hash: sha256(value), handleHash, id: result.rows[0].id };
 }
 
 /**
@@ -179,29 +204,16 @@ describe('browser sessions', () => {
     const session = await browserSession(accountId);
     const selected = (requireSso: boolean) => ({ organizationId: orgId, requireSso });
     expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     expect(await signIn.readSession(session.hash, selected(false))).toMatchObject({
       sessionId: session.id,
       accountId,
     });
     expect(await signIn.readSession(session.hash, selected(true))).toBeNull();
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
+    authorityFixture.policy(orgId, 'required');
     expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
-    await owner.query(
-      `UPDATE uts.org_sso_policies SET enforcement = 'off', event_version = 2 WHERE org_id = $1`,
-      [orgId]
-    );
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
-       WHERE org_id = $1 AND account_id = $2`,
-      [orgId, accountId]
-    );
+    authorityFixture.policy(orgId, 'off');
+    authorityFixture.removeMember(accountId, orgId);
     expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
   });
 
@@ -232,8 +244,14 @@ describe('browser sessions', () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
     const other = await browserSession(accountId);
-    const { userCodeHash } = await deviceCode();
-    const entry = { userCodeHash, sessionTokenHash: session.hash, clientIp: null };
+    const { userCodeHash, deviceCodeId } = await deviceCode();
+    const entry = {
+      userCodeHash,
+      deviceCodeId,
+      sessionTokenHash: session.hash,
+      clientIp: null,
+      rpId: RP_ID,
+    };
     expect(await signIn.readDeviceCode(entry)).toMatchObject({ outcome: 'pending' });
 
     const feed = await signIn.endSession(environment, session.hash);
@@ -371,19 +389,11 @@ describe('passkey sign-in', () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
     const domain = `${randomBytes(4).toString('hex')}.example.org`;
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
-      [orgId, `conn_${randomBytes(6).toString('hex')}`]
-    );
-    await owner.query(
-      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
-       VALUES ($1, $2, 'verified', $3, now())`,
-      [orgId, domain, randomBytes(32)]
-    );
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
+    });
+    authorityFixture.domain(orgId, domain);
+    authorityFixture.policy(orgId, 'required');
     await owner.query('UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', [
       accountId,
       `member@${domain}`,
@@ -402,12 +412,50 @@ describe('passkey sign-in', () => {
         sessionTokenHash,
         network,
       })
-    ).toEqual({ outcome: 'sso_required' });
+    ).toEqual({ outcome: 'sso_required', email: `member@${domain}` });
     const sessions = await owner.query('SELECT 1 FROM uts.browser_sessions WHERE token_hash = $1', [
       sessionTokenHash,
     ]);
     expect(sessions.rows).toEqual([]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.sign_in.denied']);
+  });
+
+  it('refuses a passkey settlement from the live authority when the domain becomes required inside the absence window', async () => {
+    resetSsoAuthorityCache();
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const domain = `${randomBytes(4).toString('hex')}.example.org`;
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
+      workosOrganizationId: `org_${randomBytes(6).toString('hex')}`,
+    });
+    const email = `member@${domain}`;
+    await owner.query('UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', [
+      accountId,
+      email,
+    ]);
+    const cached = memoizeSsoAuthority(authorityFixture.sso);
+    const fresh = identityStoreSignIn(new IdentityStore(app), cached, {
+      freshSso: authorityFixture.sso,
+    });
+    // A page served before the policy existed memoizes the absence for 15 seconds.
+    expect(await cached({ kind: 'domain', domain })).toEqual({ outcome: 'not_found' });
+    authorityFixture.domain(orgId, domain);
+    authorityFixture.policy(orgId, 'required');
+    const passkey = await storedPasskey(accountId, 7);
+    const { hash } = await challenge('sign_in');
+    expect(
+      await fresh.completeSignIn({
+        environment,
+        challengeHash: hash,
+        passkeyId: passkey.id,
+        previousCount: 7n,
+        newCount: 8n,
+        backedUp: false,
+        sessionTokenHash: sha256(token()),
+        network,
+      })
+    ).toEqual({ outcome: 'sso_required', email });
   });
 
   it('knows no passkey of another relying party, and writes one refusal row per minute', async () => {
@@ -614,7 +662,12 @@ describe('passkey step-up', () => {
   it('needs a passkey of the account and records a 10-minute gate step-up of the session', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId, 30);
-    expect((await challenge('step_up', session.hash)).result).toEqual({ outcome: 'no_passkey' });
+    expect((await challenge('step_up', session.hash)).result).toMatchObject({
+      outcome: 'no_passkey',
+      recent: false,
+      sso: false,
+      email: expect.any(String),
+    });
     const passkey = await storedPasskey(accountId, 1);
     const { hash, result } = await challenge('step_up', session.hash);
     expect(result).toMatchObject({ outcome: 'created', registration: null });
@@ -659,6 +712,180 @@ describe('passkey step-up', () => {
     expect(stored.rows).toEqual([{ lifetime: 600, purpose: 'gate' }]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.step_up.completed']);
   });
+
+  it('folds the completed step-up into an SSO session handle as a fresh passkey proof', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await handleBrowserSession(accountId);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const store = new IdentityStore(app);
+    const mintStepUp = () =>
+      store.transaction(tx =>
+        mintBrowserToken(
+          tx,
+          {
+            environment,
+            handleHash: session.handleHash,
+            assertion: {
+              jkt: randomBytes(32),
+              jti: randomUUID(),
+              expiresAt: new Date(Date.now() + 60_000),
+            },
+            scope: UTS_KEYS_REVOKE_KID_SCOPE,
+            stepUp: true,
+            orgId: null,
+          },
+          null
+        )
+      );
+    // The seeded handle proof is 30 minutes old, outside the mint's 10-minute window.
+    await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'step_up_required' });
+    const stepUp = await signIn.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+    });
+    expect(stepUp).toMatchObject({ outcome: 'completed', handleUpdated: true });
+    const stored = await owner.query<{ age: number; handle_amr: string; amr: string }>(
+      `SELECT extract(epoch FROM now() - handle_auth_time)::int AS age,
+              handle_amr::text AS handle_amr, amr::text AS amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(stored.rows).toEqual([
+      { age: expect.any(Number), handle_amr: '{sso,passkey}', amr: '{sso}' },
+    ]);
+    expect(stored.rows[0].age).toBeLessThan(5);
+    // The mint's own predicate: only this combination makes `fresh_passkey` true.
+    const fresh = await owner.query<{ fresh_passkey: boolean }>(
+      `SELECT handle_amr @> ARRAY['passkey']::uts.auth_method[]
+              AND handle_auth_time > now() - interval '10 minutes' AS fresh_passkey
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(fresh.rows).toEqual([{ fresh_passkey: true }]);
+    // The same step-up-gated scope now mints from the live session.
+    await expect(mintStepUp()).resolves.toMatchObject({ outcome: 'issued' });
+  });
+
+  it('leaves a handle-less session untouched by a completed step-up', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId, 30);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const stepUp = await signIn.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+    });
+    expect(stepUp).toMatchObject({ outcome: 'completed', handleUpdated: false });
+    const stored = await owner.query<{
+      handle_hash: Buffer | null;
+      handle_auth_time: Date | null;
+      handle_amr: string[] | null;
+    }>(
+      `SELECT handle_hash, handle_auth_time, handle_amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(stored.rows).toEqual([{ handle_hash: null, handle_auth_time: null, handle_amr: null }]);
+  });
+
+  it('does not stamp a session revoked while the ceremony completes', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await handleBrowserSession(accountId);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const stepUpStore = identityStoreSignIn(
+      new IdentityStore(await db.connect('uts_app_a')),
+      authorityFixture.sso,
+      { freshOrgs: authorityFixture.orgs }
+    );
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT id FROM uts.browser_sessions WHERE id = $1 FOR UPDATE', [
+      session.id,
+    ]);
+    const pending = stepUpStore.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+    });
+    // A failed wait must not leave the blocked promise unhandled.
+    void pending.catch(() => undefined);
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+    } finally {
+      // The ceremony already read this live session; ending it now must not be stamped.
+      await blocker.query(
+        `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+           revoke_reason = 'replaced' WHERE id = $1`,
+        [session.id]
+      );
+      await blocker.query('COMMIT');
+    }
+    expect(await pending).toMatchObject({ outcome: 'completed', handleUpdated: false });
+    const stored = await owner.query<{ status: string; age: number; handle_amr: string }>(
+      `SELECT status, extract(epoch FROM now() - handle_auth_time)::int AS age,
+              handle_amr::text AS handle_amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(stored.rows[0].status).toBe('revoked');
+    expect(stored.rows[0].handle_amr).toBe('{sso}');
+    expect(stored.rows[0].age).toBeGreaterThan(1500);
+  });
+
+  it('refuses a step-up whose page names another session, consuming nothing', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await handleBrowserSession(accountId);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const stepUp = await signIn.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+      expectedSessionId: randomUUID(),
+    });
+    expect(stepUp).toEqual({ outcome: 'session_mismatch' });
+    const steps = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.step_ups WHERE browser_session_id = $1',
+      [session.id]
+    );
+    expect(steps.rows).toEqual([{ count: 0 }]);
+    const issued = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.webauthn_challenges WHERE challenge_hash = $1',
+      [hash]
+    );
+    expect(issued.rows).toEqual([{ status: 'issued' }]);
+    const stored = await owner.query<{ age: number; handle_amr: string }>(
+      `SELECT extract(epoch FROM now() - handle_auth_time)::int AS age,
+              handle_amr::text AS handle_amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(stored.rows[0].handle_amr).toBe('{sso}');
+    expect(stored.rows[0].age).toBeGreaterThan(1500);
+  });
 });
 
 /** A pending device code with a fresh device code and user code. */
@@ -674,7 +901,13 @@ async function deviceCode(scopes = ['gateway:models.read', 'kilo-chat:messages.r
     network: { ...network, clientIp: `10.${randomBytes(3).join('.')}` },
   });
   expect(created).toMatchObject({ outcome: 'created', interval: 5 });
-  return { code, userCodeHash };
+  const {
+    rows: [{ id: deviceCodeId }],
+  } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+    [sha256(code)]
+  );
+  return { code, userCodeHash, deviceCodeId };
 }
 
 /** An address on a client network of its own, an IPv4 /24 no other test uses. */
@@ -690,6 +923,7 @@ async function enterWrongCodes(sessionHash: Buffer, clientIp: string, count: num
       userCodeHash: randomBytes(32),
       sessionTokenHash: sessionHash,
       clientIp,
+      rpId: RP_ID,
     });
     expect(read.outcome).toBe('unknown_code');
   }
@@ -697,20 +931,22 @@ async function enterWrongCodes(sessionHash: Buffer, clientIp: string, count: num
 
 function exchangeInput(
   code: string,
-  overrides: Partial<DeviceExchangeInput> = {}
+  overrides: Partial<NonNullable<DeviceExchangeInput['firstParty']>> = {}
 ): DeviceExchangeInput {
   return {
     environment,
     deviceCodeHash: sha256(code),
     clientId: 'kilo-cli',
-    clientClass: 'desktop',
-    proof: { jkt: randomBytes(32), jti: randomUUID() },
-    grantId: randomUUID(),
+    firstParty: {
+      clientClass: 'desktop',
+      proof: { jkt: randomBytes(32), jti: randomUUID() },
+      grantId: randomUUID(),
+      device,
+      ...overrides,
+    },
     refreshTokenHash: sha256(token()),
-    device,
     scopes: null,
     resources: null,
-    ...overrides,
   };
 }
 
@@ -784,9 +1020,9 @@ describe('device grant', () => {
     );
     const first = await browserSession(accountId);
     const second = await browserSession(accountId);
-    const { userCodeHash } = await deviceCode();
+    const { userCodeHash, deviceCodeId } = await deviceCode();
     const read = (sessionHash: Buffer, clientIp: string | null = ownNetwork()(1)) =>
-      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: sessionHash, clientIp });
+      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: sessionHash, clientIp, rpId: RP_ID });
     expect(await read(randomBytes(32))).toEqual({ outcome: 'no_session' });
     expect(await read(first.hash)).toMatchObject({
       outcome: 'pending',
@@ -804,6 +1040,7 @@ describe('device grant', () => {
       userCodeHash: randomBytes(32),
       sessionTokenHash: second.hash,
       clientIp: null,
+      rpId: RP_ID,
     });
     expect(withoutAddress.outcome).toBe('unknown_code');
     const third = await browserSession(accountId);
@@ -812,6 +1049,7 @@ describe('device grant', () => {
       await signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: third.hash,
         clientIp: ownNetwork()(1),
         source: 'typed',
@@ -831,6 +1069,36 @@ describe('device grant', () => {
     expect((await read(third.hash)).outcome).toBe('pending');
   });
 
+  it('names the session state the approval decision will check', async () => {
+    const accountId = await insertAccount(owner);
+    const fresh = await browserSession(accountId, 2);
+    const stale = await browserSession(accountId, 30);
+    const other = await browserSession(accountId, 2);
+    const { userCodeHash } = await deviceCode();
+    const read = (session: { hash: Buffer }, rpId = RP_ID) =>
+      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: session.hash, clientIp: null, rpId });
+    expect(await read(fresh)).toMatchObject({
+      outcome: 'pending',
+      recent: true,
+      sso: false,
+      hasPasskey: false,
+      hasFreshStepUp: false,
+    });
+    expect(await read(stale)).toMatchObject({ outcome: 'pending', recent: false, sso: false });
+    // The passkey counts only for the relying party the approval page was rendered for.
+    const passkey = await storedPasskey(accountId);
+    expect(await read(stale)).toMatchObject({ hasPasskey: true });
+    expect(await read(stale, 'another.example')).toMatchObject({ hasPasskey: false });
+    // A gate step-up of this session counts; another session's does not.
+    await owner.query(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')`,
+      [accountId, stale.id, passkey.id]
+    );
+    expect(await read(stale)).toMatchObject({ hasFreshStepUp: true });
+    expect(await read(other)).toMatchObject({ hasFreshStepUp: false });
+  });
+
   it('allows a client network 30 wrong codes per hour over all its accounts', async () => {
     const host = ownNetwork();
     const { userCodeHash } = await deviceCode();
@@ -841,7 +1109,7 @@ describe('device grant', () => {
     }
     const fresh = await browserSession(await insertAccount(owner));
     const read = (clientIp: string) =>
-      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: fresh.hash, clientIp });
+      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: fresh.hash, clientIp, rpId: RP_ID });
     expect((await read(host(200))).outcome).toBe('too_many_attempts');
     expect((await read(ownNetwork()(200))).outcome).toBe('pending');
     const counted = await owner.query<{ network: string; failures: number }>(
@@ -862,6 +1130,75 @@ describe('device grant', () => {
     expect(networks).toEqual({ v4: '192.0.2.0/24', v6: '2001:db8:1::/48', none: null });
   });
 
+  it.each(['account', 'network'] as const)(
+    'admits exactly one concurrent wrong lookup for the last %s attempt',
+    async limit => {
+      const { userCodeHash } = await deviceCode();
+      const account = await insertAccount(owner);
+      const first = await browserSession(account);
+      const second = await browserSession(
+        limit === 'account' ? account : await insertAccount(owner)
+      );
+      const host = ownNetwork();
+      const clientIp = limit === 'account' ? null : host(1);
+      const counter =
+        limit === 'account'
+          ? { table: 'account_user_code_failures', key: 'account_id', id: account, max: 10 }
+          : {
+              table: 'network_user_code_failures',
+              key: 'client_network',
+              id: host(0) + '/24',
+              max: 30,
+            };
+      await owner.query(
+        `INSERT INTO uts.${counter.table} (${counter.key}, failures, window_started_at) VALUES ($1, $2, now())`,
+        [counter.id, counter.max - 1]
+      );
+      const firstLookup = await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash: first.hash,
+        clientIp,
+        rpId: RP_ID,
+      });
+      expect(firstLookup.outcome).toBe('pending');
+
+      const blocker = await db.connectAsOwner();
+      const {
+        rows: [{ pid }],
+      } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const connections = await Promise.all([db.connect('uts_app_a'), db.connect('uts_app_a')]);
+      await blocker.query('BEGIN');
+      await blocker.query(
+        `SELECT failures FROM uts.${counter.table} WHERE ${counter.key} = $1 FOR UPDATE`,
+        [counter.id]
+      );
+      const guesses = Promise.all(
+        connections.map((connection, index) =>
+          identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso).readDeviceCode({
+            userCodeHash: randomBytes(32),
+            sessionTokenHash: index === 0 ? first.hash : second.hash,
+            clientIp,
+            rpId: RP_ID,
+          })
+        )
+      );
+      try {
+        await waitForLockWaiters(owner, pid, 2);
+      } finally {
+        await blocker.query('ROLLBACK');
+      }
+      expect((await guesses).map(result => result.outcome).sort()).toEqual([
+        'too_many_attempts',
+        'unknown_code',
+      ]);
+      const { rows } = await owner.query(
+        `SELECT failures FROM uts.${counter.table} WHERE ${counter.key} = $1`,
+        [counter.id]
+      );
+      expect(rows).toEqual([{ failures: counter.max }]);
+    }
+  );
+
   it('answers pending, then slow_down for a poll inside the interval, which grows by 5 seconds', async () => {
     const { code } = await deviceCode();
     expect((await signIn.exchangeDeviceCode(exchangeInput(code))).outcome).toBe(
@@ -875,14 +1212,122 @@ describe('device grant', () => {
     expect(stored.rows[0].poll_interval_seconds).toBe(10);
   });
 
+  it('consumes the DPoP proof of a live pending poll, and spends none on an unknown code', async () => {
+    const { code } = await deviceCode();
+    const jkt = randomBytes(32);
+    const jti = randomUUID();
+    const poll = exchangeInput(code, { proof: { jkt, jti } });
+    expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('authorization_pending');
+    const before = await owner.query(
+      'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+      [sha256(code)]
+    );
+    expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('dpop_replay');
+    const after = await owner.query(
+      'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+      [sha256(code)]
+    );
+    expect(after.rows).toEqual(before.rows);
+
+    // An unknown code allocates no replay row, so the same proof still serves a real poll.
+    const proof = { jkt, jti: randomUUID() };
+    expect((await signIn.exchangeDeviceCode(exchangeInput(token(), { proof }))).outcome).toBe(
+      'invalid_grant'
+    );
+    const live = await deviceCode();
+    expect((await signIn.exchangeDeviceCode(exchangeInput(live.code, { proof }))).outcome).toBe(
+      'authorization_pending'
+    );
+  });
+
+  it('takes the shared subject lock before the code row, so a reset wins without a deadlock', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const stale = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash: stale.userCodeHash,
+        deviceCodeId: stale.deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    const jkt = randomBytes(32);
+    const grantId = randomUUID();
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+      [accountId]
+    );
+    const redemption = (async () => {
+      const connection = await db.connect('uts_app_a');
+      try {
+        return await identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso, {
+          freshOrgs: authorityFixture.orgs,
+        }).exchangeDeviceCode(exchangeInput(code, { proof: { jkt, jti: randomUUID() }, grantId }));
+      } finally {
+        await connection.end();
+      }
+    })();
+    try {
+      // The exchange waits on the subject lock, never on the code row the reset will walk.
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query('UPDATE uts.accounts SET revoked_before = now() WHERE id = $1', [
+        accountId,
+      ]);
+      await blocker.query(
+        `UPDATE uts.device_codes SET status = 'denied', denied_at = now(), approved_at = NULL,
+           gate_pass_id = NULL, auth_time = NULL, amr = NULL WHERE device_code_hash = $1`,
+        [sha256(code)]
+      );
+    } finally {
+      await blocker.query('COMMIT');
+      await blocker.end();
+    }
+    expect(await redemption).toMatchObject({ outcome: 'access_denied' });
+    const minted = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(minted.rows).toEqual([{ count: 0 }]);
+
+    // A second approved row whose auth_time predates the reset never mints, even if it was not
+    // yet swept to denied (exercises the subjectIsUnrevoked fence directly).
+    expect(
+      await signIn.exchangeDeviceCode(
+        exchangeInput(stale.code, { proof: { jkt, jti: randomUUID() }, grantId: randomUUID() })
+      )
+    ).toMatchObject({ outcome: 'invalid_grant' });
+  });
+
   it('approves only with a recent sign-in or a passkey step-up of the session (tier B)', async () => {
     const accountId = await insertAccount(owner);
     const stale = await browserSession(accountId, 20);
-    const { code, userCodeHash } = await deviceCode();
-    const decide = (sessionHash: Buffer, hash = userCodeHash) =>
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    const decide = (sessionHash: Buffer, hash = userCodeHash, id = deviceCodeId) =>
       signIn.decideDeviceCode({
         environment,
         userCodeHash: hash,
+        deviceCodeId: id,
         sessionTokenHash: sessionHash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -934,7 +1379,7 @@ describe('device grant', () => {
 
     const fresh = await browserSession(accountId);
     const second = await deviceCode();
-    expect(await decide(fresh.hash, second.userCodeHash)).toBe('approved');
+    expect(await decide(fresh.hash, second.userCodeHash, second.deviceCodeId)).toBe('approved');
     const pass = await owner.query<{ satisfied_by: string }>(
       `SELECT pass.satisfied_by::text FROM uts.device_codes AS code
        JOIN uts.gate_passes AS pass ON pass.id = code.gate_pass_id WHERE code.device_code_hash = $1`,
@@ -946,11 +1391,12 @@ describe('device grant', () => {
   it('needs a passkey step-up for a code that came in a link, whatever the sign-in age', async () => {
     const accountId = await insertAccount(owner);
     const fresh = await browserSession(accountId);
-    const { code, userCodeHash } = await deviceCode();
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
     const decideLinked = () =>
       signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: fresh.hash,
         clientIp: network.clientIp,
         source: 'link',
@@ -983,14 +1429,61 @@ describe('device grant', () => {
     expect(pass.rows[0].satisfied_by).toBe('{passkey}');
   });
 
+  it('decides only the pending row the approval page named when a short code is reused', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const userCodeHash = randomBytes(32);
+    const create = async (code: string) => {
+      expect(
+        await signIn.createDeviceCode({
+          deviceCodeHash: sha256(code),
+          userCodeHash,
+          clientId: 'kilo-cli',
+          scopes: ['gateway:models.read'],
+          network: { ...network, clientIp: `10.${randomBytes(3).join('.')}` },
+        })
+      ).toMatchObject({ outcome: 'created' });
+      const {
+        rows: [{ id }],
+      } = await owner.query<{ id: string }>(
+        'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+        [sha256(code)]
+      );
+      return id;
+    };
+    const decide = (deviceCodeId: string, approve: boolean) =>
+      signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve,
+      });
+    const oldCode = await create(token());
+    // The maintenance sweep drops the expired row; a later request reuses the short code.
+    await owner.query('DELETE FROM uts.device_codes WHERE id = $1', [oldCode]);
+    const currentCode = await create(token());
+    expect(await decide(oldCode, true)).toBe('unknown_code');
+    expect(await decide(oldCode, false)).toBe('unknown_code');
+    const pending = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.device_codes WHERE id = $1',
+      [currentCode]
+    );
+    expect(pending.rows).toEqual([{ status: 'pending' }]);
+    expect(await decide(currentCode, true)).toBe('approved');
+  });
+
   it('issues a DPoP-bound desktop grant once, lets the same poll retry, and revokes on any other reuse', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
-    const { code, userCodeHash } = await deviceCode();
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
     expect(
       await signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: session.hash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1075,6 +1568,7 @@ describe('device grant', () => {
       await signIn.decideDeviceCode({
         environment,
         userCodeHash: denied.userCodeHash,
+        deviceCodeId: denied.deviceCodeId,
         sessionTokenHash: session.hash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1354,10 +1848,7 @@ describe('one-time tickets', () => {
     const memberGrant = async () => {
       const accountId = await insertAccount(owner);
       const orgId = randomUUID();
-      await owner.query(
-        `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-        [orgId, accountId]
-      );
+      authorityFixture.member(accountId, orgId, 'member');
       return { orgId, grant: await firstPartyGrant(accountId, ['gateway:models.read'], orgId) };
     };
 
@@ -1370,10 +1861,7 @@ describe('one-time tickets', () => {
       orgId: removed.orgId,
     });
     const afterRemoval = await mint(removed.grant);
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1`,
-      [removed.orgId]
-    );
+    authorityFixture.removeOrganizationMembers(removed.orgId);
     expect(
       await tickets.redeem(environment, sha256(afterRemoval), 'gateway', 'stream', null)
     ).toEqual({
@@ -1383,10 +1871,7 @@ describe('one-time tickets', () => {
     // The grant signed in with a passkey; an SSO requirement set after the mint refuses it.
     const ssoRequired = await memberGrant();
     const afterPolicy = await mint(ssoRequired.grant);
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [ssoRequired.orgId]
-    );
+    authorityFixture.policy(ssoRequired.orgId, 'required');
     expect(
       await tickets.redeem(environment, sha256(afterPolicy), 'gateway', 'stream', null)
     ).toEqual({
@@ -1467,25 +1952,16 @@ describe('one-time tickets', () => {
     // An organization ticket needs an active membership, at mint and at redemption.
     const orgId = randomUUID();
     expect(await issue({ orgId })).toEqual({ outcome: 'org_denied' });
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const orgTicket = token();
     expect((await issue({ orgId, ticketHash: sha256(orgTicket) })).outcome).toBe('issued');
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1`,
-      [orgId]
-    );
+    authorityFixture.removeOrganizationMembers(orgId);
     expect(await redeem(orgTicket)).toEqual({ outcome: 'unknown' });
     expect(await issue({ orgId })).toEqual({ outcome: 'org_denied' });
 
     // A grant bound to one organization mints for that organization only.
     const boundOrg = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [boundOrg, accountId]
-    );
+    authorityFixture.member(accountId, boundOrg, 'member');
     const bound = await mobileGrant(accountId, [STREAM_SCOPE], boundOrg);
     expect(await issue({ orgId }, bound)).toEqual({ outcome: 'org_denied' });
     const boundTicket = token();
@@ -1722,6 +2198,44 @@ describe('anonymous write limits', () => {
               uts.anonymous_writer(NULL)::text AS none`
     );
     expect(writers.rows).toEqual([{ v4: '192.0.2.77/32', v6: '2001:db8:1::/48', none: null }]);
+  });
+
+  it('admits exactly the fifth pending code under concurrent starts from one address', async () => {
+    const [first, second] = randomBytes(2);
+    const clientIp = `172.${16 + (first % 16)}.${second}.9`;
+    for (let code = 0; code < 4; code++) {
+      expect((await create(clientIp)).outcome).toBe('created');
+    }
+    // Each concurrent start gets its own app connection, or the single client would serialize them.
+    const connections: pg.Client[] = [];
+    const starts = await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        const connection = await db.connect('uts_app_a');
+        connections.push(connection);
+        const store = identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso, {
+          freshOrgs: authorityFixture.orgs,
+        });
+        return await store.createDeviceCode({
+          deviceCodeHash: sha256(token()),
+          userCodeHash: randomBytes(32),
+          clientId: 'kilo-cli',
+          scopes: ['gateway:models.read'],
+          network: { ...network, clientIp },
+        });
+      })
+    );
+    expect(starts.map(start => start.outcome).sort()).toEqual([
+      'created',
+      'too_many_pending',
+      'too_many_pending',
+    ]);
+    const stored = await owner.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM uts.device_codes
+       WHERE anonymous_writer = uts.anonymous_writer($1::inet) AND status = 'pending'`,
+      [clientIp]
+    );
+    expect(stored.rows).toEqual([{ count: 5 }]);
+    await Promise.all(connections.map(connection => connection.end()));
   });
 
   it('holds at most 5 pending device codes per IPv6 /48, whatever /64 each came from', async () => {

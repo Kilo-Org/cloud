@@ -3679,7 +3679,8 @@
       "alreadyMember": "Miembro na ng organisasyong ito ang taong ito.",
       "seatsFull": "Ginagamit na ang lahat ng seat ({{used}}/{{total}}). Hilingin sa isang may-ari ng organisasyon na magdagdag ng mga seat bago mag-imbita ng mas maraming miyembro.",
       "seatsFullCanInviteBilling": "Ginagamit na ang lahat ng seat ({{used}}/{{total}}). Maaari ka pa ring mag-imbita ng mga tagapamahala ng pagsingil, na hindi gumagamit ng seat.",
-      "noSeatsAvailable": "Ginagamit na ang lahat ng seat. Hilingin sa isang may-ari ng organisasyon na magdagdag ng mga seat bago mag-imbita ng mas maraming miyembro."
+      "noSeatsAvailable": "Ginagamit na ang lahat ng seat. Hilingin sa isang may-ari ng organisasyon na magdagdag ng mga seat bago mag-imbita ng mas maraming miyembro.",
+      "oneTimeLinkNote": "Ibahagi o kopyahin ang link ng imbitasyong ito bago isara."
     },
     "invoices": {
       "downloadA11y": "I-download ang talaan ng singil {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Hindi mapatunayan ang device na ito. Subukan muli.",
     "couldNotOpenBrowser": "Hindi mabuksan ang browser. Pakisubukan muli.",
     "signInTimedOut": "Naubos ang oras para sa pag-sign in. Pakisubukan muli.",
-    "tooManySignInAttempts": "Masyadong maraming pagtatangkang mag-sign in. Pakihintay at subukan muli."
+    "tooManySignInAttempts": "Masyadong maraming pagtatangkang mag-sign in. Pakihintay at subukan muli.",
+    "emailLinkSent": "Nagpadala kami ng link para sa pag-sign in sa iyong email. Buksan ito para mag-sign in, o gamitin ang '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Pansamantalang hindi available ang mga code para sa pag-sign in para sa email na ito. Gamitin ang link para sa pag-sign in sa iyong inbox o ang '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

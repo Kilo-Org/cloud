@@ -1,4 +1,4 @@
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -59,6 +59,10 @@ type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 const SEAL_KEY_NAME = 'refresher-seal-key';
 const MANAGER_GENERATION_KEY = 'manager-generation';
 const FILL_ID_PREFIX = 'manager-fill:';
+/** Historical workload index: one key per workload ever built or pushed a bundle for. */
+const KNOWN_WORKLOAD_PREFIX = 'manager-known-workload:';
+/** First moment the historical workload index started being written (its warm-up floor). */
+const KNOWN_WORKLOADS_SINCE_KEY = 'manager-known-workloads-since';
 const POLICY_ALIASES_KEY = 'policy-aliases-v1';
 const PolicyAliasesSchema = z.strictObject({ hash: z.string(), aliases: z.array(z.string()) });
 type RefresherState = typeof schema.refresherState.$inferSelect;
@@ -212,6 +216,42 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /**
+   * Every workload this object has ever claimed a bundle fill for, including workloads
+   * whose policies were since removed: the fill-id keys are never deleted, so they double
+   * as the historical workload index the secret-CRUD `/shared` delete gate scans.
+   */
+  async knownWorkloads(): Promise<{ workloads: string[]; indexedSinceMs: number }> {
+    const workloads = new Set<string>();
+    for (const [key] of this.ctx.storage.kv.list({ prefix: FILL_ID_PREFIX })) {
+      workloads.add(key.slice(FILL_ID_PREFIX.length));
+    }
+    for (const [key] of this.ctx.storage.kv.list({ prefix: KNOWN_WORKLOAD_PREFIX })) {
+      workloads.add(key.slice(KNOWN_WORKLOAD_PREFIX.length));
+    }
+    return { workloads: [...workloads], indexedSinceMs: this.#knownWorkloadsSince() };
+  }
+
+  /**
+   * When the historical index started: stamped once, the first time any workload is
+   * noted (or the index is first read on an object that predates it). A `/shared` delete
+   * trusts the index only once this floor is a full local-tail window old.
+   */
+  #knownWorkloadsSince(): number {
+    const kv = this.ctx.storage.kv;
+    const existing = kv.get<number>(KNOWN_WORKLOADS_SINCE_KEY);
+    if (existing !== undefined) return existing;
+    const now = Date.now();
+    kv.put(KNOWN_WORKLOADS_SINCE_KEY, now);
+    return now;
+  }
+
+  /** Records `workload` in the historical index; the key is never deleted. */
+  #noteKnownWorkload(workload: string): void {
+    this.#knownWorkloadsSince();
+    this.ctx.storage.kv.put(`${KNOWN_WORKLOAD_PREFIX}${workload}`, 1);
+  }
+
+  /**
    * Builds one bundle for an empty bundle object. A manager copy from the current cadence is used
    * as is; otherwise this reads the manager, unless a backoff is running or, for a CI bundle, the
    * other folders are current and `/ci` failed within the last refresh interval: a refused `/ci`
@@ -220,6 +260,7 @@ export class RefresherDO extends DurableObject<Env> {
   async #buildBundle(workload: string, fillId: number): Promise<VersionedFillResult> {
     const policy = this.#policies.get(this.#config.environment, workload);
     if (policy === null) return { status: 'no_policy' };
+    this.#noteKnownWorkload(workload);
     const now = Date.now();
     const stored = await this.#storedView();
     const state = this.#state(now);
@@ -243,21 +284,17 @@ export class RefresherDO extends DurableObject<Env> {
         const read = await pending;
         if (read.status === 'ok') return await this.#fillResult(policy, read.view, false);
         await this.#scheduleAlarm(Date.now(), false);
-      } else if (claim === 'replay' && stored === null) {
-        // The claim survived but has no observable result. A new logical read may try again.
-        return { status: 'retry_soon' };
       }
     }
     if (stored === null) return { status: 'unavailable' };
     return await this.#fillResult(policy, stored, true);
   }
 
-  #claimFill(workload: string, fillId: number): 'claimed' | 'replay' | 'superseded' {
+  #claimFill(workload: string, fillId: number): 'claimed' | 'superseded' {
     const key = `${FILL_ID_PREFIX}${workload}`;
     const kv = this.ctx.storage.kv;
     const previous = kv.get<number>(key) ?? 0;
-    if (fillId === previous) return 'replay';
-    if (fillId < previous) return 'superseded';
+    if (fillId <= previous) return 'superseded';
     // This stays put if login or a read is interrupted. A retry can join the running read or
     // use the committed snapshot, but cannot start a second manager operation for the same fill.
     kv.put(key, fillId);
@@ -582,19 +619,19 @@ export class RefresherDO extends DurableObject<Env> {
     const deadlineAt = Date.now() + BUNDLE_OBJECT_DEADLINE_MS;
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
+        this.#noteKnownWorkload(policy.workload);
         const bundle = await this.#bundleFor(policy, view, false);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
-          const status = await withDORetry(
-            () => getBundleStub(this.env, this.#config, policy.workload),
-            async stub => {
-              const { status } = plainCopy(await stub.putBundleV2(bundle));
-              return status;
-            },
-            'sts.bundle.put',
-            { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt } }
-          );
+          const status = await withCallScope({ deadlineAt }, async () => {
+            const { status } = plainCopy(
+              await getBundleStub(this.env, this.#config, policy.workload, {
+                retry: stubRetryForDeadline(deadlineAt),
+              }).putBundleV2(bundle)
+            );
+            return status;
+          });
           if (status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {
               workload: policy.workload,
@@ -673,6 +710,7 @@ export class RefresherDO extends DurableObject<Env> {
         current,
         previousAliases,
         currentAliases: aliases,
+        attribution: this.#config.buildAttribution,
       }),
     ]);
     this.ctx.storage.transactionSync(() => {

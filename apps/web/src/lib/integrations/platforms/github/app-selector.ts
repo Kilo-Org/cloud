@@ -45,6 +45,11 @@ export async function getGitHubAppTypeForOrganization(
   return organization.settings?.github_app_type ?? 'standard';
 }
 
+/** The configured numeric app id; empty when the deployment has none. */
+export function getGitHubAppId(appType: GitHubAppType): string {
+  return (appType === 'lite' ? process.env.GITHUB_LITE_APP_ID : process.env.GITHUB_APP_ID) || '';
+}
+
 export async function getGitHubAppCredentials(
   appType: GitHubAppType
 ): Promise<GitHubAppCredentials> {
@@ -55,7 +60,7 @@ export async function getGitHubAppCredentials(
     getGitHubAppWebhookSecret(appType),
   ]);
   return {
-    appId: (lite ? process.env.GITHUB_LITE_APP_ID : process.env.GITHUB_APP_ID) || '',
+    appId: getGitHubAppId(appType),
     privateKey,
     clientId:
       (lite ? process.env.GITHUB_LITE_APP_CLIENT_ID : process.env.GITHUB_APP_CLIENT_ID) || '',

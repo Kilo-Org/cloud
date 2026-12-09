@@ -82,6 +82,7 @@ import {
   blacklisted_domains,
   kilocode_users,
   openai_chatgpt_connections,
+  organization_sso_domains,
   organizations,
   passkey_sign_in_tickets,
   user_auth_provider,
@@ -1567,7 +1568,7 @@ describe('refused sign-in profile mutation isolation', () => {
       google_user_image_url: 'https://lh3.googleusercontent.com/a/original-sso',
     });
     const org = await createTestOrganization(`SSO Org ${domain}`, user.id, 0);
-    await db.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, org.id));
+    await db.insert(organization_sso_domains).values({ organization_id: org.id, domain });
 
     try {
       const result = await authOptions.callbacks!.signIn!({

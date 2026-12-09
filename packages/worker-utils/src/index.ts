@@ -1,7 +1,7 @@
 export { getCachedSecret, clearSecretCacheForTest } from './cached-secret.js';
 
-export { withDORetry, DEFAULT_DO_RETRY_CONFIG } from './do-retry.js';
-export type { DORetryConfig, DORetryScope } from './do-retry.js';
+export { withCallScope, stubRetryForDeadline } from './call-scope.js';
+export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
   isTransientDurableObjectFailure,

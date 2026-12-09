@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_install_states, kilocode_users } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
@@ -53,10 +53,12 @@ describe('install-state', () => {
   });
 
   describe('createInstallState', () => {
-    test('stores an opaque token with its initiating user and installation context', async () => {
+    test('stores the state token with its initiating user and installation context', async () => {
       const token = await mintState();
       expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
       const state = await readState(token);
+      // Phase 1 dual-writes the raw key so a rolling-release instance that only
+      // matches the raw column can still consume the state.
       expect(state).toMatchObject({
         token,
         kilo_user_id: testUserId,
@@ -68,6 +70,24 @@ describe('install-state', () => {
       });
       expect(new Date(state.expires_at).getTime()).toBeGreaterThan(Date.now());
       expect(new Date(state.expires_at).getTime()).toBeLessThanOrEqual(Date.now() + 600_000);
+    });
+
+    test('accepts a raw token written before the digest cutover', async () => {
+      const token = randomBytes(32).toString('base64url');
+      await db.insert(github_install_states).values({
+        token,
+        kilo_user_id: testUserId,
+        owner_type: 'org',
+        owner_id: 'test-organization',
+        github_app_type: 'lite',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+
+      await expect(checkInstallState(token, testUserId)).resolves.toEqual({ status: 'valid' });
+      const result = await consumeInstallState(token, testUserId);
+      expect(result.status).toBe('success');
+      if (result.status !== 'success') throw new Error('Expected legacy state to be consumed');
+      expect(result.state.kilo_user_id).toBe(testUserId);
     });
 
     test('stores personal ownership and a null return path', async () => {

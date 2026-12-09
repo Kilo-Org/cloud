@@ -10,6 +10,9 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { INTERNAL_PROCEDURES } from './internal-service-auth.js';
+import { serviceToken, stubKeySet, testSigner } from './internal-service-auth.test-fixture.js';
 import * as schemas from './router/schemas.js';
 
 const {
@@ -444,6 +447,57 @@ describe('sandbox selection Worker API', () => {
       expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
     }
   );
+
+  it('admits a code-review prepare from the verified code-review workload', async () => {
+    const signer = await testSigner();
+    stubKeySet(signer);
+    try {
+      const service = await serviceToken(signer, {
+        scope: INTERNAL_PROCEDURES.prepareSession.scope,
+        workload: 'kilo-code-review-worker',
+      });
+      const doStub = createMockDOStub();
+      const ctx = createInternalApiContext({
+        doStub,
+        skipBalanceCheck: true,
+        requestInternalApiKey: null,
+      });
+      ctx.request = new Request('https://worker.test/trpc/prepareSession', {
+        headers: { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: service },
+      });
+      Object.assign(ctx.env, {
+        INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+        STS_ENVIRONMENT: 'production',
+        SANDBOX_SELECTION_IDS: orgId,
+      });
+      generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
+
+      // The Kilo-hosted size is not a review choice, so the prepare is admitted
+      // and the review registers on the dedicated default. A BYOC choice is
+      // covered by the ledger tests.
+      await appRouter.createCaller(ctx).prepareSession({
+        ...prepareInput,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+        createdOnPlatform: 'code-review',
+      });
+
+      expect(doStub.registerSessionFromMetadata).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            identity: expect.objectContaining({ createdOnPlatform: 'code-review' }),
+            workspace: expect.objectContaining({
+              sandboxKind: 'code-review',
+              sandboxProvider: 'cloudflare-containers',
+            }),
+          }),
+        })
+      );
+      const registered = doStub.registerSessionFromMetadata.mock.calls.at(-1)?.[0]?.metadata;
+      expect(registered?.workspace?.sandboxAllocation).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it.each(['*', 'test-user-123'] as const)(
     'authorizes personal Cloudflare allocation when SANDBOX_SELECTION_IDS is %s',
@@ -2548,5 +2602,29 @@ describe('schema validation', () => {
         mode: 'plan',
       }).success
     ).toBe(false);
+  });
+});
+
+describe('prepareSession code-review allocation provenance', () => {
+  const orgId = '00000000-0000-4000-8000-000000000101';
+
+  it('rejects an allocation with code-review origin from a public caller', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({ skipBalanceCheck: true }));
+
+    await expect(
+      caller.prepareSession({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        kilocodeOrganizationId: orgId,
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+        createdOnPlatform: 'code-review',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Sandbox allocation cannot be combined with code review',
+    });
+    expect(createCliSessionMock).not.toHaveBeenCalled();
   });
 });

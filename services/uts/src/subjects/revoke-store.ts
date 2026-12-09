@@ -1,7 +1,11 @@
 import { reasonAllowed } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import { endBrowserSessionsOf, endDeviceGrantsOf } from '../bff/session-end';
+import {
+  endBrowserSessionsOf,
+  endDeviceGrantsOf,
+  liveBrowserSessionFeedEntries,
+} from '../bff/session-end';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -9,9 +13,7 @@ import {
   ciTrustPolicies,
   credentialRemovalFences,
   deviceCodes,
-  notices,
   orgBotKeys,
-  orgMemberships,
   personalAccessTokens,
   revocations,
   sandboxGrants,
@@ -118,9 +120,7 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
   } = await tx.execute<{ stops_at: string }>(sql`
     SELECT to_char((now() + interval '168 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS stops_at
   `);
-  const counts = new Map<string, number>();
   for (const { id, org, tokenHash } of flagged) {
-    counts.set(org, (counts.get(org) ?? 0) + 1);
     await writeAuditEvent(tx, {
       environment: input.environment,
       accountId: input.subject,
@@ -137,15 +137,6 @@ async function flagBotKeys(tx: UtsDb, input: OperationInput) {
         stopsAt,
       },
     });
-  }
-  for (const [org, flaggedKeys] of counts) {
-    const m = orgMemberships;
-    await tx.execute(sql`
-      INSERT INTO ${notices} (account_id, kind, details)
-      SELECT ${m.accountId}, 'bot_key_flagged', ${JSON.stringify({ org, flaggedKeys, stopsAt })}::jsonb
-      FROM ${m} WHERE ${m.orgId} = ${org} AND ${m.status} = 'active'
-        AND ${m.role} IN ('owner', 'admin') AND ${m.accountId} <> ${input.subject}
-    `);
   }
   return flagged.length;
 }
@@ -276,7 +267,17 @@ async function applyUnheld(
   if (repeated !== null) {
     if (reason === 'account_deleted')
       await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
-    return { outcome: 'already_applied', feedEntries: repeated };
+    let feedEntries = repeated;
+    if (repeated.some(entry => entry.kind === 'blocked_account')) {
+      // Do not republish a historical block entry after the account was later unblocked: once the
+      // feed's shorter unblock marker expires, replaying the old block would re-block an active
+      // account.
+      const [current] = await tx.select({ status: a.status }).from(a).where(target);
+      if (current?.status === 'active') {
+        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
+      }
+    }
+    return { outcome: 'already_applied', feedEntries };
   }
   const [account] = await tx
     .select({
@@ -417,6 +418,12 @@ async function applyUnheld(
       .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
+  if (operation === 'end-browser-sessions') {
+    const seen = new Set(feedEntries.map(entry => `${entry.kind}\0${entry.id}`));
+    for (const entry of await liveBrowserSessionFeedEntries(tx, subject)) {
+      if (!seen.has(`${entry.kind}\0${entry.id}`)) feedEntries.push(entry);
+    }
+  }
   if (reason === 'account_deleted') {
     counts.flaggedBotKeys = await flagBotKeys(tx, input);
     await tx.execute(tombstone);

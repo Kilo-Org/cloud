@@ -1,7 +1,8 @@
 import { supervisorStartup } from '../../test/fixtures/supervisor-startup.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import type { AgentSandboxProvider } from '../types.js';
+import { logger } from '../logger.js';
 import {
   parseSandboxBillingInput,
   type SandboxBillingAdmissionResult,
@@ -118,6 +119,8 @@ type ContractHarness = {
   launchInputs?(): ContainersLaunchInput[];
   /** Containers-only: set the outcome the backend reports from `stop`. */
   setStopOutcome?(outcome: 'terminal' | 'retryable'): void;
+  /** Containers-only: set the outcome the container DO reports from `ensureLeaseAtLeast`. */
+  setLeaseResult?(result: 'renewed' | 'not_owner' | 'not_running'): void;
   /** Vercel-only: authoritative contained-grant reads observed by the adapter. */
   grantReads?(): number;
   /** Vercel-only: policy bodies the adapter sent to the backend. */
@@ -158,6 +161,7 @@ function containersHarness(
     admission: async (): Promise<SandboxBillingAdmissionResult> => ({ success: true }),
     launchInputs: [] as ContainersLaunchInput[],
     leaseMs: [] as number[],
+    leaseResult: 'renewed' as 'renewed' | 'not_owner' | 'not_running',
     billingBlocked: false,
     billingReads: 0,
     logReads: [] as string[],
@@ -195,6 +199,7 @@ function containersHarness(
       state.leaseMs.push(ms);
       if (options.failLaunchLease) throw new Error('containers lease failed');
     },
+    renewConnectedLease: async (_ref: string, _ms: number) => state.leaseResult,
     observe: async () => {
       if (state.observeThrows) throw new Error('containers observe failed');
       return state.observation;
@@ -254,6 +259,9 @@ function containersHarness(
     launchInputs: () => [...state.launchInputs],
     setStopOutcome: outcome => {
       state.stopResult = outcome;
+    },
+    setLeaseResult: result => {
+      state.leaseResult = result;
     },
     billingBlock: blocked => {
       state.billingBlocked = blocked;
@@ -708,6 +716,83 @@ describe('provider-specific contract differences', () => {
     // The launch establishes the initial lease at the shared minimum.
     expect(harness.leaseMs()).toEqual([leaseAtLeastMs()]);
     expect(harness.launchSupervisor()).toBeUndefined();
+  });
+
+  it('reports a heartbeat renewal the container cannot apply once per episode and resumes renewing', async () => {
+    const harness = containersHarness();
+    const ref = await harness.create();
+    harness.setLeaseResult!('not_running');
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        harness.adapter.renewConnectedLease!(ref, OWNED_LEASE_MS)
+      ).resolves.toBeUndefined();
+      await expect(
+        harness.adapter.renewConnectedLease!(ref, OWNED_LEASE_MS)
+      ).resolves.toBeUndefined();
+      const leaseLines = () =>
+        fields.mock.calls
+          .map(([entry]) => entry)
+          .filter(entry => entry.diagnosticEvent === 'native_lease');
+      expect(leaseLines()).toEqual([
+        {
+          provider: 'cloudflare-containers',
+          allocationName: SANDBOX,
+          allocationId: 'attempt-1',
+          requestedLeaseMs: OWNED_LEASE_MS,
+          action: 'container_not_running',
+          logTag: 'sandbox_control',
+          diagnosticEvent: 'native_lease',
+        },
+      ]);
+
+      // A replacement allocation on the same sandbox is a new episode.
+      const replacement = JSON.stringify({
+        sandboxId: SANDBOX,
+        containment: false,
+        instanceId: 'attempt-2',
+      });
+      await harness.adapter.renewConnectedLease!(replacement, OWNED_LEASE_MS);
+      expect(leaseLines().map(entry => entry.allocationId)).toEqual(['attempt-1', 'attempt-2']);
+
+      harness.setLeaseResult!('renewed');
+      await harness.adapter.renewConnectedLease!(ref, OWNED_LEASE_MS);
+      harness.setLeaseResult!('not_running');
+      await harness.adapter.renewConnectedLease!(ref, OWNED_LEASE_MS);
+      expect(leaseLines().map(entry => entry.action)).toEqual([
+        'container_not_running',
+        'container_not_running',
+        'activity_timeout_renewal',
+        'container_not_running',
+      ]);
+    } finally {
+      warn.mockRestore();
+      fields.mockRestore();
+    }
+  });
+
+  it('keeps the launch lease strict and reports its failure as the launch warning', async () => {
+    const harness = containersHarness({ failLaunchLease: true });
+    const ref = await harness.create();
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        harness.adapter.launch(ref, { command: supervisorStartup(), env: {} })
+      ).resolves.toEqual({ startSource: 'image' });
+      expect(harness.leaseCalls()).toBe(1);
+      expect(fields.mock.calls.map(([entry]) => entry)).toContainEqual({
+        allocationName: SANDBOX,
+        provider: 'cloudflare-containers',
+        stage: 'launch',
+        logTag: 'sandbox_control',
+        diagnosticEvent: 'lease_renewal_failed',
+      });
+    } finally {
+      warn.mockRestore();
+      fields.mockRestore();
+    }
   });
 
   it('reads the stored billing block for an owned ref only', async () => {

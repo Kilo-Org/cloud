@@ -157,6 +157,17 @@ export type TRPCContext = {
    */
   utsSignedOrganizationId?: string;
   /**
+   * A verified interactive UTS user bearer's `amr`. A personal bearer names no organization, so
+   * the organization procedure that resolves its input applies that organization's SSO policy.
+   */
+  utsInteractiveSso?: { amr: readonly string[] | undefined };
+  /**
+   * The organization the credential itself signs, in canonical spelling: a target-bound UTS
+   * bearer's route organization or a legacy API token's signed claim. Absent for a personal
+   * credential and for an organization selected only by a mutable header.
+   */
+  signedOrganizationId?: string;
+  /**
    * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
    * `userBearerFamily`, and only when the token carries one.
    */
@@ -184,6 +195,11 @@ export type TRPCContext = {
    * request.
    */
   adminStepUpDecision?: AdminStepUpDecision;
+  /**
+   * The admin network allowlist verdict the admission reached. Set with the
+   * admitted audit context; a refused request records nothing.
+   */
+  networkDecision?: 'allowed' | 'denied';
   /**
    * Credential and privileged-inventory entry resolved once by the admin guard,
    * so specialized guards chained after it cannot name a different credential
@@ -416,6 +432,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     userBearerFamily,
     orgPendingInteractionsGrant,
     organizationId,
+    signedOrganizationId,
+    utsInteractiveSso,
     userBearerSid,
     userBearerClientId,
     utsGrant,
@@ -476,6 +494,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     userBearerFamily,
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
+    ...(signedOrganizationId !== undefined && { signedOrganizationId }),
+    ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerClientId !== undefined && { userBearerClientId }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
@@ -914,7 +934,9 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
     const admitAndContinue = async (onStaffSession?: () => void) => {
       const markStaffSession = (current: User) => {
         if (auditContext !== null) return;
-        auditContext = { ...ctx, user: current };
+        // The network check ran before this point, so the recorded request is a
+        // network-admitted one. The feed reports the verdict, never the address.
+        auditContext = { ...ctx, user: current, networkDecision: 'allowed' };
         onStaffSession?.();
       };
       const proof = adminProcedureProof({
@@ -973,6 +995,9 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         user: admission.user,
         adminAttribution: attribution,
         adminAdmission: admission,
+        // The network allowlist admitted this request; the audit context and the
+        // admin-actions feed report that verdict without the raw address.
+        networkDecision: 'allowed' as const,
         ...(admission.decision && {
           adminStepUpState: admission.stepUp,
           adminStepUpDecision: admission.decision,

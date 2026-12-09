@@ -14,7 +14,10 @@ import {
 } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig, RepositoryModelOverride } from '@/lib/agent-config/core/types';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
-import { ReviewGuidelineSourceRepositoriesSchema } from '@kilocode/db/schema-types';
+import {
+  CodeReviewSandboxAllocationSchema,
+  ReviewGuidelineSourceRepositoriesSchema,
+} from '@kilocode/db/schema-types';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForUser } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
@@ -29,6 +32,7 @@ import {
   enrollSelectedGitLabProjects,
   getValidGitLabToken,
   isGitLabCredentialConnected,
+  repairGitLabForgeGrantEnrollment,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -125,6 +129,10 @@ const SaveReviewConfigInputSchema = z
     // Default off. Offered only on a platform whose adapter can prove ownership.
     autoResolveFixedThreads: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    // Organization-only field. Accepted so a non-null value is refused with an
+    // explicit reason instead of being silently dropped; personal review
+    // settings never store a compute choice.
+    sandboxAllocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
     // GitLab-specific: auto-configure webhooks
     autoConfigureWebhooks: z.boolean().optional().default(true),
   })
@@ -175,6 +183,9 @@ const PatchReviewConfigInputSchema = z
     // Default off. Omission preserves the stored value (field-merge).
     autoResolveFixedThreads: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
+    // Organization-only field. Accepted so a non-null value is refused with an
+    // explicit reason instead of being silently dropped.
+    sandboxAllocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
     // GitLab-specific: auto-configure webhooks. Only consulted when
     // `selectedRepositoryIds` or `selectedRepositoryDelta` is also present in
     // the patch (we only re-sync webhooks in that case, matching the
@@ -189,6 +200,20 @@ const PatchReviewConfigInputSchema = z
     );
   });
 
+/**
+ * Personal Code Reviewer settings keep the dedicated Kilo review container.
+ * The config schema is shared with organization settings, so the field is
+ * accepted at the boundary only to refuse it explicitly.
+ */
+function refuseSandboxAllocation(allocation: string | null | undefined): void {
+  if (allocation) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Compute selection is available only for organization Code Reviewer settings',
+    });
+  }
+}
+
 export const personalReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
@@ -198,9 +223,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
       return await createManualCodeReviewJob({ owner, input });
     }),
 
-  /**
-   * Gets the GitHub App installation status for personal user
-   */
   getGitHubStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ ctx }) => {
@@ -208,9 +230,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
       return await getGitHubConnectionStatusForOwner(owner);
     }),
 
-  /**
-   * List GitHub repositories accessible by the user's personal GitHub integration
-   */
   listGitHubRepositories: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ forceRefresh: z.boolean().optional().default(false) }).optional())
@@ -218,9 +237,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
       return await fetchGitHubRepositoriesForUser(ctx.user.id, input?.forceRefresh ?? false);
     }),
 
-  /**
-   * Gets the GitLab OAuth integration status for personal user
-   */
   getGitLabStatus: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ ctx }) => {
@@ -283,9 +299,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
       };
     }),
 
-  /**
-   * List GitLab repositories accessible by the user's personal GitLab integration
-   */
   listGitLabRepositories: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ forceRefresh: z.boolean().optional().default(false) }).optional())
@@ -293,9 +306,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
       return await fetchGitLabRepositoriesForUser(ctx.user.id, input?.forceRefresh ?? false);
     }),
 
-  /**
-   * Gets the review agent configuration for personal user
-   */
   getReviewConfig: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ platform: PlatformSchema }).optional())
@@ -309,7 +319,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
       const isGitLab = platform === PLATFORM.GITLAB;
 
       if (!config) {
-        // Return default configuration
         return {
           isEnabled: false,
           reviewStyle: 'balanced' as const,
@@ -331,6 +340,9 @@ export const personalReviewAgentRouter = createTRPCRouter({
           skipBotPullRequests: true,
           autoResolveFixedThreads: false,
           reviewMemoryEnabled: false,
+          // Personal settings never carry a compute choice; the key keeps the
+          // query shape equal to the organization query.
+          sandboxAllocation: null,
           actionRequired: null,
         };
       }
@@ -378,18 +390,16 @@ export const personalReviewAgentRouter = createTRPCRouter({
         council: cfg.council ?? null,
         councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
         reviewMemoryEnabled: getReviewMemoryEnabledFromConfig(config.config),
+        sandboxAllocation: null,
         actionRequired: getCodeReviewActionRequiredState(config),
       };
     }),
 
-  /**
-   * Saves the review agent configuration for personal user
-   * For GitLab: optionally syncs webhooks for selected repositories
-   */
   saveReviewConfig: baseProcedure
     .input(SaveReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
+        refuseSandboxAllocation(input.sandboxAllocation);
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
         const platform = input.platform ?? 'github';
 
@@ -401,7 +411,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode
         );
 
-        // Get previous config to determine which repos were previously selected
         const previousConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
         const previousRepoIds =
           (previousConfig?.config as CodeReviewAgentConfig | undefined)?.selected_repository_ids ||
@@ -423,7 +432,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
           input.repositorySelectionMode !== undefined ||
           input.selectedRepositoryIds !== undefined ||
           input.manuallyAddedRepositories !== undefined;
-        // Save the agent config
         const writtenConfigRow = await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
@@ -519,7 +527,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
           await writtenConfigRow.publishStagedRetirements(settlement.retirements);
         }
 
-        // For GitLab: sync webhooks if auto-configure is enabled
         let webhookSyncResult = null;
         if (
           platform === PLATFORM.GITLAB &&
@@ -538,7 +545,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
 
             if (webhookSecret) {
               try {
-                // Get a valid access token (handles refresh if expired)
                 const accessToken = await getValidGitLabToken(integration, {
                   userId: ctx.user.id,
                 });
@@ -558,7 +564,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
                   instanceUrl
                 );
 
-                // Update integration metadata with new webhook configuration
                 await updateIntegrationMetadataForOwner(
                   owner,
                   PLATFORM.GITLAB,
@@ -603,6 +608,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           webhookSync: webhookSyncResult,
         };
       } catch (error) {
+        if (error instanceof TRPCError) throw error;
         console.error('Error saving review config:', error);
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -639,6 +645,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
+        refuseSandboxAllocation(input.sandboxAllocation);
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
         const platform = input.platform;
 
@@ -702,7 +709,12 @@ export const personalReviewAgentRouter = createTRPCRouter({
         // so they can never reach this handler. `selectedRepositoryDelta` is
         // stripped — the patch helper only accepts known config keys; the
         // delta is applied separately above.
-        const { platform: _ignored, selectedRepositoryDelta: _delta, ...rest } = input;
+        const {
+          platform: _ignored,
+          selectedRepositoryDelta: _delta,
+          sandboxAllocation: _sandboxAllocation,
+          ...rest
+        } = input;
         const patch: CodeReviewFieldMergePatch = rest;
         const merged = applyCodeReviewConfigPatch(stored, patch);
 
@@ -840,6 +852,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
             });
           }
           await writtenConfigRow.publishStagedRetirements(settlement.retirements);
+          if (!authorizesScope && writtenConfigRow.is_enabled) {
+            // The save changed no selection, but an enabled connection whose binding the
+            // cutover left missing still needs one; the repair never fails the save.
+            await repairGitLabForgeGrantEnrollment(owner, ctx.user.id);
+          }
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
@@ -990,9 +1007,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
     return { success: true, webhookSync };
   }),
 
-  /**
-   * Toggles the review agent on/off for personal user
-   */
   toggleReviewAgent: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(

@@ -21,10 +21,11 @@ import {
   ByokOnlyTag,
   PolicyPill,
   ProviderPolicyTag,
+  RETAINS_PROMPTS_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import {
-  isKiloByokOnlyOffering,
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
+  type IsKiloByokOnlyOffering,
 } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type {
   ProviderModelRow,
@@ -39,6 +40,7 @@ export function ProviderDetailsDialog({
   enabledProviderSlugs,
   infoProviderModels,
   allowedModelIds,
+  isKiloByokOnlyOffering,
   formatPriceCompact,
   onToggleProviderEnabled,
   onToggleModelAllowed,
@@ -51,6 +53,7 @@ export function ProviderDetailsDialog({
   enabledProviderSlugs: ReadonlySet<string>;
   infoProviderModels: ReadonlyArray<ProviderModelRow>;
   allowedModelIds: ReadonlySet<string>;
+  isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
   formatPriceCompact: (raw: string) => string;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
@@ -167,7 +170,7 @@ export function ProviderDetailsDialog({
                 <TableHead>In</TableHead>
                 <TableHead>Out</TableHead>
                 <TableHead>Trains</TableHead>
-                <TableHead>Retains prompts</TableHead>
+                <TableHead title={RETAINS_PROMPTS_DESCRIPTION}>Retains prompts</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

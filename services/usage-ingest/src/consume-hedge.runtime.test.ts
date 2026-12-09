@@ -34,7 +34,7 @@ it('consumes a copy published to the staging hedge queue once, and its EU duplic
     const configPath = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
     const staging = unstable_readConfig({ config: configPath, env: 'staging' });
     const queueFor = (binding: string): string => {
-      for (const producer of staging.queues.producers) {
+      for (const producer of staging.queues.producers ?? []) {
         if (producer.binding === binding && producer.queue) return producer.queue;
       }
       throw new Error(`Missing staging ${binding} binding`);

@@ -5,6 +5,7 @@ import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allo
 import {
   isSandboxStatusEligible,
   observeSandboxStatus,
+  sandboxObservationState,
   sandboxStatusPresentation,
   sandboxTypeCapacity,
   sandboxComputeInstance,
@@ -907,5 +908,35 @@ describe('sandbox status capacity', () => {
 
   it('reports no capacity when the snapshot carries no runtime', () => {
     expect(sandboxStatusPresentation(observation).capacity).toBeNull();
+  });
+});
+
+describe('sandbox observation state', () => {
+  const base = { initialized: true, enabled: true, hasData: false } as const;
+
+  it('keeps the checking state while the first update is pending', () => {
+    expect(sandboxObservationState({ ...base, stream: 'idle' })).toBe('checking');
+  });
+
+  it('reports unavailable when a refused ticket stopped the observation', () => {
+    expect(sandboxObservationState({ ...base, stream: 'refused' })).toBe('unavailable');
+    expect(sandboxObservationState({ ...base, stream: 'refused', hasData: true })).toBe(
+      'unavailable'
+    );
+  });
+
+  it('reports unavailable for a transient loss with data and checking without it', () => {
+    expect(sandboxObservationState({ ...base, stream: 'transient', hasData: true })).toBe(
+      'unavailable'
+    );
+    expect(sandboxObservationState({ ...base, stream: 'transient' })).toBe('checking');
+  });
+
+  it('observes live evidence and pauses while the page is hidden', () => {
+    expect(sandboxObservationState({ ...base, stream: 'live' })).toBe('observing');
+    expect(sandboxObservationState({ ...base, stream: 'live', enabled: false })).toBe('paused');
+    expect(sandboxObservationState({ ...base, stream: 'refused', initialized: false })).toBe(
+      'checking'
+    );
   });
 });

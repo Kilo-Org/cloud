@@ -203,7 +203,7 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
     method: 'POST',
     cache: 'no-store',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true }),
+    body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true, expectedUserId: user.id }),
   };
   const endCommit = {
     method: 'POST',
@@ -277,6 +277,81 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
     ]);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith('/');
+    expect(mockSignOut).not.toHaveBeenCalled();
+  } finally {
+    try {
+      await act(async () => root?.unmount());
+    } finally {
+      restoreFetch?.();
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
+});
+
+it('binds the footer sign-out to the rendered account so a newer sign-in is never revoked', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(globals).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  let root: Root | undefined;
+  let restoreFetch: (() => void) | undefined;
+
+  try {
+    document.oninput = null;
+    Object.assign(globalThis, globals);
+    mockSignOut.mockClear();
+    mockToastError.mockClear();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    restoreFetch = () => fetchSpy.mockRestore();
+    // Another tab signed in as someone else before this retry: the server refuses it.
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ error: 'session_changed' }), { status: 409 })
+    );
+
+    // React DOM and the component read the DOM globals at load time, so they load after linkedom
+    // installs them; a static import would capture the node environment instead.
+    const { createRoot } = await import('react-dom/client');
+    const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+    const mountedRoot = createRoot(container);
+    root = mountedRoot;
+    await act(async () => {
+      mountedRoot.render(React.createElement(SidebarUserFooterView, { user, isLoading: false }));
+    });
+    const button = [...container.querySelectorAll('button')].find(
+      item => item.textContent?.trim() === 'Sign out'
+    );
+    if (!button) throw new Error('Sign out is not usable');
+    await act(async () => button.click());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The retry names the account this footer rendered, so the replacement session stays intact.
+    expect(fetchSpy).toHaveBeenCalledWith('/api/auth/revoke-web-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedUserId: user.id }),
+    });
     expect(mockSignOut).not.toHaveBeenCalled();
   } finally {
     try {

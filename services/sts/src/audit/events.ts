@@ -9,9 +9,10 @@ import {
   type WorkloadName,
 } from '@kilocode/sts-contracts';
 import type { PolicySnapshotEntry } from '../policy/load';
+import type { BuildAttribution } from '../env';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';
 import type { GithubRun } from '../identity/verify';
-import type { GithubHttpCaller } from '../dos/common';
+import type { GithubAppTokenCaller, GithubHttpCaller } from '../dos/common';
 import {
   denialOperation,
   type BundleDenial,
@@ -319,6 +320,8 @@ export function policyChangedEvent(input: {
   current: PolicySnapshotEntry[];
   previousAliases: readonly string[] | null;
   currentAliases: readonly string[];
+  /** The Worker version and deploy tag that recomputed the policy, when the platform names them. */
+  attribution?: BuildAttribution;
 }): AuditEvent {
   const workloads = diff(
     new Set(input.previous.map(entry => entry.workload)),
@@ -370,6 +373,14 @@ export function policyChangedEvent(input: {
       audiencesTruncated: audiences.truncated,
       scopesTruncated: scopes.truncated,
       dynamicTruncated,
+      attributionSource: input.attribution?.attributionSource ?? 'unspecified',
+      ...(input.attribution?.scriptVersionId === undefined
+        ? {}
+        : { scriptVersionId: input.attribution.scriptVersionId }),
+      ...(input.attribution?.gitSha === undefined ? {} : { gitSha: input.attribution.gitSha }),
+      ...(input.attribution?.buildTag === undefined
+        ? {}
+        : { buildTag: input.attribution.buildTag }),
     },
   });
 }
@@ -483,7 +494,7 @@ export type DeployTokenAuditCaller = GithubHttpCaller;
  * One Cloudflare deploy token STS handed to its caller (design 4.4: every mint audited): the
  * permission set and its groups, the token's id, name and expiry, and the job's run. Never the
  * token value or the minting credential. `intendedScripts` repeats the policy's list for review;
- * Cloudflare does not limit the token to them.
+ * `script` names the one Worker a per-Worker scoped mint pinned the token to.
  */
 export function deployTokenMintedEvent(input: {
   environment: StsEnvironment;
@@ -496,6 +507,7 @@ export function deployTokenMintedEvent(input: {
   permissionGroups: string[];
   zones: string[];
   intendedScripts: string[];
+  script?: string;
 }): AuditEvent {
   const { caller } = input;
   return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.minted', {
@@ -517,6 +529,7 @@ export function deployTokenMintedEvent(input: {
       permissionGroups: [...input.permissionGroups],
       zones: [...input.zones],
       intendedScripts: [...input.intendedScripts],
+      ...(input.script === undefined ? {} : { script: input.script }),
       ...runAttributes(caller.run),
     },
   });
@@ -780,8 +793,8 @@ export function deployTokenScriptCheckFailedEvent(input: {
   });
 }
 
-/** Who asked for a GitHub App installation token: a verified GitHub job of a policy workload. */
-export type GithubAppTokenAuditCaller = GithubHttpCaller;
+/** Who asked for a GitHub App installation token: a verified GitHub job or Vercel deployment. */
+export type GithubAppTokenAuditCaller = GithubAppTokenCaller;
 
 /**
  * One GitHub App installation token STS handed to its caller: the installation, the exact
@@ -875,6 +888,8 @@ export function dbMigrationLeaseIssuedEvent(input: {
   roleName: string;
   ttlSeconds: number;
   expiresAt: number;
+  /** Operator-script leases only; never for a DDL-capable migration lease. */
+  statementTimeoutMs?: number;
 }): AuditEvent {
   const { caller } = input;
   return stsEvent(input.environment, 'ai.kilo.sts.db_migration_lease.issued', {
@@ -893,6 +908,9 @@ export function dbMigrationLeaseIssuedEvent(input: {
       roleName: input.roleName,
       ttlSeconds: input.ttlSeconds,
       expiresAt: new Date(input.expiresAt).toISOString(),
+      ...(input.statementTimeoutMs === undefined
+        ? {}
+        : { statementTimeoutMs: input.statementTimeoutMs }),
       ...runAttributes(caller.run),
     },
   });
@@ -973,5 +991,120 @@ export function dbMigrationLeaseDroppedEvent(input: {
       result: input.result,
       ...runAttributes(caller.run),
     },
+  });
+}
+
+/** Every secret-CRUD action the tamper-evident stream names (Step 14 / IMP-18). */
+export const SECRET_CRUD_AUDIT_ACTIONS = [
+  'request_created',
+  'approved',
+  'rejected',
+  'slot_opened',
+  'production_write_claimed',
+  'production_delete_claimed',
+  'production_delete_claim_released',
+  'executed',
+  'failed',
+  'expired',
+  'dev_read',
+  'dev_export',
+  'dev_write',
+  'dev_delete',
+  'dev_write_attempted',
+  'dev_write_failed',
+  'dev_delete_attempted',
+  'dev_delete_failed',
+  'dev_list',
+  'metadata_listed',
+  'denied',
+] as const;
+export type SecretCrudAuditAction = (typeof SECRET_CRUD_AUDIT_ACTIONS)[number];
+
+/**
+ * One secret-CRUD audit record, as the Worker hands it to `SecretCrudDO` (which owns the
+ * durable stream) or as the object builds it for its own ledger transitions. Plain data
+ * only, and by construction no field can carry a secret value or a slot token: subjects,
+ * request ids, folder/key names, structured reason codes and outcomes alone.
+ */
+export type SecretCrudAuditRecord = {
+  action: SecretCrudAuditAction;
+  actorSub: string;
+  actorKind?: 'user' | 'system';
+  outcome: 'success' | 'failure' | 'denied';
+  /** The route/action a denied record refused, when `action` itself is `denied`. */
+  attemptedAction?: string;
+  requestId?: string;
+  operation?: string;
+  /** The Infisical environment the operation targets (`production` or `dev`). */
+  targetEnvironment?: string;
+  folder?: string;
+  key?: string;
+  /** The change request's structured reason code, when one exists. */
+  reasonCode?: string;
+  ticketRef?: string;
+  /** The closed refusal reason of a denied record. */
+  refusalReason?: string;
+  rejectedBySub?: string;
+  /** The request's lifecycle status after the transition, when one exists. */
+  status?: string;
+};
+
+function secretCrudActivity(record: SecretCrudAuditRecord): number {
+  if (
+    record.action === 'dev_read' ||
+    record.action === 'dev_export' ||
+    record.action === 'dev_list' ||
+    record.action === 'metadata_listed'
+  ) {
+    return OCSF_API_ACTIVITY.read;
+  }
+  if (record.action.startsWith('dev_delete') || record.operation === 'delete') {
+    return OCSF_API_ACTIVITY.delete;
+  }
+  if (record.action === 'request_created' || record.operation === 'create') {
+    return OCSF_API_ACTIVITY.create;
+  }
+  if (record.action.startsWith('dev_write') || record.operation === 'update') {
+    return OCSF_API_ACTIVITY.update;
+  }
+  return OCSF_API_ACTIVITY.other;
+}
+
+/**
+ * One tamper-evident secret-CRUD event for the `sts:<environment>:secret-crud` stream
+ * (WORM R2 + `kilo-audit` via AUDIT_QUEUE): who did what to which named secret, under
+ * which structured reason, with which outcome. Human-subject attribution lives here on
+ * the STS side, so a compromised web BFF calling STS directly cannot act unaudited.
+ */
+export function secretCrudEvent(
+  environment: StsEnvironment,
+  record: SecretCrudAuditRecord
+): AuditEvent {
+  const attributes: AuditEvent['data']['attributes'] = {
+    environment,
+    action: record.action,
+    actorSub: record.actorSub.slice(0, 256),
+  };
+  const put = (name: string, value: string | undefined) => {
+    if (value !== undefined && value.length > 0) attributes[name] = value.slice(0, 512);
+  };
+  put('attemptedAction', record.attemptedAction);
+  put('requestId', record.requestId);
+  put('operation', record.operation);
+  put('targetEnvironment', record.targetEnvironment);
+  put('folder', record.folder);
+  put('key', record.key);
+  put('reasonCode', record.reasonCode);
+  put('ticketRef', record.ticketRef);
+  put('refusalReason', record.refusalReason);
+  put('rejectedBySub', record.rejectedBySub);
+  put('status', record.status);
+  return stsEvent(environment, `ai.kilo.sts.secret_crud.${record.action}`, {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: secretCrudActivity(record),
+    outcome: record.outcome,
+    ...(record.refusalReason === undefined ? {} : { outcomeDetail: record.refusalReason }),
+    actor: { kind: record.actorKind ?? 'user', id: record.actorSub.slice(0, 256) },
+    attributes,
   });
 }

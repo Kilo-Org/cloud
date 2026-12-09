@@ -100,7 +100,7 @@ data.
 ### Record checks
 
 Two narrow checks of a record the caller already authenticated against the verifier's held
-revocation feed. They read the same copy as `verify`, with its refresh and the 60 s head-age limit
+revocation feed. They read the same copy as `verify`, with its refresh and the 55 s head-age limit
 of a long-lived credential (as for a PAT), so they apply to the environment the verifier's UTS
 issuer and feed serve. Neither grants anything: `{ ok: true }` only says the feed revokes nothing
 about the record. Both take `ctx = { waitUntil }`, under which a background feed refresh runs.
@@ -119,7 +119,7 @@ Both answer `RecordCheckResult`: `{ ok: true }`, `{ ok: false, status: 401, reas
    integer Unix seconds, positive and at most `RECORD_FUTURE_SKEW_SECONDS` (60) in the future; for
    a token record, `kid` under `uts-token-` and at most 255 characters. Anything else is 401
    `invalid_session_record` (session) or `invalid_record` (token).
-2. The feed: unavailable (cold and unreachable, or the held head over 60 s old) is 503
+2. The feed: unavailable (cold and unreachable, or the held head past its 55 s ceiling) is 503
    `revocation_unavailable`.
 3. Token record only: `kid` in `revoked_kids` is 401 `revoked_key`.
 4. `sid` in `revoked_sids`, or `revoked_before[sub] >= issuedAt`, is 401 `revoked_session`, even
@@ -158,7 +158,7 @@ They reject only when the config has no `uts` (a programming error). Step-up str
   a head over 30 s old, and a head more than 5 s in the future (the design 5.6 clock skew); a head
   up to 5 s ahead ages from its fetch time. It fetches the list only when `list_hash` changes.
   An update signed in the held head's second therefore waits for the next head: a revocation in
-  it can arrive up to one re-sign later, still within the 30 s and 60 s head-age limits.
+  it can arrive up to one re-sign later, still within the 30 s wait and 55 s head-age limits.
 
 ## PAT format
 
@@ -216,7 +216,7 @@ Fail-closed and caching rules:
 | Feed: the library verifies each head under a feed key and each new list against its hash | `revocation.ts` `verifyFeedHead`, `parseRevocationList` | heads and lists that do not count |
 | Feed: a head over 30 s old, more than 5 s in the future, older than the held one, or of the held head's second over another list counts as failed | `revocation.ts` | heads and lists that do not count; heads from the future |
 | Feed: retry wait 5 s, doubling per failure up to 30 s while the copy still serves short tokens | `revocation.ts` | head-age limits while the feed is down |
-| Feed: tokens up to 10 min accept a 10-min head; longer credentials refuse past 60 s, even cached | `maxHeadAgeForLifetime` | head-age limits while the feed is down |
+| Feed: every credential refuses a head older than 55 s, even cached (I1: revocation within 60 s wall clock, less the 5 s head skew) | `maxHeadAgeForLifetime` | head-age limits while the feed is down |
 | Cold start: one bootstrap call fills the UTS key set and the feed; `warm` starts it beside the STS key set | `bootstrap.ts`, `warm` | `bootstrap.test.ts` |
 | PAT: malformed is 401 with no cache write | `verifyPat` | `pat.test.ts` offline check |
 | PAT: no client address is 400 `invalid_request`, before any cache or feed read | `verifyPat` | the client address |

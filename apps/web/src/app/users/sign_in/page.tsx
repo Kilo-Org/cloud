@@ -11,8 +11,30 @@ import { AuthErrorNotification } from '@/components/auth/AuthErrorNotification';
 import { NextAuthSignInPage } from '@/components/auth/NextAuthSignInPage';
 import SignUpPage from '@/app/users/sign_up/page';
 import { SIGNUP_STEP_UP_METHODS_PARAM } from '@/lib/auth/redirect-urls';
+import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
 import { Button } from '@/components/ui/button';
 import React from 'react';
+
+/** The notice a browser-local sign-out leaves for the sign-in page. */
+const LOCAL_SIGN_OUT_NOTICE =
+  'Signed out of this browser. Sign-out on other browsers was not confirmed.';
+
+/**
+ * A sign-out this browser proved had no live server session: it signed out here, but the
+ * account's other browsers were not confirmed signed out. The banner says so and stays out of the
+ * way; a confirmed global revocation carries no `signout_scope`, so it shows no banner.
+ */
+function LocalSignOutNotice() {
+  return (
+    <div
+      role="status"
+      data-local-sign-out
+      className="bg-muted text-foreground mb-4 w-full rounded-md px-4 py-2 text-center text-sm"
+    >
+      {LOCAL_SIGN_OUT_NOTICE}
+    </div>
+  );
+}
 
 /** The account-creation entry with every attribution parameter, but without the error bounce. */
 function signUpRetryPath(params: NextAppSearchParams): string {
@@ -41,6 +63,7 @@ export default async function SignInPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
+  const localSignOut = params[SIGN_OUT_SCOPE_PARAM] === LOCAL_SIGN_OUT_SCOPE;
   const headersList = await headers();
   const cookieHeader = headersList.get('cookie');
   const entry = await utsSignInEntry(cookieHeader, params.uts === '1');
@@ -70,7 +93,19 @@ export default async function SignInPage({
       </AuthPageLayout>
     );
   }
-  if (entry.surface === 'nextauth') return NextAuthSignInPage({ searchParams });
+  if (entry.surface === 'nextauth') {
+    const nextAuthPage = await NextAuthSignInPage({ searchParams });
+    // The rollback surface renders NextAuth's own form; the notice sits above it, outside its
+    // layout, so the form itself is unchanged.
+    return localSignOut ? (
+      <div>
+        <LocalSignOutNotice />
+        {nextAuthPage}
+      </div>
+    ) : (
+      nextAuthPage
+    );
+  }
 
   // The family binding chooses the UTS surface; only the live read may redirect a signed-in
   // browser into the app. A bound but dead handle renders the UTS entry below: the next sign-in
@@ -88,6 +123,7 @@ export default async function SignInPage({
     return (
       <AuthPageLayout>
         <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
+          {localSignOut && <LocalSignOutNotice />}
           <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
             The sign-in did not finish.
           </h1>
@@ -110,10 +146,30 @@ export default async function SignInPage({
     return (
       <AuthPageLayout>
         <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
+          {localSignOut && <LocalSignOutNotice />}
           <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
             Sign in to Kilo.
           </h1>
           <p className="text-muted-foreground mb-6 text-sm">Finish signing in from this page.</p>
+          <Button asChild>
+            <Link href={startPath}>Continue to Kilo</Link>
+          </Button>
+        </div>
+      </AuthPageLayout>
+    );
+  }
+
+  // A browser-local sign-out has no session to redirect: it shows what was not confirmed, then
+  // starts the fresh sign-in from this page's own Continue action.
+  if (localSignOut) {
+    return (
+      <AuthPageLayout>
+        <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
+          <LocalSignOutNotice />
+          <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
+            Sign in to Kilo.
+          </h1>
+          <p className="text-muted-foreground mb-6 text-sm">Continue to sign in again.</p>
           <Button asChild>
             <Link href={startPath}>Continue to Kilo</Link>
           </Button>

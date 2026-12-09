@@ -5,7 +5,7 @@ import {
   type AuditEvent,
   type AuditRelayStore,
 } from '@kilocode/sts-contracts';
-import { and, asc, between, eq, gt, lt } from 'drizzle-orm';
+import { and, asc, between, count, desc, eq, gt, lt, or } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import {
   AUDIT_RETENTION_MS,
@@ -68,6 +68,90 @@ export class AuditLog {
         await this.queue.send(await encodeAuditBatch(batch), { contentType: 'bytes' });
       },
     });
+  }
+
+  /**
+   * The local delivery tail for the secret-CRUD delete gate: deliveries naming `key`
+   * among every row past the relay watermark (unrelayed, any age) PLUS every row —
+   * relayed or not — newer than `sinceMs`. The caller passes a fixed local safety
+   * window (24 h), never an Axiom-derived watermark: queue acceptance only proves the
+   * relay accepted a batch, not that Axiom has ingested it, and the aggregate Axiom
+   * watermark is over other workloads' streams anyway. Bounded: past the row cap the
+   * scan reports `scannedAll: false` so the caller fails closed.
+   */
+  deliveryTail(
+    key: string,
+    sinceMs: number
+  ): {
+    deliveriesNamingKey: number;
+    unrelayed: number;
+    scannedAll: boolean;
+    /** Highest sequence this producer ever emitted (0 when it never has). */
+    producerHighSeq: number;
+    /** The contiguous scanned suffix: every retained row in [scannedFromSeq, scannedMaxSeq] was scanned. */
+    scannedFromSeq: number;
+    scannedMaxSeq: number;
+  } {
+    const watermark = this.watermark();
+    const newest = this.db
+      .select({ seq: auditEvent.seq })
+      .from(auditEvent)
+      .orderBy(desc(auditEvent.seq))
+      .limit(1)
+      .get();
+    const producerHighSeq = Math.max(watermark, newest?.seq ?? 0);
+    const rows = this.db
+      .select({ seq: auditEvent.seq, event: auditEvent.event })
+      .from(auditEvent)
+      .where(or(gt(auditEvent.seq, watermark), gt(auditEvent.createdAt, sinceMs)))
+      .orderBy(asc(auditEvent.seq))
+      .limit(5_001)
+      .all();
+    const scannedFromSeq = rows.length > 0 ? rows[0].seq : watermark + 1;
+    const scannedMaxSeq = rows.length > 0 ? rows[rows.length - 1].seq : watermark;
+    // The scanned set must be the whole retained suffix it claims: a retained row inside
+    // the range that the scan skipped (clock regression across the 24 h edge) fails closed.
+    let contiguous = true;
+    if (rows.length > 0 && rows.length <= 5_000) {
+      const retained = this.db
+        .select({ n: count() })
+        .from(auditEvent)
+        .where(between(auditEvent.seq, scannedFromSeq, scannedMaxSeq))
+        .get();
+      contiguous = retained !== undefined && retained.n === rows.length;
+    }
+    let deliveriesNamingKey = 0;
+    let unrelayed = 0;
+    for (const row of rows) {
+      if (row.seq > watermark) unrelayed += 1;
+      if (row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
+      const attributes = row.event.data.attributes;
+      const secrets = attributes.secrets;
+      const sources = attributes.sources;
+      const namesKey =
+        (Array.isArray(secrets) && secrets.some(name => String(name).startsWith(`${key}:`))) ||
+        (Array.isArray(sources) && sources.some(source => source === `ref:/shared/${key}`));
+      if (namesKey) deliveriesNamingKey += 1;
+    }
+    return {
+      deliveriesNamingKey,
+      unrelayed,
+      scannedAll: rows.length <= 5_000 && contiguous,
+      producerHighSeq,
+      scannedFromSeq,
+      scannedMaxSeq,
+    };
+  }
+
+  /** Newest retained row's append time, or null when the log holds no row at all. */
+  lastEventAt(): number | null {
+    const newest = this.db
+      .select({ createdAt: auditEvent.createdAt })
+      .from(auditEvent)
+      .orderBy(desc(auditEvent.createdAt))
+      .limit(1)
+      .get();
+    return newest?.createdAt ?? null;
   }
 
   hasUnrelayed(): boolean {

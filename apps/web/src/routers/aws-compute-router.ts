@@ -6,10 +6,12 @@ import {
   OrganizationIdInputSchema,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
+  disconnectAwsCompute,
   discardAwsComputeDraft,
   getAwsComputeEnrollment,
   getAwsComputeInstructions,
   getAwsComputeStatus,
+  getAwsComputeUpdateInstructions,
   prepareAwsCompute,
   validateAwsCompute,
 } from '@/lib/byoc/aws-connection';
@@ -34,12 +36,17 @@ export const personalAwsComputeRouter = createTRPCRouter({
     getAwsComputeInstructions({ userId: ctx.user.id })
   ),
   validate: baseProcedure.mutation(({ ctx }) => validateAwsCompute({ userId: ctx.user.id })),
+  updateInstructions: baseProcedure.mutation(({ ctx }) =>
+    getAwsComputeUpdateInstructions({ userId: ctx.user.id })
+  ),
+  disconnect: baseProcedure.mutation(({ ctx }) => disconnectAwsCompute({ userId: ctx.user.id })),
   discardDraft: baseProcedure
     .input(discardInput)
     .mutation(({ ctx, input }) =>
       discardAwsComputeDraft({ userId: ctx.user.id }, input.generation)
     ),
 });
+
 export const organizationAwsComputeRouter = createTRPCRouter({
   getEnrollment: organizationAdminProcedure
     .input(OrganizationIdInputSchema)
@@ -58,6 +65,14 @@ export const organizationAwsComputeRouter = createTRPCRouter({
   validate: organizationAdminProcedure
     .input(OrganizationIdInputSchema)
     .mutation(({ input }) => validateAwsCompute({ organizationId: input.organizationId })),
+  updateInstructions: organizationAdminProcedure
+    .input(OrganizationIdInputSchema)
+    .mutation(({ input }) =>
+      getAwsComputeUpdateInstructions({ organizationId: input.organizationId })
+    ),
+  disconnect: organizationAdminProcedure
+    .input(OrganizationIdInputSchema)
+    .mutation(({ input }) => disconnectAwsCompute({ organizationId: input.organizationId })),
   discardDraft: organizationAdminProcedure
     .input(OrganizationIdInputSchema.extend(discardInput.shape))
     .mutation(({ input }) =>

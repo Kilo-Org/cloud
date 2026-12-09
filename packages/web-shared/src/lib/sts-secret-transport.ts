@@ -1,5 +1,10 @@
 import 'server-only';
-import { createHttpSecrets, SecretUnavailableError, type Secrets } from '@kilocode/secrets-client';
+import {
+  createHttpSecrets,
+  SecretUnavailableError,
+  type Secrets,
+  type SecretsValues,
+} from '@kilocode/secrets-client';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
@@ -14,8 +19,26 @@ import { deploymentStsIdentity } from './sts-deployment-identity';
  * Runtime Cache.
  */
 
+/**
+ * One bundle version's answer for several names: the values it holds and the requested names it
+ * marks `missing` (granted, with no value yet). A requested name in neither is not granted, which
+ * a caller must refuse: only an explicitly missing optional name may fall back.
+ */
+export type StsSecretSnapshot = {
+  values: Readonly<Partial<Record<string, string>>>;
+  missing: ReadonlySet<string>;
+};
+
 /** Reads one secret from the deployment's STS bundle and returns it as stored. */
-export type StsSecretReader = (name: string) => Promise<string>;
+export type StsSecretReader = {
+  (name: string): Promise<string>;
+  /**
+   * Reads several names from one bundle snapshot and returns the values the bundle holds plus the
+   * names it marks missing, so a caller can tell an unpublished value from an ungranted name. A
+   * bundle failure still rejects.
+   */
+  readMany?: (names: readonly string[]) => Promise<StsSecretSnapshot>;
+};
 
 /**
  * One bundle client per process and issuer, so every reader shares one bundle, one revalidation
@@ -72,6 +95,23 @@ export function stsIssuerOfDeployment(runtime: VercelRuntime, stsUrl: string): s
 }
 
 /**
+ * Rethrows a bundle failure without its `cause`: a malformed STS response can attach the response
+ * text there, and callers log the error (`cloud-agent-pending-uploads.ts`). The reason keeps the
+ * retryability a caller decides on, the code and retry delay keep the producer's classification,
+ * and `secretName` only names the failing read in the message.
+ */
+function rethrowWithoutCause(error: unknown, secretName?: string): never {
+  if (error instanceof SecretUnavailableError && error.cause !== undefined) {
+    throw new SecretUnavailableError(error.reason, {
+      ...(secretName === undefined ? {} : { secretName }),
+      code: error.code,
+      retryAfterSeconds: error.retryAfterSeconds,
+    });
+  }
+  throw error;
+}
+
+/**
  * One bundle client per process, built on the first read. Before building it, the read checks that
  * `STS_URL` names an issuer this deployment may present its identity to (its environment's, or the
  * loopback one a local run serves), so a staging deployment configured with production STS (or the
@@ -87,7 +127,7 @@ export function createStsSecretReader(options: {
   let secrets: Secrets | null = null;
   /** The bundle etag whose required names this reader already verified. */
   let checkedEtag: string | null = null;
-  return async name => {
+  const client = (): Secrets => {
     if (secrets === null) {
       const issuer = stsIssuerOfDeployment(options.runtime, options.stsUrl);
       if (issuer === null) {
@@ -97,7 +137,37 @@ export function createStsSecretReader(options: {
       }
       secrets = options.createSecrets(issuer);
     }
-    const ctx = { waitUntil: options.waitUntil };
+    return secrets;
+  };
+  const ctx = { waitUntil: options.waitUntil };
+  /**
+   * Verifies the required names of one bundle version, then records that version as checked. A
+   * read that delivers another version checks again.
+   */
+  const verifyRequired = async (read: SecretsValues): Promise<void> => {
+    const { requiredNames } = options;
+    if (requiredNames === undefined || read.etag === checkedEtag) return;
+    for (const requiredName of requiredNames) {
+      if (Object.hasOwn(read.values, requiredName)) {
+        // A whitespace-only value is as unusable as an empty one: every enrolled name is an
+        // opaque key, so the delivered bytes are never trimmed, only checked.
+        if ((read.values[requiredName] ?? '').trim().length === 0) {
+          throw new SecretUnavailableError('missing', { secretName: requiredName });
+        }
+      } else {
+        // This bundle version names the reason: `missing` is a granted name the manager holds no
+        // value for, and an unlisted absent name is not granted to this workload.
+        throw new SecretUnavailableError(
+          read.missing.has(requiredName) ? 'missing' : 'not_granted',
+          { secretName: requiredName }
+        );
+      }
+    }
+    checkedEtag = read.etag;
+  };
+
+  const read: StsSecretReader = async name => {
+    const secrets = client();
     try {
       const { requiredNames } = options;
       if (requiredNames === undefined) return await secrets.get(name, ctx);
@@ -108,38 +178,44 @@ export function createStsSecretReader(options: {
         requiredNames.has(name) ? requiredNames : [...requiredNames, name],
         ctx
       );
-      if (read.etag !== checkedEtag) {
-        for (const requiredName of requiredNames) {
-          if (Object.hasOwn(read.values, requiredName)) {
-            // A whitespace-only value is as unusable as an empty one: every enrolled name is an
-            // opaque key, so the delivered bytes are never trimmed, only checked.
-            if ((read.values[requiredName] ?? '').trim().length === 0) {
-              throw new SecretUnavailableError('missing', { secretName: requiredName });
-            }
-          } else {
-            // The client's own reason for a name this bundle omits (`missing` or `not_granted`).
-            // A concurrent rotation can complete that name between this read and the next; the
-            // bundle validated here is still incomplete, so it refuses as `missing` and does not
-            // become the checked version.
-            await secrets.get(requiredName, ctx);
-            throw new SecretUnavailableError('missing', { secretName: requiredName });
-          }
-        }
-        checkedEtag = read.etag;
-      }
+      await verifyRequired(read);
       const value = read.values[name];
       if (Object.hasOwn(read.values, name) && value !== undefined) return value;
-      // The checked bundle omits this name. A rotation may complete it before this call, but the
-      // value would come from another bundle version, so it refuses as missing instead.
-      await secrets.get(name, ctx);
-      throw new SecretUnavailableError('missing', { secretName: name });
+      // The checked bundle omits this name. Only the bundle's own `missing` mark lets the caller
+      // fall back, and a rotation that completes it would serve another bundle version.
+      throw new SecretUnavailableError(read.missing.has(name) ? 'missing' : 'not_granted', {
+        secretName: name,
+      });
     } catch (error) {
-      if (error instanceof SecretUnavailableError && error.cause !== undefined) {
-        throw new SecretUnavailableError(error.reason, { secretName: name });
-      }
-      throw error;
+      rethrowWithoutCause(error, name);
     }
   };
+
+  read.readMany = async names => {
+    try {
+      const secrets = client();
+      // One `getMany` serves the snapshot read and the required-name check, so every returned
+      // value and every `missing` mark comes from the bundle version whose completeness was
+      // verified.
+      const read = await secrets.getMany(
+        [...new Set([...(options.requiredNames ?? []), ...names])],
+        ctx
+      );
+      await verifyRequired(read);
+      const values: Record<string, string> = {};
+      const missing = new Set<string>();
+      for (const name of names) {
+        const value = read.values[name];
+        if (Object.hasOwn(read.values, name) && value !== undefined) values[name] = value;
+        else if (read.missing.has(name)) missing.add(name);
+      }
+      return { values, missing };
+    } catch (error) {
+      rethrowWithoutCause(error);
+    }
+  };
+
+  return read;
 }
 
 /**

@@ -8,14 +8,21 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('kilo-role', import.meta.url));
-const settings = [
+const v1Settings = [
   'KILO_ORIGIN=https://cloud-agent.example.com',
   'KILO_INSTALLATION_ID=00000000-0000-4000-8000-000000000001',
   'KILO_PROXY_ADDRESS=10.84.0.10',
   'KILO_LAUNCH_BUCKET=kilo-artifacts-example',
   'KILO_KMS_KEY_ARN=arn:aws:kms:us-east-1:123456789012:key/00000000-0000-4000-8000-000000000002',
 ];
-
+const v2Settings = [
+  ...v1Settings,
+  'KILO_EGRESS_ALLOCATION_ID=eipalloc-0123456789abcdef0',
+  'KILO_PROXY_RELEASE_PARAM=/kilo/00000000-0000-4000-8000-000000000001/proxy-release',
+  'KILO_STACK_NAME=kilo-00000000000000000000000000000001',
+  'KILO_PROXY_RESOURCE_ID=ProxyInstance',
+  'KILO_PUBLIC_SUBNET_ID=subnet-0123456789abcdef0',
+];
 /** Runs the role script against a fake IMDS that answers the token and user-data requests. */
 async function role(imds) {
   const server = createServer((request, response) => {
@@ -64,7 +71,7 @@ test('a VM with IMDS off is a sandbox', async () => {
   assert.equal(result.env, null);
 });
 
-test('the stack proxy writes its settings from the template user data', async () => {
+test('the stack proxy writes its settings from the v2 template user data', async () => {
   const template = JSON.parse(
     readFileSync(new URL('../template.ec2.json', import.meta.url), 'utf8')
   );
@@ -73,23 +80,36 @@ test('the stack proxy writes its settings from the template user data', async ()
     InstallationId: '00000000-0000-4000-8000-000000000001',
     Artifacts: 'kilo-artifacts-example',
     'StackKey.Arn': 'arn:aws:kms:us-east-1:123456789012:key/00000000-0000-4000-8000-000000000002',
+    ResolvedEgressAllocationId: 'eipalloc-0123456789abcdef0',
+    'AWS::StackName': 'kilo-00000000000000000000000000000001',
+    PublicSubnet: 'subnet-0123456789abcdef0',
   };
-  const userData = template.Resources.ProxyInstance.Properties.UserData['Fn::Base64'][
-    'Fn::Sub'
-  ].replace(/\$\{([^}]+)\}/g, (_, name) => values[name]);
+  const rawSub = template.Resources.ProxyInstance.Properties.UserData['Fn::Base64']['Fn::Sub'];
+  const templateText = Array.isArray(rawSub) ? rawSub[0] : rawSub;
+  const userData = templateText.replace(/\$\{([^}]+)\}/g, (_, name) => values[name]);
   const result = await role(proxy(userData));
   assert.equal(result.code, 0, result.stderr);
-  assert.equal(result.env, `${settings.join('\n')}\n`);
+  assert.equal(result.env, `${v2Settings.join('\n')}\n`);
+  assert.equal(result.mode, 0o600);
+});
+
+test('the stack proxy remains backwards-compatible with v1 template user data', async () => {
+  const result = await role(proxy(['#kilo-proxy-env v1', ...v1Settings, ''].join('\n')));
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.env, `${v1Settings.join('\n')}\n`);
   assert.equal(result.mode, 0o600);
 });
 
 test('a proxy with other user data fails and never becomes a sandbox', async () => {
   for (const userData of [
     '#cloud-config\nwrite_files: []\n',
-    ['#kilo-proxy-env v1', ...settings, 'KILO_EXTRA=1'].join('\n'),
-    ['#kilo-proxy-env v1', ...settings.slice(1)].join('\n'),
-    ['#kilo-proxy-env v1', ...settings, settings[0]].join('\n'),
-    ['#kilo-proxy-env v1', ...settings.slice(1), 'KILO_ORIGIN=$(reboot)'].join('\n'),
+    ['#kilo-proxy-env v1', ...v1Settings, 'KILO_EXTRA=1'].join('\n'),
+    ['#kilo-proxy-env v1', ...v1Settings.slice(1)].join('\n'),
+    ['#kilo-proxy-env v1', ...v1Settings, v1Settings[0]].join('\n'),
+    ['#kilo-proxy-env v1', ...v1Settings.slice(1), 'KILO_ORIGIN=$(reboot)'].join('\n'),
+    ['#kilo-proxy-env v2', ...v1Settings].join('\n'),
+    ['#kilo-proxy-env v2', ...v2Settings, 'KILO_EXTRA=1'].join('\n'),
+    ['#kilo-proxy-env v2', ...v2Settings.slice(1), 'KILO_ORIGIN=$(reboot)'].join('\n'),
   ]) {
     const result = await role(proxy(userData));
     assert.equal(result.code, 1, userData);

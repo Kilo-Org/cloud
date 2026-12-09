@@ -3883,7 +3883,8 @@
       "alreadyMember": "Din il-persuna diġà hija membru ta' din l-organizzazzjoni.",
       "seatsFull": "Il-postijiet kollha qed jintużaw ({{used}}/{{total}}). Staqsi lil sid tal-organizzazzjoni biex iżid postijiet qabel ma tistieden aktar membri.",
       "seatsFullCanInviteBilling": "Il-postijiet kollha qed jintużaw ({{used}}/{{total}}). Xorta tista' tistieden maniġers tal-ħlasijiet, li ma jokkupawx post.",
-      "noSeatsAvailable": "Il-postijiet kollha qed jintużaw. Staqsi lil sid tal-organizzazzjoni biex iżid postijiet qabel ma tistieden aktar membri."
+      "noSeatsAvailable": "Il-postijiet kollha qed jintużaw. Staqsi lil sid tal-organizzazzjoni biex iżid postijiet qabel ma tistieden aktar membri.",
+      "oneTimeLinkNote": "Aqsam jew ikkopja din ir-rabta tal-istedina qabel tagħlaq."
     },
     "invoices": {
       "downloadA11y": "Niżżel l-fattura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4103,7 +4104,9 @@
     "retryableAdmission": "Dan l-apparat ma setax jiġi vverifikat. Erġa' pprova.",
     "couldNotOpenBrowser": "Ma setax jinfetaħ il-brawżer. Erġa' pprova.",
     "signInTimedOut": "Il-ħin biex tidħol skada. Erġa' pprova.",
-    "tooManySignInAttempts": "Wisq tentattivi ta' dħul. Jekk jogħġbok stenna u erġa' pprova."
+    "tooManySignInAttempts": "Wisq tentattivi ta' dħul. Jekk jogħġbok stenna u erġa' pprova.",
+    "emailLinkSent": "Bgħatna link ta' dħul lill-email tiegħek. Iftaħha biex tidħol, jew uża '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Il-kodiċi tad-dħul mhumiex disponibbli b'mod temporanju għal dan l-email. Uża l-link tad-dħul fl-inbox tiegħek jew '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

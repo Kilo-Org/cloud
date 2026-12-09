@@ -3,13 +3,17 @@ import {
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { orgMemberships as orgMembershipTable, refreshGrants } from '../db/schema';
+import { refreshGrants } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockAccount, lockMembership } from '../subjects/authority-locks';
-import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { lockAccount } from '../subjects/authority-locks';
+import {
+  orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
+  storedOrgAuthority,
+} from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -17,11 +21,10 @@ import { endGrant } from './end';
 import { consumeProof, readFirstPartyRefresh, roleAllowsScopes } from './refresh-queries';
 import type { HomeWidgetExchangeInput, HomeWidgetExchangeResult } from './store';
 
-const orgMemberships = alias(orgMembershipTable, 'widget_membership');
-
 export async function exchangeWidget(
   tx: UtsDb,
-  input: HomeWidgetExchangeInput
+  input: HomeWidgetExchangeInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<HomeWidgetExchangeResult> {
   const [located] = await tx
     .select({
@@ -44,23 +47,17 @@ export async function exchangeWidget(
   const targetOrg = located.orgId ?? requestedOrg;
   if (
     targetOrg !== null &&
-    !(await selectedOrgAuthorityIsCurrent(tx, located.accountId, targetOrg, located))
+    !selectedOrgAuthorityIsCurrent(authority, {
+      connection: located.connection,
+      organization: located.organization,
+    })
   )
     return { outcome: located.orgId === null ? 'org_denied' : 'invalid_grant' };
   await lockAccount(tx, located.accountId, 'key share');
-  const requestedMembership =
-    requestedOrg === null
-      ? undefined
-      : and(
-          eq(orgMemberships.accountId, located.accountId),
-          eq(orgMemberships.orgId, requestedOrg)
-        );
-  if (located.orgId === null && requestedOrg !== null) {
-    await lockMembership(tx, requestedOrg, located.accountId, 'share');
-  }
   const parent = await readFirstPartyRefresh(tx, input.parentTokenHash, true);
   if (
-    !parent?.live ||
+    !parent ||
+    !parent.grantLive ||
     parent.id !== input.parentGrantId ||
     parent.clientId !== input.clientId ||
     parent.clientId !== 'kilo-mobile' ||
@@ -88,8 +85,20 @@ export async function exchangeWidget(
     }
     return { outcome: 'dpop_mismatch' };
   }
+  // A prepared hold that began on an active account masks it as blocked while the removal is in
+  // flight. The hold clears on its own, so the exchange answers a retryable 503 instead of the
+  // terminal refusal that would make the app latch a widget-grant refusal. A hold that began
+  // blocked, or a blocked account without a prepared hold, stays terminal.
+  if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
+  if (!parent.accountActive) return { outcome: 'invalid_grant' };
   if (!(await consumeProof(tx, parent.jkt, input.proof.jti))) return { outcome: 'dpop_replay' };
-  if (!parent.orgAllowed) return { outcome: 'invalid_grant' };
+  if (
+    !storedOrgAuthority(authority, {
+      connection: parent.selectedSsoConnection,
+      organization: parent.selectedSsoOrganization,
+    }).allowed
+  )
+    return { outcome: 'invalid_grant' };
   const { scope } = input;
   if (scope !== 'kilo-api:home-widget.use' || !parent.scopes.includes(scope))
     return { outcome: 'invalid_scope' };
@@ -110,17 +119,9 @@ export async function exchangeWidget(
     return { outcome: 'rate_limited', retryAfterSeconds: quota.retryAfterSeconds };
 
   const orgId = parent.orgId ?? requestedOrg;
-  let role = parent.role;
-  if (parent.orgId !== null) {
-    if (requestedOrg !== null && requestedOrg !== parent.orgId) return { outcome: 'org_denied' };
-  } else if (requestedMembership !== undefined && requestedOrg !== null) {
-    const [member] = await tx
-      .select({ role: orgMemberships.role })
-      .from(orgMemberships)
-      .where(requestedMembership)
-      .for('share', { of: orgMemberships });
-    role = member?.role ?? null;
-  }
+  if (parent.orgId !== null && requestedOrg !== null && requestedOrg !== parent.orgId)
+    return { outcome: 'org_denied' };
+  const role = orgAuthorityRole(authority);
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
 

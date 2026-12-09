@@ -2,16 +2,20 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 
-import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { parse } from 'jsonc-parser';
 import { configDefaults, defineConfig } from 'vitest/config';
 import { z } from 'zod';
 import { testStsWorker } from '../sts/test/worker-bundle-fixture';
+import { sessionSyncClientFixture } from './test/internal-client-fixture';
 import { sessionSyncTestSecrets } from './test/sts-secrets';
 
 const { vars: bindings } = z
   .object({ vars: z.record(z.string(), z.string()) })
   .parse(parse(readFileSync(new URL('./wrangler.test.jsonc', import.meta.url), 'utf8')));
+
+const stsWorker = testStsWorker('session-sync', sessionSyncTestSecrets);
+const clientFixture = sessionSyncClientFixture();
 
 /**
  * Load the CommonJS builds of `pg-protocol` and `pg-pool`. Their ESM entry
@@ -42,7 +46,8 @@ export default defineConfig({
       remoteBindings: false,
       miniflare: {
         bindings,
-        ...testStsWorker('session-sync', sessionSyncTestSecrets),
+        serviceBindings: { ...stsWorker.serviceBindings, ...clientFixture.serviceBindings },
+        workers: [...stsWorker.workers, ...clientFixture.workers],
       },
     }),
   ],

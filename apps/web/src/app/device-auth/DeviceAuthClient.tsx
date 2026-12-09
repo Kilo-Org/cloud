@@ -40,6 +40,8 @@ type DeviceAuthClientProps = {
   /** The live pending account link this request carries, when it carries one. */
   pendingLink: DeviceAuthPendingLink | null;
   user: {
+    /** The canonical Kilo account, so a newer sign-in is refused rather than revoked. */
+    id?: string;
     name: string;
     email: string;
     imageUrl: string;
@@ -144,6 +146,7 @@ export function DeviceAuthClient({
     signOutBrowser({
       callbackUrl: getDeviceAuthSignInUrl(code, { app: isAppMode }),
       revokeAllBrowsers: true,
+      ...(user.id === undefined ? {} : { expectedUserId: user.id }),
       onStart: () => setIsSigningOut(true),
       onUnfinished: () => setIsSigningOut(false),
     });

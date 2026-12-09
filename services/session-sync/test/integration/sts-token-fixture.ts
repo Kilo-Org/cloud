@@ -92,18 +92,28 @@ export function stubEraseKeySet(signer: TestSigner) {
   );
 }
 
-export async function eraseAuthorization(
+export async function serviceAuthorization(
   signer: TestSigner,
-  scope: string = STS_SESSION_SYNC_INTERNAL_CALL.scope
+  workload: string,
+  scope: string,
+  environment = 'production'
 ) {
   const token = await signToken(
     signer,
     serviceClaims({
       issuer: STS_ISSUERS.production,
-      workload: 'web',
+      workload,
       audience: STS_SESSION_SYNC_INTERNAL_CALL.audience,
       scope,
+      environment,
     })
   );
   return { authorization: `Bearer ${token}` };
+}
+
+export async function eraseAuthorization(
+  signer: TestSigner,
+  scope: string = STS_SESSION_SYNC_INTERNAL_CALL.scope
+) {
+  return serviceAuthorization(signer, 'web', scope);
 }

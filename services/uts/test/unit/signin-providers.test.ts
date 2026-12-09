@@ -15,6 +15,7 @@ import {
   authorizationUrl,
   normalizeEmail,
   providerIdentity,
+  verifyIdToken,
   workosIdentity,
 } from '../../src/signin/providers/exchange';
 import { PROVIDER_SPECS, type OidcSpec, type ProviderSpec } from '../../src/signin/providers/specs';
@@ -110,6 +111,13 @@ describe('flow values', () => {
       expect(returnPathOf(value)).toBe('/device');
     }
     expect(returnPathOf('/signin/done?x=1')).toBe('/signin/done');
+    // The secret-CRUD confirmation page is NOT a sign-in return destination: recovery
+    // goes through Web (which mints the BFF handle), so it falls back like any other path.
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const nonce = 'n'.repeat(43);
+    expect(returnPathOf(`/confirm/secret-crud?request_id=${requestId}&nonce=${nonce}`)).toBe(
+      '/signin/done'
+    );
     for (const value of [
       null,
       'https://evil.example.com/authorize',
@@ -342,7 +350,7 @@ function testSpec(overrides: Partial<OidcSpec> = {}): OidcSpec {
   };
 }
 
-async function idToken(claims: Record<string, unknown>, audience = 'client-1') {
+async function idToken(claims: Record<string, unknown>, audience: string | string[] = 'client-1') {
   return await new SignJWT(claims)
     .setProtectedHeader({ alg: 'RS256', kid: 'idp-key' })
     .setIssuer(ISSUER)
@@ -419,6 +427,36 @@ describe('OpenID Connect identity', () => {
     expect(await providerIdentity(spec, secret, callback)).toMatchObject({
       status: 'ok',
       identity: { profile: { clientId: 'client-1', name: 'New Person' } },
+    });
+  });
+
+  it('refuses an ID token that names an untrusted extra audience', async () => {
+    const spec = testSpec();
+    oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }, ['client-1', 'another-client']));
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'id_token_audience' },
+    });
+  });
+
+  it('accepts a native audience list only when the token names none outside it', async () => {
+    const spec = testSpec();
+    const named = await idToken({ sub: 'u', nonce: 'n-1' }, [
+      'com.kilocode.kiloapp',
+      'com.kilocode.kiloapp.dev',
+    ]);
+    oidcStandIn(spec, named);
+    expect(
+      await verifyIdToken(spec, ['com.kilocode.kiloapp', 'com.kilocode.kiloapp.dev'], named)
+    ).toMatchObject({ sub: 'u' });
+    vi.restoreAllMocks();
+    const extra = await idToken({ sub: 'u', nonce: 'n-1' }, [
+      'com.kilocode.kiloapp',
+      'com.example.hostile',
+    ]);
+    oidcStandIn(spec, extra);
+    await expect(verifyIdToken(spec, ['com.kilocode.kiloapp'], extra)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'id_token_audience' },
     });
   });
 

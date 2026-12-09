@@ -128,33 +128,34 @@ describe('preflightAndQueuePromptMessage', () => {
   });
 
   it.each(['prompt', 'command'] as const)(
-    'reuses an omitted %s ID across a lost send response',
+    'sends a %s once when a lost response is reported as retryable',
     async type => {
       const sent: string[] = [];
-      let attempts = 0;
+      const error = Object.assign(new Error('Response lost after admission'), {
+        retryable: true,
+      });
       const send = vi.fn(async (payload: { messageId: string }) => {
         sent.push(payload.messageId);
-        attempts += 1;
-        if (attempts === 1)
-          throw Object.assign(new Error('Response lost after admission'), { retryable: true });
-        return { type: 'ok' as const };
+        throw error;
       });
 
-      const response = await preflightAndQueuePromptMessage(
-        {
-          cloudAgentSessionId: 'workspace_existing',
-          turn:
-            type === 'prompt'
-              ? { type, prompt: 'hello' }
-              : { type, command: 'review', arguments: '--all' },
-        },
-        { env: makeEnv({ send }) as Env, userId: 'user_abc' },
-        'send'
-      );
+      await expect(
+        preflightAndQueuePromptMessage(
+          {
+            cloudAgentSessionId: 'workspace_existing',
+            turn:
+              type === 'prompt'
+                ? { type, prompt: 'hello' }
+                : { type, command: 'review', arguments: '--all' },
+          },
+          { env: makeEnv({ send }) as Env, userId: 'user_abc' },
+          'send'
+        )
+      ).rejects.toBe(error);
 
-      expect(attempts).toBe(2);
-      expect(new Set(sent).size).toBe(1);
-      expect(sent[0]).toBe(response.messageId);
+      expect(send).toHaveBeenCalledOnce();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatch(/^msg_/);
     }
   );
 
@@ -379,6 +380,76 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
         authToken: currentAuthToken,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+  });
+
+  it('rejects a revoked authorization before the queue and emits no hosted outcome event', async () => {
+    const send = makeSend({ type: 'ok' });
+    const stub = {
+      getRuntimeAuthorizationStatus: vi.fn().mockResolvedValue({ state: 'revoked' }),
+      send,
+    };
+    const env = {
+      ...makeEnv(stub),
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    const logs: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((entry: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    try {
+      await expect(
+        preflightAndQueuePromptMessage(
+          promptInput,
+          { env, userId: 'user_abc', authToken: currentAuthToken },
+          'send'
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(logs.some(entry => entry.reason === 'stored_authorization_revoked')).toBe(true);
+    expect(
+      logs.some(
+        entry =>
+          typeof entry.event === 'string' && entry.event.startsWith('cloud_agent_next_hosted_')
+      )
+    ).toBe(false);
+  });
+
+  it('keeps an optional workspace renewal failure out of the hosted send outcome', async () => {
+    const userAdmissionToken = jwt.sign(
+      {
+        aud: 'cloud-agent-next',
+        tokenPurpose: 'human-api',
+        runtimeAdmission: {
+          source: 'user',
+          authorizationUserId: 'user_abc',
+          authorizationPepper: null,
+        },
+      },
+      'test-secret'
+    );
+    const logs: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((entry: unknown) => {
+      logs.push(entry as Record<string, unknown>);
+    });
+    try {
+      await preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env: authEnv({ state: 'active', workspaceSessionId: 'workspace_b' }),
+        userId: 'user_abc',
+        authToken: userAdmissionToken,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(logs.some(entry => entry.workspaceSessionId === 'workspace_b')).toBe(true);
+    expect(
+      logs.some(
+        entry =>
+          typeof entry.event === 'string' && entry.event.startsWith('cloud_agent_next_hosted_')
+      )
+    ).toBe(false);
   });
 
   it('mints and commits a fresh authorization when the delegation expired', async () => {

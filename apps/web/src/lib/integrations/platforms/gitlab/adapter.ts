@@ -172,11 +172,15 @@ async function fetchGitLab(
  */
 async function withDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    void work.catch(() => undefined);
     throw signal.reason;
   }
 
   const { promise, reject } = Promise.withResolvers<never>();
-  const onAbort = (): void => reject(signal.reason);
+  const onAbort = (): void => {
+    void work.catch(() => undefined);
+    reject(signal.reason);
+  };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     return await Promise.race([work, promise]);
@@ -190,8 +194,15 @@ async function fetchGitLabOnce(
   init?: RequestInit,
   budget?: GitLabListingBudget
 ): Promise<Response> {
-  const resolvedUrl = budget
-    ? await withDeadline(resolveGitLabUrlSafely(url), budget.signal)
+  const dnsSignal =
+    budget && init?.signal
+      ? AbortSignal.any([budget.signal, init.signal])
+      : (budget?.signal ?? init?.signal ?? undefined);
+  if (dnsSignal?.aborted) {
+    throw dnsSignal.reason;
+  }
+  const resolvedUrl = dnsSignal
+    ? await withDeadline(resolveGitLabUrlSafely(url), dnsSignal)
     : await resolveGitLabUrlSafely(url);
   if (!resolvedUrl.address) {
     return fetchBounded(url, init, budget);
@@ -1370,11 +1381,20 @@ export type GitLabMergeRequestDetail = Omit<GitLabMergeRequest, 'diff_refs'> & {
   created_at?: string;
   updated_at?: string;
   project_id?: number;
+  source_project_id?: number;
+  target_project_id?: number;
   has_conflicts?: boolean;
   merge_status?: string;
   merge_when_pipeline_succeeds?: boolean;
   force_remove_source_branch?: boolean;
-  head_pipeline?: { id: number; sha: string; ref: string; status: string; web_url: string } | null;
+  head_pipeline?: {
+    id: number;
+    sha: string;
+    ref: string;
+    status: string;
+    web_url: string;
+    project_id?: number;
+  } | null;
   references?: { full?: string };
   // Empty while computing; capped totals have a trailing `+` (for example `1000+`).
   changes_count?: string | null;
@@ -1410,6 +1430,49 @@ export async function fetchGitLabMergeRequest(params: {
   }
 
   return readGitLabObject<GitLabMergeRequestDetail>(response, 'MR fetch');
+}
+
+export type GitLabMergeRequestPipeline = {
+  id: number;
+  sha: string;
+  ref: string;
+  status?: string;
+};
+
+/**
+ * The pipelines GitLab associates with a merge request, newest first. A merge
+ * request keeps pipelines for earlier commits, which is how a status for a
+ * superseded commit finds the ref its own pipeline ran on.
+ */
+export async function fetchGitLabMergeRequestPipelines(params: {
+  accessToken: string;
+  projectId: string | number;
+  mrIid: number;
+  instanceUrl?: string;
+}): Promise<GitLabMergeRequestPipeline[]> {
+  const encodedProjectId =
+    typeof params.projectId === 'string' ? encodeURIComponent(params.projectId) : params.projectId;
+  const instanceUrl = params.instanceUrl ?? DEFAULT_GITLAB_URL;
+
+  const response = await fetchGitLab(
+    buildGitLabUrl(
+      instanceUrl,
+      `/api/v4/projects/${encodedProjectId}/merge_requests/${params.mrIid}/pipelines`,
+      { per_page: 100 }
+    ),
+    {
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+      },
+    }
+  );
+
+  if (!response.ok) {
+    logExceptInTest('GitLab MR pipelines fetch failed:', { status: response.status });
+    throw new Error(`GitLab MR pipelines fetch failed: ${response.status}`);
+  }
+
+  return readGitLabList<GitLabMergeRequestPipeline>(response, 'MR pipelines fetch');
 }
 
 /** Canonical marker that identifies a Kilo review summary note. */
@@ -2150,7 +2213,8 @@ function readGitLabRepositorySizeBytes(data: unknown): number | null {
 export async function fetchGitLabProjectAccessLevel(
   accessToken: string,
   projectPath: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<number | null> {
   const encodedPath = encodeURIComponent(projectPath);
 
@@ -2162,6 +2226,7 @@ export async function fetchGitLabProjectAccessLevel(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
@@ -2448,7 +2513,8 @@ export async function createProjectAccessToken(
   expiresAt: string,
   scopes: string[] = ['api', 'self_rotate'],
   accessLevel: number = GITLAB_ACCESS_LEVELS.DEVELOPER,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2467,6 +2533,7 @@ export async function createProjectAccessToken(
         access_level: accessLevel,
         expires_at: expiresAt,
       }),
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
@@ -2533,7 +2600,8 @@ export async function createProjectAccessToken(
 export async function listProjectAccessTokens(
   accessToken: string,
   projectId: string | number,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken[]> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2554,6 +2622,7 @@ export async function listProjectAccessTokens(
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
+          ...(signal === undefined ? {} : { signal }),
         },
         budget
       );
@@ -2679,7 +2748,8 @@ export async function rotateProjectAccessToken(
   projectId: string | number,
   tokenId: number,
   expiresAt: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2698,6 +2768,7 @@ export async function rotateProjectAccessToken(
       body: JSON.stringify({
         expires_at: expiresAt,
       }),
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
@@ -2833,9 +2904,10 @@ export async function findKiloProjectAccessToken(
   accessToken: string,
   projectId: string | number,
   tokenName: string = 'Kilo Code Review Bot',
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken | null> {
-  const tokens = await listProjectAccessTokens(accessToken, projectId, instanceUrl);
+  const tokens = await listProjectAccessTokens(accessToken, projectId, instanceUrl, signal);
 
   const kiloToken = tokens.find(t => t.name === tokenName && t.active && !t.revoked);
 
@@ -2898,7 +2970,8 @@ export type GitLabProjectAccessTokenValidation =
  */
 export async function validateProjectAccessToken(
   token: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessTokenValidation> {
   let userUrl: string;
   try {
@@ -2916,6 +2989,7 @@ export async function validateProjectAccessToken(
       headers: {
         Authorization: `Bearer ${token}`,
       },
+      ...(signal === undefined ? {} : { signal }),
     });
   } catch (error) {
     logExceptInTest('[validateProjectAccessToken] Token validation request failed', {
@@ -3179,12 +3253,100 @@ export async function validatePersonalAccessToken(
 export type GitLabCommitStatusState = 'pending' | 'running' | 'success' | 'failed' | 'canceled';
 
 /**
- * GitLab commit statuses are idempotent by (sha, name): posting the same
- * name+sha combination updates the existing status rather than creating
- * a duplicate. This means we don't need to track a status ID like GitHub.
+ * GitLab refused to update the pipeline that carries the commit status.
+ *
+ * This is a permission boundary of the connected project, not a defect in the
+ * request: GitLab resolves the commit to a ref and denies the pipeline update
+ * (HTTP 403) when the token cannot manage that ref, which happens when the
+ * project protects the branch for a higher role than the token holds. Kilo's
+ * project access tokens hold the Developer role, so a branch protected for
+ * Maintainers refuses every status. Callers that report unexpected failures
+ * must record this as the expected outcome it is and keep the review running.
+ */
+export class GitLabCommitStatusPermissionError extends Error {
+  constructor(
+    readonly projectId: string | number,
+    readonly sha: string,
+    readonly state: GitLabCommitStatusState,
+    readonly requestPath: string,
+    readonly reason: GitLabCommitStatusFailureReason,
+    readonly statusCode: number
+  ) {
+    super(
+      `GitLab rejected the commit status: POST ${requestPath} returned ${statusCode}. ` +
+        "GitLab denies a pipeline update when the token cannot manage the commit's ref, " +
+        'typically because the project protects that branch for a higher role than the token holds.'
+    );
+    this.name = 'GitLabCommitStatusPermissionError';
+  }
+}
+
+/**
+ * A local classification of a failed status request, for the log line. The
+ * provider's response body is deliberately not used: a self-managed instance
+ * or an intermediate proxy can return arbitrary content, and the status plus
+ * this reason are all the diagnostic a caller needs.
+ */
+export type GitLabCommitStatusFailureReason =
+  | 'credential_rejected'
+  | 'permission_denied'
+  | 'not_found'
+  | 'request_failed';
+
+function gitLabCommitStatusFailureReason(status: number): GitLabCommitStatusFailureReason {
+  switch (status) {
+    case 401:
+      return 'credential_rejected';
+    case 403:
+      return 'permission_denied';
+    case 404:
+      return 'not_found';
+    default:
+      return 'request_failed';
+  }
+}
+
+/**
+ * GitLab's own message for a repeated `running` post. Its CommitStatus run
+ * event allows only pending -> running, so the existing running status cannot
+ * transition again.
+ */
+const GITLAB_RUNNING_TRANSITION_ERROR = /cannot transition status via :run from :running/i;
+
+function readGitLabErrorMessage(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (isJsonObject(parsed) && typeof parsed.message === 'string') return parsed.message;
+  } catch {
+    // Not JSON. The caller falls back to the raw body for the duplicate check.
+  }
+  return undefined;
+}
+
+/**
+ * Outcome of a commit status post. GitLab answers 400 to a repeated
+ * `running` state because its run event only moves pending -> running, so the
+ * adapter reports that accepted duplicate instead of failing.
+ */
+export type SetCommitStatusResult = 'set' | 'already-running';
+
+/**
+ * GitLab commit statuses are idempotent by (sha, name) while the new state can
+ * be applied: posting the same name+sha combination updates the existing
+ * status rather than creating a duplicate. A repeated `running` state is the
+ * exception because GitLab has no running -> running transition. This means we
+ * don't need to track a status ID like GitHub.
  *
  * The status appears in the MR pipeline widget and can be configured as
  * a required external approval in merge request approval rules.
+ *
+ * `ref` names the ref whose pipeline carries the status. Without it GitLab
+ * resolves the ref from an existing pipeline for the commit or from the first
+ * branch that contains it, so a commit that is also reachable from a protected
+ * default branch can route the status to that protected pipeline, where the
+ * Developer-role project token is refused (403). Callers use
+ * `resolveGitLabCommitStatusRef` so the status names the merge request's head
+ * pipeline and stays on the pipeline the merge request displays.
  */
 export async function setCommitStatus(
   accessToken: string,
@@ -3194,37 +3356,74 @@ export async function setCommitStatus(
   options: {
     targetUrl?: string;
     description?: string;
+    ref?: string;
   } = {},
   instanceUrl: string = DEFAULT_GITLAB_URL
-): Promise<void> {
+): Promise<SetCommitStatusResult> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
+  const requestPath = `/api/v4/projects/${encodedProjectId}/statuses/${sha}`;
+  const ref = options.ref?.trim();
 
-  const response = await fetchGitLab(
-    buildGitLabUrl(instanceUrl, `/api/v4/projects/${encodedProjectId}/statuses/${sha}`),
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        state,
-        name: 'kilo/code-review',
-        ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
-        ...(options.description ? { description: options.description } : {}),
-      }),
-    }
-  );
+  const response = await fetchGitLab(buildGitLabUrl(instanceUrl, requestPath), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      state,
+      name: 'kilo/code-review',
+      ...(ref ? { ref } : {}),
+      ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
+      ...(options.description ? { description: options.description } : {}),
+    }),
+  });
 
   if (!response.ok) {
+    if (state === 'running' && response.status === 400) {
+      const body = await response.text().catch(() => '');
+      const gitlabMessage = readGitLabErrorMessage(body);
+      // GitLab resolves the second 'running' post to the external status that
+      // is already running, then refuses the transition. The visible status is
+      // already what the caller asked for, so the duplicate is accepted.
+      if (GITLAB_RUNNING_TRANSITION_ERROR.test(gitlabMessage ?? body)) {
+        logExceptInTest('[setCommitStatus] Commit status already running', {
+          projectId,
+          sha: sha.substring(0, 8),
+          state,
+        });
+        return 'already-running';
+      }
+    }
+
+    // The response body belongs to the provider and can carry anything a
+    // self-managed instance or an intermediate proxy chooses to return, so it
+    // never reaches a log line or an error. The status, the request and a
+    // locally derived reason are the whole diagnostic.
+    const reason = gitLabCommitStatusFailureReason(response.status);
     logExceptInTest('[setCommitStatus] Failed to set commit status', {
       status: response.status,
+      reason,
       projectId,
       sha: sha.substring(0, 8),
       state,
     });
-    throw new Error(`GitLab set commit status failed: ${response.status}`);
+
+    if (response.status === 403) {
+      throw new GitLabCommitStatusPermissionError(
+        projectId,
+        sha,
+        state,
+        requestPath,
+        reason,
+        response.status
+      );
+    }
+
+    throw new Error(
+      `GitLab set commit status failed: POST ${requestPath} returned ${response.status}`
+    );
   }
 
   logExceptInTest('[setCommitStatus] Set commit status', {
@@ -3233,4 +3432,6 @@ export async function setCommitStatus(
     state,
     description: options.description,
   });
+
+  return 'set';
 }

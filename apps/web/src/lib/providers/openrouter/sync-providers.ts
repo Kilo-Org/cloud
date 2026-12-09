@@ -40,6 +40,7 @@ import {
   MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
   reconcileModelAllowLists,
 } from '@/lib/organizations/model-allow-list';
+import { stripObsoleteOrganizationSettings } from '@/lib/organizations/obsolete-settings-cleanup';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   LatestAliasTargetsConfigSchema,
@@ -510,6 +511,10 @@ export async function applySnapshotChangesAndAudit(params: {
     captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
   }
 
+  const reconcileDeadline = Math.min(
+    Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
+    modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
+  );
   try {
     const catalogModelIds = getCatalogModelIds(providers);
     const previousCatalogModelIds = previousSnapshot
@@ -521,10 +526,7 @@ export async function applySnapshotChangesAndAudit(params: {
       newModelIds: new Set(
         [...catalogModelIds].filter(modelId => !previousCatalogModelIds.has(modelId))
       ),
-      deadline: Math.min(
-        Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
-        modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
-      ),
+      deadline: reconcileDeadline,
       batchSize: modelAllowListReconcile?.batchSize,
     });
     if (result.status !== 'complete') {
@@ -535,6 +537,14 @@ export async function applySnapshotChangesAndAudit(params: {
   } catch (err) {
     console.error('[sync-providers] model allow list reconcile failed', err);
     captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
+  }
+
+  // Shares the reconcile's deadline, so a cycle that is already late leaves it to the next one.
+  try {
+    if (Date.now() < reconcileDeadline) await stripObsoleteOrganizationSettings();
+  } catch (err) {
+    console.error('[sync-providers] obsolete organization settings cleanup failed', err);
+    captureException(err, { tags: { component: 'sync-providers-obsolete-settings' } });
   }
 
   return { id: row.id, data: row.data, previousSnapshot };

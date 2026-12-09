@@ -431,6 +431,12 @@ describe('createSecrets', () => {
 
     const error = await secrets.get(SECRET).catch((err: unknown) => err);
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    // A binding answer has no HTTP status, so the cause names none.
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'SecretTransportError',
+      status: undefined,
+      retryAfterSeconds: 30,
+    });
 
     await advance(20);
     expect(await secrets.get(SECRET).catch((err: unknown) => err)).toBe(error);
@@ -805,7 +811,28 @@ describe('createSecrets', () => {
       fetchedAt: '2026-11-25T00:00:00.000Z',
       stale: false,
       values: { [SECRET]: 'ae-token', O11Y_OTHER_TOKEN: 'other-token' },
+      missing: new Set(['O11Y_MISSING_TOKEN']),
     });
     expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies a name the bundle does not hold as a configuration failure', async () => {
+    const transport = vi.fn<Transport>(async () => ({ ...ok(), secrets: {} }));
+    const secrets = createSecrets(transport);
+
+    const error = await secrets.get(SECRET).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ reason: 'not_granted', code: 'configuration' });
+  });
+
+  it('classifies a binding result that breaks the contract as a malformed answer', async () => {
+    const transport = vi.fn<Transport>(async () => ({ status: 'ok' }) as unknown as BundleResult);
+    const secrets = createSecrets(transport);
+
+    const error = await failureWithin(secrets.get(SECRET), 25);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'malformed_response',
+    });
   });
 });

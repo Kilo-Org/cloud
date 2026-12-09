@@ -8,7 +8,7 @@ import {
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { accountBalanceMicrodollars } from '@kilocode/worker-utils/account-access';
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
-import { topUpInProgressResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { topUpInProgressResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
 import type { GatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import type {
   BalanceAndOrgSettings,

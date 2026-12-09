@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
@@ -59,6 +60,14 @@ const EXPECTED: Expected[] = [
       'KILOCODE_JETBRAINS_PRIVATE_KEY_PASSWORD',
       'KILOCODE_JETBRAINS_CERTIFICATE_CHAIN',
     ],
+  },
+  {
+    workload: 'ci-kilocode-release-macos',
+    environment: 'release-macos',
+    ref: MAIN,
+    workflows: ['publish.yml'],
+    events: ['workflow_dispatch'],
+    secrets: ['OSX_BUILD_CERTIFICATE_BASE64', 'OSX_P12_PASSWORD'],
   },
   {
     workload: 'ci-kilocode-app-key',
@@ -376,6 +385,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
       for (const environment of [
         'release',
         'release-keys',
+        'release-macos',
         'release-jetbrains',
         'automation',
         'agent',
@@ -493,6 +503,52 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     expect(await verify(claims('release-keys', 'publish.yml', 'workflow_dispatch'))).toMatchObject({
       status: 'verified',
       workload: 'ci-kilocode-release',
+    });
+    expect(await verify(claims('release-macos', 'publish.yml', 'workflow_dispatch'))).toMatchObject(
+      {
+        status: 'verified',
+        workload: 'ci-kilocode-release-macos',
+      }
+    );
+  });
+
+  it('resolves ci-kilocode-release-macos signing secrets from /shared when /ci has no local rows', () => {
+    const policy = policyIndex.get('production', 'ci-kilocode-release-macos');
+    if (policy === null) throw new Error('ci-kilocode-release-macos policy missing');
+    expect(policy.aliases).toBeUndefined();
+    expect(policy.localOnlySecrets).toBeUndefined();
+    const { path } = bundleFolder(policy);
+    expect(path).toBe('/ci/ci-kilocode-release-macos');
+    const shared = {
+      entries: policy.secrets.map(name => ({
+        path: '/shared',
+        name,
+        value: `shared-fixture-for-${name}`,
+        id: name,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const resolved = resolveWorkloadSecrets(
+      path,
+      policy.secrets,
+      { entries: [], refused: [] },
+      shared,
+      policy.aliases,
+      policy.localOnlySecrets
+    );
+    expect(resolved).toMatchObject({
+      missing: [],
+      secrets: {
+        OSX_BUILD_CERTIFICATE_BASE64: {
+          value: 'shared-fixture-for-OSX_BUILD_CERTIFICATE_BASE64',
+          source: 'shared',
+        },
+        OSX_P12_PASSWORD: {
+          value: 'shared-fixture-for-OSX_P12_PASSWORD',
+          source: 'shared',
+        },
+      },
     });
   });
 
@@ -754,7 +810,14 @@ secrets: [APP_SECRET]
 
     it('refuses other GitHub environments and a job without one', async () => {
       const { verify } = await fixture('production');
-      for (const environment of ['release', 'release-jetbrains', 'release-v2', 'agent', 'v2']) {
+      for (const environment of [
+        'release',
+        'release-macos',
+        'release-jetbrains',
+        'release-v2',
+        'agent',
+        'v2',
+      ]) {
         const outcome = await verify(claims(environment, 'kilo-v2.yml', 'push', V2));
         expect(outcome, environment).toMatchObject({
           status: 'denied',

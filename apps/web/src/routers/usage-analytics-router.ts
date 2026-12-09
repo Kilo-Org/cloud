@@ -18,6 +18,7 @@ import {
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  assertSignedOrganizationScope,
   ensureOrganizationAccess,
   ensureOrganizationsAccess,
   getOrganizationsAccessRoles,
@@ -124,6 +125,12 @@ function isOrgScope(filters: UsageAnalyticsFilters): boolean {
 }
 
 async function ensureScopeAccess(ctx: TRPCContext, filters: UsageAnalyticsFilters): Promise<void> {
+  // The account-wide scope names no organization, and a credential bound to one acts only in
+  // it. A named scope is decided by the organization checks below.
+  if (!filters.organizationId && (filters.organizationIds?.length ?? 0) === 0) {
+    assertSignedOrganizationScope(ctx, undefined);
+  }
+
   const userId = ctx.user.id;
 
   // Multi-org aggregate ("All Organizations"): always org-wide, and the caller
@@ -211,6 +218,22 @@ async function isSalesDemoScope(organizationIds: string[]): Promise<boolean> {
   return result.rows[0]?.sales_demo === true;
 }
 
+/**
+ * Runs a lookup that does not depend on access alongside the access check, and
+ * returns its result only once access is granted. A denied caller gets the
+ * denial even when the lookup fails first.
+ */
+async function alongsideAccess<T>(access: Promise<void>, lookup: Promise<T> | T): Promise<T> {
+  const settled = Promise.resolve(lookup).then(
+    value => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error })
+  );
+  await access;
+  const result = await settled;
+  if (!result.ok) throw result.error;
+  return result.value;
+}
+
 // A refusal rechecks coverage this fresh, so a caller retrying from the start
 // one instance advertised is not refused by another's older cached window.
 const COVERAGE_MAX_AGE_FOR_REFUSAL_MS = 30_000;
@@ -286,9 +309,12 @@ async function authorizeAndPlan(
   filters: UsageAnalyticsFilters,
   route: string
 ): Promise<UsagePlan | null> {
-  await ensureScopeAccess(ctx, filters);
   const organizationIds = scopeOrganizationIds(filters);
-  if (organizationIds && (await isSalesDemoScope(organizationIds))) {
+  const salesDemo = await alongsideAccess(
+    ensureScopeAccess(ctx, filters),
+    organizationIds ? isSalesDemoScope(organizationIds) : false
+  );
+  if (organizationIds && salesDemo) {
     const window = resolveHourWindow(filters, liveUsageCoverage(Date.now()));
     return window && { mode: 'live', window, organizationIds };
   }
@@ -324,17 +350,19 @@ async function authorizeAndPlan(
 }
 
 /**
- * The rollup runs a window reads. Hourly buckets read `usage_hourly` only.
- * Otherwise the window's whole UTC days that `usage_daily` holds as built are
- * read from it, about a third of the rows, and the rest of the window, such as
- * the newest hours whose day is not complete, from `usage_hourly`.
+ * The rollup runs a window reads. A statement that groups by hour reads
+ * `usage_hourly` only. Otherwise the window's whole UTC days that
+ * `usage_daily` holds as built are read from it, about a third of the rows,
+ * and the rest of the window, such as the newest hours whose day is not
+ * complete, from `usage_hourly`. That includes the totals and breakdowns of
+ * an hourly view, which do not group by its buckets.
  */
 async function rollupSegments(
   tx: typeof readDb,
-  filters: UsageAnalyticsFilters,
+  groupsByHour: boolean,
   window: HourWindow
 ): Promise<RollupSegment[]> {
-  if (filters.granularity === 'hour') {
+  if (groupsByHour) {
     return [{ table: 'usage_hourly', start: window.start, end: window.end }];
   }
   return planRollupSegments(window, await loadDailyDays(tx, window));
@@ -344,6 +372,7 @@ async function rollupSegments(
 async function planRows(
   tx: typeof readDb,
   filters: UsageAnalyticsFilters,
+  groupsByHour: boolean,
   plan: UsagePlan,
   ctxUserId: string
 ): Promise<UsageRows> {
@@ -355,7 +384,7 @@ async function planRows(
   }
   const { built, unbuilt } = splitAtBuiltEnd(plan.window, plan.builtEnd);
   return {
-    rollup: built ? await rollupSegments(tx, filters, built) : [],
+    rollup: built ? await rollupSegments(tx, groupsByHour, built) : [],
     live: unbuilt && { kind: 'unbuilt', window: unbuilt, scope: liveScopeOf(filters, ctxUserId) },
   };
 }
@@ -373,12 +402,15 @@ async function queryUsage(
     plan,
     route,
     queryLabel,
+    groupsByHour,
   }: {
     ctx: TRPCContext;
     filters: UsageAnalyticsFilters;
     plan: UsagePlan;
     route: string;
     queryLabel: string;
+    /** Whether the statement groups rows by hour, so it cannot read `usage_daily`. */
+    groupsByHour: boolean;
   },
   statement: (source: UsageSource) => SQL
 ): Promise<Record<string, unknown>[]> {
@@ -397,7 +429,7 @@ async function queryUsage(
       const scope = scopeConditions(filters, ctx.user.id, ids);
       if (!scope) return [];
       const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(filters, mode)];
-      const rows = await planRows(tx, filters, plan, ctx.user.id);
+      const rows = await planRows(tx, filters, groupsByHour, plan, ctx.user.id);
       if (rows.live?.kind !== 'unbuilt') {
         const result = await tx.execute<Record<string, unknown>>(
           statement(usageSourceSql(rows, conditions))
@@ -641,13 +673,21 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .output(CoverageOutputSchema)
     .query(async ({ input, ctx }): Promise<CoverageOutput> => {
       const organizationIds = input ? scopeOrganizationIds(input) : null;
-      if (input?.organizationIds && input.organizationIds.length > 0) {
-        await ensureOrganizationsAccess(ctx, input.organizationIds, ORGANIZATION_BILLING_ROLES);
-      } else if (input?.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
+      const ensureAccess = async () => {
+        if (input?.organizationIds && input.organizationIds.length > 0) {
+          await ensureOrganizationsAccess(ctx, input.organizationIds, ORGANIZATION_BILLING_ROLES);
+        } else if (input?.organizationId) {
+          await ensureOrganizationAccess(ctx, input.organizationId);
+        } else {
+          assertSignedOrganizationScope(ctx, undefined);
+        }
+      };
 
-      if (organizationIds && (await isSalesDemoScope(organizationIds))) {
+      const salesDemo = await alongsideAccess(
+        ensureAccess(),
+        organizationIds ? isSalesDemoScope(organizationIds) : false
+      );
+      if (salesDemo) {
         return { ...liveUsageCoverage(Date.now()), historyIncomplete: false };
       }
       const { coverage } = await readableCoverage();
@@ -670,7 +710,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
       if (!plan) return summaryFromRow(undefined, input);
 
       const [row] = await queryUsage(
-        { ctx, filters: input, plan, route, queryLabel: 'summary' },
+        { ctx, filters: input, plan, route, queryLabel: 'summary', groupsByHour: false },
         source => sql`
           SELECT
             ${measureSumsSql(input.costSource)},
@@ -700,6 +740,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
           plan,
           route,
           queryLabel: `timeseries_${input.granularity}${splitBy ? `_split_${splitBy}` : ''}`,
+          groupsByHour: input.granularity === 'hour',
         },
         source =>
           groupedUsageSql({
@@ -742,6 +783,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
           plan,
           route,
           queryLabel: `breakdown_by_${input.dimension}`,
+          groupsByHour: false,
         },
         source =>
           groupedUsageSql({
@@ -790,6 +832,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
           plan,
           route,
           queryLabel: `table_${input.granularity}_groupby_${groupBy.join('+') || 'none'}`,
+          groupsByHour: input.granularity === 'hour',
         },
         source =>
           groupedUsageSql({
@@ -873,7 +916,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
       // pool still reports its true total: `otherModels*` is a real remainder,
       // never the result of clamping.
       const rows = await queryUsage(
-        { ctx, filters, plan, route, queryLabel: 'benchmark_charges' },
+        { ctx, filters, plan, route, queryLabel: 'benchmark_charges', groupsByHour: false },
         source => {
           const perModel = groupedUsageSql({
             source,
@@ -1054,11 +1097,15 @@ export const usageAnalyticsRouter = createTRPCRouter({
     .input(UserListInputSchema)
     .output(UserListOutputSchema)
     .query(async ({ input, ctx }) => {
-      const accessByOrg = await getOrganizationsAccessRoles(ctx, input.organizationIds);
+      // The same organization may arrive in either UUID case: one canonical spelling drives the
+      // tenant check, the role map and the visibility query, so a spelled-up id resolves exactly
+      // as the lowercase id it names.
+      const organizationIds = input.organizationIds.map(id => id.toLowerCase());
+      const accessByOrg = await getOrganizationsAccessRoles(ctx, organizationIds);
 
       // Require access to every requested org. Roles come from memberships,
       // plus the platform-admin elevation the helper documents.
-      const hasAccessToAll = input.organizationIds.every(orgId => accessByOrg.has(orgId));
+      const hasAccessToAll = organizationIds.every(orgId => accessByOrg.has(orgId));
       if (!hasAccessToAll) {
         throw new TRPCError({
           code: 'UNAUTHORIZED',
@@ -1068,7 +1115,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       // Only owner/billing_manager of *every* requested org may resolve other
       // members; anyone else can resolve only their own id.
-      const canSeeAllMembers = input.organizationIds.every(orgId => {
+      const canSeeAllMembers = organizationIds.every(orgId => {
         const role = accessByOrg.get(orgId);
         return role === 'owner' || role === 'billing_manager';
       });
@@ -1078,7 +1125,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
 
       if (allowedIds.length === 0) return { users: [] };
 
-      const visibility = orgUserLabelVisibility(input.organizationIds);
+      const visibility = orgUserLabelVisibility(organizationIds);
       const rows = await readDb
         .select({
           id: kilocode_users.id,

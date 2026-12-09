@@ -111,10 +111,10 @@ test('local webhook dispatch mints only against the loopback broker and calls th
   assert.deepEqual(secrets_store_secrets, []);
 });
 
-// `notifications` is not migrated to the strict local profile, so the generic
+// `kiloclaw` is not migrated to the strict local profile, so the generic
 // Secrets Store plan paths still provision it from its Wrangler config.
-const annotatedSecretWorkerDir = 'services/notifications';
-const annotatedSecretService = 'notifications';
+const annotatedSecretWorkerDir = 'services/kiloclaw';
+const annotatedSecretService = 'kiloclaw';
 const annotatedCapabilitySecretBinding = `{
   "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
   "store_id": "store-id",

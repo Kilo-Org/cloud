@@ -326,11 +326,16 @@ describe('parseByokSettings', () => {
 
 describe('readByokPrivateProviderDefinition', () => {
   const definition: ByokPrivateProviderDefinition = {
+    type: 'standard',
+    credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
     api_kinds: ['chat_completions'],
-    client_provider: 'openrouter',
+    client_api: 'chat_completions',
     reasoning_format: 'reasoning-details',
+    send_prompt_cache_key: false,
+    disable_url_suffix: false,
+    send_max_completion_tokens: false,
     models: [
       { id: 'acme/coder', internal_id: 'coder', context_length: 10, max_completion_tokens: 5 },
     ],
@@ -345,6 +350,33 @@ describe('readByokPrivateProviderDefinition', () => {
     expect(readByokPrivateProviderDefinition(row)).toEqual(definition);
     expect(readByokPrivateProviderDefinition({ ...row, organization_id: null })).toBeNull();
     expect(readByokPrivateProviderDefinition({ ...row, provider_id: 'anthropic' })).toBeNull();
+  });
+
+  test.each([
+    ['without a type', { name: 'Acme', base_url: 'https://llm.acme.example/v1' }],
+    [
+      'of the old shape',
+      {
+        name: 'Acme',
+        base_url: 'https://llm.acme.example/v1',
+        api_kinds: ['chat_completions'],
+        client_provider: 'openrouter',
+        reasoning_format: 'reasoning-details',
+        models: definition.models,
+      },
+    ],
+    ['with credentials of another type', { ...definition, credentials_type: 'aws_bedrock' }],
+  ])('drops a definition %s', (_name, privateProvider) => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(
+      readByokPrivateProviderDefinition({
+        provider_id: 'private-a1b2c3d4e5',
+        organization_id: 'org-id',
+        settings: { private_provider: privateProvider },
+      })
+    ).toBeNull();
+    error.mockRestore();
   });
 
   test('drops a definition that no longer parses and logs it', () => {
@@ -420,11 +452,16 @@ describe('enabledStoredByokKeys', () => {
 
   test('keeps the definition of a private provider key, which catalog lookups need', () => {
     const privateProvider = {
+      type: 'standard' as const,
+      credentials_type: 'api_key' as const,
       name: 'Acme',
       base_url: 'https://llm.acme.example/v1',
       api_kinds: ['chat_completions' as const],
-      client_provider: 'openrouter' as const,
+      client_api: 'chat_completions' as const,
       reasoning_format: 'reasoning-details' as const,
+      send_prompt_cache_key: false,
+      disable_url_suffix: false,
+      send_max_completion_tokens: false,
       models: [
         { id: 'acme/coder', internal_id: 'coder', context_length: 1, max_completion_tokens: 1 },
       ],

@@ -169,6 +169,7 @@ jest.mock('@/lib/session-ingest-client', () => ({
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn(),
+  queueWorkspaceUpdates: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/batch-review-decisions', () => ({
@@ -342,6 +343,7 @@ beforeAll(async () => {
     profile_id: null,
     cloud_agent_session_scope_id: null,
     cloud_agent_worktree_id: null,
+    ingest_scope_revision: null,
     created_on_platform: 'cloud-agent-web',
     git_url: GIT_URL,
     git_branch: BRANCH,

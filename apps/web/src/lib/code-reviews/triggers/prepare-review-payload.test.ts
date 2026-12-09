@@ -390,11 +390,13 @@ describe('prepareReviewPayload', () => {
       repo: REPO.split('/')[1],
       path: 'REVIEW.md',
       ref: 'main',
+      egress: null,
     });
     expect(mockFetchGitHubRepositorySize).toHaveBeenCalledWith({
       token: 'github-token',
       owner: 'test-org',
       repo: REPO.split('/')[1],
+      egress: null,
     });
     expect(payload.repositorySize).toBe('100 MB');
     expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
@@ -990,6 +992,7 @@ describe('prepareReviewPayload', () => {
       disable_review_md: false,
       review_memory_enabled: true,
       review_analytics_enabled: true,
+      sandbox_allocation: 'aws-ec2-16g' as const,
     } satisfies CodeReviewAgentConfig;
 
     const payload = await prepareReviewPayload({
@@ -1015,6 +1018,7 @@ describe('prepareReviewPayload', () => {
         bitbucketExpectedHeadSha: BITBUCKET_HEAD_SHA,
         upstreamBranch: 'feature/review-policy',
         prompt: 'generated prompt',
+        sandboxAllocation: 'aws-ec2-16g',
       },
     });
     expect(payload.previousCloudAgentSessionId).toBeUndefined();
@@ -1037,6 +1041,111 @@ describe('prepareReviewPayload', () => {
     expect(mockFetchGitLabRootTextFileAtRef).not.toHaveBeenCalled();
     expect(mockUpdatePreviousReviewSummary).not.toHaveBeenCalled();
     expect(mockUpdateRepositoryReviewInstructionsMetadata).not.toHaveBeenCalled();
+  });
+
+  it('carries the organization compute choice on a GitHub review', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, organizationIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+      agentConfig: {
+        config: { ...baseAgentConfig, sandbox_allocation: 'cloudflare-containers-standard-4' },
+      },
+      platform: 'github',
+    });
+
+    expect(payload.sessionInput.sandboxAllocation).toBe('cloudflare-containers-standard-4');
+  });
+
+  it('carries the organization compute choice on a GitLab review', async () => {
+    const [orgGitLabIntegration] = await db
+      .insert(platform_integrations)
+      .values(
+        defineIntegration(testUser.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+          platform: 'gitlab',
+          integration_type: 'oauth',
+          platform_installation_id: `gitlab-org-${Date.now()}-${Math.random()}`,
+          metadata: {
+            access_token: 'gitlab-oauth-token',
+            gitlab_instance_url: 'https://gitlab.example.com',
+          },
+        })
+      )
+      .returning();
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, orgGitLabIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+          platform: 'gitlab',
+          platform_project_id: 456,
+          pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+      agentConfig: { config: { ...baseAgentConfig, sandbox_allocation: 'vercel-large' } },
+      platform: 'gitlab',
+    });
+
+    expect(payload.sessionInput).toMatchObject({
+      platform: 'gitlab',
+      sandboxAllocation: 'vercel-large',
+    });
+  });
+
+  it('never carries a compute choice for a personal owner', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id))
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: {
+        config: { ...baseAgentConfig, sandbox_allocation: 'cloudflare-containers-standard-4' },
+      },
+      platform: 'github',
+    });
+
+    expect(payload.sessionInput).not.toHaveProperty('sandboxAllocation');
+  });
+
+  it('omits the compute choice when the organization has none saved', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, organizationIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+
+    expect(payload.sessionInput).not.toHaveProperty('sandboxAllocation');
   });
 
   it('rejects a Bitbucket review whose repo is not selected in the integration cache', async () => {

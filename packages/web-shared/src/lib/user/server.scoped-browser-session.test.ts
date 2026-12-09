@@ -2,7 +2,12 @@ import { afterEach, beforeAll, beforeEach, expect, jest, test } from '@jest/glob
 import { encode } from 'next-auth/jwt';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import {
+  REPORT_WINDOW_MS,
+  resetReportWindowsForTest,
+} from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { resetRetiredNextAuthCookieReportForTest } from '@kilocode/web-shared/lib/user/retired-nextauth-cookie';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import type { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -120,18 +125,40 @@ test('an unknown binding fails closed and gives an unavailable status without le
 });
 
 test('a never-established untagged browser keeps the switch-off legacy read', async () => {
+  resetReportWindowsForTest();
+  resetRetiredNextAuthCookieReportForTest();
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   mockHeaders.mockResolvedValue(new Headers({ cookie: legacy }));
   mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
   expect(await server.getUserFromSession()).toEqual({ id: 'legacy-fixture' });
   expect(mockReadBrowserAuthority).not.toHaveBeenCalled();
+  expect(warn).not.toHaveBeenCalled();
 });
 
 test('where UTS is selected the retired NextAuth cookie signs no browser in', async () => {
   process.env.UTS_BROWSER_SESSIONS = 'on';
-  mockHeaders.mockResolvedValue(new Headers({ cookie: legacy }));
+  resetReportWindowsForTest();
+  resetRetiredNextAuthCookieReportForTest();
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  const logged = () => warn.mock.calls.map(([line]) => JSON.parse(String(line)));
   mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
+
+  // The app shell and the page guard read the session twice for one request.
+  mockHeaders.mockResolvedValue(new Headers({ cookie: legacy }));
+  expect(await server.getUserFromSession()).toBeNull();
   expect(await server.getUserFromSession()).toBeNull();
   expect(mockGetServerSession).not.toHaveBeenCalled();
+  expect(logged()).toEqual([{ event: 'retired_nextauth_cookie_ignored', count: 1 }]);
+
+  // A later request is counted too, and reports on the next window.
+  clock.mockReturnValue(1_000_000 + REPORT_WINDOW_MS);
+  mockHeaders.mockResolvedValue(new Headers({ cookie: legacy }));
+  expect(await server.getUserFromSession()).toBeNull();
+  expect(logged()).toEqual([
+    { event: 'retired_nextauth_cookie_ignored', count: 1 },
+    { event: 'retired_nextauth_cookie_ignored', count: 1 },
+  ]);
 });
 
 test('scoped legacy identity, pepper, and provenance come from primary authority and strict claims', async () => {

@@ -40,6 +40,7 @@ import {
   type ControlPlanePromptPayload,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteUpdate,
+  type ControlPlaneWrapperFrame,
 } from '../../src/shared/control-plane-protocol.js';
 import {
   CONTROL_PLANE_TIMERS,
@@ -52,6 +53,7 @@ import {
 } from '../../src/session/preparation-history.js';
 import { createPreparationProgressRecorder } from '../../src/session/preparation-progress.js';
 import { sessionDoName } from '../../src/session-identity.js';
+import { logger } from '../../src/logger.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../src/sandbox-control/session-credentials.js';
 import { createFakeCredentialBroker, installFakeSandboxEnv } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
@@ -516,6 +518,7 @@ function createFakeProvider(): FakeProvider {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await reset();
 });
 
@@ -580,6 +583,27 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
     expect(peer.deliverCalls).toHaveLength(1);
     expect(peer.deliverCalls[0]?.messages).toHaveLength(1);
+  });
+
+  it('records the alarm write with the object and the chosen instant', async () => {
+    const { sessionId, stub, peer } = await setup();
+    peer.prepareView = peer.view('preparing');
+    const scheduled = vi.spyOn(logger, 'withFields');
+
+    await stub.send(promptPayload('m1'));
+
+    const armed = await readAlarm(stub);
+    expect(armed).not.toBeNull();
+    const lines = scheduled.mock.calls
+      .map(([fields]) => fields)
+      .filter(fields => fields.diagnosticEvent === 'alarm_schedule');
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.at(-1)).toMatchObject({
+      entrypoint: 'SandboxSession',
+      objectName: sessionId,
+      source: 'arm',
+      alarmAt: armed,
+    });
   });
 
   it('accepts a control send within the queued bound', async () => {
@@ -2632,6 +2656,142 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       }
     }
   );
+
+  it('completes the original queued message after a 186 s storage outage, once', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = unique('sbx__session_storage_outage');
+    const provider = createFakeProvider();
+    const sandboxStub = sandboxes.getByName(sandboxId);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start);
+      const outageUntil = start + 186_000;
+      const reads: number[] = [];
+      await runInDurableObject(sandboxStub, async instance => {
+        await instance.getAllocationState();
+        installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
+          RUNTIME_RELEASE_BUCKET: {
+            async head() {
+              reads.push(Date.now());
+              if (Date.now() < outageUntil) {
+                throw new Error(
+                  'head: We encountered an internal error. Please try again. (10001)'
+                );
+              }
+              return { size: 1 };
+            },
+          },
+        });
+        installFakeRuntimeProxyPeer(instance, async (ownerId, id) => {
+          const kiloId = registeredKiloSessions.get(id);
+          return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
+        });
+        Object.assign(instance, {
+          createProviderAdapter: () => provider.adapter,
+          provider: provider.adapter,
+          env: {
+            ...instance['env'],
+            SANDBOX_CONTAINERS: {
+              idFromName: (name: string) => ({ toString: () => `oc_${name}` }),
+            },
+          },
+        });
+      });
+      const sessionStub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+      await seedRegistration(sessionStub, {
+        ...registration(sandboxId, sessionId),
+        sandboxSelection: { provider: 'cloudflare-containers' },
+      });
+      await sessionStub.send(promptPayload('m1'));
+      await waitFor(async () => expect(await messageStatus(sessionStub, 'm1')).toBe('queued'));
+
+      // Drive every scheduled storage retry; the last one runs after the outage
+      // ended and creates the sandbox, so the queued message stays queued.
+      let previous = start;
+      for (const retries of [1, 2, 3, 4] as const) {
+        let alarm: number | null = null;
+        await waitFor(async () => {
+          expect((await sandboxStub.getAllocationState()).createStorageRetry).toMatchObject({
+            retries,
+            paused: true,
+          });
+          alarm = await runInDurableObject(sandboxStub, (_instance, state) =>
+            state.storage.getAlarm()
+          );
+          expect(alarm).not.toBeNull();
+        });
+        if (alarm === null) throw new Error('Missing storage pause alarm');
+        const pause = CONTROL_PLANE_TIMERS.sandbox.createStorageRetryPausesMs[retries - 1];
+        expect(alarm - previous).toBeGreaterThanOrEqual(pause);
+        expect(alarm - previous).toBeLessThan(pause + 1_000);
+        previous = alarm;
+        await waitFor(() =>
+          runInDurableObject(sandboxStub, instance => {
+            expect((instance as unknown as { createInFlight: boolean }).createInFlight).toBe(false);
+          })
+        );
+        vi.setSystemTime(alarm);
+        // The runtime clears the delivered alarm before it invokes the handler,
+        // so the handler's own re-arm schedules the next pause.
+        await runInDurableObject(sandboxStub, async (instance, state) => {
+          await state.storage.deleteAlarm();
+          await instance.alarm();
+        });
+        if (retries < 4) {
+          expect(provider.createCalls).toBe(0);
+          expect(await messageStatus(sessionStub, 'm1')).toBe('queued');
+        }
+      }
+
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+      const launch = provider.launchEnvs[0];
+      const wrapper = await FakeWrapper.connect({
+        sandboxId,
+        credential: launch.SANDBOX_CONTROL_CREDENTIAL,
+      });
+      try {
+        await wrapper.hello({
+          wrapperId: 'wr_storage_outage',
+          allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
+        });
+        expect(await wrapper.next()).toMatchObject({ type: 'session.prepare' });
+        const prompts: ControlPlaneWrapperFrame[] = [];
+        const stop = wrapper.onFrame(frame => {
+          if (frame.type === 'session.prompt') prompts.push(frame);
+        });
+        wrapper.send({ type: 'session.ready', sessionId });
+        await waitFor(async () => expect(await messageStatus(sessionStub, 'm1')).toBe('running'));
+        const prompt = await wrapper.nextSkipping([
+          'worktree.snapshot',
+          'session.credentials',
+          'workspace.captured',
+        ]);
+        expect(prompt).toMatchObject({
+          type: 'session.prompt',
+          sessionId,
+          payload: { messageId: 'm1' },
+        });
+        wrapper.send({
+          type: 'session.outcome',
+          sessionId,
+          status: 'completed',
+          lastMessageId: 'm1',
+        });
+        await waitFor(async () => expect(await messageStatus(sessionStub, 'm1')).toBe('completed'));
+        stop();
+        // The original message reached the wrapper exactly once.
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toMatchObject({ payload: { messageId: 'm1' } });
+        // One preflight read per attempt: the first plus four retries.
+        expect(reads).toHaveLength(6);
+      } finally {
+        wrapper.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('acknowledges a heartbeat while a policy read hangs', async () => {
     const sessionId = newSessionId();

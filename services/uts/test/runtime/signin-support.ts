@@ -33,9 +33,44 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
     cliOrgPreflight: recorded('cliOrgPreflight', calls, implementation.cliOrgPreflight),
     endSession: recorded('endSession', calls, implementation.endSession),
     createChallenge: recorded('createChallenge', calls, implementation.createChallenge),
+    createEmailChallenge: recorded(
+      'createEmailChallenge',
+      calls,
+      implementation.createEmailChallenge
+    ),
+    consumeEmailChallenge: recorded(
+      'consumeEmailChallenge',
+      calls,
+      implementation.consumeEmailChallenge
+    ),
+    countEmailNetworkStart: recorded(
+      'countEmailNetworkStart',
+      calls,
+      implementation.countEmailNetworkStart
+    ),
+    countEmailStartAttestationAttempt: recorded(
+      'countEmailStartAttestationAttempt',
+      calls,
+      implementation.countEmailStartAttestationAttempt
+    ),
     readAssertion: recorded('readAssertion', calls, implementation.readAssertion),
     completeSignIn: recorded('completeSignIn', calls, implementation.completeSignIn),
     completeStepUp: recorded('completeStepUp', calls, implementation.completeStepUp),
+    createSecretCrudConfirmation: recorded(
+      'createSecretCrudConfirmation',
+      calls,
+      implementation.createSecretCrudConfirmation
+    ),
+    readSecretCrudConfirmation: recorded(
+      'readSecretCrudConfirmation',
+      calls,
+      implementation.readSecretCrudConfirmation
+    ),
+    completeSecretCrudConfirmation: recorded(
+      'completeSecretCrudConfirmation',
+      calls,
+      implementation.completeSecretCrudConfirmation
+    ),
     recordPasskeyFailure: recorded(
       'recordPasskeyFailure',
       calls,
@@ -48,7 +83,12 @@ export function fakeSignIn(implementation: Partial<SignInStore> = {}) {
     exchangeDeviceCode: recorded('exchangeDeviceCode', calls, implementation.exchangeDeviceCode),
   };
   const access: SignInAccess = work => work(store);
-  const deps: SignInDeps = { config, signIn: access, methods: noSignInMethods };
+  const deps: SignInDeps = {
+    config,
+    signIn: access,
+    methods: noSignInMethods,
+    secretCrudChallenge: async () => null,
+  };
   return { deps, calls };
 }
 

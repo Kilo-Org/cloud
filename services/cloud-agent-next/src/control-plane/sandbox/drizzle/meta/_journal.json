@@ -71,6 +71,13 @@
       "when": 1796209881345,
       "tag": "0009_route_failure_subtype",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796671364196,
+      "tag": "0010_mute_doctor_doom",
+      "breakpoints": true
     }
   ]
 }

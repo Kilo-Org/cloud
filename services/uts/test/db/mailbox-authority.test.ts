@@ -7,6 +7,10 @@ import { openBrowserSession, signInWithMethod } from '../../src/signin/identity-
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -18,8 +22,24 @@ const actor = 'system:scim';
 beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
-  subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
-  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  subjects = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: authorityFixture.sso,
+    }
+  );
+  importer = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: authorityFixture.sso,
+    }
+  );
 });
 afterAll(() => db.drop());
 
@@ -46,6 +66,12 @@ const receive = (request: AccountImportRequest) =>
   importer.importAccount({ ...caller, request, rpId: 'localhost' });
 
 async function signIn(email: string, provider: 'google' | 'email', methodSubject: string) {
+  const [method] = (
+    await owner.query<{ account_id: string }>(
+      `select account_id from uts.sign_in_methods where provider = $1 and provider_subject = $2`,
+      [provider, methodSubject]
+    )
+  ).rows;
   const result = await signInWithMethod(
     createUtsDb(owner),
     {
@@ -53,8 +79,22 @@ async function signIn(email: string, provider: 'google' | 'email', methodSubject
       network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
       sessionTokenHash: randomBytes(32),
     },
-    { provider, subject: methodSubject, email, connectionId: null },
-    provider === 'email' ? 'email_code' : 'oauth'
+    {
+      provider,
+      subject: methodSubject,
+      email,
+      connectionId: null,
+      workosOrganizationId: null,
+    },
+    provider === 'email' ? 'email_code' : 'oauth',
+    undefined,
+    {
+      checkedAccountId: method?.account_id ?? null,
+      checkedDomain: email.slice(email.lastIndexOf('@') + 1).toLowerCase(),
+      required: false,
+    },
+    null,
+    null
   );
   return result.outcome === 'signed_in'
     ? { outcome: result.outcome, session_account: result.signedIn.accountId }
@@ -481,19 +521,14 @@ it.each([false, true])(
     const subject = request.app_user_id;
     const domain = `company-${randomUUID()}.example.test`;
     if (requiresSso) {
-      expect(
-        await subjects.syncSsoOrganization({
-          ...caller,
-          actor,
-          operationId: randomUUID(),
-          sourceVersion: 1,
-          orgId: randomUUID(),
-          workosOrganizationId: `org_${randomUUID()}`,
-          workosConnectionIds: [`conn_${randomUUID()}`],
-          verifiedDomains: [domain],
-          enforcement: 'required',
-        })
-      ).toMatchObject({ outcome: 'applied' });
+      const orgId = randomUUID();
+      const connection = `conn_${randomUUID()}`;
+      authorityFixture.policy(orgId, 'required');
+      authorityFixture.connection(orgId, {
+        workosConnectionId: connection,
+        workosOrganizationId: `org_${randomUUID()}`,
+      });
+      authorityFixture.domain(orgId, domain);
     }
     const primaryEmail = `account@${domain}`;
     const operationId = randomUUID();

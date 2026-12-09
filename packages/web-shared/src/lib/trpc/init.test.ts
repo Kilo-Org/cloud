@@ -40,7 +40,15 @@ const testRouter = createTRPCRouter({
 const createCaller = createCallerFactory(testRouter);
 
 function ctxFor(overrides: Partial<TRPCContext> & Pick<TRPCContext, 'user'>): TRPCContext {
-  return { authViaToken: false, tokenSource: null, ip: null, ...overrides };
+  // A browser session with a bound web session id, as every staff request has; a test that wants
+  // a legacy unbound session overrides `webSessionId`.
+  return {
+    authViaToken: false,
+    tokenSource: null,
+    ip: null,
+    webSessionId: 'test-web-session',
+    ...overrides,
+  };
 }
 
 let events: AdminAccessEvent[];
@@ -443,20 +451,32 @@ describe('requireStaffAuthority', () => {
     });
   });
 
+  test('refuses a legacy session with no web session id before the caller check', async () => {
+    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    const admin = await insertTestUser({ is_admin: true });
+    // No web session id: no step-up proof could ever bind this session, so it never holds staff
+    // authority, and the caller's own check is not reached.
+    const caller = createStaffCaller(
+      ctxFor({ user: admin, credential: 'session', webSessionId: undefined })
+    );
+
+    await expect(caller.checked({ allow: false })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'SESSION_UNBOUND' }),
+    });
+  });
+
   test('runs the caller check before the proof, so a refused check never reaches it', async () => {
     process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const admin = await insertTestUser({ is_admin: true });
-    // No web session id: a proof check would refuse with SESSION_UNBOUND.
     const caller = createStaffCaller(ctxFor({ user: admin, credential: 'session' }));
 
     await expect(caller.checked({ allow: false })).rejects.toMatchObject({
       code: 'NOT_FOUND',
       message: 'No support grant',
     });
-    await expect(caller.checked({ allow: true })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      cause: expect.objectContaining({ code: 'SESSION_UNBOUND' }),
-    });
+    const refusal = await caller.checked({ allow: true }).catch((error: unknown) => error);
+    expect(staffRefusalKind(refusal)).toBe('step_up');
   });
 
   test('refuses, instead of asking for a second proof, an operation a measured decision does not cover', async () => {
@@ -477,7 +497,7 @@ describe('requireStaffAuthority', () => {
     const ctx = {
       user: admin,
       credential: 'session' as const,
-      trpcPath: 'organizations.sso.updateSsoDomain',
+      trpcPath: 'organizations.sso.addSsoDomain',
       trpcType: 'mutation',
       adminAdmission: upstream,
     };

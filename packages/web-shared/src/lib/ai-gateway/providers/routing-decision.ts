@@ -67,6 +67,46 @@ export type PartnerSkipReason = z.infer<typeof PartnerSkipReasonSchema>;
 const CustomLlmVisibilitySchema = z.enum(['public', 'private']);
 
 /**
+ * Why a BYOK route the owner configured for the request could not serve it, which makes the
+ * request eligible for the owner's Kilo-credits fallback (see `kilo-credits-fallback.ts`).
+ */
+export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
+  z.object({
+    route: z.literal('byok-key'),
+    provider_id: UserByokProviderIdSchema,
+    /**
+     * `provider-settings`: the request's or organization's provider settings keep a Vercel AI
+     * Gateway key from serving the model. `unusable-credential`: authenticating with the key's
+     * upstream failed before the request was sent.
+     */
+    reason: z.enum([
+      'provider-settings',
+      'unsupported-api-kind',
+      'unreadable-credential',
+      'unusable-credential',
+    ]),
+  }),
+  z.object({
+    route: z.literal('chatgpt'),
+    /**
+     * `not-connected`: the stored connection is not in the connected state. `refresh-failed`: a
+     * transient token refresh failure. `connector-gone`: the account that connected the
+     * organization's shared connection is gone.
+     */
+    reason: z.enum([
+      'not-connected',
+      'reconnect',
+      'unreadable-credential',
+      'refresh-failed',
+      'connector-gone',
+    ]),
+  }),
+  z.object({ route: z.literal('claude-billing'), reason: z.enum(['unavailable', 'reconnect']) }),
+]);
+
+export type ByokUnservableReason = z.infer<typeof ByokUnservableReasonSchema>;
+
+/**
  * Steps in the order `getProvider` took them, ending at the one that decided the result. The local
  * fake LLM and organization policy steps are listed only when they applied.
  */
@@ -99,11 +139,12 @@ const RoutingDecisionStepSchema = z.union([
     outcome: z.literal('skipped'),
     reason: z.literal('no-match'),
   }),
+  /** `disabled`: the key exists but is disabled. */
   z.object({
     step: z.literal('direct-byok-model'),
     outcome: z.literal('skipped'),
     provider_id: z.string(),
-    reason: z.literal('no-key'),
+    reason: z.enum(['no-key', 'disabled']),
   }),
   z.object({
     step: z.literal('direct-byok-model'),
@@ -151,8 +192,15 @@ const RoutingDecisionStepSchema = z.union([
     /**
      * `disabled`: the connection exists but is disabled, either turned off by a person or
      * after OpenAI rejected its tokens. The row is not decrypted, so the two are not told apart.
+     * The other reasons are those of `ByokUnservableReasonSchema`.
      */
-    reason: z.enum(['unavailable', 'disabled']),
+    reason: z.enum([
+      'unavailable',
+      'disabled',
+      'not-connected',
+      'refresh-failed',
+      'connector-gone',
+    ]),
   }),
   /** A catalog-mode key that serves ranks above the connection, so it is not checked. */
   z.object({
@@ -200,6 +248,16 @@ const RoutingDecisionStepSchema = z.union([
     outcome: z.literal('skipped'),
     partner_inference_provider: z.string(),
     reason: PartnerSkipReasonSchema,
+  }),
+  /**
+   * A BYOK route the owner configured could not serve the request. `fell-back`: the owner's
+   * setting allows Kilo credits, so routing continued to Kilo's route. `refused`: it does not, so
+   * the request failed.
+   */
+  z.object({
+    step: z.literal('kilo-credits-fallback'),
+    outcome: z.enum(['fell-back', 'refused']),
+    reasons: z.array(ByokUnservableReasonSchema),
   }),
   z.object({
     step: z.literal('kilo'),
@@ -259,6 +317,8 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
       'custom-llm-credential-unreadable',
       'byok-private-provider-unavailable',
       'direct-byok-catalog-only',
+      /** A BYOK route could not serve and the owner's setting does not allow Kilo credits. */
+      'byok-kilo-credits-fallback-refused',
     ]),
   }),
 ]);
@@ -269,6 +329,16 @@ const ProviderRoutingDecisionSchema = z.object({
   requested_model: z.string(),
   api_kind: GatewayChatApiKindSchema,
   owner_type: z.enum(['user', 'organization', 'anonymous']),
+  /**
+   * The owner's "fall back to Kilo credits when BYOK cannot serve" setting as the request applied
+   * it. Absent for anonymous requests and for records written before the setting existed.
+   */
+  byok_kilo_credits_fallback: z.boolean().optional(),
+  /**
+   * Why falling back was allowed or not: the owner's `setting`, or an `auto-model` request, which
+   * always may fall back. Absent on records written before auto models were exempt.
+   */
+  byok_kilo_credits_fallback_source: z.enum(['setting', 'auto-model']).optional(),
   steps: z.array(RoutingDecisionStepSchema),
   byok_candidates: z.array(RoutingDecisionByokCandidateSchema),
   result: RoutingDecisionResultSchema,
@@ -294,6 +364,11 @@ const ByokFailoverAttemptSchema = z.object({
   stop_reason: z
     .enum(['no-keys-left', 'budget-exhausted', 'client-disconnected', 'model-unavailable'])
     .optional(),
+  /**
+   * The attempt ran on Kilo's own route, paid with Kilo credits, because every BYOK attempt before
+   * it failed and the owner's setting allows the fallback.
+   */
+  kilo_credits_fallback: z.literal(true).optional(),
 });
 
 export type ByokFailoverAttempt = z.infer<typeof ByokFailoverAttemptSchema>;
@@ -365,7 +440,14 @@ function payerOf(route: SelectedRoute): Payer {
  * identifiers only, never key material, credentials, or request content.
  */
 export function createRoutingDecisionRecorder(
-  request: Pick<ProviderRoutingDecision, 'requested_model' | 'api_kind' | 'owner_type'>
+  request: Pick<
+    ProviderRoutingDecision,
+    | 'requested_model'
+    | 'api_kind'
+    | 'owner_type'
+    | 'byok_kilo_credits_fallback'
+    | 'byok_kilo_credits_fallback_source'
+  >
 ) {
   const steps: RoutingDecisionStep[] = [];
   let keySteps: KeyPlanStep[] = [];

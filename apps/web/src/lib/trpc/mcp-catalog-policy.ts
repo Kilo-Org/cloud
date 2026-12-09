@@ -27,14 +27,19 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'organizations.vercelCompute.remove': true,
   'organizations.vercelCompute.retrySetup': true,
   'organizations.vercelCompute.upgradeRuntime': true,
-  // AWS onboarding issues signed launch links and binds a customer role in the app only.
+  // AWS onboarding issues signed launch links and binds a customer role in the app only. Stack
+  // update commands and disconnect work with the bound customer role behind in-app confirmation.
   'awsCompute.prepare': true,
   'awsCompute.instructions': true,
   'awsCompute.validate': true,
+  'awsCompute.updateInstructions': true,
+  'awsCompute.disconnect': true,
   'awsCompute.discardDraft': true,
   'organizations.awsCompute.prepare': true,
   'organizations.awsCompute.instructions': true,
   'organizations.awsCompute.validate': true,
+  'organizations.awsCompute.updateInstructions': true,
+  'organizations.awsCompute.disconnect': true,
   'organizations.awsCompute.discardDraft': true,
   // Org admins set MCP guardrail policy in the app only. Clients read the policy and report
   // connections through /api/organizations/[id]/guardrails, which is not part of the tRPC catalog.
@@ -48,6 +53,9 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // Disabling a gateway or pinning a data region changes routing for every member, so org admins
   // set it in the app only.
   'organizations.settings.updateGatewaySettings': true,
+  // Falling back to Kilo credits decides who pays when BYOK cannot serve, so an MCP caller must not
+  // turn it on; the owner sets it in the app only.
+  'byok.setKiloCreditsFallback': true,
   // Browser control decides whether agents get browser tools at all and which origins they act on
   // without asking. An MCP caller must not widen its own authorization, so org admins set it in
   // the app only; clients read the policy from /api/organizations/[id]/browser-policy.
@@ -62,6 +70,10 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'customRouterBenchmarks.start': true,
   // Stores a raw GitHub credential as the user's personal identity.
   'githubApps.provideUserToken': true,
+  // Signing-key mutations take private key material, which an MCP credential must not handle.
+  'githubApps.generateUserSigningKey': true,
+  'githubApps.setUserSigningKey': true,
+  'githubApps.removeUserSigningKey': true,
   // "Start fresh" irreversibly discards a workspace's changes behind an in-app confirmation.
   'cloudAgentNext.removeWorkspaceSnapshot': true,
   'organizations.cloudAgentNext.removeWorkspaceSnapshot': true,
@@ -74,6 +86,8 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // Sharing a Claude payer binds a paid Claude organization to another Kilo scope.
   'claudeBilling.share': true,
   'claudeBilling.sharePersonal': true,
+  // A person accepts a model's data terms on the consent page; an agent must not accept them.
+  'customLlmDataConsent.accept': true,
   // Mints a one-time token for a page the native app opens in its in-app browser. The
   // token is only useful with the browser that receives the shell cookie, so it is an
   // app-internal hand-off, not an API for agents.

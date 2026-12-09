@@ -1,4 +1,5 @@
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
+import { getWorkerDb } from '@kilocode/db/client';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
@@ -17,6 +18,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
@@ -27,6 +29,7 @@ import {
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
+  isInteractiveUserUtsGrant,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
@@ -40,6 +43,7 @@ import type { CliRelayGrant } from '../dos/cli-relay-grant';
 import {
   checkUtsSession,
   developmentUserGate,
+  SESSION_INGEST_DIFF_SCOPE,
   userBearerEnv,
   userGate,
   type SessionIngestUserRoute,
@@ -159,6 +163,40 @@ export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
       return next();
     }
     if (c.req.raw.method === method) c.set('utsRoute', route);
+    return next();
+  });
+}
+
+/**
+ * The unverified `scope` of a presented bearer. It only picks which route's checks a token
+ * meets: the gate verifies the token itself, and a token naming any other scope keeps the route
+ * the path registered first.
+ */
+function presentedScope(token: string): string | null {
+  try {
+    const { scope } = decodeJwt(token);
+    return typeof scope === 'string' ? scope : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The diff path serves two credentials: the native app's `session-ingest:sessions.diff` alone,
+ * and any read credential that reached the diff before that scope existed. The route follows the
+ * scope the presented bearer names, so an existing CLI or Web read token keeps the access it has
+ * and the app's token still cannot reach the export or the message pages.
+ */
+export function selectUtsDiffRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    const token = extractBearerToken(c.req.header('Authorization'));
+    if (
+      c.req.raw.method === 'GET' &&
+      token !== null &&
+      presentedScope(token) === SESSION_INGEST_DIFF_SCOPE
+    ) {
+      c.set('utsRoute', 'diff');
+    }
     return next();
   });
 }
@@ -453,6 +491,28 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
           'cache-control': 'no-store',
         });
+      }
+      // An interactive user token acting for an organization answers to that organization's
+      // live SSO policy. A runtime or delegated token carries none of the interactive claims
+      // and keeps its grant-based admission.
+      if (decision.caller.org !== null && isInteractiveUserUtsGrant(decision.claims)) {
+        let admitted: boolean;
+        try {
+          admitted = await admitsInteractiveOrganizationCredential(
+            getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+            { organizationId: decision.caller.org, amr: decision.claims.amr }
+          );
+        } catch {
+          return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+            'cache-control': 'no-store',
+            'retry-after': '5',
+          });
+        }
+        if (!admitted) {
+          return c.json({ success: false, error: 'sso_required' }, 403, {
+            'cache-control': 'no-store',
+          });
+        }
       }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');

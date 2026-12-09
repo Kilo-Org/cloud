@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import {
   decodeSessionHistoryCursor,
   sessionHistoryPageInputSchema,
@@ -80,18 +79,17 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
       }
     }
     try {
-      return await withDORetry(
-        () => getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId),
-        stub =>
-          stub.getSessionMessagesPage({
-            cursor: input.cursor,
-            limit: input.limit,
-            kiloSessionId: input.kiloSessionId,
-            expectedRootKiloSessionId: access.kiloSessionId,
-            toolDisplay: input.toolDisplay,
-          }),
-        'getSessionMessagesPage'
-      );
+      return await getSandboxSessionStub(
+        ctx.env,
+        ctx.userId,
+        input.sessionId
+      ).getSessionMessagesPage({
+        cursor: input.cursor,
+        limit: input.limit,
+        kiloSessionId: input.kiloSessionId,
+        expectedRootKiloSessionId: access.kiloSessionId,
+        toolDisplay: input.toolDisplay,
+      });
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       throw new TRPCError({
@@ -123,20 +121,15 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
     let detail: ToolPartDetail | null;
     try {
       // Stored JSON values do not narrow through the RPC stub's serializable types.
-      detail = await withDORetry(
-        () => getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId),
-        async stub => {
-          const result: unknown = await stub.getSessionToolPartDetail({
-            kiloSessionId: input.kiloSessionId,
-            expectedRootKiloSessionId: access.kiloSessionId,
-            messageId: input.messageId,
-            partId: input.partId,
-            callId: input.callId,
-          });
-          return result as ToolPartDetail | null;
-        },
-        'getSessionToolPartDetail'
-      );
+      const stub = getSandboxSessionStub(ctx.env, ctx.userId, input.sessionId);
+      const result: unknown = await stub.getSessionToolPartDetail({
+        kiloSessionId: input.kiloSessionId,
+        expectedRootKiloSessionId: access.kiloSessionId,
+        messageId: input.messageId,
+        partId: input.partId,
+        callId: input.callId,
+      });
+      detail = result as ToolPartDetail | null;
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       throw new TRPCError({

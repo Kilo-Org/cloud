@@ -34,6 +34,7 @@ import { liveDeviceSessionCondition } from '@kilocode/db/device-session-conditio
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -108,9 +109,11 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
+  isInteractiveUserUtsGrant,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
+import { reportRetiredNextAuthCookieIgnored } from '@kilocode/web-shared/lib/user/retired-nextauth-cookie';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -227,11 +230,15 @@ async function readSession(
   requestHeaders?: Headers
 ): Promise<Session | null> {
   // A request without a NextAuth cookie is never decoded; where UTS serves browser sessions, the
-  // NextAuth cookie is the retired credential and is never decoded either.
+  // NextAuth cookie is the retired credential and is never decoded either. The second case is
+  // reported once for the request, so a ramp step that retires browsers is visible at the gate.
   if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) {
     return null;
   }
-  if (servesUtsBrowserSignIn()) return null;
+  if (servesUtsBrowserSignIn()) {
+    reportRetiredNextAuthCookieIgnored(requestHeaders ?? (await headers()));
+    return null;
+  }
   const options = await readSessionAuthOptions();
   const selectedOptions = onVerifiedToken
     ? {
@@ -346,7 +353,8 @@ async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   requestCookieHeader: string | null,
-  scopedCredential?: string
+  scopedCredential?: string,
+  freshIssuerRead = false
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
@@ -380,9 +388,15 @@ async function resolveUtsBrowserSession(
   );
   if (loaded === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
   const { bff, setup } = loaded;
-  const read = await bff.readBrowserSession(setup, cookieHeader);
+  const read = freshIssuerRead
+    ? await bff.readBrowserSession(setup, cookieHeader)
+    : await bff.readBrowserSessionForRequest(setup, cookieHeader);
   if (read.status === 'unavailable') {
-    warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
+    // The shared read counts a rate-limited refusal once per issuer call; a fresh read answers
+    // this one request, so it counts it here.
+    if (read.counted !== true) {
+      warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
+    }
     return unavailable(read.retryAfterSeconds);
   }
   if (read.status !== 'active') {
@@ -450,10 +464,17 @@ async function resolveUtsBrowserSession(
     if (
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
-      bff.isBrowserSessionTouchDue(session) &&
-      (await bff.touchBrowserSession(setup, handle)) === 'ended'
+      bff.isBrowserSessionTouchDue(session)
     ) {
-      return ended('pending');
+      const touched = await bff.touchBrowserSession(setup, handle);
+      // A prepared hold masks the account even though this isolate still has the session read
+      // cached. Deny this request retryably and keep the cookie: the same cookie works once the
+      // hold aborts and UTS confirms the session again.
+      if (touched.kind === 'account_held') {
+        warnExceptInTest('UTS browser session touch held; served no session for this request');
+        return unavailable(touched.retryAfterSeconds);
+      }
+      if (touched.kind === 'ended') return ended('pending');
     }
     return {
       auth: {
@@ -577,7 +598,8 @@ async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   cookieHeader: string | null,
-  utsOnly = false
+  utsOnly = false,
+  freshIssuerRead = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
@@ -610,7 +632,7 @@ async function resolveScopedBrowserSession(
   if (authority.kind !== 'current') return ended();
   const { credential, authority: current } = authority;
   if (current.family === 'uts') {
-    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
+    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential, freshIssuerRead);
     const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
     if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
     return {
@@ -903,6 +925,9 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      /** Never set on a refusal: both are facts of a verified credential. */
+      utsInteractiveSso?: undefined;
+      signedOrganizationId?: undefined;
       orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
       userBearerClientId?: undefined;
@@ -958,6 +983,14 @@ type GetAuthResponse =
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      /**
+       * A verified interactive UTS user bearer's `amr`, for a receiver that resolves the target
+       * organization after the gate: a personal token carries no organization, so the procedure
+       * that names one applies that organization's live SSO policy.
+       */
+      utsInteractiveSso?: { amr: readonly string[] | undefined };
+      /** The organization the credential itself signs, in canonical spelling. */
+      signedOrganizationId?: string;
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
@@ -1094,7 +1127,16 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
   return result;
 }
 
-type SessionReadOptions = { includeVerifiedExpiry?: true; requestHeaders?: Headers };
+type SessionReadOptions = {
+  includeVerifiedExpiry?: true;
+  requestHeaders?: Headers;
+  /**
+   * Ask UTS for the session instead of reusing this instance's read. Credential issuance and staff
+   * step-up need the issuer's current answer, or a session the issuer ended elsewhere could act for
+   * its account.
+   */
+  freshIssuerRead?: true;
+};
 
 /**
  * Reads the browser session only. A request that presents a credential is
@@ -1115,7 +1157,10 @@ async function resolveSessionOnly(
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db, headersList.get('cookie'), options);
+  return resolveUserFromSession(opts, db, headersList.get('cookie'), {
+    ...options,
+    freshIssuerRead: true,
+  });
 }
 
 /**
@@ -1284,7 +1329,8 @@ export async function getUserFromSessionForCredentialIssuanceOrRedirect(
     await resolveUserFromSession(
       { adminOnly: false, DANGEROUS_allowBlockedUsers: true },
       db,
-      headersList.get('cookie')
+      headersList.get('cookie'),
+      { freshIssuerRead: true }
     ),
     loggedOutRedirectUrl
   );
@@ -1458,7 +1504,13 @@ export async function getUserFromAccountBearer(
   }
 
   // Without a profile scope the caller authorizes the route against the signed binding.
-  return { ...result, organizationId };
+  return {
+    ...result,
+    organizationId,
+    ...(claims.organizationId !== undefined && {
+      signedOrganizationId: claims.organizationId.toLowerCase(),
+    }),
+  };
 }
 
 export async function getUserFromAccountBearerOrUts(
@@ -1724,6 +1776,7 @@ async function resolveKiloApiBearer(
   // global MCP resolvers do not recheck organization access, so their membership is read from
   // the primary and a committed removal takes effect on the next request.
   let result: GetAuthResponse;
+  const accountDb = mcpDelegation && organizationId !== null ? db : readDb;
   try {
     const user = await findUserById(subject, readDb);
     if ((uts.benchmarkBotOnly || benchmarkGrant) && user && !user.is_bot) {
@@ -1738,9 +1791,25 @@ async function resolveKiloApiBearer(
         mcpDelegation || organizationMembership === 'replica'
           ? (organizationId ?? undefined)
           : undefined,
-      fromDb: mcpDelegation && organizationId !== null ? db : readDb,
+      fromDb: accountDb,
       anonymousTelemetry: true,
     });
+    // An interactive user token acting for an organization answers to that organization's live
+    // SSO policy. A workload, bot or delegated token keeps its grant-based admission. The read
+    // shares the membership check's connection, so its failure reaches the retryable 503 below.
+    if (
+      result.user &&
+      organizationId !== null &&
+      actor === null &&
+      isInteractiveUserUtsGrant(claims) &&
+      !(await admitsInteractiveOrganizationCredential(accountDb, {
+        organizationId,
+        amr: claims.amr,
+        tokenOrganizationId: organizationId,
+      }))
+    ) {
+      return bearerGateRefusal(403, 'sso_required', { error: 'access_denied' }, {});
+    }
   } catch (error) {
     const failure = findDatabaseQueryError(error);
     if (failure === null) throw error;
@@ -1781,6 +1850,11 @@ async function resolveKiloApiBearer(
       can_export_api_request_logs: false,
     },
     userBearerFamily: 'uts',
+    ...(actor === null &&
+      isInteractiveUserUtsGrant(claims) && {
+        utsInteractiveSso: { amr: claims.amr },
+      }),
+    ...(organizationId !== null && { signedOrganizationId: organizationId }),
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),
@@ -1973,6 +2047,11 @@ async function resolveUserFromAuth(
     const organizationId = scope
       ? (scope.organizationId ?? undefined)
       : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
+    // The token's own organization is signed, unlike the request header: it is what a procedure
+    // naming another organization must be refused against.
+    const signedOrganizationId = (
+      scope ? scope.organizationId : authorizationValidationResult.organizationId
+    )?.toLowerCase();
     const botId = authorizationValidationResult.botId;
     const deviceSessionId = authorizationValidationResult.deviceSessionId;
 
@@ -1998,7 +2077,8 @@ async function resolveUserFromAuth(
         cloudAgentAuthority: scope,
       });
     }
-    return result;
+    if (signedOrganizationId === undefined || !result.user) return result;
+    return { ...result, signedOrganizationId };
   }
 
   // Administrative requests start on primary; verified sessions may retry only their account read.
@@ -2022,10 +2102,17 @@ async function resolveUserFromSession(
     includeVerifiedExpiry,
     discoveryCookieHeader,
     requestHeaders,
+    freshIssuerRead,
   }: SessionReadOptions & { discoveryCookieHeader?: string | null } = {}
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   try {
-    const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
+    const scoped = await resolveScopedBrowserSession(
+      opts,
+      fromDb,
+      cookieHeader,
+      false,
+      freshIssuerRead === true
+    );
     if (scoped !== null) {
       const projection =
         scoped.family === 'uts' &&
@@ -2042,7 +2129,13 @@ async function resolveUserFromSession(
         : projection;
     }
     // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
-    const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
+    const utsBrowserSession = await resolveUtsBrowserSession(
+      opts,
+      fromDb,
+      cookieHeader,
+      undefined,
+      freshIssuerRead === true
+    );
     if (utsBrowserSession !== null) {
       const { auth, expires } = utsBrowserSession;
       return includeVerifiedExpiry && auth.user && expires !== null

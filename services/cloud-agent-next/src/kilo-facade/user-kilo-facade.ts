@@ -23,7 +23,6 @@ import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { withDORetry } from '../utils/do-retry.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import {
@@ -37,10 +36,7 @@ import {
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { isControlSession } from '../session-identity.js';
 import type { SessionId } from '../types/ids.js';
-import type {
-  ControlPlaneSendResult,
-  SandboxSessionV2,
-} from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import type {
   ControlPlaneAnswerReply,
   ControlPlaneControlResult,
@@ -90,6 +86,12 @@ export const KILO_FACADE_TENANT_HEADER = 'x-kilo-facade-tenant';
 
 export const KILO_FACADE_GLOBAL_FEED_PATH = '/internal/kilo/global-feed';
 const HEARTBEAT_INTERVAL_MS = 10_000;
+/**
+ * How often a global subscriber re-lists its roots. The heartbeat stays at
+ * 10 s so a dead connection is noticed quickly, but the root list is a
+ * `SESSION_INGEST` RPC per subscriber; it does not need that cadence.
+ */
+export const GLOBAL_NATIVE_REFRESH_INTERVAL_MS = 30_000;
 const MAX_PUBLIC_GLOBAL_EVENT_QUEUE_SIZE = 64;
 const SLOW_SUBSCRIBER_ERROR = 'Global event subscriber fell behind';
 const SUPPORTED_SESSION_LIST_QUERY_PARAMS = new Set(['limit', 'start']);
@@ -124,6 +126,8 @@ type PublicSubscriber = {
   controller: ReadableStreamDefaultController<Uint8Array>;
   heartbeat: ReturnType<typeof setInterval>;
   scope: { kind: 'global' } | { kind: 'session'; kiloSessionId: string };
+  /** When the global root list was last refreshed from `SESSION_INGEST`. */
+  globalRefreshedAt?: number;
 };
 
 export type KiloFacadeNativeTailOpener = (params: {
@@ -608,11 +612,7 @@ async function defaultAdmitPrompt(params: {
       error: error instanceof ControlPlaneMessageInputError ? error.detail : 'Invalid message',
     };
   }
-  const result = await withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneSendResult>(
-    () => getSandboxSessionStub(params.env, params.userId, sessionId),
-    stub => stub.send(payload),
-    'send'
-  );
+  const result = await getSandboxSessionStub(params.env, params.userId, sessionId).send(payload);
   if (result.type === 'session-not-found') {
     return { success: false, code: 'NOT_FOUND', error: 'Session not found' };
   }
@@ -918,11 +918,11 @@ async function persistedSessionMessagesResponse(params: {
 }): Promise<Response> {
   let source;
   try {
-    source = await withDORetry(
-      () => getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
-      stub => stub.getSessionHistorySource(params.kiloSessionId),
-      'getSessionHistorySource'
-    );
+    source = await getSandboxSessionStub(
+      params.env,
+      params.userId,
+      params.cloudAgentSessionId
+    ).getSessionHistorySource(params.kiloSessionId);
   } catch {
     return retryableSessionReadResponse();
   }
@@ -1838,13 +1838,21 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
             scope,
             heartbeat: setInterval(() => {
               if (globalUserId !== undefined) {
-                this.ctx.waitUntil(
-                  this.refreshGlobalNativeTails(
-                    subscriberId,
-                    globalUserId,
-                    openNativeTail ?? defaultOpenNativeTail
-                  )
-                );
+                const now = Date.now();
+                const refreshedAt = subscriber.globalRefreshedAt;
+                if (
+                  refreshedAt === undefined ||
+                  now - refreshedAt >= GLOBAL_NATIVE_REFRESH_INTERVAL_MS
+                ) {
+                  subscriber.globalRefreshedAt = now;
+                  this.ctx.waitUntil(
+                    this.refreshGlobalNativeTails(
+                      subscriberId,
+                      globalUserId,
+                      openNativeTail ?? defaultOpenNativeTail
+                    )
+                  );
+                }
               }
               if (this.nativeWaiters.has(subscriberId)) return;
               this.sendCommentToSubscriber(subscriberId, 'heartbeat');
@@ -1854,6 +1862,7 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
           if (globalUserId === undefined) {
             this.sendToSubscriber(subscriberId, publicConnectionEvent());
           } else {
+            subscriber.globalRefreshedAt = Date.now();
             this.ctx.waitUntil(
               this.refreshGlobalNativeTails(
                 subscriberId,

@@ -1,0 +1,745 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Env } from '../src/env';
+import {
+  INFISICAL_AUDIT_EXPORT_PREFIXES,
+  runInfisicalAuditExport,
+} from '../src/infisical-audit-export';
+import { getRegistryDOStub } from '../src/dos/RegistryDO';
+import { gzipText, putImmutable } from '../src/relay/archive';
+import {
+  INFISICAL_AUDIT_TOKEN_SECRET,
+  infisicalAuditEvent,
+  infisicalHourlyKey,
+  infisicalJsonl,
+  sanitizeInfisicalAuditLog,
+  sha256Hex,
+} from '../src/relay/infisical-audit';
+import { env, listObjectKeys } from './helpers';
+
+const AXIOM_URL = 'https://axiom.test/';
+const INFISICAL_URL = 'https://infisical.test/api/v1/organization/audit-logs';
+
+const LOG_A = '11111111-1111-4111-8111-111111111111';
+const LOG_B = '22222222-2222-4222-8222-222222222222';
+
+function rawLog(id: string, createdAt: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id,
+    ipAddress: '203.0.113.9',
+    userAgent: 'Mozilla/5.0 raw-agent-string',
+    userAgentType: 'web',
+    expiresAt: '2027-01-01T00:00:00.000Z',
+    createdAt,
+    updatedAt: createdAt,
+    orgId: '00000000-0000-4000-8000-000000000001',
+    projectId: 'project-1',
+    projectName: 'Kilo',
+    event: {
+      type: 'get-secret',
+      class: 'data-access',
+      metadata: {
+        environment: 'prod',
+        secretPath: '/db',
+        secretKey: 'DATABASE_URL',
+        secretVersion: 3,
+        value: 'super-secret-value',
+      },
+    },
+    actor: {
+      type: 'user',
+      metadata: {
+        userId: 'user-1',
+        email: 'person@example.com',
+        username: 'person',
+        permission: { roles: ['admin'] },
+      },
+    },
+    ...overrides,
+  };
+}
+
+function testEnv(secrets: Record<string, string> = {}): Env {
+  return {
+    ...env,
+    AUDIT_RELAY_LOCAL_SECRETS: JSON.stringify({
+      AUDIT_RELAY_AXIOM_TOKEN: 'test-axiom-token',
+      ...secrets,
+    }),
+  };
+}
+
+/** Infisical + Axiom sink filtered by the requested `[startDate, endDate)` range. */
+function rangeStub(fixture: { createdAt: string }[]) {
+  const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.hostname === 'axiom.test') {
+      const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      return Response.json({ ingested: body.length, failed: 0 });
+    }
+    const start = Date.parse(url.searchParams.get('startDate') ?? '');
+    const end = Date.parse(url.searchParams.get('endDate') ?? '');
+    const offset = Number(url.searchParams.get('offset') ?? '0');
+    const limit = Number(url.searchParams.get('limit') ?? '1000');
+    const inRange = fixture.filter(log => {
+      const at = Date.parse(log.createdAt);
+      return at >= start && at < end;
+    });
+    return Response.json({ auditLogs: inRange.slice(offset, offset + limit) });
+  };
+  return impl;
+}
+
+/** Infisical + Axiom sink; `logs` answers every window, Axiom accepts unless `axiomFails`. */
+function sink(logs: unknown[], options: { axiomFails?: boolean } = {}) {
+  const requests: string[] = [];
+  const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = input instanceof Request ? input.url : String(input);
+    requests.push(url);
+    if (url.startsWith(AXIOM_URL)) {
+      if (options.axiomFails) return new Response('down', { status: 503 });
+      const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      return Response.json({ ingested: body.length, failed: 0 });
+    }
+    if (!url.startsWith(INFISICAL_URL)) return new Response('unexpected', { status: 500 });
+    return Response.json({ auditLogs: logs });
+  };
+  return { impl, requests };
+}
+
+async function resetCursor(): Promise<void> {
+  await getRegistryDOStub(env).writeInfisicalAuditCursor({
+    hourlyThrough: null,
+    hourlyScannedThrough: null,
+    hourlyAnchor: null,
+    dailyThrough: null,
+    dailyScannedThrough: null,
+    dailyAnchor: null,
+    axiomDigests: {},
+    dailyProgress: null,
+    hourlyDeferredAttempts: 0,
+    pendingHourly: null,
+    hourlyGaps: [],
+    dailyGaps: [],
+    dailyGappedHours: [],
+  });
+}
+
+const TOKEN = { [INFISICAL_AUDIT_TOKEN_SECRET]: 'read-only-token' };
+
+describe('sanitizeInfisicalAuditLog', () => {
+  it('keeps operational identifiers and drops raw PII and arbitrary metadata', () => {
+    const sanitized = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    expect(sanitized.log).toMatchObject({
+      id: LOG_A,
+      eventType: 'get-secret',
+      eventClass: 'data-access',
+      actorType: 'user',
+      actorId: 'user-1',
+      environment: 'prod',
+      secretPath: '/db',
+      secretKey: 'DATABASE_URL',
+      secretVersion: 3,
+    });
+    expect('ipAddress' in sanitized.log).toBe(false);
+    const posted = JSON.stringify(sanitized.log);
+    expect(posted).not.toContain('person@example.com');
+    expect(posted).not.toContain('raw-agent-string');
+    expect(posted).not.toContain('super-secret-value');
+    expect(posted).not.toContain('203.0.113.9');
+    expect(posted).not.toContain('admin');
+  });
+
+  it('produces a CloudEvents envelope with the Infisical id and a failure outcome', () => {
+    const sanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_B, '2026-12-08T09:10:00.000Z', {
+        event: { type: 'login-identity-universal-auth-failed', class: 'authentication' },
+      })
+    );
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    const event = infisicalAuditEvent(sanitized.log, 'production');
+    expect(event).toMatchObject({
+      id: LOG_B,
+      source: 'kilo:infisical-audit:production',
+      type: 'ai.kilo.infisical.audit_log',
+      time: '2026-12-08T09:10:00.000Z',
+      data: { outcome: 'failure', actor: { kind: 'user', id: 'user-1' } },
+    });
+    expect(event.data.attributes.eventType).toBe('login-identity-universal-auth-failed');
+  });
+
+  it('fails a required field visibly and omits only the invalid optional field', () => {
+    expect(sanitizeInfisicalAuditLog(rawLog('not-a-uuid', '2026-12-08T09:10:00.000Z'))).toEqual({
+      ok: false,
+      reason: 'required_field',
+    });
+
+    const optional = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', { projectName: { nested: true } })
+    );
+    if (!optional.ok) throw new Error('expected the row to survive an invalid optional field');
+    expect(optional.log.projectName).toBeNull();
+    expect(optional.log.id).toBe(LOG_A);
+  });
+
+  it('writes one JSONL line per distinct id', () => {
+    const first = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
+    const duplicate = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-08T09:10:00.000Z'));
+    if (!first.ok || !duplicate.ok) throw new Error('expected sanitized logs');
+    const jsonl = infisicalJsonl([first.log, duplicate.log]);
+    expect(jsonl.trim().split('\n')).toHaveLength(1);
+  });
+});
+
+describe('runInfisicalAuditExport', () => {
+  it('is a clean no-op while the read-only token is unprovisioned', async () => {
+    await resetCursor();
+    const mock = sink([]);
+    const result = await runInfisicalAuditExport(
+      testEnv({}),
+      new Date('2026-12-08T10:10:00.000Z'),
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'skipped', reason: 'missing' });
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('archives the previous hour and reconciles the recent days, then advances its checkpoint', async () => {
+    await resetCursor();
+    const mock = sink([rawLog(LOG_A, '2026-12-08T09:10:00.000Z')]);
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T10:10:00.000Z'),
+      mock.impl
+    );
+    expect(result).toMatchObject({ status: 'ok', hours: 1, days: 2 });
+
+    const hourlyRequest = mock.requests.find(url =>
+      url.includes('startDate=2026-12-08T09%3A00%3A00.000Z')
+    );
+    expect(hourlyRequest).toBeDefined();
+    expect(hourlyRequest).toContain('endDate=2026-12-08T10%3A00%3A00.000Z');
+    expect(hourlyRequest).toContain('limit=1000');
+    expect(hourlyRequest).toContain('offset=0');
+    expect(mock.requests.some(url => url.includes('startDate=2026-12-07T00%3A00%3A00.000Z'))).toBe(
+      true
+    );
+
+    const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
+    const daily = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.daily);
+    expect(hourly).toHaveLength(1);
+    expect(hourly[0]).toMatch(/^infisical-audit\/hourly\/2026-12-08T09-[0-9a-f]{64}\.jsonl\.gz$/);
+    // 24 hourly parts + 1 manifest per day, 50 objects across the two days.
+    expect(daily).toHaveLength(50);
+    expect(daily.filter(key => /\/manifest-[0-9a-f]{64}\.json$/.test(key))).toHaveLength(2);
+    expect(daily.filter(key => /\/hour-\d{2}-[0-9a-f]{64}\.jsonl\.gz$/.test(key))).toHaveLength(48);
+    const manifestKey = daily.find(key =>
+      /^infisical-audit\/daily\/2026-12-07\/manifest-[0-9a-f]{64}\.json$/.test(key)
+    );
+    if (manifestKey === undefined) throw new Error('missing daily manifest');
+    const manifestObject = await env.AUDIT_ARCHIVE.get(manifestKey);
+    if (manifestObject === null) throw new Error('missing manifest object');
+    const manifest = JSON.parse(await new Response(manifestObject.body).text()) as {
+      day: string;
+      hours: { hour: string; key: string; digest: string; events: number }[];
+    };
+    expect(manifest.day).toBe('2026-12-07');
+    expect(manifest.hours.map(hour => hour.hour)).toEqual(
+      Array.from({ length: 24 }, (_, index) => String(index).padStart(2, '0'))
+    );
+    expect(manifest.hours.every(hour => daily.includes(hour.key))).toBe(true);
+    expect(manifest.hours[0]?.events).toBe(1);
+    const firstPart = await env.AUDIT_ARCHIVE.get(manifest.hours[0]?.key ?? '');
+    if (firstPart === null) throw new Error('missing referenced daily part');
+    const firstPartText = await new Response(
+      firstPart.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
+    expect(firstPartText.trim().split('\n')).toHaveLength(1);
+    expect(firstPartText).toContain(LOG_A);
+
+    const object = await env.AUDIT_ARCHIVE.get(hourly[0]);
+    if (object === null) throw new Error('missing hourly archive');
+    const text = await new Response(
+      object.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
+    expect(text).toContain(LOG_A);
+    expect(text).not.toContain('person@example.com');
+    expect(text).not.toContain('raw-agent-string');
+    expect(text).not.toContain('super-secret-value');
+
+    // Axiom received the sanitized CloudEvents envelope, once per exported window.
+    expect(mock.requests.filter(url => url.startsWith(AXIOM_URL)).length).toBeGreaterThan(0);
+
+    // The checkpoint moved, so an immediate rerun has nothing to export.
+    const again = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T10:10:00.000Z'),
+      mock.impl
+    );
+    expect(again).toMatchObject({ status: 'ok', hours: 0, days: 2 });
+    expect(await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly)).toHaveLength(1);
+  });
+
+  it('keeps the checkpoint when Axiom fails, and the retry writes nothing new to R2', async () => {
+    await resetCursor();
+    const logs = [rawLog(LOG_B, '2026-12-08T11:10:00.000Z')];
+    const failing = sink(logs, { axiomFails: true });
+    const failed = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T12:10:00.000Z'),
+      failing.impl
+    );
+    expect(failed).toMatchObject({ status: 'failed' });
+    const stored = await getRegistryDOStub(env).readInfisicalAuditCursor();
+    expect(stored.hourlyThrough).toBeNull();
+
+    const healthy = sink(logs);
+    const retried = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T12:10:00.000Z'),
+      healthy.impl
+    );
+    expect(retried).toMatchObject({ status: 'ok', hours: 1 });
+    const after = await getRegistryDOStub(env).readInfisicalAuditCursor();
+    expect(after.hourlyThrough).toBe('2026-12-08T11:00:00.000Z');
+    // The R2 write is content-addressed, so the retry found the same object.
+    const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
+    expect(hourly.filter(key => key.includes('2026-12-08T11'))).toHaveLength(1);
+  });
+
+  it('does nothing while the exporter is disabled', async () => {
+    const mock = sink([]);
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), INFISICAL_AUDIT_EXPORT_ENABLED: 'false' },
+      new Date('2026-12-08T10:10:00.000Z'),
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'skipped', reason: 'disabled' });
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('shrinks a dense window by time and reads the 1-minute floor completely', async () => {
+    await resetCursor();
+    const START = Date.parse('2026-12-08T13:10:00.000Z');
+    // 1500 events inside 90 seconds: the 112.5 s parent exceeds one page and
+    // splits into 56.25 s leaves, each under one page.
+    const fixture = Array.from({ length: 1500 }, (_, index) =>
+      rawLog(
+        `33333333-3333-4333-8333-${String(index).padStart(12, '0')}`,
+        new Date(START + Math.floor((index * 90_000) / 1500)).toISOString()
+      )
+    );
+    const requests: { start: number; end: number }[] = [];
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') {
+        const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+        return Response.json({ ingested: body.length, failed: 0 });
+      }
+      const start = Date.parse(url.searchParams.get('startDate') ?? '');
+      const end = Date.parse(url.searchParams.get('endDate') ?? '');
+      requests.push({ start, end });
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      const inRange = fixture.filter(log => {
+        const at = Date.parse(log.createdAt);
+        return at >= start && at < end;
+      });
+      return Response.json({ auditLogs: inRange.slice(offset, offset + limit) });
+    };
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-08T14:10:00.000Z'),
+      impl
+    );
+    expect(result).toMatchObject({ status: 'ok', hours: 1 });
+
+    const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
+    const object = await env.AUDIT_ARCHIVE.get(
+      hourly.find(key => key.includes('/2026-12-08T13-')) ?? ''
+    );
+    if (object === null) throw new Error('missing paged archive');
+    const text = await new Response(
+      object.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
+    expect(text.trim().split('\n')).toHaveLength(1500);
+
+    // The hour was split (several start dates) down to 1-minute ranges; the
+    // floor request carries the 1-second overlap.
+    const hourRequests = requests.filter(
+      request =>
+        request.start >= Date.parse('2026-12-08T13:00:00.000Z') &&
+        request.start < Date.parse('2026-12-08T14:00:00.000Z')
+    );
+    expect(new Set(hourRequests.map(request => request.start)).size).toBeGreaterThan(1);
+    // The floor is a 56,250 ms leaf plus the 1 s overlap; never a full minute.
+    const floorRequests = hourRequests.filter(request => request.end - request.start <= 61_000);
+    expect(floorRequests.length).toBeGreaterThan(0);
+  });
+
+  it('records an unexportable hour as a durable gap and keeps later hours moving', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T08:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T08:00:00.000Z',
+      hourlyAnchor: '2026-12-10T08:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: null,
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [],
+      dailyGaps: [],
+      dailyGappedHours: [],
+    });
+
+    // 2000 events inside the 09:10 minute: the 56.25 s leaf is still a full
+    // page, which is a permanent size failure at the floor.
+    const START = Date.parse('2026-12-10T09:10:00.000Z');
+    const fixture = Array.from({ length: 2000 }, (_, index) =>
+      rawLog(
+        `44444444-4444-4444-8444-${String(index).padStart(12, '0')}`,
+        new Date(START + Math.floor((index * 56_000) / 2000)).toISOString()
+      )
+    );
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') {
+        const body = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+        return Response.json({ ingested: body.length, failed: 0 });
+      }
+      const start = Date.parse(url.searchParams.get('startDate') ?? '');
+      const end = Date.parse(url.searchParams.get('endDate') ?? '');
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      const inRange = fixture.filter(log => {
+        const at = Date.parse(log.createdAt);
+        return at >= start && at < end;
+      });
+      return Response.json({ auditLogs: inRange.slice(offset, offset + limit) });
+    };
+
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      impl
+    );
+    expect(result).toMatchObject({ status: 'incomplete', hours: 2, gaps: 1 });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.hourlyGaps).toEqual(['2026-12-10T09:00:00.000Z']);
+    // Delivery stays behind the gap; the scan cursor advances past it.
+    expect(cursor.hourlyThrough).toBe('2026-12-10T08:00:00.000Z');
+    expect(cursor.hourlyScannedThrough).toBe('2026-12-10T11:00:00.000Z');
+    const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
+    expect(hourly.some(key => key.includes('/2026-12-10T10-'))).toBe(true);
+    expect(hourly.some(key => key.includes('/2026-12-10T11-'))).toBe(true);
+    expect(hourly.some(key => key.includes('/2026-12-10T09-'))).toBe(false);
+  });
+
+  it('never clears a permanent hourly gap on a later Infisical response', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: null,
+      hourlyScannedThrough: '2026-12-10T11:00:00.000Z',
+      hourlyAnchor: '2026-12-10T09:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: null,
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: ['2026-12-10T09:00:00.000Z'],
+      dailyGaps: [],
+      dailyGappedHours: [],
+    });
+    const empty = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub([])
+    );
+    expect(empty).toMatchObject({ status: 'incomplete', gaps: 1 });
+    const events = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub([rawLog(LOG_A, '2026-12-10T09:10:00.000Z')])
+    );
+    expect(events).toMatchObject({ status: 'incomplete', gaps: 1 });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.hourlyGaps).toEqual(['2026-12-10T09:00:00.000Z']);
+    expect(cursor.hourlyThrough).toBeNull();
+    expect(cursor.hourlyScannedThrough).toBe('2026-12-10T11:00:00.000Z');
+  });
+
+  it('pending hourly replay coalesces delivery', async () => {
+    const sanitized = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-10T09:10:00.000Z'));
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    const jsonl = infisicalJsonl([sanitized.log]);
+    const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+    const hour = new Date('2026-12-10T09:00:00.000Z');
+    const key = infisicalHourlyKey(hour, digest);
+    await putImmutable(env.AUDIT_ARCHIVE, key, await gzipText(jsonl), 'application/gzip');
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: null,
+      hourlyScannedThrough: '2026-12-10T09:00:00.000Z',
+      hourlyAnchor: '2026-12-10T09:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: null,
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: { hourStart: hour.toISOString(), key, digest },
+      hourlyGaps: [],
+      dailyGaps: [],
+      dailyGappedHours: [],
+    });
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub([])
+    );
+    expect(result).toMatchObject({ status: 'ok' });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.pendingHourly).toBeNull();
+    expect(cursor.hourlyThrough).toBe('2026-12-10T11:00:00.000Z');
+  });
+
+  it('keeps daily delivery pinned before a permanent incomplete day', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T11:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T11:00:00.000Z',
+      hourlyAnchor: '2026-12-10T11:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: '2026-12-08T00:00:00.000Z',
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [],
+      dailyGaps: [],
+      dailyGappedHours: [],
+    });
+    const START = Date.parse('2026-12-08T00:10:00.000Z');
+    const fixture = Array.from({ length: 2000 }, (_, index) =>
+      rawLog(
+        `55555555-5555-4555-8555-${String(index).padStart(12, '0')}`,
+        new Date(START + Math.floor((index * 56_000) / 2000)).toISOString()
+      )
+    );
+    const first = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub(fixture)
+    );
+    expect(first).toMatchObject({ status: 'incomplete', days: 2 });
+    const afterFirst = await registry.readInfisicalAuditCursor();
+    expect(afterFirst.dailyGaps).toEqual(['2026-12-08']);
+    expect(afterFirst.dailyGappedHours).toEqual(['2026-12-08T00:00:00.000Z']);
+    expect(afterFirst.dailyThrough).toBeNull();
+    expect(afterFirst.dailyScannedThrough).toBe('2026-12-09T00:00:00.000Z');
+    const manifestKeys = (await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.daily)).filter(key =>
+      key.includes('/2026-12-08/manifest-')
+    );
+    let manifestGaps: string[] = [];
+    for (const manifestKey of manifestKeys) {
+      const stored = await env.AUDIT_ARCHIVE.get(manifestKey);
+      if (stored === null) continue;
+      const parsed = JSON.parse(await new Response(stored.body).text()) as { gaps?: string[] };
+      if (parsed.gaps?.includes('2026-12-08T00:00:00.000Z')) manifestGaps = parsed.gaps;
+    }
+    expect(manifestGaps).toEqual(['2026-12-08T00:00:00.000Z']);
+    const later = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub([])
+    );
+    expect(later).toMatchObject({ status: 'incomplete', gaps: 1 });
+    const afterLater = await registry.readInfisicalAuditCursor();
+    expect(afterLater.dailyGaps).toEqual(['2026-12-08']);
+    expect(afterLater.dailyGappedHours).toEqual(['2026-12-08T00:00:00.000Z']);
+    expect(afterLater.dailyThrough).toBeNull();
+    expect(afterLater.dailyScannedThrough).toBe('2026-12-09T00:00:00.000Z');
+  });
+
+  it('pulls the daily boundary back when a lookback pass gaps a delivered day', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T11:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T11:00:00.000Z',
+      hourlyAnchor: '2026-12-10T11:00:00.000Z',
+      dailyThrough: '2026-12-08T00:00:00.000Z',
+      dailyScannedThrough: '2026-12-08T00:00:00.000Z',
+      dailyAnchor: '2026-12-06T00:00:00.000Z',
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [],
+      dailyGaps: [],
+      dailyGappedHours: [],
+    });
+    // 2000 events inside one 56-second leaf of 2026-12-08: the lookback pass must record the day
+    // as a permanent size gap even though the delivered boundary had already crossed it.
+    const START = Date.parse('2026-12-08T00:10:00.000Z');
+    const fixture = Array.from({ length: 2000 }, (_, index) =>
+      rawLog(
+        `66666666-6666-4666-8666-${String(index).padStart(12, '0')}`,
+        new Date(START + Math.floor((index * 56_000) / 2000)).toISOString()
+      )
+    );
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub(fixture)
+    );
+    expect(result).toMatchObject({ status: 'incomplete', days: 2, gaps: 1 });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.dailyGaps).toEqual(['2026-12-08']);
+    // The boundary stops on the healthy day before the gap; the scan still moved past it.
+    expect(cursor.dailyThrough).toBe('2026-12-07T00:00:00.000Z');
+    expect(cursor.dailyScannedThrough).toBe('2026-12-09T00:00:00.000Z');
+  });
+
+  it('resumes a paused dailyProgress from its pending part without refetching', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T11:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T11:00:00.000Z',
+      hourlyAnchor: '2026-12-10T11:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: '2026-12-08T00:00:00.000Z',
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [],
+      dailyGaps: [],
+      dailyGappedHours: [],
+    });
+    const events = [rawLog(LOG_A, '2026-12-08T00:10:00.000Z')];
+    const axiomDown = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') return new Response('down', { status: 503 });
+      return rangeStub(events)(input, init);
+    };
+    await runInfisicalAuditExport(testEnv(TOKEN), new Date('2026-12-10T12:10:00.000Z'), axiomDown);
+    const paused = await registry.readInfisicalAuditCursor();
+    expect(paused.dailyProgress?.day).toBe('2026-12-08T00:00:00.000Z');
+    expect(paused.dailyProgress?.hours['00']).toMatchObject({ events: 1, posted: false });
+    const requests: string[] = [];
+    const healthyBase = rangeStub(events);
+    const healthy = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      requests.push(input instanceof Request ? input.url : String(input));
+      return healthyBase(input, init);
+    };
+    const resumed = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      healthy
+    );
+    expect(resumed).toMatchObject({ status: 'ok' });
+    expect(requests[0]?.startsWith(AXIOM_URL)).toBe(true);
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.dailyProgress).toBeNull();
+    expect(cursor.dailyGaps).toEqual([]);
+    expect(cursor.dailyThrough).toBe('2026-12-09T00:00:00.000Z');
+  });
+  it('does not advance the daily scan when the gap ledger is at capacity', async () => {
+    const registry = getRegistryDOStub(env);
+    const fullLedger = Array.from({ length: 200 }, (_, index) =>
+      new Date(Date.parse('2025-01-01T00:00:00.000Z') + index * 86_400_000)
+        .toISOString()
+        .slice(0, 10)
+    );
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T11:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T11:00:00.000Z',
+      hourlyAnchor: '2026-12-10T11:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: null,
+      dailyAnchor: '2026-12-08T00:00:00.000Z',
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [],
+      dailyGaps: fullLedger,
+      dailyGappedHours: [],
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const START = Date.parse('2026-12-08T00:10:00.000Z');
+    const fixture = Array.from({ length: 2000 }, (_, index) =>
+      rawLog(
+        `55555555-5555-4555-8555-${String(index).padStart(12, '0')}`,
+        new Date(START + Math.floor((index * 56_000) / 2000)).toISOString()
+      )
+    );
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      rangeStub(fixture)
+    );
+    expect(result).toMatchObject({ status: 'incomplete', gaps: 200 });
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.dailyGaps).toHaveLength(200);
+    expect(cursor.dailyGaps).not.toContain('2026-12-08');
+    expect(cursor.dailyScannedThrough).toBeNull();
+    expect(cursor.dailyThrough).toBeNull();
+    expect(
+      logged.mock.calls.some(call =>
+        String(call[0]).includes('"event":"infisical_audit.gap_capacity_reached"')
+      )
+    ).toBe(true);
+    logged.mockRestore();
+  });
+  it('reconciles a late event on a healthy hour of a permanently gapped day', async () => {
+    const registry = getRegistryDOStub(env);
+    await registry.writeInfisicalAuditCursor({
+      hourlyThrough: '2026-12-10T11:00:00.000Z',
+      hourlyScannedThrough: '2026-12-10T11:00:00.000Z',
+      hourlyAnchor: '2026-12-10T11:00:00.000Z',
+      dailyThrough: null,
+      dailyScannedThrough: '2026-12-09T00:00:00.000Z',
+      dailyAnchor: '2026-12-08T00:00:00.000Z',
+      axiomDigests: {},
+      dailyProgress: null,
+      hourlyDeferredAttempts: 0,
+      pendingHourly: null,
+      hourlyGaps: [],
+      dailyGaps: ['2026-12-08'],
+      dailyGappedHours: ['2026-12-08T09:00:00.000Z'],
+    });
+    const requests: string[] = [];
+    const axiomBodies: string[] = [];
+    const base = rangeStub([rawLog(LOG_A, '2026-12-08T10:10:00.000Z')]);
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : String(input);
+      requests.push(url);
+      if (url.startsWith(AXIOM_URL)) axiomBodies.push(String(init?.body ?? ''));
+      return base(input, init);
+    };
+    const result = await runInfisicalAuditExport(
+      testEnv(TOKEN),
+      new Date('2026-12-10T12:10:00.000Z'),
+      impl
+    );
+    expect(result).toMatchObject({ status: 'incomplete', gaps: 1 });
+    expect(axiomBodies.join('')).toContain(LOG_A);
+    expect(requests.some(url => url.includes('startDate=2026-12-08T09%3A00%3A00.000Z'))).toBe(
+      false
+    );
+    expect(requests.some(url => url.includes('startDate=2026-12-08T10%3A00%3A00.000Z'))).toBe(true);
+    const cursor = await registry.readInfisicalAuditCursor();
+    expect(cursor.dailyGaps).toEqual(['2026-12-08']);
+    expect(cursor.dailyGappedHours).toEqual(['2026-12-08T09:00:00.000Z']);
+    expect(cursor.dailyThrough).toBeNull();
+    expect(cursor.dailyScannedThrough).toBe('2026-12-09T00:00:00.000Z');
+  });
+});

@@ -35,7 +35,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
   });
 
   test('answers 502 while the rollup has no rows in the window', async () => {
-    await insertLeaderboardUsage([{ usage_date: utcDaysAgo(0) }, { usage_date: utcDaysAgo(8) }]);
+    await insertLeaderboardUsage([{ usage_date: utcDaysAgo(0) }, { usage_date: utcDaysAgo(31) }]);
 
     const response = await GET();
 
@@ -43,12 +43,12 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
-  test('reads the seven complete UTC days before today', async () => {
+  test('reads the 30 complete UTC days before today', async () => {
     await insertLeaderboardUsage([
       { usage_date: utcDaysAgo(0), input_tokens: 1, output_tokens: 0 },
       { usage_date: utcDaysAgo(1), input_tokens: 10, output_tokens: 5 },
-      { usage_date: utcDaysAgo(7), input_tokens: 20, output_tokens: 0 },
-      { usage_date: utcDaysAgo(8), input_tokens: 40, output_tokens: 0 },
+      { usage_date: utcDaysAgo(30), input_tokens: 20, output_tokens: 0 },
+      { usage_date: utcDaysAgo(31), input_tokens: 40, output_tokens: 0 },
     ]);
 
     const response = await GET();
@@ -58,7 +58,7 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(await response.json()).toEqual([
       { usageDate: utcDaysAgo(1), model: 'model', mode: 'code', tokens: 15 },
-      { usageDate: utcDaysAgo(7), model: 'model', mode: 'code', tokens: 20 },
+      { usageDate: utcDaysAgo(30), model: 'model', mode: 'code', tokens: 20 },
     ]);
   });
 
@@ -155,6 +155,26 @@ describe('GET /api/public/leaderboard-model-usage', () => {
       { usageDate: yesterday, model: 'model', mode: 'ask', tokens: 400 },
       { usageDate: yesterday, model: 'model', mode: 'debug', tokens: 300 },
       { usageDate: yesterday, model: 'model', mode: null, tokens: 200 },
+    ]);
+  });
+
+  test('merges legacy mode aliases with their canonical modes without matching custom names', async () => {
+    await insertLeaderboardUsage([
+      { mode: 'code', input_tokens: 70, output_tokens: 0 },
+      { mode: 'Build', input_tokens: 30, output_tokens: 0 },
+      { mode: 'plan', input_tokens: 50, output_tokens: 0 },
+      { mode: 'Architect', input_tokens: 20, output_tokens: 0 },
+      { mode: 'custom-build', input_tokens: 10, output_tokens: 0 },
+      { mode: 'custom-architect', input_tokens: 5, output_tokens: 0 },
+      { mode: 'orchestrator', input_tokens: 1, output_tokens: 0 },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      { usageDate: yesterday, model: 'model', mode: 'code', tokens: 100 },
+      { usageDate: yesterday, model: 'model', mode: 'plan', tokens: 70 },
+      { usageDate: yesterday, model: 'model', mode: null, tokens: 16 },
     ]);
   });
 

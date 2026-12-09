@@ -28,6 +28,31 @@ export type CloudAgentErrorFields = {
 export const UNCONFIRMED_SESSION_REGISTRATION_MESSAGE =
   'Session registration could not be confirmed.';
 
+/**
+ * The Worker's answer for a Cloud Agent session it could not authorize because the
+ * secret that seals the runtime authorization could not be read from the secret store.
+ * The read is retryable, so the Worker answers SERVICE_UNAVAILABLE and the caller may
+ * send the prepare again. The message names no secret.
+ */
+export const SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE = 'Authentication unavailable';
+
+/** Whether a Worker answer is the retryable authorization-unavailable prepare failure. */
+export function isRetryableSessionAuthorizationUnavailable(
+  code: string | undefined,
+  message: string
+): boolean {
+  return code === 'SERVICE_UNAVAILABLE' && message === SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE;
+}
+
+/**
+ * The worker's client error code for an Agent board or background activity read
+ * whose wrapper socket stayed lost after the single replay. The read answers a
+ * retryable 503, both readers retry with backoff, and the worker logs the loss
+ * in Axiom. The web Sentry initializer drops that expected outcome; every other
+ * worker failure keeps its report.
+ */
+export const WRAPPER_SOCKET_LOSS_ERROR_CODE = 'WRAPPER_SOCKET_LOSS';
+
 export const UNCONFIRMED_INITIAL_ADMISSION_MESSAGE =
   'Initial session admission could not be confirmed';
 
@@ -40,8 +65,16 @@ export const SESSION_READ_UNAVAILABLE_MESSAGES = {
   getSessionMetadataSummary: 'Session summary is temporarily unavailable',
   getSession: 'Session state is temporarily unavailable',
   getMessageResult: 'Message result is temporarily unavailable',
+  getTurnResult: 'Turn result is temporarily unavailable',
   getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
   getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
+  /**
+   * The artifacts list is a procedure, not a Session DO read: it reads session
+   * metadata but answers its own retryable copy. A session that exists in the
+   * database and is not registered in its DO yet is not missing, so the read
+   * answers this copy and the panel retries it.
+   */
+  listWorkspaceArtifacts: 'Workspace artifacts are temporarily unavailable',
 } as const;
 
 export function sessionReadUnavailableMessage(error: unknown): string | undefined {

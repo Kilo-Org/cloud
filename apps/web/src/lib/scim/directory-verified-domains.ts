@@ -7,13 +7,14 @@ import 'server-only';
  *
  * Directory sync binds a Kilo account to a directory user's address, which for
  * a pre-existing account means taking that account over. The organization's
- * single `sso_domain` is too narrow for that: an enterprise routinely runs
- * several mail domains through one directory, and only one of them can be the
- * SSO authority (Policy Resolution rules 4 and 6). So the bind is also allowed
- * for any other domain the organization owns, and WorkOS's `verified` state is
- * the bar — whichever route reached it, a DNS TXT record or a dashboard tick.
- * Both are set through the WorkOS organization that the directory is bound to,
- * so the verified state is the organization's claim to the domain.
+ * SSO domains are too narrow for that: an enterprise routinely runs several
+ * mail domains through one directory, and an organization may claim several of
+ * them, but the identity provider can verify domains the SSO policy does not
+ * list. So the bind is also allowed for any other domain the organization
+ * owns, and WorkOS's `verified` state is the bar — whichever route reached it,
+ * a DNS TXT record or a dashboard tick. Both are set through the WorkOS
+ * organization that the directory is bound to, so the verified state is the
+ * organization's claim to the domain.
  *
  * This is deliberately not read from the `dsync.activated` payload. That
  * event's domain objects are `{object, id, domain}` only — no `state` — so the
@@ -42,6 +43,22 @@ export class VerifiedDomainLookupError extends Error {}
  * (`.specs/organization-sso.md`, Directory Sync rule 7).
  */
 export class VerifiedDomainOwnerMissingError extends Error {}
+
+/**
+ * Lowercased domains the WorkOS organization verified specifically through DNS.
+ *
+ * Adoption takes over a whole pre-existing organization, not one account, so it
+ * holds a stronger bar than rule 13's verified state: a dashboard assertion is
+ * evidence of access to the WorkOS dashboard, while DNS is evidence the
+ * customer controls the domain. Reads an organization the caller already
+ * fetched, so adoption does not ask WorkOS twice.
+ */
+export function dnsVerifiedDomains(organization: Organization): string[] {
+  return (organization.domains ?? [])
+    .filter(domain => domain.state === 'verified' && domain.verificationStrategy === 'dns')
+    .map(domain => domain.domain.trim().toLowerCase())
+    .filter(domain => domain !== '');
+}
 
 /**
  * Lowercased domains the organization has verified.

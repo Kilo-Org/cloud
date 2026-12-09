@@ -4,6 +4,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
+  accounts,
   refreshGrants,
   thirdPartyClients,
   thirdPartyConsents,
@@ -12,7 +13,14 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
-import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import {
+  browserSessionSatisfiesOrgSsoById,
+  orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -27,6 +35,7 @@ import type {
 
 export async function selectedOrgMcpGrantIsCurrent(
   tx: UtsDb,
+  authority: OrgAuthorityAnswer | null,
   accountId: string,
   grantId: string,
   clientId: string,
@@ -50,6 +59,7 @@ export async function selectedOrgMcpGrantIsCurrent(
     .innerJoin(client, eq(client.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
     .innerJoin(token, eq(token.familyId, family.id))
+    .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
     .where(
       and(
         eq(family.id, grantId),
@@ -71,10 +81,11 @@ export async function selectedOrgMcpGrantIsCurrent(
   if (!source || source.browserId === null) return false;
   const browser = await selectedOrgSsoFromBrowser(
     tx,
+    authority,
     source.browserId,
     accountId,
-    orgId,
-    source.authTime
+    source.authTime,
+    orgId
   );
   return (
     browser !== null &&
@@ -102,9 +113,50 @@ async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
   return row;
 }
 
+/**
+ * Whether a family still holds its selected organization's live authority. A device-approved
+ * family carries no activation of its own, so it binds to the browser session that approved it:
+ * rotating the organization's current activation then invalidates the family. Every other
+ * org-bound family (an authorization-code grant) carries the proof it was issued under, which must
+ * still name the organization's live authority; a missing membership or a changed connection
+ * refuses it. A policy that requires SSO is decided by the live proof, never by a stored one.
+ */
+export async function familyOrgAuthorityIsCurrent(
+  tx: UtsDb,
+  family: {
+    accountId: string;
+    orgId: string | null;
+    amr: readonly string[];
+    browserSessionId: string | null;
+    connection: string | null;
+    organization: string | null;
+  },
+  authority: OrgAuthorityAnswer | null
+): Promise<boolean> {
+  if (family.orgId === null) return true;
+  if (family.amr.includes('device_grant')) {
+    const requirement = selectedOrgSsoRequirement(authority);
+    if (requirement === 'not_member') return false;
+    if (requirement !== 'required') return true;
+    return family.browserSessionId !== null
+      ? await browserSessionSatisfiesOrgSsoById(
+          tx,
+          authority,
+          family.browserSessionId,
+          family.accountId
+        )
+      : false;
+  }
+  return selectedOrgAuthorityIsCurrent(authority, {
+    connection: family.connection,
+    organization: family.organization,
+  });
+}
+
 export async function refreshThirdParty(
   tx: UtsDb,
-  input: ThirdPartyRefreshInput
+  input: ThirdPartyRefreshInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<ThirdPartyRefreshResult> {
   const [selected] = await tx
     .select({
@@ -130,6 +182,7 @@ export async function refreshThirdParty(
     if (
       !(await selectedOrgMcpGrantIsCurrent(
         tx,
+        authority,
         selected.accountId,
         selected.id,
         input.clientId,
@@ -165,7 +218,10 @@ export async function refreshThirdParty(
   }
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
-  const chosen = selectTokenScopes(grant.scopes, input, null);
+  if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority)))
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  const role = orgAuthorityRole(authority);
+  const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
   await tx.insert(thirdPartyRotatedTokens).values({
@@ -211,7 +267,7 @@ export async function refreshThirdParty(
     subjectId: grant.accountId,
     familyId: grant.id,
     orgId: grant.orgId,
-    orgRole: null,
+    orgRole: role,
     authTime: new Date(grant.authTime),
     amr: grant.amr,
     scopes: chosen.scopes,

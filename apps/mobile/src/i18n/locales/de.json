@@ -3683,7 +3683,8 @@
       "alreadyMember": "Diese Person ist bereits Mitglied dieser Organisation.",
       "seatsFull": "Alle Plätze sind belegt ({{used}}/{{total}}). Bitte einen Organisationsinhaber, Plätze hinzuzufügen, bevor du weitere Mitglieder einlädst.",
       "seatsFullCanInviteBilling": "Alle Plätze sind belegt ({{used}}/{{total}}). Du kannst weiterhin Abrechnungsmanager einladen, die keinen Platz belegen.",
-      "noSeatsAvailable": "Alle Plätze sind belegt. Bitte einen Organisationsinhaber, Plätze hinzuzufügen, bevor du weitere Mitglieder einlädst."
+      "noSeatsAvailable": "Alle Plätze sind belegt. Bitte einen Organisationsinhaber, Plätze hinzuzufügen, bevor du weitere Mitglieder einlädst.",
+      "oneTimeLinkNote": "Teile oder kopiere diesen Einladungslink, bevor du schließt."
     },
     "invoices": {
       "downloadA11y": "Rechnung {{number}}, {{amount}}, {{date}}, {{status}} herunterladen",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Dieses Gerät konnte nicht bestätigt werden. Versuche es erneut.",
     "couldNotOpenBrowser": "Der Browser konnte nicht geöffnet werden. Bitte versuche es erneut.",
     "signInTimedOut": "Die Zeit für die Anmeldung ist abgelaufen. Bitte versuche es erneut.",
-    "tooManySignInAttempts": "Du hast zu viele Anmeldeversuche unternommen. Bitte warte einen Moment und versuche es erneut."
+    "tooManySignInAttempts": "Du hast zu viele Anmeldeversuche unternommen. Bitte warte einen Moment und versuche es erneut.",
+    "emailLinkSent": "Wir haben dir einen Anmeldelink an deine E-Mail-Adresse geschickt. Öffne ihn, um dich anzumelden, oder wähle „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Anmeldecodes sind für diese E-Mail-Adresse vorübergehend nicht verfügbar. Verwende den Anmeldelink in deinem Posteingang oder wähle „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {

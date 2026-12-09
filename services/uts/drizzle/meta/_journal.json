@@ -316,6 +316,111 @@
       "when": 1796515202000,
       "tag": "0044_drop_dead_uts_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796515203000,
+      "tag": "0045_third_party_device_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796689360938,
+      "tag": "0046_network_email_sign_in_starts",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796689374168,
+      "tag": "0047_network_email_sign_in_starts_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796689375168,
+      "tag": "0048_kid_revocation_operator_role",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796709411781,
+      "tag": "0049_secret_crud_confirmations",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796709413413,
+      "tag": "0050_secret_crud_confirmations_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796747312479,
+      "tag": "0051_org_mirror_reader_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1796747340618,
+      "tag": "0052_org_mirror_reader_triggers",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796748169510,
+      "tag": "0053_org_mirror_reader_backfill_flows",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796748171539,
+      "tag": "0054_org_mirror_reader_backfill_methods",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1796752235928,
+      "tag": "0055_credential_recovery_operator",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1796768735704,
+      "tag": "0056_drop_org_authority_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796789440495,
+      "tag": "0057_workflow_grant_migration_durability",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796789450927,
+      "tag": "0058_workflow_grant_migration_access_and_recovery_idempotency",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796797844346,
+      "tag": "0059_recovery_lock_version_and_long_tx",
+      "breakpoints": true
     }
   ]
 }

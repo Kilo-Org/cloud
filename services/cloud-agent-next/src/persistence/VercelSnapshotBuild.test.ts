@@ -14,7 +14,11 @@ import {
 import { encodeVercelProviderRef } from '../sandbox-control/vercel-provider.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
 import { RUNTIME_TOOLCHAIN, TOOLCHAIN_TOOLS } from '../shared/runtime-toolchain.js';
-import { GH_STACK_INSTALL_PATH, RUNTIME_DISTRIBUTION } from '../shared/runtime-distribution.js';
+import {
+  BASE_REQUIRED_BINARIES,
+  GH_STACK_INSTALL_PATH,
+  RUNTIME_DISTRIBUTION,
+} from '../shared/runtime-distribution.js';
 import { VERCEL_BASE_VERIFICATION } from '../byoc/vercel-runtime-base.js';
 
 const mocks = vi.hoisted(() => {
@@ -126,13 +130,6 @@ vi.mock('../agent-sandbox/vercel/vercel-sandbox-rest-client.js', () => ({
   },
 }));
 
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: async (
-    getStub: () => unknown,
-    operation: (stub: unknown) => Promise<unknown>
-  ): Promise<unknown> => operation(getStub()),
-}));
-
 vi.mock('../logger.js', () => ({
   logger: {
     withFields: () => ({
@@ -231,6 +228,17 @@ function createStorage(database: DatabaseSync) {
     }),
     deleteAlarm: vi.fn(async () => {
       alarm = null;
+    }),
+    /** Mirrors the SQLite backend: the whole database, tables included, is gone. */
+    deleteAll: vi.fn(async () => {
+      alarm = null;
+      for (const table of database
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()) {
+        const name = table.name;
+        if (typeof name !== 'string' || name.startsWith('sqlite_')) continue;
+        database.exec(`DROP TABLE IF EXISTS "${name}"`);
+      }
     }),
     getAlarm: vi.fn(async () => alarm),
   };
@@ -2520,9 +2528,7 @@ describe('VercelSnapshotBuild runtime preparation', () => {
     const command = mocks.client.executeCommand.mock.calls[0]?.[1];
     expect(command.args[1]).toContain(RUNTIME_TOOLCHAIN.bun.url);
     expect(command.args[1]).not.toContain('https://registry.npmjs.org/@kilocode/cli/');
-    expect(command.args[1]).toContain(
-      'for binary in bun node npm npx pnpm git git-lfs gh glab rg; do'
-    );
+    expect(command.args[1]).toContain(`for binary in ${BASE_REQUIRED_BINARIES.join(' ')}; do`);
     expect(command.args[1]).not.toContain('kilocode-control-plane-wrapper');
     expect(storedRow(fixture)).toMatchObject({
       step: 'snapshot_builder',

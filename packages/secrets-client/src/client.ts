@@ -7,11 +7,18 @@ import {
   type BundleResult,
   type OkBundle,
 } from '@kilocode/sts-contracts';
-import { SecretUnavailableError } from './errors';
+import { SecretTransportError, SecretUnavailableError } from './errors';
+import type { SecretUnavailableCode } from './errors';
 import type { Secrets, SecretsExecutionContext, SecretsSnapshot, SecretsValues } from './types';
 
+/**
+ * A transport answer: the result, and the HTTP status the transport observed. A binding answer
+ * carries no status, because no HTTP response produced it.
+ */
+export type BundleAnswer = { result: BundleResult; httpStatus?: number };
+
 /** Sends one bundle request and returns the validated result; a transport error rejects. */
-export type BundleTransport = (request: BundleRequest) => Promise<BundleResult>;
+export type BundleTransport = (request: BundleRequest) => Promise<BundleResult | BundleAnswer>;
 
 /**
  * Raised by a transport when STS refused the identity but the source that issues identities did
@@ -61,6 +68,15 @@ function backoffMs(failures: number): number {
   return step - Math.random() * step * 0.25;
 }
 
+/** A classified transport failure keeps its code; any other rejection is an upstream failure. */
+function codeOf(cause: unknown): SecretUnavailableCode {
+  return cause instanceof SecretTransportError ? cause.code : 'upstream_unavailable';
+}
+
+function retryAfterOf(cause: unknown): number | undefined {
+  return cause instanceof SecretTransportError ? cause.retryAfterSeconds : undefined;
+}
+
 type NotModifiedResult = Extract<BundleResult, { status: 'not_modified' }>;
 type UnavailableResult = Extract<BundleResult, { status: 'unavailable' }>;
 
@@ -69,7 +85,7 @@ type Outcome =
   | { kind: 'not_modified'; result: NotModifiedResult }
   | { kind: 'denied' }
   | { kind: 'pending_denial'; error: SecretUnavailableError }
-  | { kind: 'unavailable'; result: UnavailableResult }
+  | { kind: 'unavailable'; result: UnavailableResult; httpStatus?: number }
   | { kind: 'transport_error'; cause: unknown };
 
 type CachedBundle = {
@@ -190,7 +206,11 @@ export function createSecrets(transport: BundleTransport): Secrets {
     fail(
       current.attempt,
       new SecretUnavailableError('unavailable', {
-        cause: new Error(`STS did not answer within ${ATTEMPT_TIMEOUT_MS} ms`),
+        code: 'timeout',
+        cause: new SecretTransportError(
+          'timeout',
+          `STS did not answer within ${ATTEMPT_TIMEOUT_MS} ms`
+        ),
       }),
       current.attempt.startedAt + ATTEMPT_TIMEOUT_MS,
       0
@@ -209,7 +229,11 @@ export function createSecrets(transport: BundleTransport): Secrets {
           fail(
             attempt,
             new SecretUnavailableError('unavailable', {
-              cause: new Error('STS answered not_modified for an ETag this client did not send'),
+              code: 'malformed_response',
+              cause: new SecretTransportError(
+                'malformed_response',
+                'STS answered not_modified for an ETag this client did not send'
+              ),
             }),
             at,
             0
@@ -244,17 +268,37 @@ export function createSecrets(transport: BundleTransport): Secrets {
           retryAt: at + PENDING_DENIAL_RETRY_MS,
         };
         return;
-      case 'unavailable':
+      case 'unavailable': {
+        const retryAfterSeconds = outcome.result.retryAfterSeconds;
         fail(
           attempt,
-          new SecretUnavailableError('unavailable'),
+          new SecretUnavailableError('unavailable', {
+            code: 'upstream_unavailable',
+            retryAfterSeconds,
+            cause: new SecretTransportError('upstream_unavailable', 'STS answered unavailable', {
+              status: outcome.httpStatus,
+              retryAfterSeconds,
+            }),
+          }),
           at,
-          outcome.result.retryAfterSeconds * 1000
+          retryAfterSeconds * 1000
         );
         return;
-      case 'transport_error':
-        fail(attempt, new SecretUnavailableError('unavailable', { cause: outcome.cause }), at, 0);
+      }
+      case 'transport_error': {
+        const cause = outcome.cause;
+        fail(
+          attempt,
+          new SecretUnavailableError('unavailable', {
+            code: codeOf(cause),
+            retryAfterSeconds: retryAfterOf(cause),
+            cause,
+          }),
+          at,
+          0
+        );
         return;
+      }
     }
   }
 
@@ -309,7 +353,11 @@ export function createSecrets(transport: BundleTransport): Secrets {
   function usable(bundle: CachedBundle, at: number): CachedBundle {
     if (pastStaleLimit(bundle, at)) {
       throw new SecretUnavailableError('unavailable', {
-        cause: new Error('the held bundle is past the 24 hour stale limit'),
+        code: 'upstream_unavailable',
+        cause: new SecretTransportError(
+          'upstream_unavailable',
+          'the held bundle is past the 24 hour stale limit'
+        ),
       });
     }
     return bundle;
@@ -376,7 +424,11 @@ export function createSecrets(transport: BundleTransport): Secrets {
             }
             if (at >= giveUpAt) {
               throw new SecretUnavailableError('unavailable', {
-                cause: new Error('STS sent no bundle before this read gave up'),
+                code: 'timeout',
+                cause: new SecretTransportError(
+                  'timeout',
+                  'STS sent no bundle before this read gave up'
+                ),
               });
             }
             await waitFor(owned, Math.min(timesOutAt, giveUpAt));
@@ -465,6 +517,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
         fetchedAt: bundle.fetchedAt,
         stale: bundle.stale || Date.now() - bundle.receivedAt >= CACHE_TTL_MS,
         values,
+        missing: new Set([...wanted].filter(name => bundle.missing.has(name))),
       };
     },
     async snapshot(ctx): Promise<SecretsSnapshot> {
@@ -496,18 +549,38 @@ async function requestBundle(
   ifNoneMatch: string | undefined
 ): Promise<Outcome> {
   const request: BundleRequest = ifNoneMatch === undefined ? {} : { ifNoneMatch };
-  let result: BundleResult;
+  let raw: BundleResult | BundleAnswer;
   try {
-    result = BundleResultSchema.parse(await transport(request));
+    raw = await transport(request);
   } catch (cause) {
     if (cause instanceof PendingIdentityDenialError) {
       return {
         kind: 'pending_denial',
-        error: new SecretUnavailableError('unavailable', { cause }),
+        // STS refused an identity its source has not settled: the client asks again after a
+        // backoff, so this is transient and never the terminal `denied` code.
+        error: new SecretUnavailableError('unavailable', {
+          code: 'upstream_unavailable',
+          cause,
+        }),
       };
     }
     return { kind: 'transport_error', cause };
   }
+  const answer = 'result' in raw ? raw : { result: raw };
+  // The HTTP transport validates its own body; a binding transport answers raw data, so the
+  // client keeps the contract check here and classifies a mismatch as a broken answer.
+  const parsed = BundleResultSchema.safeParse(answer.result);
+  if (!parsed.success) {
+    return {
+      kind: 'transport_error',
+      cause: new SecretTransportError(
+        'malformed_response',
+        'STS answered a result that does not match the bundle contract',
+        { cause: parsed.error }
+      ),
+    };
+  }
+  const result = parsed.data;
   switch (result.status) {
     case 'ok':
       return { kind: 'ok', result };
@@ -516,6 +589,6 @@ async function requestBundle(
     case 'denied':
       return { kind: 'denied' };
     case 'unavailable':
-      return { kind: 'unavailable', result };
+      return { kind: 'unavailable', result, httpStatus: answer.httpStatus };
   }
 }

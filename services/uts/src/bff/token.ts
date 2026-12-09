@@ -17,7 +17,7 @@ import {
   tokenSelection,
 } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
-import { needsStepUp } from '../scopes/policy';
+import { needsPerSessionMint } from '../scopes/policy';
 import { browserSessionHandleOfExchange, isRandomCredential, sha256 } from '../token/credentials';
 import { tokenResponseBody } from '../token/mint';
 import {
@@ -51,12 +51,14 @@ function refuseDpop(request: Request): Response | null {
 
 /** Scopes restricted to a per-session mint are not accepted by browser exchanges. */
 function stepUpRefusal(scopes: readonly string[], deps: WebClientDeps): Response | null {
-  if (scopes.some(isPersonalRuntimeControlScope)) {
-    return oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session');
-  }
-  return needsStepUp(scopes, deps.scopes)
-    ? oauthError('invalid_scope', 400, 'a scope that needs a step-up is minted only per session')
-    : null;
+  if (!needsPerSessionMint(scopes, deps.scopes)) return null;
+  return scopes.some(isPersonalRuntimeControlScope)
+    ? oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session')
+    : oauthError(
+        'invalid_scope',
+        400,
+        'a staff or step-up scope is minted only per browser session'
+      );
 }
 
 /** Signs the session's tokens with the session id as `sid`, then answers with the session. */
@@ -163,6 +165,11 @@ async function exchangeWebCode(
   );
   if (result.outcome === 'assertion_replay') return invalidClient();
   if (result.outcome === 'inspected') return jsonResponse({ subject: result.subject }, 200);
+  // A prepared hold masks the account of a valid code: the same callback can complete once it
+  // aborts, and the code was not consumed, so the browser keeps its transaction and retries.
+  if (result.outcome === 'account_held') {
+    return jsonResponse({ error: 'account_held' }, 503, { 'Retry-After': '2' });
+  }
   if (result.outcome !== 'issued') return grantError(result.outcome);
   return await sessionGrant(deps, result, result.session, handle, {});
 }

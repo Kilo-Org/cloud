@@ -25,7 +25,6 @@ import { logger, withLogTags } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 
@@ -46,6 +45,10 @@ import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { authorizeBotExecution } from './session-execution.js';
+import {
+  CODE_REVIEW_PLATFORM,
+  isTrustedCodeReviewAllocationOrigin,
+} from '../../session-identity.js';
 
 type SessionPrepareHandlers = {
   prepareSession: typeof prepareSessionHandler;
@@ -60,11 +63,7 @@ async function loadCallbackSession(
   userId: string,
   sessionId: string
 ): Promise<SessionMetadata | null> {
-  return withDORetry(
-    () => getSandboxSessionStub(ctx.env, userId, sessionId),
-    stub => stub.getMetadata(),
-    'getMetadata'
-  );
+  return getSandboxSessionStub(ctx.env, userId, sessionId).getMetadata();
 }
 
 /**
@@ -95,11 +94,7 @@ async function validateCallbackTarget(
   const sessionId = targetSessionId ?? target.launchingSessionId;
   const [targetSession, workspace] = await Promise.all([
     sessionId === undefined ? null : loadCallbackSession(ctx, authority.ownerId, sessionId),
-    withDORetry(
-      () => getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId),
-      stub => stub.describe(),
-      'describe'
-    ),
+    getWorkspaceStub(ctx.env, authority.ownerId, authority.parentSessionId).describe(),
   ]);
   if (targetSessionId === null && workspace.worktreeId === null) {
     throw new TRPCError({
@@ -296,6 +291,7 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
       kilocodeOrganizationId: input.kilocodeOrganizationId,
       createdOnPlatform: input.createdOnPlatform,
       clientProvenance: input.clientProvenance,
+      ...(input.workspaceContinuation ? { workspaceContinuation: true } : {}),
       shallow: input.shallow,
       operationKey: input.operationKey,
       kiloSessionId: 'kiloSessionId' in input ? input.kiloSessionId : undefined,
@@ -323,6 +319,17 @@ const prepareSessionHandler = internalApiProtectedProcedure
   .output(PrepareSessionOutput)
   .mutation(async ({ input, ctx }) => {
     return withLogTags({ source: 'prepareSession' }, async () => {
+      if (
+        input.workspaceContinuation &&
+        (ctx.cloudAgentAuthority !== undefined ||
+          ctx.botId !== undefined ||
+          ctx.botWorkGrant !== undefined)
+      ) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Workspace continuation requires a user session',
+        });
+      }
       const utsPrepareBearer = ctx.utsPrepareBearer;
       if (
         utsPrepareBearer !== undefined &&
@@ -358,6 +365,27 @@ const prepareSessionHandler = internalApiProtectedProcedure
         callbackTarget,
         createdOnPlatform: ctx.botWorkGrant?.platform ?? input.createdOnPlatform,
       });
+      // The prepare schema accepts an allocation with any origin, so this is the
+      // one place that proves the caller may combine it with code review. A
+      // public request keeps the previous rejection; only the code-review
+      // Worker's service token or its `code-review` bot grant admits it.
+      if (
+        request.runtime?.sandboxAllocation !== undefined &&
+        request.options?.createdOnPlatform === CODE_REVIEW_PLATFORM &&
+        !isTrustedCodeReviewAllocationOrigin({
+          ...(ctx.internalServiceWorkload === undefined
+            ? {}
+            : { internalServiceWorkload: ctx.internalServiceWorkload }),
+          ...(ctx.botWorkGrant === undefined
+            ? {}
+            : { botGrantPlatform: ctx.botWorkGrant.platform }),
+        })
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Sandbox allocation cannot be combined with code review',
+        });
+      }
       const grant = ctx.botWorkGrant;
       if (grant && 'scope' in grant.binding) {
         if (!grant.launch || request.clone || request.options?.kiloSessionId !== undefined)
@@ -406,6 +434,9 @@ const prepareSessionHandler = internalApiProtectedProcedure
         cloudAgentAuthority: ctx.cloudAgentAuthority,
         utsPrepareBearer,
         botWorkGrant: ctx.botWorkGrant,
+        ...(ctx.internalServiceWorkload === undefined
+          ? {}
+          : { internalServiceWorkload: ctx.internalServiceWorkload }),
         ...(sidebarAdmission === null ? {} : { sidebarAdmission }),
       };
       const billingOrigin = {
@@ -413,28 +444,27 @@ const prepareSessionHandler = internalApiProtectedProcedure
           ? 'cloud-agent'
           : requestWithProfile.options?.createdOnPlatform,
       };
-      // Admit into the operation ledger only when the client supplied an
-      // `operationKey` AND the effective `autoInitiate` is true. Otherwise the
-      // key is ignored and the legacy split-flow behavior is preserved.
+      // Workspace continuation uses the ledger to register and clone without a turn.
+      const createImmediately = input.workspaceContinuation || input.autoInitiate === true;
       const result =
-        input.autoInitiate === true && operationKey
+        createImmediately && operationKey
           ? await createSessionWithLedger(requestWithProfile, registrationContext, {
               ...billingOrigin,
               operationKey,
               startedAt: Date.now(),
             })
-          : input.autoInitiate === true
+          : createImmediately
             ? await startNewSession(requestWithProfile, registrationContext, billingOrigin)
             : await registerNewSession(requestWithProfile, registrationContext, {
                 ...billingOrigin,
                 signal: ctx.request.signal,
               });
       if (sidebarAdmission !== null && 'replayed' in result && result.replayed === true) {
-        await withDORetry(
-          () => getSandboxSessionStub(ctx.env, ctx.userId, result.cloudAgentSessionId),
-          stub => stub.assertRegisteredSidebarParent(sidebarAdmission),
-          'assertRegisteredSidebarParent'
-        );
+        await getSandboxSessionStub(
+          ctx.env,
+          ctx.userId,
+          result.cloudAgentSessionId
+        ).assertRegisteredSidebarParent(sidebarAdmission);
       }
 
       const response = {

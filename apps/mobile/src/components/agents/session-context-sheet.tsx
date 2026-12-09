@@ -26,6 +26,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type SessionContextInfo } from '@/lib/session-context-info';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { useTRPC } from '@/lib/trpc';
+import { useAuth } from '@/lib/auth/auth-context';
 
 import { type SessionAutoApproveState } from './session-auto-approve';
 import { SessionAutoApproveRow } from './session-auto-approve-row';
@@ -670,6 +671,10 @@ function SessionChangesRow({
   onClose,
 }: Readonly<{ sessionId: string; onClose: () => void }>) {
   const { t } = useTranslation();
+  const { utsUserId } = useAuth();
+  if (utsUserId === undefined) {
+    return null;
+  }
   const label = t('agentChat.sessionChanges.viewChanges');
   return (
     <ConfigureRow

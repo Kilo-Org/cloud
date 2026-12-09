@@ -373,6 +373,7 @@ describe('FeedReader entrypoint', () => {
     'notifications',
     'session-ingest',
     'session-sync',
+    'sts',
     'user-data-export',
   ];
 
@@ -394,56 +395,94 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('serves kilo-ai-attribution its verifier methods but refuses widgetRevocations', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const ctx = Object.assign(createExecutionContext(), {
-      props: { caller: 'kilo-ai-attribution' },
-    });
-    const reader = new FeedReader(ctx, {
-      UTS_ENVIRONMENT: 'production',
-      UTS_MINT: { signerKeys: async () => null },
-      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
-      CF_VERSION_METADATA: VERSION,
-    });
-    expect(await reader.head()).toMatchObject({ status: 'ok' });
-    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
-      status: 'refused',
-    });
-    expect(warn).toHaveBeenCalledWith(
-      JSON.stringify({
-        event: 'uts_feed.reader.refused',
-        method: 'widgetRevocations',
-        caller: 'kilo-ai-attribution',
-      })
-    );
-    await waitOnExecutionContext(ctx);
-  });
-
-  it.each(['o11y', 'web', 'ai-gateway', 'ai-attribution', 'session-sync-staging', 'constructor'])(
-    'refuses production caller %s on every method before reading',
-    async caller => {
+  it.each([
+    { environment: 'production', caller: 'kilo-ai-attribution' },
+    { environment: 'production', caller: 'sts' },
+    { environment: 'staging', caller: 'sts-staging' },
+    { environment: 'development', caller: 'sts-local' },
+  ])(
+    'serves $caller its verifier methods in $environment but refuses widgetRevocations',
+    async ({ environment, caller }) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const objects = feedReads([okHead()], [okList]);
-      const signerKeys = vi.fn(async () => null);
       const ctx = Object.assign(createExecutionContext(), { props: { caller } });
       const reader = new FeedReader(ctx, {
-        UTS_ENVIRONMENT: 'production',
-        UTS_MINT: { signerKeys },
-        UTS_FEED_READS: objects.binding,
-        CF_VERSION_METADATA: { ...VERSION, id: `reader-refused-${caller}` },
+        UTS_ENVIRONMENT: environment,
+        UTS_MINT: { signerKeys: async () => null },
+        UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+        CF_VERSION_METADATA: { ...VERSION, id: `reader-limited-${environment}-${caller}` },
       });
-      for (const method of ['jwks', 'head', 'list', 'bootstrap'] as const) {
-        const answer = method === 'list' ? await reader.list(listHash) : await reader[method]();
-        expect(answer).toEqual({ status: 'refused' });
-        expect(warn).toHaveBeenCalledWith(
-          JSON.stringify({ event: 'uts_feed.reader.refused', method, caller })
-        );
-      }
-      expect(signerKeys).not.toHaveBeenCalled();
-      expect(objects.calls).toEqual([]);
+      expect(await reader.head()).toMatchObject({ status: 'ok' });
+      expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+        status: 'refused',
+      });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.refused',
+          method: 'widgetRevocations',
+          caller,
+        })
+      );
       await waitOnExecutionContext(ctx);
     }
   );
+
+  it('asks the widget-grant store for held grants only when its caller does', async () => {
+    const status = vi.fn(async (_sids: readonly string[], options?: { held?: boolean }) => ({
+      status: 'ok',
+      revoked: [],
+      ...(options?.held === true ? { held: ['00000000-0000-4000-8000-000000000002'] } : {}),
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    const sid = '00000000-0000-4000-8000-000000000001';
+    expect(await reader.widgetRevocations([sid])).toEqual({ status: 'ok', revoked: [] });
+    expect(status).toHaveBeenLastCalledWith([sid], undefined);
+    expect(await reader.widgetRevocations([sid], { held: true })).toEqual({
+      status: 'ok',
+      revoked: [],
+      held: ['00000000-0000-4000-8000-000000000002'],
+    });
+    expect(status).toHaveBeenLastCalledWith([sid], { held: true });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it.each([
+    'o11y',
+    'web',
+    'ai-gateway',
+    'ai-attribution',
+    'session-sync-staging',
+    'sts-staging',
+    'sts-local',
+    'constructor',
+  ])('refuses production caller %s on every method before reading', async caller => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const objects = feedReads([okHead()], [okList]);
+    const signerKeys = vi.fn(async () => null);
+    const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      UTS_MINT: { signerKeys },
+      UTS_FEED_READS: objects.binding,
+      CF_VERSION_METADATA: { ...VERSION, id: `reader-refused-${caller}` },
+    });
+    for (const method of ['jwks', 'head', 'list', 'bootstrap'] as const) {
+      const answer = method === 'list' ? await reader.list(listHash) : await reader[method]();
+      expect(answer).toEqual({ status: 'refused' });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.reader.refused', method, caller })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
 
   it('refuses a binding without a caller', async () => {
     expect(await readers.PROPLESS_READER.head()).toEqual({ status: 'refused' });

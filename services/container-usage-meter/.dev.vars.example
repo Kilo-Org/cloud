@@ -2,7 +2,7 @@
 # @url nextjs
 KILOCODE_BACKEND_BASE_URL=http://localhost:3000
 
-# Personal Cloud Agent payer list. Deployed as a Worker secret (see RUNBOOK.md).
+# Local personal Cloud Agent payer list; production reads it from STS (see RUNBOOK.md).
 # An empty list is valid and enrolls nobody; without it the billing configuration is invalid.
 # `@override` writes the key into an existing .dev.vars too (env-sync skips an
 # unannotated empty value there), and it resets the local list to "" on every
@@ -11,12 +11,9 @@ KILOCODE_BACKEND_BASE_URL=http://localhost:3000
 # @override
 CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=""
 
-# wrangler.jsonc is production, which sends the balance-alert STS token and reads
-# no secret. `development` keeps the legacy header on the Secrets Store binding
-# `pnpm dev:env` seeds (src/secrets.ts); `@override` keeps a WORKER_ENV in
-# .env.local from being copied here.
+# This selects the independent local payer list above, not the production STS list.
 # @override
 WORKER_ENV=development
 
 # @override
-WEB_INTERNAL_AUTH=legacy
+WEB_INTERNAL_AUTH=sts

@@ -3951,7 +3951,8 @@
       "alreadyMember": "Mae'r person hwn eisoes yn aelod o'r sefydliad hwn.",
       "seatsFull": "Mae'r holl seddi'n cael eu defnyddio ({{used}}/{{total}}). Gofynnwch i berchennog sefydliad ychwanegu seddi cyn gwahodd rhagor o aelodau.",
       "seatsFullCanInviteBilling": "Mae'r holl seddi'n cael eu defnyddio ({{used}}/{{total}}). Gallwch barhau i wahodd rheolwyr bilio, nad ydynt yn defnyddio sedd.",
-      "noSeatsAvailable": "Mae'r holl seddi'n cael eu defnyddio. Gofynnwch i berchennog sefydliad ychwanegu seddi cyn gwahodd rhagor o aelodau."
+      "noSeatsAvailable": "Mae'r holl seddi'n cael eu defnyddio. Gofynnwch i berchennog sefydliad ychwanegu seddi cyn gwahodd rhagor o aelodau.",
+      "oneTimeLinkNote": "Rhannwch neu copïwch y ddolen wahoddiad hon cyn cau."
     },
     "invoices": {
       "downloadA11y": "Lawrlwytho anfoneb {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4173,7 +4174,9 @@
     "retryableAdmission": "Methwyd gwirio'r ddyfais hon. Rhowch gynnig arall arni.",
     "couldNotOpenBrowser": "Ni lwyddwyd i agor y porwr. Rhowch gynnig eto.",
     "signInTimedOut": "Daeth yr amser ar gyfer mewngofnodi i ben. Rhowch gynnig eto.",
-    "tooManySignInAttempts": "Rydych wedi ceisio mewngofnodi gormod o weithiau. Arhoswch a rhowch gynnig eto."
+    "tooManySignInAttempts": "Rydych wedi ceisio mewngofnodi gormod o weithiau. Arhoswch a rhowch gynnig eto.",
+    "emailLinkSent": "Rydym wedi anfon dolen fewngofnodi i'ch e-bost. Agorwch hi i fewngofnodi, neu defnyddiwch '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Nid yw codau mewngofnodi ar gael dros dro ar gyfer yr e-bost hwn. Defnyddiwch y ddolen fewngofnodi yn eich mewnflwch neu '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

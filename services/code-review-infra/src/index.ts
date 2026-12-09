@@ -22,7 +22,7 @@
 
 import { Hono, type Context } from 'hono';
 import type { Env, CodeReviewRequest, CodeReviewResponse } from './types';
-import { withDORetry, createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
+import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
 import { doNameForAttempt } from './do-name';
 import {
   REVIEW_ROUTES,
@@ -101,36 +101,29 @@ app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
   // Get Durable Object ID
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doName);
 
-  // Start the review via RPC with retry (saves state, returns immediately)
-  const result = await withDORetry(
-    () => c.env.CODE_REVIEW_ORCHESTRATOR.get(id),
-    stub =>
-      stub.start({
-        reviewId: body.reviewId,
-        attemptId: body.attemptId,
-        authToken: body.authToken,
-        sessionInput: body.sessionInput,
-        owner: body.owner,
-        skipBalanceCheck: body.skipBalanceCheck,
-        previousCloudAgentSessionId: body.previousCloudAgentSessionId,
-        repositorySize: body.repositorySize,
-        reviewAgents: body.reviewAgents,
-      }),
-    'start'
-  );
+  // Start the review via RPC (saves state, returns immediately)
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).start({
+    reviewId: body.reviewId,
+    attemptId: body.attemptId,
+    authToken: body.authToken,
+    sessionInput: body.sessionInput,
+    owner: body.owner,
+    skipBalanceCheck: body.skipBalanceCheck,
+    previousCloudAgentSessionId: body.previousCloudAgentSessionId,
+    repositorySize: body.repositorySize,
+    reviewAgents: body.reviewAgents,
+  });
 
   // Fire-and-forget: trigger review execution via HTTP context (no 15-min wall time limit)
   c.executionCtx.waitUntil(
-    withDORetry(
-      () => c.env.CODE_REVIEW_ORCHESTRATOR.get(id),
-      stub => stub.runReview(),
-      'runReview'
-    ).catch((error: Error) => {
-      console.error('[POST /review] runReview failed:', {
-        reviewId: body.reviewId,
-        error: error.message,
-      });
-    })
+    c.env.CODE_REVIEW_ORCHESTRATOR.get(id)
+      .runReview()
+      .catch((error: Error) => {
+        console.error('[POST /review] runReview failed:', {
+          reviewId: body.reviewId,
+          error: error.message,
+        });
+      })
   );
 
   console.log('[POST /review] Review started', {
@@ -162,11 +155,7 @@ app.get(REVIEW_ROUTES.statusRead.path, async (c: Context<HonoEnv>) => {
 
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doNameForAttempt(reviewId, attemptId));
 
-  const result = await withDORetry(
-    () => c.env.CODE_REVIEW_ORCHESTRATOR.get(id),
-    stub => stub.getStatus(),
-    'getStatus'
-  );
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).getStatus();
 
   if (!result) {
     return c.json({ error: 'Review not found' }, 404);
@@ -197,12 +186,8 @@ app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
   // Get Durable Object ID
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doNameForAttempt(reviewId, attemptId));
 
-  // Cancel via RPC with retry
-  const result = await withDORetry(
-    () => c.env.CODE_REVIEW_ORCHESTRATOR.get(id),
-    stub => stub.cancel(reason),
-    'cancel'
-  );
+  // Cancel via RPC
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).cancel(reason);
 
   return c.json({ success: result, reviewId });
 });
@@ -241,16 +226,11 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
   const failedId = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(
     doNameForAttempt(reviewId, body.failedAttemptId)
   );
-  const result = await withDORetry(
-    () => c.env.CODE_REVIEW_ORCHESTRATOR.get(failedId),
-    stub =>
-      stub.retryFreshAfterInfraFailure({
-        sessionId: body.sessionId,
-        reason,
-        retryAttemptId: body.retryAttemptId,
-      }),
-    'retryFreshAfterInfraFailure'
-  );
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(failedId).retryFreshAfterInfraFailure({
+    sessionId: body.sessionId,
+    reason,
+    retryAttemptId: body.retryAttemptId,
+  });
 
   return c.json({ success: result, reviewId });
 });

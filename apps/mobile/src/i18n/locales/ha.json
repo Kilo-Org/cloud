@@ -3679,7 +3679,8 @@
       "alreadyMember": "Wannan mutumin ya riga ya zama memba na wannan ƙungiyar.",
       "seatsFull": "Ana amfani da dukkan gurabe ({{used}}/{{total}}). Ka nemi mai ƙungiya ya ƙara gurabe kafin ka gayyaci ƙarin membobi.",
       "seatsFullCanInviteBilling": "Ana amfani da dukkan gurabe ({{used}}/{{total}}). Har yanzu kana iya gayyatar manajannin biyan kuɗi, waɗanda ba sa ɗaukar gurbi.",
-      "noSeatsAvailable": "Ana amfani da dukkan gurabe. Ka nemi mai ƙungiya ya ƙara gurabe kafin ka gayyaci ƙarin membobi."
+      "noSeatsAvailable": "Ana amfani da dukkan gurabe. Ka nemi mai ƙungiya ya ƙara gurabe kafin ka gayyaci ƙarin membobi.",
+      "oneTimeLinkNote": "Raba ko kwafa wannan mahaɗin gayyata kafin ka rufe."
     },
     "invoices": {
       "downloadA11y": "Sauke takardar biyan kuɗi {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Ba a iya tabbatar da wannan na'urar ba. Sake gwadawa.",
     "couldNotOpenBrowser": "Ba a iya buɗe burauza ba. Sake gwadawa.",
     "signInTimedOut": "Wa'adin shiga ya ƙare. Sake gwadawa.",
-    "tooManySignInAttempts": "An yi ƙoƙarin shiga da yawa. Jira ɗan lokaci ka sake gwadawa."
+    "tooManySignInAttempts": "An yi ƙoƙarin shiga da yawa. Jira ɗan lokaci ka sake gwadawa.",
+    "emailLinkSent": "Mun aika maka da hanyar haɗi ta shiga zuwa imel ɗinka. Buɗe ta don shiga, ko kuma yi amfani da '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Lambobin shiga ba su samuwa na ɗan lokaci ga wannan imel ɗin. Yi amfani da hanyar haɗi ta shiga da ke cikin akwatin saƙonka ko kuma '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

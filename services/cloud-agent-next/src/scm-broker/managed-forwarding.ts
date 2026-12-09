@@ -369,7 +369,11 @@ export type ScmForwardingOptions = {
   containerOutboundRequestBodyLimitBytes?: number;
 };
 
-/** The caller must admit the provider identity and resolve any alias before calling this entry. */
+/**
+ * The caller must admit the provider identity and resolve any alias before calling this entry.
+ * The redeemed credential travels on the provider's direct path. No sandbox-selected request may
+ * use the shared GitHub egress; only fixed Kilo backend operations do.
+ */
 export async function forwardResolvedScmCapability(
   request: Request,
   tokenService: unknown,

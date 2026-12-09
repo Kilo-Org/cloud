@@ -60,12 +60,17 @@ export const AdminSlackNotificationError =
  * `'configuration'` (unset URL, only with `requireConfigured`), `'network'`
  * (the fetch failed), and `'upstream'` (Slack answered non-ok; carries the
  * response `status`).
+ *
+ * `options.webhookName` selects another incoming-webhook secret, for a caller
+ * that owns a separate channel (see `admin-actions-feed.ts`). It defaults to
+ * `SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL`; the failure kinds are the same.
  */
 export async function sendAdminSlackNotification(
   notification: AdminSlackNotification,
-  options: { requireConfigured?: boolean } = {}
+  options: { requireConfigured?: boolean; webhookName?: string } = {}
 ): Promise<void> {
-  const webhookUrl = await readServerSecret('SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL').catch(() => {
+  const webhookName = options.webhookName ?? 'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL';
+  const webhookUrl = await readServerSecret(webhookName).catch(() => {
     throw new AdminSlackNotificationError('configuration');
   });
   if (!webhookUrl) {
@@ -73,7 +78,7 @@ export async function sendAdminSlackNotification(
       throw new AdminSlackNotificationError('configuration');
     }
     console.warn(
-      '[AdminSlackNotifications] SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL is not configured; notification skipped'
+      `[AdminSlackNotifications] ${webhookName} is not configured; notification skipped`
     );
     return;
   }

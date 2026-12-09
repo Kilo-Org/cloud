@@ -215,11 +215,11 @@ export const ADMIN_ONLY_TRPC_NAMESPACES = [
 export const ADMIN_ONLY_TRPC_PROCEDURES = [
   'organizations.reviewAgent.triggerBitbucketCodeReview',
   'organizations.seatPurchases',
-  'organizations.sso.clearSsoDomain',
+  'organizations.sso.addSsoDomain',
   'organizations.sso.createConfig',
   'organizations.sso.deleteConfig',
   'organizations.sso.generateAdminPortalLink',
-  'organizations.sso.updateSsoDomain',
+  'organizations.sso.removeSsoDomain',
   'organizations.updatePlan',
   'organizations.updateSeatsRequired',
   'test.adminHello',
@@ -233,21 +233,172 @@ const ADMIN_PAGE_PATH_PATTERN = '^/admin(?:/|$)';
 
 // A tRPC batch joins procedure names with commas in one path segment
 // (`/api/trpc/user.getMe,admin.users.list`); a client may percent-encode them.
-// The batch prefix stops at `?` so a query string can never name a procedure,
-// and an exact name must end at a comma, the query string or the path end.
+// The batch prefix stops at `?` so a query string can never name a procedure.
+// The fetch adapter trims one trailing slash, so a name may carry one before
+// the query string or the path end.
 const ADMIN_TRPC_PATH_PATTERN =
   '^/api/trpc/(?:[^/?]*(?:,|%2[cC]))?' +
   `(?:${ADMIN_ONLY_TRPC_NAMESPACES.map(escapeRegExp).join('|')}` +
-  `|(?:${ADMIN_ONLY_TRPC_PROCEDURES.map(escapeRegExp).join('|')})(?:,|%2[cC]|\\?|$))`;
+  `|(?:${ADMIN_ONLY_TRPC_PROCEDURES.map(escapeRegExp).join('|')})(?:,|%2[cC]|/?\\?|/?$))`;
 
 /** PCRE patterns for the Vercel Firewall `path` condition (op `re`). */
 export const ADMIN_EDGE_PATH_PATTERNS = [ADMIN_PAGE_PATH_PATTERN, ADMIN_TRPC_PATH_PATTERN] as const;
 
 // Vercel Firewall operators are case-insensitive; the in-app matcher agrees.
 const ADMIN_EDGE_PATH_REGEXES = ADMIN_EDGE_PATH_PATTERNS.map(pattern => new RegExp(pattern, 'i'));
+const ADMIN_PAGE_PATH_REGEX = ADMIN_EDGE_PATH_REGEXES[0];
 
+const ADMIN_TRPC_PATH_PREFIX = '/api/trpc/';
+// Vercel Firewall operators are case-insensitive and the membership check
+// lowercases the request path, so the catalogue is compared in one case.
+const ADMIN_TRPC_NAMESPACE_PREFIXES = ADMIN_ONLY_TRPC_NAMESPACES.map(namespace =>
+  namespace.toLowerCase()
+);
+const ADMIN_TRPC_PROCEDURE_NAMES = ADMIN_ONLY_TRPC_PROCEDURES.map(procedure =>
+  procedure.toLowerCase()
+);
+
+/**
+ * Whether a decoded request path names an admin tRPC member. The client joins
+ * procedure names with commas and the server trims a trailing slash from the
+ * path it serves, so a member is the text between commas with its trailing
+ * slashes removed. An encoded `?` or `/` inside a member decodes into the same
+ * separators here, so no spelling can hide a member from the guard.
+ */
+export function isAdminTrpcPath(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  if (!lower.startsWith(ADMIN_TRPC_PATH_PREFIX)) return false;
+  // A `?` reaching this function is path data (the wire query is stripped
+  // before decoding), so the whole remainder names batch members.
+  const segment = lower.slice(ADMIN_TRPC_PATH_PREFIX.length);
+  return (
+    segment
+      .replace(/\/+$/, '')
+      // A client may percent-encode the batch separator; both spellings name a
+      // member boundary.
+      .split(/,|%2c/)
+      .some(member => {
+        const name = member.replace(/\/+$/, '');
+        return (
+          ADMIN_TRPC_NAMESPACE_PREFIXES.some(namespace => name.startsWith(namespace)) ||
+          ADMIN_TRPC_PROCEDURE_NAMES.some(procedure => name === procedure)
+        );
+      })
+  );
+}
+
+/** Whether a decoded path names the admin console or one of its REST routes. */
+export function isAdminPagePath(pathname: string): boolean {
+  return ADMIN_PAGE_PATH_REGEX.test(pathname);
+}
+
+// A firewall pattern is matched against the path as sent, and the firewall
+// cannot decode it. `/%61dmin/api/users` therefore misses the rule while the
+// app router decodes it to `/admin/api/users`. Everything below decodes the
+// path here instead, so the app's own guard can refuse what the edge rule
+// misses.
+const MAX_PERCENT_DECODE_ROUNDS = 8;
+const MALFORMED_PERCENT = /%(?![0-9a-fA-F]{2})/;
+
+/**
+ * The path a request names once the runtime decodes it, or `malformed` for a
+ * `%` the wire may not carry. Percent-encoding is decoded repeatedly, because
+ * a proxy in front of the app may decode once before the app decodes again
+ * (`%2561dmin` -> `%61dmin` -> `admin`). A `%` produced by decoding is a
+ * literal, not a new sequence: decoding stops there rather than reporting a
+ * malformed path. Backslashes and repeated separators are normalized the way
+ * routing normalizes them.
+ */
+export type AdminPathCanonicalization =
+  | { kind: 'canonical'; pathname: string; encoded: boolean }
+  | { kind: 'malformed' };
+
+export function canonicalAdminPath(rawPathname: string): AdminPathCanonicalization {
+  if (MALFORMED_PERCENT.test(rawPathname)) return { kind: 'malformed' };
+  let pathname = rawPathname;
+  let decodedOnce = false;
+  for (let round = 0; round < MAX_PERCENT_DECODE_ROUNDS; round++) {
+    if (!pathname.includes('%') || MALFORMED_PERCENT.test(pathname)) break;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(pathname);
+    } catch {
+      // Only the wire's own decode is authoritative. A later round is
+      // speculative: `%25FF` decodes once to the literal `%FF`, which the
+      // runtime serves as an ordinary path, so the failure ends decoding
+      // instead of refusing the request.
+      if (decodedOnce) break;
+      return { kind: 'malformed' };
+    }
+    if (decoded === pathname) break;
+    pathname = decoded;
+    decodedOnce = true;
+  }
+  const normalized = pathname.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  return { kind: 'canonical', pathname: normalized, encoded: normalized !== rawPathname };
+}
+
+/**
+ * How an admin edge path arrives. `plain-admin` matches as sent, so the
+ * firewall rule already covers it. `encoded-admin` only becomes an admin path
+ * after decoding, so the firewall missed it and the proxy must refuse it.
+ */
+export type AdminEdgePathReachability =
+  | { kind: 'plain-admin' }
+  | { kind: 'encoded-admin' }
+  | { kind: 'other' }
+  | { kind: 'malformed' };
+
+/** The wire pathname without its query string. */
+function withoutQuery(pathname: string): string {
+  const index = pathname.indexOf('?');
+  return index === -1 ? pathname : pathname.slice(0, index);
+}
+
+/**
+ * Whether a path reaches an admin surface, however it is spelled. Only the
+ * wire's own `?` starts a query string; a `?` produced by decoding a `%3F` is
+ * procedure-name data, so decoding happens after the query is removed.
+ */
+export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachability {
+  const wirePathname = withoutQuery(rawPathname);
+  const canonical = canonicalAdminPath(wirePathname);
+  if (canonical.kind === 'malformed') return { kind: 'malformed' };
+  if (isAdminPagePath(wirePathname) || isAdminTrpcPath(wirePathname))
+    return { kind: 'plain-admin' };
+  if (isAdminPagePath(canonical.pathname) || isAdminTrpcPath(canonical.pathname))
+    return canonical.pathname === wirePathname
+      ? { kind: 'plain-admin' }
+      : { kind: 'encoded-admin' };
+  return { kind: 'other' };
+}
+
+/**
+ * Whether a request path could name an admin surface. The proxy refuses a
+ * malformed path only when it starts here; the app router answers every other
+ * malformed path itself.
+ */
+export function isAdminEdgePrefix(rawPathname: string): boolean {
+  const wirePathname = withoutQuery(rawPathname);
+  const lower = wirePathname.toLowerCase();
+  if (
+    lower === '/admin' ||
+    lower.startsWith('/admin/') ||
+    lower.startsWith('/admin%') ||
+    lower.startsWith('/api/trpc')
+  )
+    return true;
+  const canonical = canonicalAdminPath(wirePathname);
+  if (canonical.kind === 'malformed' || canonical.pathname === wirePathname) return false;
+  return (
+    isAdminPagePath(canonical.pathname) || canonical.pathname.toLowerCase().startsWith('/api/trpc')
+  );
+}
+
+/** Whether a path reaches an admin surface, however it is spelled. */
 export function isAdminEdgePath(pathname: string): boolean {
-  return ADMIN_EDGE_PATH_REGEXES.some(regex => regex.test(pathname));
+  const reachability = classifyAdminEdgePath(pathname);
+  return reachability.kind === 'plain-admin' || reachability.kind === 'encoded-admin';
 }
 
 export const ADMIN_NETWORK_FIREWALL_RULE_NAME = 'Admin network allowlist';

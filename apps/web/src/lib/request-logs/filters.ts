@@ -1,3 +1,7 @@
+import {
+  ClassifierSubtaskTypeSchema,
+  ClassifierTaskTypeSchema,
+} from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 
 export const REQUEST_LOGS_LIMIT = 100;
@@ -23,3 +27,25 @@ export function isRequestLogStartTimeInBounds(startTime: number, now: number): b
     startTime <= now + START_TIME_MAX_FUTURE_MS
   );
 }
+
+export const RequestLogStartTimeSchema = z.iso
+  .datetime({ offset: true })
+  .refine(value => isRequestLogStartTimeInBounds(Date.parse(value), Date.now()), {
+    message: `Start time must be within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days and not in the future.`,
+  });
+
+export const RequestLogListFiltersSchema = z.object({
+  startTime: RequestLogStartTimeSchema.optional(),
+  userId: z.string().min(1).max(256).optional(),
+  modelPrefix: z.string().trim().max(REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH).optional(),
+  projectId: z
+    .string()
+    .min(1)
+    .max(REQUEST_LOGS_PROJECT_ID_MAX_LENGTH)
+    .refine(value => value.isWellFormed() && !value.includes('\0'))
+    .optional(),
+  autoModel: RequestLogAutoModelSchema.optional(),
+  taskType: ClassifierTaskTypeSchema.optional(),
+  subtask: ClassifierSubtaskTypeSchema.optional(),
+});
+export type RequestLogListFilters = z.infer<typeof RequestLogListFiltersSchema>;

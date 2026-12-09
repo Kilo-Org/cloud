@@ -233,8 +233,30 @@ export function playIntegrityDecoder(deps: {
       }
       return { status: 'unavailable', reason: 'upstream' };
     }
-    const body = DecodeResponseSchema.safeParse(await response.json().catch(() => null));
-    const verdict = TokenPayloadSchema.safeParse(body.data?.tokenPayloadExternal);
+    // The call timeout covers the body too. A transport failure, a timeout or an abort while
+    // reading it leaves the verdict unknown: answer `unavailable` so the gate releases the claim
+    // and the client retries. Only a completed HTTP 200 whose body is not the expected document
+    // is an invalid token.
+    let body: string;
+    try {
+      body = await response.text();
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.attestation.play_decode_failed',
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      );
+      return { status: 'unavailable', reason: 'upstream' };
+    }
+    let document: unknown;
+    try {
+      document = JSON.parse(body);
+    } catch {
+      return { status: 'invalid_token' };
+    }
+    const decoded = DecodeResponseSchema.safeParse(document);
+    const verdict = TokenPayloadSchema.safeParse(decoded.data?.tokenPayloadExternal);
     return verdict.success
       ? { status: 'decoded', verdict: verdict.data }
       : { status: 'invalid_token' };

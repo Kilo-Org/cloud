@@ -149,7 +149,6 @@ let testOrganization: Organization;
 
 describe('organizations members trpc router', () => {
   beforeAll(async () => {
-    // Create test users using the helper function
     regularUser = await insertTestUser({
       google_user_email: 'regular-members@example.com',
       google_user_name: 'Regular Members User',
@@ -186,7 +185,6 @@ describe('organizations members trpc router', () => {
       is_admin: false,
     });
 
-    // Create test organization using the CRUD method
     testOrganization = await createOrganization('Test Members Organization', regularUser.id);
     // The invite procedure refuses a seat-consuming invitation when the
     // organization has no free seat, so the fixture buys enough for the invite
@@ -196,7 +194,6 @@ describe('organizations members trpc router', () => {
       .set({ seat_count: 50 })
       .where(eq(organizations.id, testOrganization.id));
 
-    // Add member user to organization using CRUD method
     await addUserToOrganization(testOrganization.id, memberUser.id, 'member');
     await addUserToOrganization(testOrganization.id, billingManagerUser.id, 'billing_manager');
     await addUserToOrganization(testOrganization.id, orgAdminUser.id, 'admin');
@@ -938,7 +935,6 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw FORBIDDEN error when non-owner tries to assign owner role', async () => {
-      // Create a test user to be the target of the role update
       const targetUser = await insertTestUser({
         google_user_email: 'target-role-update@example.com',
         google_user_name: 'Target Role Update User',
@@ -1010,6 +1006,58 @@ describe('organizations members trpc router', () => {
           role: 'owner',
         })
       ).rejects.toThrow('You do not have access to this organization');
+    });
+
+    it('lets a parent owner manage a child member without a direct child membership', async () => {
+      const childOwner = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@inherited-child-update-owner.example.com`,
+        is_admin: false,
+      });
+      const childMember = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@inherited-child-update-member.example.com`,
+        is_admin: false,
+      });
+      const child = await createOrganization('Inherited Child Members Update', childOwner.id);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: testOrganization.id, require_seats: false })
+        .where(eq(organizations.id, child.id));
+      await addUserToOrganization(child.id, childMember.id, 'member');
+
+      try {
+        const directMembership = await db.query.organization_memberships.findFirst({
+          where: and(
+            eq(organization_memberships.organization_id, child.id),
+            eq(organization_memberships.kilo_user_id, regularUser.id)
+          ),
+        });
+        expect(directMembership).toBeUndefined();
+
+        const caller = await createCallerForUser(regularUser.id);
+        const result = await caller.organizations.members.update({
+          organizationId: child.id,
+          memberId: childMember.id,
+          role: 'admin',
+        });
+
+        expect(result).toEqual({ success: true, updated: 'role and limit' });
+        const membership = await db.query.organization_memberships.findFirst({
+          where: and(
+            eq(organization_memberships.organization_id, child.id),
+            eq(organization_memberships.kilo_user_id, childMember.id)
+          ),
+        });
+        expect(membership?.role).toBe('admin');
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+      }
     });
 
     it('should validate input schema', async () => {
@@ -2592,14 +2640,12 @@ describe('organizations members trpc router', () => {
     });
 
     beforeAll(async () => {
-      // Create dedicated test users for remove tests to avoid conflicts
       testMemberUser = await insertTestUser({
         google_user_email: 'test-member-remove@example.com',
         google_user_name: 'Test Member Remove User',
         is_admin: false,
       });
 
-      // Add them to the organization
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
@@ -2620,7 +2666,6 @@ describe('organizations members trpc router', () => {
         testOrganization.id
       );
 
-      // Add the user back for other tests
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
@@ -2669,7 +2714,6 @@ describe('organizations members trpc router', () => {
         updated: testMemberUser.id,
       });
 
-      // Add the user back for other tests
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
@@ -3104,6 +3148,16 @@ describe('organizations members trpc router', () => {
       expect(outboxRows).toHaveLength(1);
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].payload.to).toBe(email);
+      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+
+      // Phase 1 keeps the raw token beside the digest so a rolling-release
+      // instance can still accept the invitation.
+      const [invitation] = await db
+        .select()
+        .from(organization_invitations)
+        .where(eq(organization_invitations.id, result.invitationId));
+      expect(invitation.token).not.toBeNull();
+      expect(invitation.token_hash).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('drain sends the invite email once and marks the row delivered', async () => {
@@ -3195,6 +3249,16 @@ describe('organizations members trpc router', () => {
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].attempts).toBe(0);
       expect(outboxRows[0].last_error).toBeNull();
+      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+
+      // A resend starts a fresh link: the invitation carries the new raw token
+      // and its digest during the rolling release.
+      const [invitation] = await db
+        .select()
+        .from(organization_invitations)
+        .where(eq(organization_invitations.id, result.invitationId));
+      expect(invitation.token).not.toBeNull();
+      expect(invitation.token_hash).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('resendInvite refuses a revoked invitation and leaves the outbox row terminal', async () => {
@@ -3247,7 +3311,11 @@ describe('organizations members trpc router', () => {
 
       // Call the DB reset directly, bypassing the router-level guard, to prove
       // the fence itself refuses a revoked invitation.
-      const reset = await resetInviteEmailForResend(db, result.invitationId);
+      const reset = await resetInviteEmailForResend(
+        db,
+        result.invitationId,
+        'https://app.kilo.ai/users/accept-invite/test-token'
+      );
 
       expect(reset).toBeNull();
 
@@ -3275,7 +3343,11 @@ describe('organizations members trpc router', () => {
         .set({ status: 'sending', claimed_at: sql`NOW()` })
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
 
-      const reset = await resetInviteEmailForResend(db, result.invitationId);
+      const reset = await resetInviteEmailForResend(
+        db,
+        result.invitationId,
+        'https://app.kilo.ai/users/accept-invite/test-token'
+      );
 
       expect(reset).toBeNull();
 
@@ -3481,6 +3553,57 @@ describe('organizations members trpc router', () => {
       });
 
       expect(result).toHaveProperty('acceptInviteUrl');
+    });
+
+    it('lets a parent owner invite into a child organization created by another user', async () => {
+      const childOwner = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@inherited-child-invite-owner.example.com`,
+        is_admin: false,
+      });
+      const child = await createOrganization('Inherited Child Members Invite', childOwner.id);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: testOrganization.id, require_seats: false })
+        .where(eq(organizations.id, child.id));
+
+      try {
+        const directMembership = await db.query.organization_memberships.findFirst({
+          where: and(
+            eq(organization_memberships.organization_id, child.id),
+            eq(organization_memberships.kilo_user_id, regularUser.id)
+          ),
+        });
+        expect(directMembership).toBeUndefined();
+
+        const caller = await createCallerForUser(regularUser.id);
+        const result = await caller.organizations.members.invite({
+          organizationId: child.id,
+          email: memberUser.google_user_email,
+          role: 'member',
+        });
+
+        expect(result).toHaveProperty('acceptInviteUrl');
+        const invitation = await db.query.organization_invitations.findFirst({
+          where: eq(organization_invitations.id, result.invitationId),
+        });
+        expect(invitation).toMatchObject({
+          organization_id: child.id,
+          email: memberUser.google_user_email,
+          role: 'member',
+        });
+      } finally {
+        await db
+          .delete(organization_invitations)
+          .where(eq(organization_invitations.organization_id, child.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+      }
     });
 
     it('should reject billing managers inviting owners', async () => {

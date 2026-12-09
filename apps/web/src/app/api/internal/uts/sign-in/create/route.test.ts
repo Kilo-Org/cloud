@@ -3,6 +3,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import {
   blacklisted_domains,
   kilocode_users,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
 } from '@kilocode/db/schema';
@@ -787,9 +788,8 @@ it('refuses a signup into a domain whose organization requires SSO', async () =>
   const id = randomUUID();
   const domain = `${id}.example.test`;
   organizationIds.push(id);
-  await db
-    .insert(organizations)
-    .values({ id, name: 'SSO Fixture', sso_domain: domain, require_seats: false });
+  await db.insert(organizations).values({ id, name: 'SSO Fixture', require_seats: false });
+  await db.insert(organization_sso_domains).values({ organization_id: id, domain });
   expect(await callJson(oauthCreate(`member@${domain}`))).toEqual({ outcome: 'sso_required' });
   expect(mockSend).not.toHaveBeenCalled();
   expect(
@@ -807,6 +807,7 @@ it('rolls back when the domain SSO policy becomes required inside the signup tra
       status: 'required',
       domain: 'gmail.com',
       sourceOrganizationId: randomUUID(),
+      workosOrganizationId: null,
     });
   const deletion = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();

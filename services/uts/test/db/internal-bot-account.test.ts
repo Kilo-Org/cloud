@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   BOUNCER_WATCH_BOT,
@@ -16,9 +15,10 @@ import { TestDatabase } from './harness';
 
 /**
  * The internal bot ensure (`src/bot-token/ci-account.ts`) run as the app login: only the fixed
- * bots (the two internal bots and the ten per-job CI bots), exactly one active direct `member`
- * membership, no change to any conflicting row, and one audit event per call. The RLS policies
- * admit only those exact identities, so this also proves the custom migration.
+ * bots (the two internal bots and the ten per-job CI bots), the account alone (PR 2a removed the
+ * membership write, and UTS no longer mirrors one), no change to a conflicting account row, and
+ * one audit event per call. The RLS policies admit only those exact identities, so this also
+ * proves the custom migration.
  */
 
 let db: TestDatabase;
@@ -65,15 +65,6 @@ async function ensure(bot: EnsurableInternalBot) {
   return response;
 }
 
-async function memberships(accountId: string) {
-  return (
-    await owner.query(
-      'SELECT org_id, role, status FROM uts.org_memberships WHERE account_id = $1 ORDER BY org_id',
-      [accountId]
-    )
-  ).rows;
-}
-
 async function auditTypes(accountId: string) {
   const rows = await owner.query(
     'SELECT event_type, event FROM uts.audit_events WHERE account_id = $1 ORDER BY id',
@@ -87,7 +78,6 @@ async function auditTypes(accountId: string) {
 
 async function reset() {
   for (const { userId } of BOTS) {
-    await owner.query('DELETE FROM uts.org_memberships WHERE account_id = $1', [userId]);
     await owner.query('DELETE FROM uts.subject_tombstones WHERE subject = $1', [userId]);
     await owner.query('DELETE FROM uts.revocations WHERE subject_id = $1', [userId]);
     await owner.query('DELETE FROM uts.accounts WHERE id = $1', [userId]);
@@ -97,15 +87,14 @@ async function reset() {
 describe('uts.ensure_internal_bot_account', () => {
   beforeEach(reset);
 
-  it.each(BOTS)('creates $bot once as a direct member and retries safely', async bot => {
-    expect(await memberships(bot.userId)).toEqual([]);
+  it.each(BOTS)('creates $bot once and retries safely', async bot => {
     expect(await auditTypes(bot.userId)).toEqual([]);
     const first = await ensure(bot.bot);
     expect(first.status).toBe(200);
     expect(InternalBotAccountResponseSchema.parse(await first.json())).toEqual({
       outcome: 'ensured',
       accountCreated: true,
-      membershipCreated: true,
+      membershipCreated: false,
     });
     const retry = await ensure(bot.bot);
     expect(retry.status).toBe(200);
@@ -114,52 +103,27 @@ describe('uts.ensure_internal_bot_account', () => {
       accountCreated: false,
       membershipCreated: false,
     });
-    expect(await memberships(bot.userId)).toEqual([
-      { org_id: bot.organizationId, role: 'member', status: 'active' },
-    ]);
     expect(await auditTypes(bot.userId)).toEqual([
       'ai.kilo.uts.internal_bot_account.ensured',
       'ai.kilo.uts.internal_bot_account.ensured',
     ]);
   });
 
-  it('preserves an existing membership in another organization without copying it', async () => {
-    const other = randomUUID();
+  it('leaves an existing account untouched and reports no membership change', async () => {
     await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
       BENCHMARK.userId,
       'benchmark-internal-bot@kilocode.internal',
     ]);
-    await owner.query(
-      'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
-      [other, BENCHMARK.userId, 'owner']
-    );
-    expect((await ensure(BENCHMARK.bot)).status).toBe(200);
-    expect(await memberships(BENCHMARK.userId)).toEqual(
-      expect.arrayContaining([
-        { org_id: other, role: 'owner', status: 'active' },
-        { org_id: BENCHMARK.organizationId, role: 'member', status: 'active' },
-      ])
-    );
-    expect(await memberships(BENCHMARK.userId)).toHaveLength(2);
-    expect(await memberships(WATCH.userId)).toEqual([]);
+    const response = await ensure(BENCHMARK.bot);
+    expect(response.status).toBe(200);
+    expect(InternalBotAccountResponseSchema.parse(await response.json())).toEqual({
+      outcome: 'ensured',
+      accountCreated: false,
+      membershipCreated: false,
+    });
   });
 
   it.each([
-    [
-      'an owner membership',
-      'UPDATE uts.org_memberships SET role = $2 WHERE account_id = $1',
-      'owner',
-    ],
-    [
-      'an admin membership',
-      'UPDATE uts.org_memberships SET role = $2 WHERE account_id = $1',
-      'admin',
-    ],
-    [
-      'a removed membership',
-      'UPDATE uts.org_memberships SET status = $2, removed_at = now() WHERE account_id = $1',
-      'removed',
-    ],
     [
       'a blocked account',
       'UPDATE uts.accounts SET status = $2, blocked_at = now() WHERE id = $1',
@@ -170,11 +134,7 @@ describe('uts.ensure_internal_bot_account', () => {
     expect((await ensure(WATCH.bot)).status).toBe(200);
     await owner.query(change, [WATCH.userId, value]);
     const state = () =>
-      owner.query(
-        `SELECT a.status, a.primary_email, m.role, m.status AS m_status
-         FROM uts.accounts a JOIN uts.org_memberships m ON m.account_id = a.id WHERE a.id = $1`,
-        [WATCH.userId]
-      );
+      owner.query('SELECT status, primary_email FROM uts.accounts WHERE id = $1', [WATCH.userId]);
     const before = await state();
     const response = await ensure(WATCH.bot);
     expect(response.status).toBe(409);
@@ -200,24 +160,16 @@ describe('uts.ensure_internal_bot_account', () => {
     expect(
       (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [BENCHMARK.userId])).rows
     ).toEqual([]);
-    expect(await memberships(BENCHMARK.userId)).toEqual([]);
   });
 });
 
 describe('reserved bot identities', () => {
-  it('restrict provisioning to the fixed identities and their matching membership', async () => {
+  it('restrict provisioning to the fixed identities', async () => {
     const app = await db.connect('uts_app_a');
-    const kilo = KILO_CI_BOT_PAYER_ORGANIZATION_ID;
     const ciBot = GATEWAY_CI_BOTS['ci-handbook-kilo-review'];
     const bot = ciBot.accountId;
     const ensure = (id: string, email: string) =>
       app.query('insert into uts.accounts (id, primary_email) values ($1,$2)', [id, email]);
-    const membership = (orgId: string, role: string, eventVersion: number) =>
-      app.query(
-        `insert into uts.org_memberships (org_id,account_id,role,event_version)
-        values ($1,$2,$3,$4)`,
-        [orgId, bot, role, eventVersion]
-      );
     // The same app role registers ordinary accounts through the sign-in flow.
     await expect(ensure('ordinary-account', 'ordinary@example.test')).resolves.toMatchObject({
       rowCount: 1,
@@ -236,9 +188,5 @@ describe('reserved bot identities', () => {
     ).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });
-    await expect(membership(randomUUID(), 'member', 0)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'owner', 0)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'member', 1)).rejects.toMatchObject({ code: '42501' });
-    await expect(membership(kilo, 'member', 0)).resolves.toMatchObject({ rowCount: 1 });
   });
 });

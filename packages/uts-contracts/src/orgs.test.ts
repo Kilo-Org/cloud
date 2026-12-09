@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import {
+  UTS_ORGANIZATION_NAME_MAX,
+  UtsOrganizationNameSchema,
+  utsOrganizationDisplayName,
+} from './subjects';
+import {
+  UTS_ORGS_LIST_MAX,
+  UTS_ORGS_LIST_PATH,
+  UTS_ORGS_LIST_SCOPE,
+  UtsOrgsListItemSchema,
+  UtsOrgsListRequestSchema,
+  UtsOrgsListResponseSchema,
+} from './orgs';
+
+const item = {
+  id: '3d594650-3436-4d3f-9c1d-0f7b6f9a1f2e',
+  name: 'Acme',
+  role: 'admin' as const,
+  ssoEnforcement: 'required' as const,
+};
+
+describe('the organizations list contract', () => {
+  it('names the list scope and path UTS calls', () => {
+    expect(UTS_ORGS_LIST_SCOPE).toBe('web:uts-orgs.list');
+    expect(UTS_ORGS_LIST_PATH).toBe('/api/internal/uts/orgs/list');
+  });
+
+  it('carries at most five hundred organizations', () => {
+    expect(UTS_ORGS_LIST_MAX).toBe(500);
+  });
+
+  it('asks about one account id', () => {
+    expect(UtsOrgsListRequestSchema.parse({ appUserId: 'oauth/user-1' })).toEqual({
+      appUserId: 'oauth/user-1',
+    });
+  });
+
+  it('narrows to one organization when it names one', () => {
+    expect(
+      UtsOrgsListRequestSchema.parse({ appUserId: 'oauth/user-1', appOrganizationId: item.id })
+    ).toEqual({ appUserId: 'oauth/user-1', appOrganizationId: item.id });
+    // UTS may pass the organization id as it holds it; the route canonicalizes the case.
+    const uppercase = item.id.toUpperCase();
+    expect(
+      UtsOrgsListRequestSchema.parse({ appUserId: 'oauth/user-1', appOrganizationId: uppercase })
+    ).toEqual({ appUserId: 'oauth/user-1', appOrganizationId: uppercase });
+  });
+
+  it.each([
+    ['an empty account id', { appUserId: '' }],
+    ['a missing account id', {}],
+    ['a non-uuid organization id', { appUserId: 'user-1', appOrganizationId: 'acme' }],
+    ['an unknown field', { appUserId: 'user-1', organizationId: item.id }],
+    [
+      'an unknown field beside a known one',
+      { appUserId: 'user-1', appOrganizationId: item.id, organizationId: item.id },
+    ],
+  ])('refuses %s', (_label, body) => {
+    expect(UtsOrgsListRequestSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('accepts one membership with each SSO enforcement', () => {
+    for (const ssoEnforcement of ['off', 'optional', 'required'] as const) {
+      expect(UtsOrgsListItemSchema.parse({ ...item, ssoEnforcement })).toMatchObject({
+        ssoEnforcement,
+      });
+    }
+    for (const role of ['owner', 'admin', 'member', 'billing_manager'] as const) {
+      expect(UtsOrgsListItemSchema.parse({ ...item, role }).role).toBe(role);
+    }
+  });
+
+  it.each([
+    ['an unknown role', { ...item, role: 'superadmin' }],
+    ['an unknown enforcement', { ...item, ssoEnforcement: 'always' }],
+    ['a non-uuid id', { ...item, id: 'acme' }],
+    ['an empty name', { ...item, name: '' }],
+    ['an unknown field', { ...item, domain: 'acme.example' }],
+  ])('refuses an item with %s', (_label, value) => {
+    expect(UtsOrgsListItemSchema.safeParse(value).success).toBe(false);
+  });
+
+  it('accepts the three answers, an empty list included', () => {
+    expect(UtsOrgsListResponseSchema.parse({ outcome: 'ok', organizations: [item] })).toEqual({
+      outcome: 'ok',
+      organizations: [item],
+    });
+    expect(UtsOrgsListResponseSchema.parse({ outcome: 'ok', organizations: [] })).toEqual({
+      outcome: 'ok',
+      organizations: [],
+    });
+    expect(UtsOrgsListResponseSchema.parse({ outcome: 'not_found' })).toEqual({
+      outcome: 'not_found',
+    });
+    expect(UtsOrgsListResponseSchema.parse({ outcome: 'retry' })).toEqual({ outcome: 'retry' });
+  });
+
+  it('refuses an unknown outcome and a list over the limit', () => {
+    expect(UtsOrgsListResponseSchema.safeParse({ outcome: 'empty' }).success).toBe(false);
+    expect(
+      UtsOrgsListResponseSchema.safeParse({
+        outcome: 'ok',
+        organizations: Array.from({ length: UTS_ORGS_LIST_MAX + 1 }, () => item),
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the organization display name', () => {
+  it('trims the name it carries', () => {
+    expect(utsOrganizationDisplayName('  Acme  ', 'org-1')).toBe('Acme');
+  });
+
+  it('falls back to the organization id for a blank name', () => {
+    expect(utsOrganizationDisplayName('', 'org-1')).toBe('org-1');
+    expect(utsOrganizationDisplayName('   ', 'org-1')).toBe('org-1');
+    expect(UtsOrganizationNameSchema.parse(utsOrganizationDisplayName('   ', 'org-1'))).toBe(
+      'org-1'
+    );
+  });
+
+  it('cuts a name past the wire bound to a name the schema accepts', () => {
+    const bounded = utsOrganizationDisplayName('a'.repeat(300), 'org-1');
+    expect(UTS_ORGANIZATION_NAME_MAX).toBe(255);
+    expect(bounded).toHaveLength(255);
+    expect(UtsOrganizationNameSchema.safeParse(bounded).success).toBe(true);
+    expect(UtsOrganizationNameSchema.safeParse('a'.repeat(300)).success).toBe(false);
+  });
+
+  it('cuts at a code-point boundary, never splitting a surrogate pair', () => {
+    const fits = utsOrganizationDisplayName(`${'a'.repeat(253)}🚀`, 'org-1');
+    expect(fits).toHaveLength(255);
+    expect(fits.endsWith('🚀')).toBe(true);
+    expect(fits.isWellFormed()).toBe(true);
+
+    const splits = utsOrganizationDisplayName(`${'a'.repeat(254)}🚀`, 'org-1');
+    expect(splits).toBe('a'.repeat(254));
+    expect(splits.isWellFormed()).toBe(true);
+  });
+});

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   getOutputHeaders,
   wrapInSafeNextResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import type { ReadResponseBody } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
   JustTheCostsUsageStats,

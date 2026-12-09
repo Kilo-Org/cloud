@@ -58,7 +58,11 @@ export function createPartTextBuffer(input: {
     timer ??= setTimeout(flush, PART_TEXT_FLUSH_MS);
   }
 
-  function flush(): void {
+  /**
+   * A caller may pass its own error handler for one flush. The constructor
+   * handler remains the default for the timer and every other caller.
+   */
+  function flush(onFlushError: (error: unknown) => void = input.onFlushError): void {
     clearTimeout(timer);
     timer = undefined;
     for (const [entityId, buffered] of rows) {
@@ -73,7 +77,7 @@ export function createPartTextBuffer(input: {
           entityId,
         });
       } catch (error) {
-        input.onFlushError(error);
+        onFlushError(error);
       }
     }
   }

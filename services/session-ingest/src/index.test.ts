@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { inspect } from 'node:util';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -38,7 +39,7 @@ vi.mock('./dos/UserConnectionDO', () => ({
   getUserConnectionDO: vi.fn(),
 }));
 
-import { app } from './index';
+import worker, { app } from './index';
 import { STS_ENV, invalidateBearer, stsOnlyFetch } from './test-support/sts-request-auth';
 import { getWorkerDb } from '@kilocode/db/client';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
@@ -682,5 +683,130 @@ describe('public session route', () => {
       created_at: '2026-08-19T10:00:00.000Z',
     });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+});
+
+describe('scheduled session erase sweep', () => {
+  const ownerId = 'usr_sweep_owner';
+  const sessionId = 'ses_sweep_session';
+
+  function eraseError(): Error {
+    return Object.assign(new Error(`erase failed for ${ownerId} / ${sessionId}`), {
+      kiloUserId: ownerId,
+      sessionId,
+    });
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('resolves and logs only the safe event when the pending query fails', async () => {
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: vi.fn(() => {
+        throw eraseError();
+      }),
+    } as unknown as ReturnType<typeof getWorkerDb>);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith('session_erase_pending', {
+      route: 'scheduled_sweep',
+      reason: 'pending_query_failed',
+    });
+    const logged = inspect(log.mock.calls, { depth: Infinity });
+    expect(logged).not.toContain(ownerId);
+    expect(logged).not.toContain(sessionId);
+    expect(logged).not.toContain('erase failed for');
+  });
+
+  it('resolves, retries the row later and logs only the safe event when one erase fails', async () => {
+    const rows = [{ kiloUserId: ownerId, sessionId }];
+    const select = {
+      from: vi.fn(() => select),
+      where: vi.fn(() => select),
+      orderBy: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      for: vi.fn(async () => rows),
+    };
+    const update = { set: vi.fn(() => update), where: vi.fn(async () => undefined) };
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: vi.fn(() => select),
+      update: vi.fn(() => update),
+    } as unknown as ReturnType<typeof getWorkerDb>);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => {
+        throw eraseError();
+      }),
+    } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith('session_erase_pending', {
+      route: 'scheduled_sweep',
+      reason: 'local_state_failed',
+    });
+    const logged = inspect(log.mock.calls, { depth: Infinity });
+    expect(logged).not.toContain(ownerId);
+    expect(logged).not.toContain(sessionId);
+    expect(logged).not.toContain('erase failed for');
+    expect(update.set).toHaveBeenCalledWith({ erase_after: expect.any(String) });
+  });
+
+  it('resolves and logs only the safe event when the retry update fails', async () => {
+    const rows = [{ kiloUserId: ownerId, sessionId }];
+    const select = {
+      from: vi.fn(() => select),
+      where: vi.fn(() => select),
+      orderBy: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      for: vi.fn(async () => rows),
+    };
+    const update = {
+      set: vi.fn(() => update),
+      where: vi.fn(async () => {
+        throw eraseError();
+      }),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: vi.fn(() => select),
+      update: vi.fn(() => update),
+    } as unknown as ReturnType<typeof getWorkerDb>);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      clear: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getSessionIngestDO>);
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getUserConnectionDO>);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith('session_erase_pending', {
+      route: 'scheduled_sweep',
+      reason: 'sweep_failed',
+    });
+    const logged = inspect(log.mock.calls, { depth: Infinity });
+    expect(logged).not.toContain(ownerId);
+    expect(logged).not.toContain(sessionId);
+    expect(logged).not.toContain('erase failed for');
   });
 });

@@ -142,7 +142,7 @@ export async function insertOrLoadBitbucketWebhookEvent(
             event_type: 'pullrequest',
             event_action: input.eventAction,
             payload: input.identity,
-            headers: {},
+            headers: null,
             event_signature: input.eventSignature,
           })
           .returning();

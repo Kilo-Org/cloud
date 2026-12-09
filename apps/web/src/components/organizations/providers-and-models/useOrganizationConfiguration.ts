@@ -9,9 +9,7 @@ import {
 import type { OpenRouterProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
 export type ConfigurationData = {
-  allModelsAllowed: boolean;
   allProvidersEnabled: boolean;
-  displayModelDenyList: string[];
   displayProviderAllowList: string[];
   getProviderNames: (slugs: string[]) => string[];
   getModelNames: (modelIds: string[]) => string[];
@@ -35,10 +33,8 @@ export function useOrganizationConfiguration(organizationId: string) {
   }
 
   const settings = organizationData.settings;
-  const modelDenyList = settings?.model_deny_list ?? [];
   const providerAllowList = settings?.provider_allow_list;
 
-  const allModelsAllowed = modelDenyList.length === 0;
   const allProvidersEnabled = providerAllowList === undefined;
 
   // Get provider names for display
@@ -56,9 +52,7 @@ export function useOrganizationConfiguration(organizationId: string) {
   };
 
   const configurationData: ConfigurationData = {
-    allModelsAllowed,
     allProvidersEnabled,
-    displayModelDenyList: modelDenyList,
     displayProviderAllowList: providerAllowList ?? [],
     getProviderNames,
     getModelNames,

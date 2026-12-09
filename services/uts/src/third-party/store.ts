@@ -1,22 +1,37 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsEnvironment,
+  UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
+  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
 import { accounts, browserSessions, thirdPartyClients, thirdPartyConsents } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
+import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
+import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
+import {
+  type OrgAuthorityAnswer,
+  orgsListOf,
+  resolveOrgAuthorityOrNull,
+} from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
-import { grantConsent, withdrawConsent } from './consent-store';
+import { consentOrgAllowed, grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
-export type ThirdPartyClientRecord = { clientId: string; name: string; redirectUris: string[] };
+export type ThirdPartyClientRecord = {
+  clientId: string;
+  name: string;
+  redirectUris: string[];
+  authorizationCode: boolean;
+  deviceGrant: boolean;
+};
 
 export type CachedClient =
   | { status: 'blocked' }
@@ -24,6 +39,8 @@ export type CachedClient =
       status: 'active';
       record: ThirdPartyClientRecord;
       etag: string | null;
+      /** When the stored document was fetched; a save names it to replace only this version. */
+      fetchedAt: string;
       /** Whether the copy is inside its cache time; a stale copy is revalidated first. */
       fresh: boolean;
     };
@@ -33,6 +50,12 @@ export type SaveClientInput = {
   metadata: ClientMetadata;
   etag: string | null;
   cacheSeconds: number;
+  /**
+   * The `fetchedAt` of the row the fetch started from, or null when there was no row. The save
+   * replaces only that version, so two fetches committed in reverse order never overwrite the
+   * newer document with the older answer.
+   */
+  expectedFetchedAt: string | null;
 };
 
 export type GrantConsentInput = {
@@ -45,7 +68,11 @@ export type GrantConsentInput = {
 };
 
 export type GrantConsentResult =
-  | { outcome: 'granted'; consentId: string }
+  | {
+      outcome: 'granted';
+      consentId: string;
+      selectedSso?: { connection: string; organization: string; activation: string };
+    }
   | { outcome: 'no_session' | 'unknown_client' | 'org_denied' | 'gate_required' };
 
 export type FindConsentInput = {
@@ -81,12 +108,31 @@ export type ThirdPartyStore = {
   /** The cached client, or null when UTS has never stored one under this id. */
   readClient(clientId: string): Promise<CachedClient | null>;
   /**
-   * Stores a fetched document. A blocked client keeps its status and its old document, and
-   * answers `blocked`.
+   * Stores a fetched document, replacing only the version named by `expectedFetchedAt` (or
+   * creating the row when null). A blocked client keeps its status and its old document; a row
+   * another fetch committed first is the newer document and the save answers it unchanged.
    */
   saveClient(input: SaveClientInput): Promise<CachedClient>;
-  /** Moves the cache time of a document its host revalidated with `304`. */
-  extendClient(clientId: string, cacheSeconds: number): Promise<void>;
+  /**
+   * Moves the cache time of a document its host revalidated with `304`, but only while the row is
+   * still active and still carries the ETag that was revalidated. Answers the authoritative row:
+   * a client blocked (or a document replaced) while the revalidation was in flight keeps its
+   * current status and redirect URIs. Null when the row no longer exists.
+   */
+  extendClient(
+    clientId: string,
+    cacheSeconds: number,
+    expectedEtag: string | null
+  ): Promise<CachedClient | null>;
+  /**
+   * The account's organizations, each with its name, and the most recent active organization
+   * consent for this client. The list is the live Web answer; `retry` throws a retryable store
+   * error so the page shows its try-again state.
+   */
+  consentOrganizations(
+    accountId: string,
+    clientId: string
+  ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
@@ -99,14 +145,36 @@ export type ThirdPartyAccess = <Result>(
   work: (store: ThirdPartyStore) => Promise<Result>
 ) => Promise<Result>;
 
+export const declaresDeviceGrant = sql<boolean>`${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb`;
+
 const clientFields = {
   status: thirdPartyClients.status,
   name: thirdPartyClients.clientName,
   redirectUris: thirdPartyClients.redirectUris,
   etag: thirdPartyClients.etag,
+  fetchedAt: thirdPartyClients.fetchedAt,
+  authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
+  deviceGrant: declaresDeviceGrant,
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
+
+/**
+ * One account's live authority in one organization, read before a consent statement's
+ * transaction. Without both ports there is no answer, and only a request that names no
+ * organization can proceed.
+ */
+function consentAuthority(
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null,
+  accountId: string | null,
+  orgId: string | null,
+  requireSsoAuthority = false
+): Promise<OrgAuthorityAnswer | null> {
+  return accountId === null || orgId === null || orgs === null || sso === null
+    ? Promise.resolve(null)
+    : resolveOrgAuthorityOrNull({ orgs, sso }, accountId, orgId, { requireSsoAuthority });
+}
 
 function cacheWindow(cacheSeconds: number) {
   if (!Number.isInteger(cacheSeconds) || cacheSeconds < 300 || cacheSeconds > 86400) {
@@ -125,22 +193,53 @@ function cacheWindow(cacheSeconds: number) {
 
 function cachedClient(
   clientId: string,
-  row: Pick<typeof thirdPartyClients.$inferSelect, 'status' | 'redirectUris' | 'etag'> & {
+  row: Pick<
+    typeof thirdPartyClients.$inferSelect,
+    'status' | 'redirectUris' | 'etag' | 'fetchedAt'
+  > & {
     name: string;
     fresh: boolean;
+    authorizationCode: boolean;
+    deviceGrant: boolean;
   }
 ): CachedClient {
   if (row.status === 'blocked') return { status: 'blocked' };
   return {
     status: 'active',
-    record: { clientId, name: row.name, redirectUris: row.redirectUris },
+    record: {
+      clientId,
+      name: row.name,
+      redirectUris: row.redirectUris,
+      authorizationCode: row.authorizationCode,
+      deviceGrant: row.deviceGrant,
+    },
     etag: row.etag,
+    fetchedAt: row.fetchedAt,
     fresh: row.fresh,
   };
 }
 
+/** The live proof a session carries, read before the grant's transaction. */
+async function sessionProofOf(db: UtsDb, tokenHash: Uint8Array) {
+  const [session] = await db
+    .select({
+      accountId: browserSessions.accountId,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .where(
+      and(sql`${browserSessions.tokenHash} = ${tokenHash}`, eq(browserSessions.status, 'active'))
+    );
+  return session;
+}
+
 /** Every third-party statement over one identity-store connection. */
-export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
+export function identityStoreThirdParty(
+  store: IdentityStore,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyStore {
   return {
     async readClient(clientId) {
       return store.drizzle(async db => {
@@ -153,54 +252,89 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
     },
 
     async saveClient(input) {
-      const { clientId, metadata, etag, cacheSeconds } = input;
+      const { clientId, metadata, etag, cacheSeconds, expectedFetchedAt } = input;
       const { fetchedAt, cacheExpiresAt } = cacheWindow(cacheSeconds);
       return store.transaction(async tx => {
-        const saved = await tx.execute(sql`
-          INSERT INTO ${thirdPartyClients} (
-            client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
-          ) VALUES (
-            ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
-            ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
-          )
-          ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO UPDATE SET
-            client_name = excluded.client_name,
-            redirect_uris = excluded.redirect_uris,
-            document = excluded.document,
-            etag = excluded.etag,
-            fetched_at = excluded.fetched_at,
-            cache_expires_at = excluded.cache_expires_at
-          WHERE ${thirdPartyClients.status} = 'active'
-          RETURNING 1
-        `);
-        if (saved.rows.length > 0) {
+        // The write replaces only the version the fetch started from: a row that another fetch
+        // committed first is the newer document, and the older answer leaves it alone.
+        const written =
+          expectedFetchedAt === null
+            ? await tx.execute<{ fetched_at: string }>(sql`
+                INSERT INTO ${thirdPartyClients} (
+                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
+                ) VALUES (
+                  ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
+                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
+                )
+                ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO NOTHING
+                RETURNING fetched_at::text AS fetched_at
+              `)
+            : await tx.execute<{ fetched_at: string }>(sql`
+                UPDATE ${thirdPartyClients} SET
+                  client_name = ${metadata.client_name},
+                  redirect_uris = ${sql.param(metadata.redirect_uris)}::text[],
+                  document = ${JSON.stringify(metadata)}::jsonb,
+                  etag = ${etag},
+                  fetched_at = ${fetchedAt},
+                  cache_expires_at = ${cacheExpiresAt}
+                WHERE client_id = ${clientId}
+                  AND status = 'active'
+                  AND fetched_at = ${expectedFetchedAt}::timestamptz
+                RETURNING fetched_at::text AS fetched_at
+              `);
+        if (written.rows.length > 0) {
           return cachedClient(clientId, {
             status: 'active',
             name: metadata.client_name,
             redirectUris: metadata.redirect_uris,
+            authorizationCode:
+              metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
+            deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
+            fetchedAt: written.rows[0].fetched_at,
             fresh: true,
           });
         }
 
-        const [blocked] = await tx
-          .select({ status: thirdPartyClients.status })
+        // The row another writer committed decides: a blocked client is refused, and a document
+        // that replaced the one the fetch started from answers its own current redirect URIs.
+        const [current] = await tx
+          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
           .from(thirdPartyClients)
           .where(eq(thirdPartyClients.clientId, clientId));
-        if (blocked?.status !== 'blocked') throw new Error('client upsert returned no row');
-        return { status: 'blocked' };
+        if (!current) throw new Error('client upsert returned no row');
+        return cachedClient(clientId, current);
       });
     },
 
-    async extendClient(clientId, cacheSeconds) {
-      const window = cacheWindow(cacheSeconds);
-      await store.transaction(async tx => {
-        await tx
+    async extendClient(clientId, cacheSeconds, expectedEtag) {
+      const { cacheExpiresAt } = cacheWindow(cacheSeconds);
+      return store.transaction(async tx => {
+        const [extended] = await tx
           .update(thirdPartyClients)
-          .set(window)
+          // A 304 says the document is the one the row already holds: the cache window moves, and
+          // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
+          // that started from it still replaces this row.
+          .set({ cacheExpiresAt })
           .where(
-            and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active'))
-          );
+            and(
+              eq(thirdPartyClients.clientId, clientId),
+              eq(thirdPartyClients.status, 'active'),
+              expectedEtag === null
+                ? isNull(thirdPartyClients.etag)
+                : eq(thirdPartyClients.etag, expectedEtag)
+            )
+          )
+          .returning({ ...clientFields, fresh: sql<boolean>`true` });
+        if (extended) return cachedClient(clientId, extended);
+        // Another isolate blocked the client or replaced its document while the 304 was in
+        // flight. The row it wrote decides: a blocked client is refused, and a replaced document
+        // answers its current redirect URIs.
+        const [current] = await tx
+          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
+          .from(thirdPartyClients)
+          .where(eq(thirdPartyClients.clientId, clientId));
+        return current ? cachedClient(clientId, current) : null;
       });
     },
 
@@ -209,13 +343,15 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
         const browser = input.selectedOrganizationBrowser;
         const orgId = input.orgId;
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
+        const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
         return store.transaction(async tx => {
           const proof = await selectedOrgSsoFromBrowser(
             tx,
+            authority,
             browser.sessionId,
             input.accountId,
-            orgId,
-            browser.authTime.toISOString()
+            browser.authTime.toISOString(),
+            orgId
           );
           if (!proof) return null;
           const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
@@ -244,7 +380,59 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
       });
     },
 
-    grantConsent: input => store.transaction(tx => grantConsent(tx, input)),
+    async consentOrganizations(accountId, clientId) {
+      const unavailable = () =>
+        new IdentityStoreError('retryable', {
+          sqlState: '40001',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      if (orgs === null) throw unavailable();
+      const listed = orgsListOf(await orgs({ appUserId: accountId }));
+      if (listed.kind !== 'ok') throw unavailable();
+      const lastOrganization = await store.drizzle(db =>
+        db
+          .select({ id: thirdPartyConsents.orgId })
+          .from(thirdPartyConsents)
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, accountId),
+              eq(thirdPartyConsents.clientId, clientId),
+              eq(thirdPartyConsents.status, 'active'),
+              isNotNull(thirdPartyConsents.orgId)
+            )
+          )
+          .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
+          .limit(1)
+          .then(rows => rows[0]?.id ?? null)
+      );
+      return listed.organizations.map(organization => ({
+        id: organization.id,
+        name: organization.name,
+        lastConsented: organization.id === lastOrganization,
+      }));
+    },
+
+    grantConsent: async input => {
+      const session = await store.drizzle(db => sessionProofOf(db, input.sessionTokenHash));
+      const orgAllowed = await consentOrgAllowed(orgs, sso, {
+        orgId: input.orgId,
+        accountId: session?.accountId ?? null,
+        proof: {
+          ssoConnectionId: session?.ssoConnectionId ?? null,
+          ssoOrganizationId: session?.ssoOrganizationId ?? null,
+        },
+      });
+      const authority = await consentAuthority(
+        orgs,
+        sso,
+        session?.accountId ?? null,
+        input.orgId,
+        requiresSelectedOrgProof(input.scopes)
+      );
+      return await store.transaction(tx => grantConsent(tx, input, orgAllowed, authority));
+    },
 
     async listConsents(sessionTokenHash) {
       return store.drizzle(async db => {
@@ -301,7 +489,14 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
 }
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
-export function thirdPartyAccess(connectionString: string, context: WaitUntil): ThirdPartyAccess {
+export function thirdPartyAccess(
+  connectionString: string,
+  context: WaitUntil,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreThirdParty(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreThirdParty(store, orgs, sso))
+    );
 }

@@ -16,8 +16,12 @@ import {
 } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreTickets } from '../../src/tickets/store';
-import { revokedWidgetGrants } from '../../src/widget-grant-status';
+import { widgetGrantStates } from '../../src/widget-grant-status';
 import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The home-widget exchange (migration 0024) through the Worker's own statement
@@ -34,7 +38,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app));
+  grants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -150,10 +154,7 @@ async function auditTypes(accountId: string) {
 }
 
 async function member(accountId: string, orgId: string) {
-  await owner.query(
-    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-    [orgId, accountId]
-  );
+  authorityFixture.member(accountId, orgId, 'member');
 }
 
 const refresh = (grantId: string, token: string, jkt: Buffer, scopes: string[] | null = null) =>
@@ -353,39 +354,6 @@ describe('the home-widget exchange', () => {
     return { exchange, exchangeResult, revokeResult };
   }
 
-  it('lets a membership removal that arrives during an exchange wait for it, then revoke the new widget', async () => {
-    const parent = await appGrant();
-    const orgId = randomUUID();
-    await member(parent.accountId, orgId);
-    const old = await issuedWidget(parent, { orgId });
-    const { exchange, exchangeResult, revokeResult } = await exchangeThenRevoke(
-      parent,
-      { orgId },
-      subjects =>
-        subjects.syncMembership({
-          environment,
-          workload: 'web',
-          operationId: randomUUID(),
-          actor: 'system:scim',
-          sourceVersion: 2,
-          subject: parent.accountId,
-          orgId,
-          role: null,
-        })
-    );
-    expect(exchangeResult.outcome).toBe('issued');
-    expect(revokeResult.outcome).toBe('applied');
-    expect(await grantRow(exchange.grantId)).toMatchObject({
-      status: 'revoked',
-      revoke_reason: 'member_removed',
-    });
-    expect(await grantRow(old.grantId)).toMatchObject({
-      status: 'revoked',
-      revoke_reason: 'replaced',
-    });
-    expect((await grantRow(parent.grantId)).status).toBe('active');
-  });
-
   it('lets a subject operation that arrives during an exchange wait for it, then revoke the new widget', async () => {
     const parent = await appGrant();
     await issuedWidget(parent);
@@ -468,7 +436,7 @@ describe('the home-widget exchange', () => {
   it('refuses a ticket from a widget grant, which the app grant still mints', async () => {
     const parent = await appGrant();
     const widget = await issuedWidget(parent);
-    const tickets = identityStoreTickets(new IdentityStore(app));
+    const tickets = identityStoreTickets(new IdentityStore(app), authorityFixture.ports);
     const ticket = (grantId: string, token: string) =>
       tickets.issue({
         environment,
@@ -535,10 +503,7 @@ describe('the home-widget exchange in an organization', () => {
     ).toEqual({ outcome: 'org_denied' });
     const ssoOrg = randomUUID();
     await member(parent.accountId, ssoOrg);
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [ssoOrg]
-    );
+    authorityFixture.policy(ssoOrg, 'required');
     expect(
       await grants.exchangeHomeWidget(widgetExchange(parent, { orgId: ssoOrg }).input)
     ).toEqual({ outcome: 'org_denied' });
@@ -558,22 +523,158 @@ describe('the home-widget exchange in an organization', () => {
 });
 
 describe('widget grant status reads', () => {
-  it('answers only a non-active widget child grant, never the ordinary app grant', async () => {
+  const revoke = (grantId: string) =>
+    owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = $1`,
+      [grantId]
+    );
+  const states = (sid: string) => widgetGrantStates(new IdentityStore(app), [sid]);
+
+  it('answers every SID that is not a live widget grant, and no live widget grant', async () => {
+    const widget = await issuedWidget(await appGrant());
+    expect(await states(widget.grantId)).toEqual({ revoked: [], held: [] });
+    await revoke(widget.grantId);
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
+    expect((await states(randomUUID())).revoked).toHaveLength(1);
+  });
+
+  it('answers an ordinary grant the same way whether it is active or revoked', async () => {
+    const parent = await appGrant();
+    // An ordinary grant is never a live widget grant, so both states disclose nothing.
+    expect((await states(parent.grantId)).revoked).toEqual([parent.grantId]);
+    await revoke(parent.grantId);
+    expect((await states(parent.grantId)).revoked).toEqual([parent.grantId]);
+  });
+
+  it('answers the widget grant once its account is deleted, though the row cascades away', async () => {
+    const parent = await appGrant();
+    const widget = await issuedWidget(parent);
+    await owner.query('DELETE FROM uts.accounts WHERE id = $1', [parent.accountId]);
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
+  });
+
+  it('answers the widget grant once its account is blocked', async () => {
     const parent = await appGrant();
     const widget = await issuedWidget(parent);
     await owner.query(
-      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
-       WHERE id = ANY($1::uuid[])`,
-      [[widget.grantId, parent.grantId]]
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [parent.accountId]
     );
-    const store = new IdentityStore(app);
-    const answered = await revokedWidgetGrants(store, [widget.grantId, parent.grantId]);
-    expect(answered).toEqual([widget.grantId]);
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
   });
 
-  it('does not answer a widget grant that is still active', async () => {
+  it('names a grant a prepared hold masks as held, and keeps one blocked before the hold revoked', async () => {
+    const parent = await appGrant();
+    const widget = await issuedWidget(parent);
+    const intentId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [intentId, parent.accountId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [parent.accountId]
+    );
+    // The grant lives; only its account is masked by a hold that clears on its own.
+    expect(await states(widget.grantId)).toEqual({ revoked: [], held: [widget.grantId] });
+    // A hold that began on an account blocked already never makes the grant seem live.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE intent_id = $1`,
+      [intentId]
+    );
+    expect(await states(widget.grantId)).toEqual({ revoked: [widget.grantId], held: [] });
+  });
+
+  it('answers the widget grant once its device session ends', async () => {
+    const parent = await appGrant();
+    const widget = await issuedWidget(parent);
+    await owner.query(
+      `UPDATE uts.device_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'session_ended' WHERE id = $1`,
+      [parent.sessionId]
+    );
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
+  });
+
+  it('answers a retryable 503 while a prepared hold masks the app grant, and resumes after the abort', async () => {
+    const parent = await appGrant();
+    const intentId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [intentId, parent.accountId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [parent.accountId]
+    );
+    // The app latches no refusal: the exchange retries once the hold aborts.
+    expect(await grants.exchangeHomeWidget(widgetExchange(parent).input)).toEqual({
+      outcome: 'temporarily_unavailable',
+    });
+    // An ended parent grant stays terminal despite the same hold: the hold never revives it.
+    const revoked = await appGrant({ accountId: parent.accountId });
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [revoked.grantId]
+    );
+    expect(await grants.exchangeHomeWidget(widgetExchange(revoked).input)).toEqual({
+      outcome: 'invalid_grant',
+    });
+    const expired = await appGrant({ accountId: parent.accountId });
+    await owner.query(
+      `UPDATE uts.refresh_grants
+         SET created_at = now() - interval '300 days',
+             last_used_at = now() - interval '2 days',
+             idle_expires_at = now() - interval '1 day',
+             expires_at = now() - interval '1 day'
+       WHERE id = $1`,
+      [expired.grantId]
+    );
+    expect(await grants.exchangeHomeWidget(widgetExchange(expired).input)).toEqual({
+      outcome: 'invalid_grant',
+    });
+    // A hold that began on an account blocked already keeps the terminal answer.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE intent_id = $1`,
+      [intentId]
+    );
+    expect(await grants.exchangeHomeWidget(widgetExchange(parent).input)).toEqual({
+      outcome: 'invalid_grant',
+    });
+    // The abort restores the account and resolves the hold: the same app grant exchanges again.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'active' WHERE intent_id = $1`,
+      [intentId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'active', blocked_at = NULL WHERE id = $1`,
+      [parent.accountId]
+    );
+    await owner.query(
+      `UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE intent_id = $1`,
+      [intentId]
+    );
+    expect((await grants.exchangeHomeWidget(widgetExchange(parent).input)).outcome).toBe('issued');
+  });
+
+  it('answers the widget grant once it expires', async () => {
     const widget = await issuedWidget(await appGrant());
-    const store = new IdentityStore(app);
-    expect(await revokedWidgetGrants(store, [widget.grantId])).toEqual([]);
+    // Move the whole lifetime into the past, so every lifetime check still holds.
+    await owner.query(
+      `UPDATE uts.refresh_grants
+         SET created_at = now() - interval '2 days',
+             last_used_at = now() - interval '2 days',
+             idle_expires_at = now() - interval '1 day',
+             expires_at = now() - interval '1 day'
+       WHERE id = $1`,
+      [widget.grantId]
+    );
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
   });
 });

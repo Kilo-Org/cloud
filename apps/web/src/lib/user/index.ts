@@ -33,6 +33,12 @@ import type {
   UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { deliverSnapshot } from '@/lib/auth/uts-signin-settle';
+import {
+  SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
+  SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES,
+} from '@/lib/auth/sign-in-method-change-codes';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
@@ -54,7 +60,7 @@ import {
 import {
   payment_methods,
   kilocode_users,
-  routing_usage_hourly,
+  auto_routing_usage_hourly,
   user_affiliate_attributions,
   user_affiliate_events,
   user_admin_notes,
@@ -104,6 +110,7 @@ import {
   cloud_agent_environment_setup_runs,
   security_findings,
   security_finding_notifications,
+  maintenance_window_notifications,
   security_remediation_attempts,
   security_remediations,
   security_audit_log,
@@ -157,6 +164,8 @@ import {
   provider_oauth_attempts,
   pending_auth_links,
   uts_auth_import_handoffs,
+  uts_account_import_outbox,
+  uts_web_authority_versions,
   model_eval_ingestions,
   stripe_dispute_actions,
   stripe_dispute_cases,
@@ -167,6 +176,7 @@ import {
   analytics_event_outbox,
   bouncer_credit_event_outbox,
   bouncer_usage_event_outbox,
+  custom_llm_data_consents,
   external_side_effect_outbox,
   user_data_exports,
   content_moderation_reports,
@@ -179,7 +189,7 @@ import {
   cli_sessions_v2,
   cli_session_retirements,
 } from '@kilocode/db/schema';
-import { ROUTING_USAGE_ERASURE_LOCK } from '@/lib/usage-analytics/routing-usage-lock';
+import { lockAccountErasure } from '@/lib/usage-analytics/routing-usage-lock';
 import { eq, and, inArray, isNotNull, isNull, sql, or, ne, notExists } from 'drizzle-orm';
 import { allow_fake_login, IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
@@ -202,7 +212,7 @@ import { currentSecurityNoticeRequest, scheduleSecurityNotice } from '@/lib/secu
 import { strict as assert } from 'node:assert';
 import type { OptionalError, Result } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult, successResult, trpcFailure } from '@kilocode/web-shared/lib/maybe-result';
-import type { TRPCError } from '@trpc/server';
+import { TRPCError } from '@trpc/server';
 import type { UUID } from 'node:crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -1501,6 +1511,9 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - organization_mcp_connect_events (retained; user ID reference only, no PII, deleted after 90 days)
  * - kiloclaw_admin_audit_logs (actor PII nulled, target_user_id anonymized)
  * - admin_action_audit_logs (actor PII nulled, user target_id anonymized)
+ * - GitHub and GitLab webhook payloads and headers in the R2 webhook events
+ *   bucket (retained until the bucket's 60-day lifecycle rule deletes them;
+ *   their webhook_events_v2 rows are deleted below)
  * - auth_audit_logs (retained until pruned; user_id anonymized and the
  *   subject email hash nulled on the user's rows, and on rows owned by no
  *   account that hash the user's email or a linked provider's email)
@@ -1556,6 +1569,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   user id, client ip, and card fingerprint)
  * - bouncer_usage_event_outbox (every row for the user; its payload carries the
  *   account id, client ip, and client-fingerprint digest)
+ * - custom_llm_data_consents (the user's model data consents)
  * - kiloclaw_instances.admin_size_override JSONB (contains admin actorEmail
  *   + free-form reason; cleared on the deleted user's retained destroyed
  *   instances, AND on any other instances where this user was the admin
@@ -1567,6 +1581,7 @@ export async function anonymizeCloudUserData(
   userId: string,
   captureAuthority = true
 ): Promise<void> {
+  await lockAccountErasure(tx);
   // GitHub identity writers take this lock before the user row. Keep the same order.
   await lockGitHubIdentityWrites(tx, userId);
   const [user] = await tx
@@ -1591,16 +1606,6 @@ export async function anonymizeCloudUserData(
       'Session storage cleanup must finish before account anonymization.'
     );
   }
-
-  // Serialize with routing rebuilds before enumerating hours: a rebuild may
-  // discover a source hour that did not have a rollup row when erasure began.
-  // Rebuilds acquire this lock before reading source usage, avoiding lock-order
-  // inversion between per-hour locks and the user row held above.
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
-  await tx.execute(sql`
-    UPDATE ${routing_usage_hourly} SET user_numeric_id = NULL
-    WHERE user_numeric_id = ${user.user_numeric_id}
-  `);
 
   await tx
     .delete(provider_oauth_attempts)
@@ -1647,6 +1652,12 @@ export async function anonymizeCloudUserData(
     .delete(security_finding_notifications)
     .where(eq(security_finding_notifications.recipient_user_id, userId));
 
+  // Maintenance notice log rows are addressed by email; drop them before the
+  // address is anonymized below.
+  await tx
+    .delete(maintenance_window_notifications)
+    .where(eq(maintenance_window_notifications.recipient, originalEmail));
+
   // ── 0b. Operation ledger and analytics outbox ────────────────────────
   // Outbox rows are keyed by distinct_id: the user's email, or the user id
   // when the writer's email lookup failed. Delete both identities.
@@ -1664,6 +1675,9 @@ export async function anonymizeCloudUserData(
   // Bouncer usage-event payloads carry the account id, client ip, and JA4
   // digest. The usage-event drainer also rechecks the owner before sending.
   await tx.delete(bouncer_usage_event_outbox).where(eq(bouncer_usage_event_outbox.user_id, userId));
+  await tx
+    .delete(custom_llm_data_consents)
+    .where(eq(custom_llm_data_consents.user_numeric_id, user.user_numeric_id));
   await scrubUtsAccountImport(tx, userId);
 
   // ── 1. Anonymize the user row ────────────────────────────────────────
@@ -1766,7 +1780,13 @@ export async function anonymizeCloudUserData(
   await tx.delete(cloud_agent_pr_watches).where(eq(cloud_agent_pr_watches.kilo_user_id, userId));
   await tx
     .update(cloud_agent_worktrees)
-    .set({ name: null, folder_id: null })
+    .set({
+      name: null,
+      folder_id: null,
+      closed_session_ids: [],
+      tab_order: [],
+      last_activity_at: null,
+    })
     .where(eq(cloud_agent_worktrees.kilo_user_id, userId));
   await tx.delete(enrichment_data).where(eq(enrichment_data.user_id, userId));
   await tx.delete(user_admin_notes).where(eq(user_admin_notes.kilo_user_id, userId));
@@ -2648,6 +2668,10 @@ export async function anonymizeCloudUserData(
     .set({ kilo_user_id: 'deleted', public_ip: null })
     .where(eq(security_advisor_scans.kilo_user_id, userId));
   if (captureAuthority) await captureDeletedUserAuthority(tx, userId, 'system:account-deletion');
+  await tx.execute(sql`
+    UPDATE ${auto_routing_usage_hourly} SET user_numeric_id = NULL
+    WHERE user_numeric_id = ${user.user_numeric_id}
+  `);
 }
 
 export async function softDeleteUser(userId: string) {
@@ -2663,6 +2687,7 @@ export async function softDeleteUser(userId: string) {
       subject: userId,
       beforeApply: () => deleteUserClaudeProfiles(userId),
       async plan(tx) {
+        await lockAccountErasure(tx);
         await lockGitHubIdentityWrites(tx, userId);
         const [current] = await tx
           .select({
@@ -3067,6 +3092,106 @@ async function tryVerifyDiscordGuildMembership(
   }
 }
 
+/**
+ * The copy work an unlink performed before it may delete: the mirror version it delivered, when a
+ * pending import was settled. A caller that settles the copy before spending another approval
+ * passes it to `unlinkAuthProviderFromUser`, which reuses that delivery.
+ */
+export type UnlinkCopyPreparation = { mirroredVersion?: number };
+
+/** A change that must wait for the account's copy to UTS. Nothing was changed. */
+function accountCopyPendingFailure(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.copyPending,
+    cause: new UpstreamApiError(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.copyPending),
+  });
+}
+
+/**
+ * Copy mode: UTS must hold Web's pending mirror changes before a `credential-removal` reaches it.
+ * A method added only in Web, followed by the removal of the old method, leaves UTS with no
+ * sign-in method and quarantines the account. A snapshot UTS cannot import is not a reason to hold
+ * the unlink back: the drain refuses that snapshot for the same reason, so waiting would never let
+ * the unlink succeed. Those accounts keep the pre-copy behaviour.
+ *
+ * A transient refusal, and a pending mailbox proof, return a retryable failure before anything is
+ * deleted, matching the drain's own settlements.
+ */
+export async function prepareUnlinkAccountCopy(
+  kiloUserId: string,
+  provider: AuthProviderId
+): Promise<Result<UnlinkCopyPreparation, TRPCError>> {
+  // A held account settles its removal through the authority hold, which validates the mutation
+  // against UTS. Every other removal waits for the pending mirror first.
+  if (!webAccountCopyEnabled() || (await requiresWebAuthorityHold(kiloUserId)))
+    return successResult();
+  const pending = await db.query.uts_account_import_outbox.findFirst({
+    where: and(
+      eq(uts_account_import_outbox.user_id, kiloUserId),
+      eq(uts_account_import_outbox.status, 'pending')
+    ),
+    columns: { subject_key: true },
+  });
+  if (!pending) return successResult();
+  const source = await loadWebAccountMirror(kiloUserId);
+  if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
+    return failureResult(accountCopyPendingFailure());
+  if (
+    source.outcome === 'unsupported_snapshot' &&
+    (source.reason === 'authority_effect_pending' ||
+      source.reason === 'mailbox_proof_pending' ||
+      source.reason === 'mailbox_proof_correction_pending')
+  )
+    return failureResult(accountCopyPendingFailure());
+  if (source.outcome !== 'snapshot' || source.snapshot.status === 'deleted') return successResult();
+  // Importing a snapshot whose only methods are the one being removed would create or refresh a
+  // UTS account with no surviving sign-in method. An SSO-required domain is only satisfied by a
+  // WorkOS method, as UTS's own usable-method rule decides.
+  const removedIdentity = provider === 'claude' ? 'anthropic' : provider;
+  const surviving = source.snapshot.verified_identities.filter(
+    row => row.provider !== removedIdentity
+  );
+  const keepsMethod =
+    source.snapshot.sso_authority === null
+      ? source.snapshot.passkeys.length > 0 || surviving.length > 0
+      : surviving.some(row => row.provider === 'workos');
+  if (!keepsMethod) return successResult();
+  const delivered = await deliverSnapshot(kiloUserId, source.snapshot);
+  if (delivered.outcome === 'retry') return failureResult(accountCopyPendingFailure());
+  return delivered.outcome === 'ready'
+    ? successResult({ mirroredVersion: source.snapshot.source_version })
+    : successResult();
+}
+
+/**
+ * Whether the account still holds the mirror version the delivery settled. The caller locked the
+ * user row before this check, so the version row's lock completes the serialization: a concurrent
+ * authority writer cannot move the version between the check and the removal.
+ */
+async function mirrorIsCurrent(
+  tx: DrizzleTransaction,
+  kiloUserId: string,
+  mirroredVersion: number
+): Promise<boolean> {
+  const [user] = await tx
+    .select({ updatedAt: kilocode_users.updated_at })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, kiloUserId));
+  const [version] = await tx
+    .select({ version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'user'),
+        eq(uts_web_authority_versions.subject, kiloUserId)
+      )
+    )
+    .for('update');
+  // The same fallback the delivery compares against, so both judge the snapshot's own version.
+  return (version?.version ?? Date.parse(user?.updatedAt ?? '')) === mirroredVersion;
+}
+
 /** Whether the provider can be unlinked: it is linked and is not the last method. */
 export async function checkAuthProviderUnlink(
   kiloUserId: string,
@@ -3092,16 +3217,43 @@ export async function checkAuthProviderUnlink(
   return successResult();
 }
 
+/** The caller's one-time approval: uses the code in `tx` and returns the refusal to raise. */
+export type UnlinkApproval = (tx?: DrizzleTransaction) => Promise<TRPCError | null>;
+
+export type UnlinkOptions = {
+  /** A caller that settled the copy before spending an approval passes it, so it is reused. */
+  prepared?: UnlinkCopyPreparation;
+  /**
+   * The approval for this removal. The change transaction runs it after the mirror fence, so a
+   * refused mirror never spends it, and the removal never runs without it.
+   */
+  consumeApproval?: UnlinkApproval;
+};
+
 /**
  * Removes the provider's link rows. `removedLinkCreatedAt` holds when each
  * removed row was written, empty when a concurrent unlink removed them first.
  */
 export async function unlinkAuthProviderFromUser(
   kiloUserId: string,
-  provider: AuthProviderId
+  provider: AuthProviderId,
+  { prepared, consumeApproval }: UnlinkOptions = {}
 ): Promise<Result<{ removedLinkCreatedAt: string[] }, TRPCError>> {
   const unlinkable = await checkAuthProviderUnlink(kiloUserId, provider);
   if (!unlinkable.success) return unlinkable;
+
+  const held = await requiresWebAuthorityHold(kiloUserId);
+  let mirroredVersion: number | undefined;
+  if (!held) {
+    // A caller may settle the copy before it spends an approval, so the removal reuses that work.
+    if (prepared !== undefined) {
+      mirroredVersion = prepared.mirroredVersion;
+    } else {
+      const copy = await prepareUnlinkAccountCopy(kiloUserId, provider);
+      if (!copy.success) return copy;
+      mirroredVersion = copy.mirroredVersion;
+    }
+  }
 
   const removalEffects = (rows: { provider_account_id: string }[]) =>
     rows
@@ -3148,8 +3300,13 @@ export async function unlinkAuthProviderFromUser(
     }
     return removed;
   }
-  const removed = (await requiresWebAuthorityHold(kiloUserId))
-    ? ((await runHeldWebAuthorityMutation({
+  let removed: { created_at: string; provider_account_id: string }[];
+  if (held) {
+    // The hold validates the mutation against UTS itself, so the approval is used before it runs.
+    const refusal = consumeApproval === undefined ? null : await consumeApproval();
+    if (refusal !== null) return failureResult(refusal);
+    removed =
+      (await runHeldWebAuthorityMutation({
         subject: kiloUserId,
         async plan(tx) {
           await lockGitHubIdentityWrites(tx, kiloUserId);
@@ -3178,10 +3335,36 @@ export async function unlinkAuthProviderFromUser(
           const rows = await remove(tx, false);
           return { value: rows, effects: removalEffects(rows) };
         },
-      })) ?? [])
-    : webAuthorityEnabled() || provider === 'discord'
-      ? await withWebAuthorityWriter(remove)
-      : await remove(db);
+      })) ?? [];
+  } else if (webAuthorityEnabled() || provider === 'discord') {
+    const outcome = await withWebAuthorityWriter(async tx => {
+      // Every unlink of one account takes this row first, fenced or not, so the mirror fence and
+      // the account-code lock can never be acquired in opposite orders by two concurrent unlinks.
+      await tx
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, kiloUserId))
+        .for('update');
+      // The removal applies to the mirror the delivery settled. A concurrent authority write
+      // leaves that snapshot stale, so refuse instead of deleting against it.
+      if (
+        mirroredVersion !== undefined &&
+        !(await mirrorIsCurrent(tx, kiloUserId, mirroredVersion))
+      )
+        return { kind: 'copy-pending' as const };
+      // The approval commits with the removal, so a refused mirror never spends it.
+      const refusal = consumeApproval === undefined ? null : await consumeApproval(tx);
+      if (refusal !== null) return { kind: 'refused' as const, refusal };
+      return { kind: 'removed' as const, rows: await remove(tx) };
+    });
+    if (outcome.kind === 'copy-pending') return failureResult(accountCopyPendingFailure());
+    if (outcome.kind === 'refused') return failureResult(outcome.refusal);
+    removed = outcome.rows;
+  } else {
+    const refusal = consumeApproval === undefined ? null : await consumeApproval();
+    if (refusal !== null) return failureResult(refusal);
+    removed = await remove(db);
+  }
 
   // Unlinking OpenAI drops the personal delegated ChatGPT credential: it
   // proves the same external identity. An organization connection is a separate

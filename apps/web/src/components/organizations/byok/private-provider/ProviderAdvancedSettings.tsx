@@ -9,6 +9,7 @@ import {
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
 import type { ProviderFieldVisibility } from '@/lib/byok/private-provider-kind';
+import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import {
   AdvancedSection,
   CodeTextarea,
@@ -16,14 +17,14 @@ import {
   EXTRA_BODY_PLACEHOLDER,
   FieldHint,
   HeaderRowsEditor,
-  InheritableSelect,
+  OptionSelect,
   REMOVE_FROM_BODY_PLACEHOLDER,
-  clientProviderOptions,
 } from './fields';
 
-export const REASONING_FORMAT_OPTIONS = ByokPrivateProviderReasoningFormatSchema.options.map(
-  value => ({ value, label: PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[value] })
-);
+const REASONING_FORMAT_OPTIONS = ByokPrivateProviderReasoningFormatSchema.options.map(value => ({
+  value,
+  label: PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[value],
+}));
 
 function CheckboxField({
   id,
@@ -54,33 +55,28 @@ export function ProviderAdvancedSettings({
   form,
   visible,
   setCount,
-  credentialsTypeSelect,
   onChange,
 }: {
   form: PrivateProviderForm;
   visible: ProviderFieldVisibility;
   setCount: number;
-  /** The authentication select, when it is an advanced setting. */
-  credentialsTypeSelect?: ReactNode;
   onChange: (update: Partial<PrivateProviderForm>) => void;
 }) {
-  const hasApiSettings = visible.clientProvider || visible.reasoningFormat;
   return (
     <AdvancedSection
       setCount={setCount}
-      description="Every model uses these settings unless it overrides them."
+      description="Every model uses these settings; a model can replace its request options."
     >
-      {credentialsTypeSelect || hasApiSettings ? (
+      {visible.clientApi || visible.reasoningFormat ? (
         <div className="grid gap-4 sm:grid-cols-2">
-          {credentialsTypeSelect}
-          {visible.clientProvider ? (
+          {visible.clientApi ? (
             <div className="space-y-2">
-              <Label htmlFor="private-provider-client-provider">Preferred client API</Label>
-              <InheritableSelect
-                id="private-provider-client-provider"
-                value={form.client_provider}
-                options={clientProviderOptions(form.api_kinds)}
-                onChange={client_provider => client_provider && onChange({ client_provider })}
+              <Label htmlFor="private-provider-client-api">Preferred client API</Label>
+              <OptionSelect
+                id="private-provider-client-api"
+                value={form.client_api}
+                options={form.api_kinds.map(value => ({ value, label: API_KIND_LABELS[value] }))}
+                onChange={client_api => onChange({ client_api })}
               />
               <FieldHint>The API Kilo clients call these models with.</FieldHint>
             </div>
@@ -88,13 +84,16 @@ export function ProviderAdvancedSettings({
           {visible.reasoningFormat ? (
             <div className="space-y-2">
               <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
-              <InheritableSelect
+              <OptionSelect
                 id="private-provider-reasoning-format"
                 value={form.reasoning_format}
                 options={REASONING_FORMAT_OPTIONS}
-                onChange={reasoning_format => reasoning_format && onChange({ reasoning_format })}
+                onChange={reasoning_format => onChange({ reasoning_format })}
               />
-              <FieldHint>How Chat Completions responses carry reasoning.</FieldHint>
+              <FieldHint>
+                How Chat Completions responses carry reasoning. Mistral thinking chunks only apply
+                to models marked as reasoning.
+              </FieldHint>
             </div>
           ) : null}
         </div>
@@ -113,6 +112,20 @@ export function ProviderAdvancedSettings({
           }
         />
       ) : null}
+      {visible.maxCompletionTokens ? (
+        <CheckboxField
+          id="private-provider-max-completion-tokens"
+          label="Send max_completion_tokens instead of max_tokens"
+          checked={form.send_max_completion_tokens}
+          onChange={send_max_completion_tokens => onChange({ send_max_completion_tokens })}
+          hint={
+            <>
+              For Chat Completions requests. OpenAI&apos;s and Azure&apos;s reasoning models reject{' '}
+              <code>max_tokens</code>.
+            </>
+          }
+        />
+      ) : null}
       {visible.fullRequestUrl ? (
         <CheckboxField
           id="private-provider-disable-url-suffix"
@@ -121,9 +134,8 @@ export function ProviderAdvancedSettings({
           onChange={disable_url_suffix => onChange({ disable_url_suffix })}
           hint={
             <>
-              For deployment URLs such as{' '}
-              <code>…/openai/deployments/gpt/chat/completions?api-version=…</code>. Needs exactly
-              one supported API.
+              For upstreams that serve their one API at a fixed URL rather than under an API root.
+              Needs exactly one supported API.
             </>
           }
         />

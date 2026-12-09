@@ -17,11 +17,13 @@ import {
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_EXCHANGE_POLICY,
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
   UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
@@ -32,6 +34,7 @@ import {
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORK_GRANT_REVOKE_SCOPE,
   utsExchangeRules,
@@ -45,6 +48,7 @@ import {
   type Verifier,
 } from '@kilocode/verify';
 import { z } from 'zod';
+import type { WaitUntil } from './db/client';
 import type { UtsConfig } from './env';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
@@ -63,11 +67,15 @@ export const STS_CALLER_WORKLOADS: Readonly<
   development: { exchange: exchangeActors('development'), internal: [...UTS_INTERNAL_WORKLOADS] },
 };
 
-/** The narrow production admissions for the Web identity routes. */
+/**
+ * The narrow production admissions for the Web identity routes, plus the audited git-forge
+ * migration mint the flag-gated Web backfill calls.
+ */
 const PRODUCTION_WEB_WORKLOAD = 'web';
 const PRODUCTION_WEB_SCOPES: ReadonlySet<string> = new Set([
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
 ]);
 const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   UTS_AUTHORITY_SCOPE,
@@ -145,6 +153,21 @@ function internalAdmission(
   if (routeScope === UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
+  // The staff writes on the identity store — the emergency signing-key removal and the
+  // credential-recovery clear — are production emergency actions: only the admin console's
+  // workload, in production, with exactly that scope.
+  if (routeScope === UTS_KEYS_REVOKE_KID_SCOPE || routeScope === UTS_RECOVERY_CLEAR_SCOPE) {
+    return (
+      environment === 'production' &&
+      workload === PRODUCTION_WEB_WORKLOAD &&
+      tokenScope === routeScope
+    );
+  }
+  // The audited git-forge migration is a production Web route: the environment's internal
+  // workload list admits `web` on every staged route, so the scope is refused here by name.
+  if (routeScope === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE && environment === 'staging') {
+    return false;
+  }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
   return (
     environment === 'production' &&
@@ -179,11 +202,14 @@ const UTS_STS_SCOPES = [
     UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
     UTS_PREVIEW_SESSION_ISSUE_SCOPE,
     UTS_PREVIEW_SESSION_VERIFY_SCOPE,
+    UTS_RECOVERY_CLEAR_SCOPE,
     SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
     ...discordStreamScopes,
     UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
     UTS_WORK_GRANT_DERIVE_SCOPE,
     UTS_WORK_GRANT_REVOKE_SCOPE,
+    UTS_KEYS_REVOKE_KID_SCOPE,
     STS_UTS_PAT_LOOKUP.scope,
     STS_UTS_BOT_KEY_LOOKUP.scope,
   ]),
@@ -227,7 +253,7 @@ export function resetStsCallerVerifier(): void {
 
 async function verifyBearer(
   config: UtsConfig,
-  ctx: ExecutionContext,
+  ctx: WaitUntil,
   jwks: (issuer: string) => JwksSource,
   authorization: string,
   scope: string
@@ -263,7 +289,7 @@ function retryAfterOf(failure: VerifyFailure): number {
  */
 export function deployedStsCallers(
   config: UtsConfig,
-  ctx: ExecutionContext,
+  ctx: WaitUntil,
   jwks: (issuer: string) => JwksSource = httpJwksSource
 ): {
   serviceTokens: ServiceTokenVerifier;

@@ -4,6 +4,7 @@ import {
   UTS_ACCOUNT_AUDIENCE,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
+  signerOfTokenKid,
   type SignerKeysRead,
   type UtsPublicJwk,
   utsScopeEntry,
@@ -46,6 +47,11 @@ export type AccountCaller = {
   grantId: string;
   /** The organization the token is bound to, when it is. */
   orgId: string | null;
+  /**
+   * The token's signing `kid`. Every account statement refuses this token while the key is
+   * revoked, so a token minted under a key removed in an emergency stops working on this API too.
+   */
+  kid: string;
 };
 
 export type BearerCheck =
@@ -53,6 +59,7 @@ export type BearerCheck =
   | { status: 'missing' }
   | { status: 'invalid' }
   | { status: 'insufficient_scope' }
+  | { status: 'invalid_scope' }
   /** The scope registry does not allow the token's client for the route's scope. */
   | { status: 'client_not_allowed' }
   | { status: 'unavailable' };
@@ -77,7 +84,16 @@ export const ACCESS_TOKEN_KEYS_RECHECK_MS = 2 * 1000;
  * late never replaces a newer copy.
  */
 export type AccessTokenKeyCopy = {
-  copy: { environment: UtsConfig['environment']; keys: UtsPublicJwk[]; readAt: number } | null;
+  copy: {
+    environment: UtsConfig['environment'];
+    keys: UtsPublicJwk[];
+    /**
+     * The signers the read could not answer for, whose keys it does not hold. A `kid` of one of
+     * them is `unavailable` (503), never `unknown` (401): an outage must not sign a user out.
+     */
+    unavailableSigners: number[];
+    readAt: number;
+  } | null;
 };
 
 const ISOLATE_KEY_COPY: AccessTokenKeyCopy = { copy: null };
@@ -91,7 +107,8 @@ export type KeySetRead = () => Promise<SignerKeysRead>;
  * only when the copy is over 10 seconds old, or over 2 seconds old and lacks `kid`. The check runs
  * before the token's signature is verified, so without the copy every request with any token
  * under a well-formed kid would cost a call. A failed shard call or a refused shard is
- * `unavailable` and leaves the copy as it was.
+ * `unavailable` and leaves the copy as it was. A `kid` a signer did not answer for is
+ * `unavailable` too, so a token of an outage-affected signer gets a retry, not a sign-out.
  */
 export function shardAccessTokenKeys(
   env: Env,
@@ -99,16 +116,24 @@ export function shardAccessTokenKeys(
   held: AccessTokenKeyCopy = ISOLATE_KEY_COPY,
   read: KeySetRead = () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard))
 ): AccessTokenKeys {
-  const find = (keys: readonly UtsPublicJwk[], kid: string): KeyLookup => {
+  const find = (
+    keys: readonly UtsPublicJwk[],
+    unavailableSigners: readonly number[],
+    kid: string
+  ): KeyLookup => {
     const key = keys.find(candidate => candidate.kid === kid);
-    return key === undefined ? { status: 'unknown' } : { status: 'found', key };
+    if (key !== undefined) return { status: 'found', key };
+    const signer = signerOfTokenKid(kid);
+    return signer !== null && unavailableSigners.includes(signer)
+      ? { status: 'unavailable' }
+      : { status: 'unknown' };
   };
   return async kid => {
     const startedAt = Date.now();
     const copy = held.copy?.environment === config.environment ? held.copy : null;
     if (copy !== null) {
       const age = startedAt - copy.readAt;
-      const found = find(copy.keys, kid);
+      const found = find(copy.keys, copy.unavailableSigners, kid);
       if (age < ACCESS_TOKEN_KEYS_FRESH_MS && found.status === 'found') return found;
       if (age < ACCESS_TOKEN_KEYS_RECHECK_MS) return found;
     }
@@ -120,12 +145,43 @@ export function shardAccessTokenKeys(
       return { status: 'unavailable' };
     }
     if (result.status !== 'answered') return { status: 'unavailable' };
+    const latestReadAt = Math.max(
+      0,
+      ...result.answer.signers.flatMap(entry => (entry.status === 'ok' ? [entry.readAt] : []))
+    );
+    const heldSigners = new Set(result.answer.heldSigners ?? []);
+    // A signer answers `ok` with held keys when its object failed: those keys are not this
+    // read's answer, so a `kid` it lacks is a retry (503), never an unknown key (401). The age
+    // bound covers an answer of an earlier release, which did not name its held signers.
+    const unavailableSigners = result.answer.signers.flatMap(entry =>
+      entry.status !== 'ok' ||
+      heldSigners.has(entry.signer) ||
+      entry.readAt < latestReadAt ||
+      startedAt - entry.readAt > ACCESS_TOKEN_KEYS_FRESH_MS
+        ? [entry.signer]
+        : []
+    );
     const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
     if (held.copy === null || held.copy.readAt <= startedAt) {
-      held.copy = { environment: config.environment, keys, readAt: startedAt };
+      held.copy = { environment: config.environment, keys, unavailableSigners, readAt: startedAt };
     }
-    return find(keys, kid);
+    return find(keys, unavailableSigners, kid);
   };
+}
+
+/** The `kid` of the UTS access token in `authorization`, or null when it names none. */
+export function bearerTokenKid(authorization: string | null): string | null {
+  const token = authorization === null ? undefined : BEARER.exec(authorization)?.[1];
+  if (token === undefined) return null;
+  try {
+    const header = decodeProtectedHeader(token);
+    const kid = UtsTokenKidSchema.safeParse(header.kid);
+    return header.alg === 'EdDSA' && header.typ === UTS_ACCESS_TOKEN_TYPE && kid.success
+      ? kid.data
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function checkAccountBearer(
@@ -184,6 +240,9 @@ export async function checkAccountBearer(
   const grantId = claims.data.sid;
   if (grantId === undefined) return { status: 'invalid' };
   if (claims.data.scope !== requiredScope) return { status: 'insufficient_scope' };
+  // An organization scope acts for the organization its token names; a token without one cannot
+  // reach the route at all, so the request fails before any store statement runs.
+  if (entry.requiresOrgClaim && claims.data.org === undefined) return { status: 'invalid_scope' };
   const clientId = claims.data.client_id;
   if (
     !entry.allowedClients.includes(clientId) &&
@@ -192,10 +251,14 @@ export async function checkAccountBearer(
       identifyClient(clientId).kind === 'third_party'
     )
   ) {
-    return { status: 'client_not_allowed' };
+    // An organization scope is mintable only by the web BFF, so a token of another client cannot
+    // validly carry it: its scope is what the route refuses, not the client alone.
+    return entry.requiresOrgClaim
+      ? { status: 'insufficient_scope' }
+      : { status: 'client_not_allowed' };
   }
   return {
     status: 'ok',
-    caller: { accountId: claims.data.sub, grantId, orgId: claims.data.org ?? null },
+    caller: { accountId: claims.data.sub, grantId, orgId: claims.data.org ?? null, kid: kid.data },
   };
 }

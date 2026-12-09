@@ -6,14 +6,21 @@
 import { httpIntegration, init } from '@sentry/nextjs';
 import type { Event } from '@sentry/nextjs';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
+import { isExpectedSessionIngestCredentialFailure } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import { isSessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   SESSION_MESSAGES_PAGE_PROCEDURE,
   isSessionMessagesPageTimeout,
-} from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
+  isSessionMessagesPageUnavailable,
+} from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import {
   dropTraceTransactionName,
   scrubSentryBreadcrumb,
@@ -33,6 +40,21 @@ type DrizzleQueryError = Error & {
 };
 
 const GENERIC_ERROR_TYPE_NAMES = new Set(['Error', 'error']);
+
+/**
+ * The web tRPC procedures that dispatch a Cloud Agent turn. A credential mint that fails
+ * transiently here never reaches the Worker, so its retryable answer is not a defect: the
+ * procedure answers a retryable error and the sender already logs the closed reason. A refused
+ * sender configuration does not match and keeps its report.
+ */
+const CLOUD_AGENT_DISPATCH_PROCEDURES: ReadonlySet<string> = new Set([
+  'cloudAgentNext.sendMessage',
+  'organizations.cloudAgentNext.sendMessage',
+  'cloudAgentNext.prepareSession',
+  'organizations.cloudAgentNext.prepareSession',
+  'cloudAgentNext.initiateFromPreparedSession',
+  'organizations.cloudAgentNext.initiateFromPreparedSession',
+]);
 
 function isDrizzleQueryError(error: unknown): error is DrizzleQueryError {
   return (
@@ -131,27 +153,52 @@ const CLOUD_AGENT_READ_PROCEDURES = new Set([
   'organizations.cloudAgentNext.getBackgroundActivity',
 ]);
 
+function cloudAgentWorkerErrorData(error: unknown): Record<string, unknown> | undefined {
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
+    return undefined;
+  }
+  return typeof cause.data === 'object' && cause.data !== null
+    ? (cause.data as Record<string, unknown>)
+    : undefined;
+}
+
 function groupCloudAgentWorkerError(event: Event, error: unknown): void {
   const path = event.contexts?.trpc?.procedure_path;
   if (event.fingerprint || typeof path !== 'string' || !CLOUD_AGENT_READ_PROCEDURES.has(path)) {
     return;
   }
 
-  const cause = error instanceof Error ? error.cause : undefined;
-  if (!(cause instanceof Error) || cause.name !== 'TRPCClientError' || !('data' in cause)) {
-    return;
+  const code = cloudAgentWorkerErrorData(error)?.code;
+  if (typeof code === 'string' && Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, code)) {
+    event.fingerprint = ['cloud-agent-trpc', path, code];
+  }
+}
+
+/**
+ * The wrapper socket stayed lost after a passive board or activity read's one
+ * replay. Both readers retry with backoff and the worker counts the loss in
+ * Axiom, so this 503 is expected and must not become a Sentry issue. A thrown
+ * DO RPC failure keeps the same code and message without this marker, so it is
+ * still reported.
+ */
+function isExpectedCloudAgentReadSocketLoss(error: unknown, path: unknown): boolean {
+  if (typeof path !== 'string' || !CLOUD_AGENT_READ_PROCEDURES.has(path)) {
+    return false;
   }
 
-  const data = cause.data;
-  if (
-    typeof data === 'object' &&
-    data !== null &&
-    'code' in data &&
-    typeof data.code === 'string' &&
-    Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, data.code)
-  ) {
-    event.fingerprint = ['cloud-agent-trpc', path, data.code];
+  const data = cloudAgentWorkerErrorData(error);
+  if (data?.code !== 'SERVICE_UNAVAILABLE') {
+    return false;
   }
+
+  const clientError = data.clientError;
+  return (
+    typeof clientError === 'object' &&
+    clientError !== null &&
+    'code' in clientError &&
+    clientError.code === WRAPPER_SOCKET_LOSS_ERROR_CODE
+  );
 }
 
 export function initServerSentry(): void {
@@ -204,6 +251,15 @@ export function initServerSentry(): void {
         return null;
       }
 
+      // A session read the router deliberately answered as retryable: a worker
+      // outage or a transport deadline (for example the web client's upstream
+      // budget) is counted in one structured line and the app retries. Only
+      // this typed class is dropped; the same code or copy from another error
+      // still reports, and so does an unclassified failure on these procedures.
+      if (isSessionReadUnavailableError(hint.originalException)) {
+        return null;
+      }
+
       // An answer-budget expiry is a retryable overload signal, not a defect:
       // the phase that raised it reported it in its own structured Axiom event.
       // Capturing it here turns one slow read into an unhandled issue per
@@ -212,11 +268,56 @@ export function initServerSentry(): void {
         return null;
       }
 
+      // A dispatch whose service credential could not be minted never reached
+      // the Worker: the client logged the closed reason and the procedure
+      // answers with a retryable error. During an STS stall every retry
+      // otherwise becomes an unhandled issue even though the request is
+      // expected to succeed later.
+      const dispatchProcedure = event.contexts?.trpc?.procedure_path;
       if (
-        isTRPC4xxError(hint.originalException) ||
-        (event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
-          isSessionMessagesPageTimeout(hint.originalException))
+        typeof dispatchProcedure === 'string' &&
+        CLOUD_AGENT_DISPATCH_PROCEDURES.has(dispatchProcedure) &&
+        retryableServiceCredentialFailure(hint.originalException) !== undefined
       ) {
+        return null;
+      }
+
+      if (
+        isExpectedCloudAgentReadSocketLoss(
+          hint.originalException,
+          event.contexts?.trpc?.procedure_path
+        )
+      ) {
+        return null;
+      }
+
+      if (isTRPC4xxError(hint.originalException)) {
+        return null;
+      }
+
+      // The two deliberate retryable answers of the session messages page
+      // read: a control-plane budget expiry, and a worker 503 that names its
+      // retry window while a cold key set loads. The route counts both in one
+      // structured line, so the app retries them and the error tracker files
+      // no defect. An unexpected worker answer on the same procedure keeps its
+      // report.
+      if (
+        event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
+        (isSessionMessagesPageTimeout(hint.originalException) ||
+          isSessionMessagesPageUnavailable(hint.originalException))
+      ) {
+        return null;
+      }
+
+      // An interactive browser-session credential the issuer rate-limited is the
+      // retryable answer the app already renders: the credential helper counts every
+      // failure in one structured line with its stage, so filing the expected one
+      // would only open a defect issue for a request the user can repeat. Only the
+      // confirmed rate limit is dropped. An unexplained issuer 503 keeps reporting,
+      // because the issuer answers 503 both for an outage and for a deployment whose
+      // `kilo-web` client is missing or invalid; a misconfiguration, a rejected
+      // assertion and a refused authorization keep their own error as well.
+      if (isExpectedSessionIngestCredentialFailure(hint.originalException)) {
         return null;
       }
 

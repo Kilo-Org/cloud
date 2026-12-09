@@ -1,38 +1,26 @@
 'use client';
 
-import type { ByokPrivateProviderRequestFormat, CustomLlmApiKind } from '@kilocode/db/schema-types';
+import type {
+  ByokPrivateProviderConnection,
+  ByokPrivateProviderType,
+  CustomLlmApiKind,
+} from '@kilocode/db/schema-types';
+import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
+import { getByokPrivateProviderBaseUrls } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   PRIVATE_PROVIDER_API_KINDS,
-  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
 import {
-  PRIVATE_PROVIDER_KINDS,
-  PRIVATE_PROVIDER_KIND_SPECS,
-  type PrivateProviderKind,
+  PRIVATE_PROVIDER_TYPES,
+  PRIVATE_PROVIDER_TYPE_SPECS,
+  VERTEX_MISTRAL_GLOBAL_LOCATION_HINT,
+  hasVertexMistralInGlobalLocation,
   type ProviderFieldVisibility,
 } from '@/lib/byok/private-provider-kind';
-import { ApiKindCheckboxes, FieldHint, FieldWarning, InheritableSelect } from './fields';
-
-/** How the form names Vertex AI request formats: by the models they reach. */
-export const VERTEX_MODEL_FAMILY_LABELS = {
-  'vertex-anthropic': 'Claude (rawPredict)',
-  'vertex-mistral': 'Mistral (rawPredict)',
-  standard: 'Other models (OpenAI-compatible endpoint)',
-} as const satisfies Record<ByokPrivateProviderRequestFormat, string>;
-
-/** Vertex AI names request formats by model family; Custom by how requests are sent. */
-export function requestFormatCopy(kind: PrivateProviderKind) {
-  return kind === 'vertex'
-    ? { label: 'Models', modelLabel: 'Model family', labels: VERTEX_MODEL_FAMILY_LABELS }
-    : {
-        label: 'Request format',
-        modelLabel: 'Request format',
-        labels: PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
-      };
-}
+import { ApiKindCheckboxes, FieldHint, FieldWarning, OptionSelect } from './fields';
 
 const API_PATHS = {
   chat_completions: '/chat/completions',
@@ -40,99 +28,88 @@ const API_PATHS = {
   responses: '/responses',
 } as const satisfies Record<CustomLlmApiKind, string>;
 
-const BASE_URL_PLACEHOLDERS: Record<PrivateProviderKind, string> = {
-  openai: 'https://api.example.com/v1',
-  anthropic: 'https://api.example.com/v1',
-  azure: 'https://my-resource.openai.azure.com/openai/v1',
-  bedrock: 'https://bedrock-mantle.us-east-1.api.aws/v1',
-  vertex: 'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global',
-  custom: 'https://api.example.com/v1',
-};
+const TYPE_OPTIONS = PRIVATE_PROVIDER_TYPES.map(value => ({
+  value,
+  label: PRIVATE_PROVIDER_TYPE_SPECS[value].label,
+}));
 
-function baseUrlPlaceholder(kind: PrivateProviderKind, form: PrivateProviderForm) {
-  if (kind !== 'vertex') return BASE_URL_PLACEHOLDERS[kind];
-  if (form.request_format === 'standard')
-    return `${BASE_URL_PLACEHOLDERS.vertex}/endpoints/openapi`;
-  if (form.request_format === 'vertex-mistral') {
-    return 'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1';
-  }
-  return BASE_URL_PLACEHOLDERS.vertex;
-}
-
-function BaseUrlHint({ kind, form }: { kind: PrivateProviderKind; form: PrivateProviderForm }) {
+function BaseUrlHint({ form }: { form: PrivateProviderForm }) {
   if (form.disable_url_suffix) {
     return <FieldHint>Requests go to this URL as it is.</FieldHint>;
   }
-  if (form.request_format !== 'standard') {
-    return (
-      <FieldHint>
-        The <code>…/projects/&lt;project&gt;/locations/&lt;location&gt;</code> root. Requests go to{' '}
-        <code>
-          /publishers/{form.request_format === 'vertex-anthropic' ? 'anthropic' : 'mistralai'}
-          /models/&lt;upstream ID&gt;:rawPredict
-        </code>{' '}
-        under it.
-      </FieldHint>
-    );
+  const baseUrl = form.base_url.trim();
+  const [first, ...others] = PRIVATE_PROVIDER_API_KINDS.filter(apiKind =>
+    form.api_kinds.includes(apiKind)
+  ).map(apiKind => API_PATHS[apiKind]);
+  const queryNote = baseUrl.includes('?')
+    ? ' The query, such as ?api-version=…, stays after the API path.'
+    : '';
+  if (baseUrl === '' || first === undefined) {
+    return <FieldHint>The API root, without a trailing slash.</FieldHint>;
   }
-  switch (kind) {
-    case 'azure':
-      return (
-        <FieldHint>
-          The API root. A query such as <code>?api-version=…</code> is kept after the API path.
-        </FieldHint>
-      );
-    case 'bedrock':
-      return (
-        <FieldHint>
-          A bedrock-mantle or bedrock-runtime endpoint in your region, such as{' '}
-          <code>…amazonaws.com/anthropic/v1</code>.
-        </FieldHint>
-      );
-    default: {
-      const paths = PRIVATE_PROVIDER_API_KINDS.filter(apiKind =>
-        form.api_kinds.includes(apiKind)
-      ).map(apiKind => API_PATHS[apiKind]);
-      return (
-        <FieldHint>
-          The API root, without a trailing slash.
-          {paths.length > 0 ? <> Requests go to {paths.join(', ')} under it.</> : null}
-        </FieldHint>
-      );
+  return (
+    <FieldHint>
+      Requests go to{' '}
+      <code className="wrap-anywhere">{appendByokPrivateProviderApiPath(baseUrl, first)}</code>
+      {others.length > 0 ? <> and {others.join(', ')}</> : null}.{queryNote}
+    </FieldHint>
+  );
+}
+
+/** The hosts a Bedrock region or Vertex AI location sends requests to, for the hint. */
+function connectionHosts(connection: ByokPrivateProviderConnection): string[] {
+  const hosts = getByokPrivateProviderBaseUrls(connection).flatMap(url => {
+    try {
+      return [new URL(url).host];
+    } catch {
+      return [];
     }
-  }
+  });
+  return [...new Set(hosts)];
+}
+
+function HostsHint({ hosts, fallback }: { hosts: string[]; fallback: string }) {
+  if (hosts.length === 0) return <FieldHint>{fallback}</FieldHint>;
+  return (
+    <FieldHint>
+      Requests go to{' '}
+      {hosts.map((host, index) => (
+        <span key={host}>
+          {index > 0 ? ' and ' : null}
+          <code className="wrap-anywhere">{host}</code>
+        </span>
+      ))}
+      .
+    </FieldHint>
+  );
 }
 
 export function ConnectionFields({
   form,
-  kind,
   visible,
-  onKindChange,
-  onRequestFormatChange,
+  onTypeChange,
   onChange,
   onApiKindsChange,
 }: {
   form: PrivateProviderForm;
-  kind: PrivateProviderKind;
   visible: ProviderFieldVisibility;
-  onKindChange: (kind: PrivateProviderKind) => void;
-  onRequestFormatChange: (format: ByokPrivateProviderRequestFormat) => void;
+  onTypeChange: (type: ByokPrivateProviderType) => void;
   onChange: (update: Partial<PrivateProviderForm>) => void;
   onApiKindsChange: (apiKinds: PrivateProviderForm['api_kinds']) => void;
 }) {
+  const region = form.region.trim();
+  const project = form.project.trim();
+  const location = form.location.trim();
   return (
     <div className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">
-          <Label htmlFor="private-provider-kind">Provider type</Label>
-          <InheritableSelect
-            id="private-provider-kind"
-            value={kind}
-            options={PRIVATE_PROVIDER_KINDS.map(value => ({
-              value,
-              label: PRIVATE_PROVIDER_KIND_SPECS[value].label,
-            }))}
-            onChange={next => next && onKindChange(next)}
+          <Label htmlFor="private-provider-type">Provider type</Label>
+          <OptionSelect
+            id="private-provider-type"
+            value={form.type}
+            options={TYPE_OPTIONS}
+            onChange={onTypeChange}
           />
         </div>
         <div className="space-y-2">
@@ -146,39 +123,96 @@ export function ConnectionFields({
           />
         </div>
       </div>
-      {visible.requestFormats ? (
+      {visible.baseUrl ? (
         <div className="space-y-2">
-          <Label htmlFor="private-provider-request-format">{requestFormatCopy(kind).label}</Label>
-          <InheritableSelect
-            id="private-provider-request-format"
-            value={form.request_format}
-            options={visible.requestFormats.map(value => ({
-              value,
-              label: requestFormatCopy(kind).labels[value],
-            }))}
-            onChange={format => format && onRequestFormatChange(format)}
+          <Label htmlFor="private-provider-base-url">
+            {form.disable_url_suffix ? 'Request URL' : 'Base URL'}
+          </Label>
+          <Input
+            id="private-provider-base-url"
+            value={form.base_url}
+            onChange={e => onChange({ base_url: e.target.value })}
+            placeholder="https://api.example.com/v1"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono text-xs"
           />
-          <FieldHint>
-            {kind === 'vertex'
-              ? 'A model can use another family in its overrides.'
-              : 'Vertex AI rawPredict formats send requests to the publisher model endpoints.'}
-          </FieldHint>
+          <BaseUrlHint form={form} />
         </div>
       ) : null}
-      <div className="space-y-2">
-        <Label htmlFor="private-provider-base-url">
-          {form.disable_url_suffix ? 'Request URL' : 'Base URL'}
-        </Label>
-        <Input
-          id="private-provider-base-url"
-          value={form.base_url}
-          onChange={e => onChange({ base_url: e.target.value })}
-          placeholder={baseUrlPlaceholder(kind, form)}
-          inputMode="url"
-          className="font-mono text-xs"
-        />
-        <BaseUrlHint kind={kind} form={form} />
-      </div>
+      {visible.region ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="private-provider-region">AWS region</Label>
+            <Input
+              id="private-provider-region"
+              value={form.region}
+              onChange={e => onChange({ region: e.target.value })}
+              placeholder="us-east-1"
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono text-xs"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <HostsHint
+              hosts={
+                region
+                  ? connectionHosts({ type: 'bedrock', credentials_type: 'aws_bedrock', region })
+                  : []
+              }
+              fallback="Requests go to the Bedrock runtime and mantle endpoints in this region."
+            />
+          </div>
+        </div>
+      ) : null}
+      {visible.vertexLocation ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="private-provider-project">Google Cloud project</Label>
+            <Input
+              id="private-provider-project"
+              value={form.project}
+              onChange={e => onChange({ project: e.target.value })}
+              placeholder="my-project"
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono text-xs"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="private-provider-location">Location</Label>
+            <Input
+              id="private-provider-location"
+              value={form.location}
+              onChange={e => onChange({ location: e.target.value })}
+              placeholder="global"
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono text-xs"
+            />
+          </div>
+          <div className="space-y-1 sm:col-span-2">
+            <HostsHint
+              hosts={
+                project && location
+                  ? connectionHosts({
+                      type: 'vertex',
+                      credentials_type: 'service_account',
+                      project,
+                      location,
+                    })
+                  : []
+              }
+              fallback="The location is global or a region such as us-central1."
+            />
+            {hasVertexMistralInGlobalLocation(form) ? (
+              <FieldWarning>{VERTEX_MISTRAL_GLOBAL_LOCATION_HINT}</FieldWarning>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       {visible.apiKinds ? (
         <div className="space-y-2">
           <span className="text-sm font-medium">Supported APIs</span>

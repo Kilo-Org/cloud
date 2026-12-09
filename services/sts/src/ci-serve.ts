@@ -1,11 +1,11 @@
 import {
-  DEFAULT_DO_RETRY_CONFIG,
   isDurableObjectRetryDeadline,
-  withDORetry,
+  stubRetryForDeadline,
+  withCallScope,
 } from '@kilocode/worker-utils';
 import { recordDenial, type Denial } from './audit/denials';
 import type { WaitUntil } from './broker';
-import { errorName, type GithubHttpCaller } from './dos/common';
+import { errorName, type GithubAppTokenCaller, type GithubHttpCaller } from './dos/common';
 import type { Env, StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
@@ -25,6 +25,19 @@ export type CiCaller = {
 export function githubAuditCaller(caller: CiCaller): GithubHttpCaller | null {
   if (caller.identity !== 'github' || caller.run === null) return null;
   return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
+}
+
+/**
+ * The audit caller of a GitHub App installation-token mint: a GitHub job, or a Vercel deployment,
+ * which names no run. Any other verified caller is null: it may hold no installation-token grant.
+ */
+export function appTokenAuditCaller(caller: CiCaller): GithubAppTokenCaller | null {
+  if (caller.run !== null) {
+    return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
+  }
+  return caller.identity === 'vercel'
+    ? { workload: caller.workload, identity: 'vercel', channel: 'http', run: null }
+    : null;
 }
 
 /** Records one refused CI request after the response: at most one denial-object hop. */
@@ -64,24 +77,22 @@ export async function callCiObject<Reply extends object>(input: {
 }
 
 /**
- * Revokes through one CI object: a bounded, retried call whose reply is copied and disposed.
- * Returns null after logging when the object did not answer, so the caller answers `unavailable`.
+ * Revokes through one CI object: one bounded call whose reply is copied and disposed. The runtime
+ * owns the retrying. Returns null after logging when the object did not answer, so the caller
+ * answers `unavailable`.
  */
 export async function revokeThroughObject<Stub, Reply extends object>(input: {
-  getStub: () => Stub;
+  getStub: (options: DurableObjectNamespaceGetDurableObjectOptions) => Stub;
   revoke: (stub: Stub) => Promise<Reply>;
-  operationName: string;
   /** The object kind, for the log line: `deploy-token`, `db migration lease`. */
   label: string;
   workload: string;
   deadlineMs: number;
 }): Promise<Reply | null> {
+  const deadlineAt = Date.now() + input.deadlineMs;
   try {
-    return await withDORetry(
-      input.getStub,
-      async stub => plainCopy(await input.revoke(stub)),
-      input.operationName,
-      { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + input.deadlineMs } }
+    return await withCallScope({ deadlineAt }, async () =>
+      plainCopy(await input.revoke(input.getStub({ retry: stubRetryForDeadline(deadlineAt) })))
     );
   } catch (error) {
     const deadline = isDurableObjectRetryDeadline(error);

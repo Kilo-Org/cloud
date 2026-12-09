@@ -1,11 +1,14 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
+  DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseResultSchema,
   DbMigrationLeaseRevokeResultSchema,
   STS_DB_MIGRATION_LEASE_HTTP_PATH,
   STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
   type DbMigrationLeaseResult,
   type DbMigrationLeaseRevokeResult,
+  type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
@@ -43,15 +46,16 @@ const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
 const MAIN = 'refs/heads/main';
 const PROD_APP_WF = `${WORKFLOWS}/deploy-production.yml@refs/heads/main`;
-const STAGING_APP_WF = `${WORKFLOWS}/deploy-staging.yml@refs/heads/main`;
+const TEST_APP_WF = `${WORKFLOWS}/deploy-workers.yml@refs/heads/main`;
 const UTS_WF = `${WORKFLOWS}/uts-production-migrations.yml@refs/heads/main`;
+const OPERATOR_WF = `${WORKFLOWS}/prod-operator-script.yml@refs/heads/main`;
 const OTHER_WF = `${WORKFLOWS}/ci.yml@refs/heads/main`;
 
 const authority: MintAuthority = {
   scopes: {},
   policies: loadPolicies({
-    'ci-db-migrate-app-staging.yaml': `
-workload: ci-db-migrate-app-staging
+    'ci-db-migrate-app-test.yaml': `
+workload: ci-db-migrate-app-test
 environments: [staging]
 identity:
   kind: github-oidc
@@ -60,8 +64,8 @@ identity:
   repositoryOwnerId: '201822503'
   environment: staging
   refs: [refs/heads/main]
-  jobWorkflowRefs: [${STAGING_APP_WF}]
-  events: [workflow_run, schedule, workflow_dispatch]
+  jobWorkflowRefs: [${TEST_APP_WF}]
+  events: [workflow_dispatch]
 secrets: []
 dynamic:
   - grant: db-migration-lease
@@ -104,6 +108,72 @@ identity:
   events: [push]
 secrets: []
 `,
+    'ci-prod-operator-read-test.yaml': `
+workload: ci-prod-operator-read-test
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: staging-operator-scripts-read
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${OPERATOR_WF}]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: app-readonly
+    ttlSeconds: 1800
+    maxPerRun: 2
+    maxPerHour: 30
+    defaultStatementTimeoutMs: 120000
+    maxStatementTimeoutMs: 1800000
+`,
+    'ci-prod-operator-write-test.yaml': `
+workload: ci-prod-operator-write-test
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: staging-operator-scripts-write
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${OPERATOR_WF}]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: app-dml
+    ttlSeconds: 1800
+    maxPerRun: 2
+    maxPerHour: 20
+    defaultStatementTimeoutMs: 120000
+    maxStatementTimeoutMs: 1800000
+`,
+    'ci-prod-operator-clamp-test.yaml': `
+workload: ci-prod-operator-clamp-test
+environments: [staging]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: staging-operator-scripts-clamp
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${OPERATOR_WF}]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: app-readonly
+    ttlSeconds: 900
+    maxPerRun: 2
+    maxPerHour: 10
+    defaultStatementTimeoutMs: 30000
+    maxStatementTimeoutMs: 60000
+`,
   }),
 };
 
@@ -116,8 +186,8 @@ function makeClaims(overrides: Record<string, string> = {}): Record<string, stri
     repository_owner_id: '201822503',
     environment,
     ref: 'refs/heads/main',
-    job_workflow_ref: STAGING_APP_WF,
-    workflow_ref: STAGING_APP_WF,
+    job_workflow_ref: TEST_APP_WF,
+    workflow_ref: TEST_APP_WF,
     event_name: 'workflow_dispatch',
     run_id: '123456789',
     run_attempt: '1',
@@ -130,6 +200,8 @@ type CreatedCall = {
   roleName: string;
   passwordVerifier: string;
   validUntil: Date;
+  target: DbMigrationLeaseTarget;
+  statementTimeoutMs?: number;
 };
 
 class FakePostgresClient implements DbMigrationPostgresClient {
@@ -140,7 +212,13 @@ class FakePostgresClient implements DbMigrationPostgresClient {
 
   async createLease(
     connection: DbMigrationIssuerConnection,
-    params: { roleName: string; passwordVerifier: string; validUntil: Date }
+    params: {
+      roleName: string;
+      passwordVerifier: string;
+      validUntil: Date;
+      target: DbMigrationLeaseTarget;
+      statementTimeoutMs?: number;
+    }
   ): Promise<CreateLeaseOutcome> {
     this.created.push({ connection, ...params });
     return this.createResult;
@@ -176,7 +254,13 @@ class ObservedCreateClient extends FakePostgresClient {
 
   override async createLease(
     connection: DbMigrationIssuerConnection,
-    params: { roleName: string; passwordVerifier: string; validUntil: Date }
+    params: {
+      roleName: string;
+      passwordVerifier: string;
+      validUntil: Date;
+      target: DbMigrationLeaseTarget;
+      statementTimeoutMs?: number;
+    }
   ): Promise<CreateLeaseOutcome> {
     await this.observer?.();
     return await super.createLease(connection, params);
@@ -273,31 +357,21 @@ async function postJson<T>(
 }
 
 describe('db-migration-lease policy validation', () => {
-  it('loads the shipped app, app-staging, uts and uts-staging migration lease policies', () => {
+  it('loads the shipped app and uts migration lease policies', () => {
     const prodApp = policyIndex.get('production', 'ci-db-migrate-app');
-    const stagingApp = policyIndex.get('staging', 'ci-db-migrate-app-staging');
     const prodUts = policyIndex.get('production', 'ci-uts-migrate');
-    const stagingUts = policyIndex.get('staging', 'ci-uts-migrate-staging');
     expect(prodApp?.dynamic).toEqual([
-      { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
-    ]);
-    expect(stagingApp?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'app', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
     expect(prodUts?.dynamic).toEqual([
       { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
     ]);
-    expect(stagingUts?.dynamic).toEqual([
-      { grant: 'db-migration-lease', target: 'uts', ttlSeconds: 900, maxPerRun: 2, maxPerHour: 60 },
-    ]);
-    // The staging deployment calls this workflow on its own triggers, so the grant rides the
-    // pinned Q71 carve-out (loadPolicies refuses workflow_run otherwise).
-    expect(stagingUts).toMatchObject({
-      environments: ['staging'],
+    expect(prodApp).toMatchObject({
+      environments: ['production'],
       identity: {
-        environment: 'staging',
+        environment: 'production',
         refs: [MAIN],
-        jobWorkflowRefs: [`${WORKFLOWS}/uts-staging-migrations.yml@${MAIN}`],
+        jobWorkflowRefs: [PROD_APP_WF],
         events: ['workflow_run', 'schedule', 'workflow_dispatch'],
       },
     });
@@ -316,7 +390,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: staging
   refs: [refs/heads/feature]
-  jobWorkflowRefs: [${WORKFLOWS}/deploy-staging.yml@refs/heads/feature]
+  jobWorkflowRefs: [${WORKFLOWS}/deploy-workers.yml@refs/heads/feature]
   events: [workflow_dispatch]
 secrets: []
 dynamic:
@@ -366,6 +440,109 @@ secrets: [${DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET}]
 `,
       })
     ).toThrow(/minting credential/);
+  });
+
+  it('loads the shipped operator read and write policies with bounded statement timeouts', () => {
+    const read = policyIndex.get('production', 'ci-prod-operator-read');
+    const write = policyIndex.get('production', 'ci-prod-operator-write');
+    expect(read?.dynamic).toEqual([
+      {
+        grant: 'db-migration-lease',
+        target: 'app-readonly',
+        ttlSeconds: 1800,
+        maxPerRun: 2,
+        maxPerHour: 30,
+        defaultStatementTimeoutMs: 120000,
+        maxStatementTimeoutMs: 1800000,
+      },
+    ]);
+    expect(write?.dynamic).toEqual([
+      {
+        grant: 'db-migration-lease',
+        target: 'app-dml',
+        ttlSeconds: 1800,
+        maxPerRun: 2,
+        maxPerHour: 20,
+        defaultStatementTimeoutMs: 120000,
+        maxStatementTimeoutMs: 1800000,
+      },
+    ]);
+    for (const [workload, environment] of [
+      ['ci-prod-operator-read', 'production-operator-scripts-read'],
+      ['ci-prod-operator-write', 'production-operator-scripts-write'],
+    ] as const) {
+      expect(policyIndex.get('production', workload)).toMatchObject({
+        environments: ['production'],
+        secrets: [],
+        identity: {
+          environment,
+          refs: [MAIN],
+          jobWorkflowRefs: [`${WORKFLOWS}/prod-operator-script.yml@refs/heads/main`],
+          events: ['workflow_dispatch'],
+        },
+      });
+      expect(policyIndex.get('staging', workload)).toBeNull();
+    }
+  });
+
+  it('refuses operator lease policies on push, schedule or workflow_run, and timeout fields on migration targets', () => {
+    const operatorPolicy = (
+      extra: string,
+      target = 'app-readonly',
+      events = '[workflow_dispatch]'
+    ) => `
+workload: ci-operator-bad
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production-operator-scripts-read
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${OPERATOR_WF}]
+  events: ${events}
+secrets: []
+dynamic:
+  - grant: db-migration-lease
+    target: ${target}
+    ttlSeconds: 1800
+    maxPerRun: 2
+    maxPerHour: 30
+${extra}`;
+    for (const events of ['[push]', '[schedule]', '[workflow_run]', '[workflow_dispatch, push]']) {
+      expect(() =>
+        loadPolicies({ 'ci-operator-bad.yaml': operatorPolicy('', 'app-readonly', events) })
+      ).toThrow(/only workflow_dispatch|workflow_run/);
+    }
+    expect(() =>
+      loadPolicies({
+        'ci-operator-bad.yaml': operatorPolicy(
+          '    defaultStatementTimeoutMs: 120000\n    maxStatementTimeoutMs: 1800000\n',
+          'app'
+        ),
+      })
+    ).toThrow(/only for an operator target/);
+    expect(() =>
+      loadPolicies({
+        'ci-operator-bad.yaml': operatorPolicy(
+          '    defaultStatementTimeoutMs: 600000\n    maxStatementTimeoutMs: 120000\n'
+        ),
+      })
+    ).toThrow(/defaultStatementTimeoutMs is above maxStatementTimeoutMs/);
+    expect(() =>
+      loadPolicies({
+        'ci-operator-bad.yaml': operatorPolicy('    maxStatementTimeoutMs: 1800001\n'),
+      })
+    ).toThrow(/1800000|too_big/);
+    expect(() =>
+      loadPolicies({
+        'ci-operator-bad.yaml': operatorPolicy('').replace(
+          '  events: [workflow_dispatch]',
+          '  events: [workflow_dispatch]\n  jobWorkflowEvents:\n    prod-operator-script.yml: [workflow_dispatch]'
+        ),
+      })
+    ).toThrow(/jobWorkflowEvents/);
   });
 
   it('accepts maxPerHour up to 120 and refuses values above 120', () => {
@@ -494,6 +671,147 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     );
     expect(repeat.status).toBe(200);
     expect(fakePg.dropped).toHaveLength(1);
+  });
+
+  it('issues a read-only operator lease with a bounded statement timeout and revokes it', async () => {
+    const claims = makeClaims({
+      environment: 'staging-operator-scripts-read',
+      job_workflow_ref: OPERATOR_WF,
+      workflow_ref: OPERATOR_WF,
+    });
+    const res = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app-readonly', ttlSeconds: 1800, statementTimeoutMs: 60000 },
+      claims
+    );
+    expect(res.status).toBe(200);
+    const parsed = DbMigrationLeaseResultSchema.parse(res.body);
+    if (parsed.status !== 'ok') throw new Error(`expected ok, got ${parsed.status}`);
+    expect(parsed.target).toBe('app-readonly');
+    expect(parsed.roleName).toMatch(/^kilo_ro_123456789_[a-z0-9]{12}$/);
+    expect(parsed.ttlSeconds).toBe(1800);
+    expect(parsed.statementTimeoutMs).toBe(60000);
+    expect(parsed.connectionUrl).toContain(
+      '@db.abcdefghijklmnopqrst.supabase.co:5432/postgres?sslmode=verify-full'
+    );
+
+    expect(fakePg.created).toHaveLength(1);
+    expect(fakePg.created[0]).toMatchObject({
+      roleName: parsed.roleName,
+      target: 'app-readonly',
+      statementTimeoutMs: 60000,
+    });
+    expect(fakePg.created[0]?.passwordVerifier).toMatch(SCRAM_VERIFIER_PATTERN);
+
+    const auditEvents = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+          .map(
+            row =>
+              JSON.parse(row.event) as {
+                type: string;
+                data: { attributes: Record<string, unknown> };
+              }
+          )
+    );
+    expect(auditEvents[0]?.type).toBe('ai.kilo.sts.db_migration_lease.issued');
+    expect(auditEvents[0]?.data.attributes).toMatchObject({
+      target: 'app-readonly',
+      statementTimeoutMs: 60000,
+    });
+
+    const revoked = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: parsed.leaseId },
+      claims
+    );
+    expect(revoked.status).toBe(200);
+    expect(fakePg.dropped).toEqual([parsed.roleName]);
+  });
+
+  it('issues a DML operator lease and clamps the requested timeout to the policy maximum', async () => {
+    const writeClaims = makeClaims({
+      environment: 'staging-operator-scripts-write',
+      job_workflow_ref: OPERATOR_WF,
+      workflow_ref: OPERATOR_WF,
+    });
+    const dml = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app-dml', ttlSeconds: 1800, statementTimeoutMs: 900000 },
+      writeClaims
+    );
+    expect(dml.status).toBe(200);
+    const parsedDml = DbMigrationLeaseResultSchema.parse(dml.body);
+    if (parsedDml.status !== 'ok') throw new Error('expected ok');
+    expect(parsedDml.roleName).toMatch(/^kilo_op_123456789_[a-z0-9]{12}$/);
+    expect(parsedDml.statementTimeoutMs).toBe(900000);
+    expect(fakePg.created[0]).toMatchObject({ target: 'app-dml', statementTimeoutMs: 900000 });
+
+    const clampClaims = makeClaims({
+      environment: 'staging-operator-scripts-clamp',
+      job_workflow_ref: OPERATOR_WF,
+      workflow_ref: OPERATOR_WF,
+      run_id: '123450',
+    });
+    const clamped = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app-readonly', statementTimeoutMs: 120000 },
+      clampClaims
+    );
+    expect(clamped.status).toBe(200);
+    const parsedClamped = DbMigrationLeaseResultSchema.parse(clamped.body);
+    if (parsedClamped.status !== 'ok') throw new Error('expected ok');
+    expect(parsedClamped.statementTimeoutMs).toBe(60000);
+    expect(fakePg.created[1]).toMatchObject({
+      target: 'app-readonly',
+      statementTimeoutMs: 60000,
+    });
+
+    const defaulted = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app-readonly' },
+      makeClaims({
+        environment: 'staging-operator-scripts-clamp',
+        job_workflow_ref: OPERATOR_WF,
+        workflow_ref: OPERATOR_WF,
+        run_id: '123451',
+      })
+    );
+    expect(defaulted.status).toBe(200);
+    const parsedDefaulted = DbMigrationLeaseResultSchema.parse(defaulted.body);
+    if (parsedDefaulted.status !== 'ok') throw new Error('expected ok');
+    expect(parsedDefaulted.statementTimeoutMs).toBe(30000);
+  });
+
+  it('refuses a statement timeout on a migration target and out-of-range timeouts', async () => {
+    const migration = await postJson<DbMigrationLeaseResult>(
+      STS_DB_MIGRATION_LEASE_HTTP_PATH,
+      { target: 'app', statementTimeoutMs: 60000 },
+      makeClaims()
+    );
+    expect(migration.status).toBe(400);
+    expect(migration.body).toEqual({ status: 'invalid_request' });
+
+    for (const statementTimeoutMs of [
+      DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS - 1,
+      DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS + 1,
+    ]) {
+      const outOfRange = await postJson<DbMigrationLeaseResult>(
+        STS_DB_MIGRATION_LEASE_HTTP_PATH,
+        { target: 'app-readonly', statementTimeoutMs },
+        makeClaims({
+          environment: 'staging-operator-scripts-read',
+          job_workflow_ref: OPERATOR_WF,
+          workflow_ref: OPERATOR_WF,
+        })
+      );
+      expect(outOfRange.status).toBe(400);
+      expect(outOfRange.body).toEqual({ status: 'invalid_request' });
+    }
+    expect(fakePg.created).toHaveLength(0);
   });
 
   it('refuses wrong workflow, wrong ref, wrong environment, missing grant, and target mismatch', async () => {
@@ -996,11 +1314,11 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         return await hdObject.issue({
           environment: config.environment,
           caller: {
-            workload: 'ci-db-migrate-app-staging',
+            workload: 'ci-db-migrate-app-test',
             identity: 'github',
             channel: 'http',
             run: {
-              jobWorkflowRef: STAGING_APP_WF,
+              jobWorkflowRef: TEST_APP_WF,
               runId: '999001',
               runAttempt: '1',
             },
@@ -1163,10 +1481,10 @@ const pendingDropKeys = () =>
 
 describe('db migration lease drop and create races', () => {
   const directCaller = (runId: string) => ({
-    workload: 'ci-db-migrate-app-staging',
+    workload: 'ci-db-migrate-app-test',
     identity: 'github' as const,
     channel: 'http' as const,
-    run: { jobWorkflowRef: STAGING_APP_WF, runId, runAttempt: '1' },
+    run: { jobWorkflowRef: TEST_APP_WF, runId, runAttempt: '1' },
   });
   const grant = {
     grant: 'db-migration-lease' as const,
@@ -1638,6 +1956,7 @@ describe('PgDbMigrationClient error classification', () => {
           roleName: 'kilo_mig_test',
           passwordVerifier: await scramVerifier('issuer-password'),
           validUntil: new Date(),
+          target: 'app',
         }
       );
       expect(outcome.status).toBe('unavailable');

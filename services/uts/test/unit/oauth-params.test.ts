@@ -270,11 +270,13 @@ describe('request parameters', () => {
         'https://mcp.kiloapps.io/mcp': 'kilo-mcp',
         'https://pages-dev.kiloapps.io': 'pages-dev',
         'https://ai-gateway.kilo.ai': 'kilo-gateway',
+        'https://sts.kiloapps.io': 'sts',
       },
       staging: {
         'https://staging-app.kilo.ai': 'kilo-api',
         'https://staging-ai-gateway.kilo.ai': 'kilo-gateway',
         'https://uts-staging.kiloapps.io': 'uts',
+        'https://sts-staging.kiloapps.io': 'sts',
       },
       development: {
         'http://localhost:3000': 'kilo-api',
@@ -292,6 +294,7 @@ describe('request parameters', () => {
         'http://localhost:8802': 'git-token-service',
         'http://localhost:8794': 'cloud-agent-next',
         'http://localhost:8815/mcp': 'kilo-mcp',
+        'http://localhost:8825': 'sts',
       },
     });
     // Kilo MCP's resource is the one entry with a path: its MCP endpoint, matched exactly.

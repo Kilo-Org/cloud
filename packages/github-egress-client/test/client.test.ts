@@ -411,6 +411,26 @@ describe('refusals', () => {
     expect(error).toMatchObject({ reason: 'egress_org_mismatch' });
   });
 
+  it('throws the refusal without waiting for a body cancel that never settles', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        return new Promise<void>(() => undefined);
+      },
+    });
+    const { client } = setup(
+      () =>
+        new Response(body, {
+          status: 403,
+          headers: { [GITHUB_EGRESS_REFUSAL_HEADER]: 'egress_org_mismatch' },
+        })
+    );
+
+    const error = await client(REST_PATH).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(GitHubEgressError);
+    expect(error).toMatchObject({ reason: 'egress_org_mismatch', status: 403 });
+  });
+
   it('cancels the body of an unmarked gateway error', async () => {
     let cancelled = false;
     const body = new ReadableStream<Uint8Array>({

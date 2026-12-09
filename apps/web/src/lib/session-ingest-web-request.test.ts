@@ -28,6 +28,8 @@ const mockSignPurposeLabelled = jest.fn<Promise<string>, unknown[]>(
 );
 const mockGetToken = jest.fn<Promise<string>, [ServiceTokenRequest, unknown]>();
 const mockCreateTokens = jest.fn((_options: { stsUrl: string }) => ({ get: mockGetToken }));
+const mockAfter = jest.fn<void, [() => Promise<void>]>();
+jest.mock('next/server', () => ({ after: (callback: () => Promise<void>) => mockAfter(callback) }));
 
 const originalEnv = process.env;
 
@@ -55,8 +57,10 @@ async function clients(
   }));
   // The sender resolves its switch on import, so each scenario must load it after setting config.
   const { listActiveSessions } = await import('./active-sessions-list');
-  const { notifyCliSessionRenamed } = await import('./cloud-agent/session-events');
+  const { notifyCliSessionRenamed, queueWorkspaceUpdates } =
+    await import('./cloud-agent/session-events');
   return {
+    queueWorkspaceUpdates,
     list: (signal?: AbortSignal) =>
       listActiveSessions({
         userId: USER_ID,
@@ -98,6 +102,44 @@ afterEach(() => {
   jest.dontMock('@kilocode/web-shared/lib/config.server');
 });
 
+it.each(['legacy', 'sts'])(
+  'sends workspace updates with the exact credentials in %s mode',
+  async mode => {
+    const { queueWorkspaceUpdates } = await clients(
+      mode === 'legacy' ? { mode, env: 'preview', target: 'staging' } : { mode }
+    );
+    fetchMock.mockResolvedValueOnce(Response.json({ delivered: 1 }));
+    const worktreeIds = ['worktree_11111111-1111-4111-8111-111111111111'];
+    queueWorkspaceUpdates({ userId: USER_ID, organizationId: null }, worktreeIds);
+    const callback = mockAfter.mock.calls[0]?.[0];
+    if (!callback) throw new Error('Expected a scheduled workspace notification');
+    await callback();
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${ORIGIN}/api/workspaces/notify`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ organizationId: null, worktreeIds }),
+      })
+    );
+    const [call] = fetchMock.mock.calls;
+    expect(Object.fromEntries(new Headers(call?.[1]?.headers))).toEqual({
+      authorization: `Bearer ${fixtureUserAssertion}`,
+      'content-type': 'application/json',
+      ...(mode === 'sts'
+        ? { 'x-kilo-service-authorization': `Bearer ${fixtureServiceToken}` }
+        : {}),
+    });
+    if (mode === 'sts') {
+      expect(mockGetToken).toHaveBeenCalledWith(
+        { audience: 'session-ingest', scope: 'session-ingest:workspace-updates.notify' },
+        expect.anything()
+      );
+    } else {
+      expect(mockGetToken).not.toHaveBeenCalled();
+    }
+  }
+);
+
 it.each([undefined, 'legacy'] as const)(
   'keeps the legacy user proof outside production when sender mode is %s',
   async mode => {
@@ -132,8 +174,12 @@ it.each([undefined, 'legacy'] as const)(
       const headers = new Headers(call?.[1]?.headers);
       expect(headers.has('x-internal-secret')).toBe(false);
       expect(headers.get('x-kilo-service-authorization')).toBeNull();
-      expect(call?.[1]?.redirect).toBeUndefined();
     }
+    // The roster read is an eligible connect-retry call and therefore refuses
+    // redirects; the rename notify path is not eligible and keeps its previous
+    // redirect behavior.
+    expect(list?.[1]?.redirect).toBe('error');
+    expect(rename?.[1]?.redirect).toBeUndefined();
     expect(mockCreateTokens).not.toHaveBeenCalled();
   }
 );

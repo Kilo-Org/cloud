@@ -1,4 +1,5 @@
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { ProviderLifecycleError } from '../sandbox-control/provider-failure.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -6,6 +7,7 @@ import {
   awsStackProxyEgress,
   type AwsStackProxyEgressPolicy,
 } from '../aws-stack-proxy/egress-grants.js';
+import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import { createAwsEc2RuntimeAccess } from '../byoc/aws-ec2-runtime.js';
 import { awsEc2Ref, createAwsEc2Lifecycle } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { createAwsEc2SnapshotCapture } from '../sandbox-control/aws-ec2-snapshot.js';
@@ -16,7 +18,11 @@ import {
 } from '../shared/environment-build-protocol.js';
 import type { Env } from '../types.js';
 import { readAwsBuildState } from './aws-build-state.js';
-import { BuilderRetryableError, BuilderStateInvalidError } from './builder-errors.js';
+import {
+  BuilderRetryableError,
+  BuilderStateInvalidError,
+  BuilderTargetMismatchError,
+} from './builder-errors.js';
 import type { BuilderLaunch } from './builder-provider.js';
 import type { BuilderLifecycleState } from './builder-state.js';
 import {
@@ -40,6 +46,9 @@ function awsBuilderStartFailure(error: unknown): unknown {
     (error.status === 0 || error.status === 429 || error.status >= 500)
   )
     return new BuilderRetryableError('AWS builder request is temporarily unavailable');
+  // A broker outage is not a build failure: the next tick retries once STS answers again.
+  if (error instanceof SecretUnavailableError && error.retryable)
+    return new BuilderRetryableError('AWS BYOC secret bundle is temporarily unavailable');
   if (error instanceof ProviderLifecycleError && RETRYABLE_START_REASONS.has(error.reason))
     return new BuilderRetryableError('AWS builder setup is temporarily unavailable');
   return error;
@@ -50,7 +59,7 @@ export function createAwsEc2BuilderLifecycle(
   now = Date.now,
   ctx?: SecretsExecutionContext
 ) {
-  const runtime = createAwsEc2RuntimeAccess(env);
+  const runtime = createAwsEc2RuntimeAccess(env, ctx);
   const mutations = new Map<string, Promise<void>>();
 
   function serialize<T>(buildId: string, run: () => Promise<T>): Promise<T> {
@@ -172,8 +181,14 @@ export function createAwsEc2BuilderLifecycle(
         throw new BuilderStateInvalidError();
       const { configuration, controller } = bind(allocation, state, assertActive, policy);
       try {
-        const config = await configuration();
-        await (await runtime(config)).verifyLaunch();
+        const stored = await configuration();
+        const { config } = await (await runtime(stored)).verifyLaunch();
+        // The host AMI can change between preparation and launch; refuse a stale pinned base.
+        if (
+          awsEc2FilesystemBase(allocation.target.credentialId, config) !==
+          allocation.target.baseImage
+        )
+          throw new BuilderTargetMismatchError();
         const deadlineAt = Math.min(launch.deadlineAt, now() + 5 * 60_000);
         const command = await downloadedStartup({
           env,

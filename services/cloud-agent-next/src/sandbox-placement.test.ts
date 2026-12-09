@@ -142,31 +142,28 @@ describe('selectControlPlaneSandbox', () => {
     expect(decision.sandboxKind).toBe('isolated');
   });
 
-  it('keeps a code-review kind when the resolved default allocation is native', async () => {
-    const decision = await selectControlPlaneSandbox({
-      env: {},
-      sessionId: SESSION_ID,
-      userId: 'user-1',
-      codeReview: true,
-      sandboxAllocation: 'cloudflare-containers-standard-3',
-    });
-
-    expect(decision.provider).toBe('cloudflare-containers');
-    expect(decision.sandboxKind).toBe('code-review');
-  });
-
-  it('rejects an explicit allocation combined with code-review routing', async () => {
-    await expect(
-      selectControlPlaneSandbox({
+  it.each([
+    ['aws-ec2-16g', 'aws-ec2', 'isolated-small'],
+    ['vercel-large', 'vercel', 'isolated-small'],
+  ] as const)(
+    'places a code review on its chosen %s allocation as a normal placed sandbox',
+    async (allocation, provider, idClass) => {
+      const decision = await selectControlPlaneSandbox({
         env: {},
         sessionId: SESSION_ID,
         userId: 'user-1',
         codeReview: true,
-        sandboxAllocation: 'cloudflare-containers-standard-3',
-        requestedAllocation: 'cloudflare-single',
-      })
-    ).rejects.toThrow('specialized');
-  });
+        sandboxAllocation: allocation,
+        requestedAllocation: allocation,
+      });
+
+      expect(decision.provider).toBe(provider);
+      expect(decision.sandboxKind).toBe('isolated');
+      expect(
+        resolveSandboxIdClass({ sandboxId: decision.sandboxId, sandboxKind: decision.sandboxKind })
+      ).toBe(idClass);
+    }
+  );
 });
 
 describe('placed key fail-closed routing', () => {

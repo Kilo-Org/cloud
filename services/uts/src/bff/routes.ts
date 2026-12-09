@@ -7,6 +7,9 @@ import {
   isPersonalRuntimeControlScope,
   SessionHandleSchema,
   type TicketResponse,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
+  UTS_BROWSER_CONFIRMATION_CODE_PARAM,
+  UTS_BROWSER_DECISION_BINDING_PARAM,
   UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
@@ -113,13 +116,26 @@ const inheritedMembershipScopes = new Set<string>([
   ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
 ]);
 
-/** The answer to a statement that refused the call. */
+/**
+ * The answer to a statement that refused the call. A prepared hold that masks an active account
+ * answers its own 503 so a caller can tell a deliberate hold from a generic upstream outage and
+ * never serve a stale cached `active` over it; a retry after the hold aborts succeeds.
+ */
 function refusal(
-  outcome: 'assertion_replay' | 'invalid_session' | 'org_denied' | 'step_up_required'
+  outcome:
+    | 'assertion_replay'
+    | 'invalid_session'
+    | 'org_denied'
+    | 'step_up_required'
+    | 'staff_required'
+    | 'temporarily_unavailable'
 ): Response {
   if (outcome === 'assertion_replay') return invalidClient();
   if (outcome === 'invalid_session') return invalidSession();
-  if (outcome === 'org_denied') return orgDenied();
+  if (outcome === 'org_denied' || outcome === 'staff_required') return orgDenied();
+  if (outcome === 'temporarily_unavailable') {
+    return jsonResponse({ error: 'account_held' }, 503, { 'Retry-After': '2' });
+  }
   return stepUpRequired();
 }
 
@@ -195,6 +211,30 @@ async function mintSessionToken(
     }
     inheritedMembership = parsed.data;
   }
+  // The approve scope redeems a UTS-origin WebAuthn confirmation code instead: a
+  // caller-supplied decision binding is never accepted at this endpoint.
+  if (params.one(UTS_BROWSER_DECISION_BINDING_PARAM).status !== 'absent') {
+    return oauthError('invalid_request', 400, 'a decision binding is never caller-supplied');
+  }
+  let confirmationCodeHash: Uint8Array | undefined;
+  const codeParam = params.one(UTS_BROWSER_CONFIRMATION_CODE_PARAM);
+  if (scope.data === STS_SECRET_CRUD_APPROVE_SCOPE) {
+    if (
+      codeParam.status !== 'present' ||
+      typeof codeParam.value !== 'string' ||
+      codeParam.value.length === 0 ||
+      codeParam.value.length > 255
+    ) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'the secret-crud approve scope needs a confirmation code'
+      );
+    }
+    confirmationCodeHash = await sha256(codeParam.value);
+  } else if (codeParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'a confirmation code names no other scope');
+  }
   const result = await deps.sessions(sessions =>
     sessions.mint({
       ...input,
@@ -202,6 +242,10 @@ async function mintSessionToken(
       stepUp: entry.stepUp,
       orgId,
       ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+      ...(confirmationCodeHash === undefined ? {} : { confirmationCodeHash }),
+      ...(entry.subjects.kind === 'staff'
+        ? { staff: { accountIds: deps.config.staffAccountIds ?? new Set<string>() } }
+        : {}),
     })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);

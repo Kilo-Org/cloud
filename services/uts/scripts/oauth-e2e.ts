@@ -22,6 +22,7 @@ import { z } from 'zod';
 import { maintainRows } from '../src/audit/outbox';
 import { IdentityStore } from '../src/db/client';
 import { identityStoreGrants } from '../src/grants/store';
+import { devOrgsDirectory, devSsoAuthority } from '../src/sso-authority/dev-resolver';
 import { isLoopbackHost } from './connection';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
@@ -503,7 +504,10 @@ async function main() {
     http.push(performance.now() - started);
     if (response.status !== 200) throw new Error(`timed refresh answered ${response.status}`);
   }
-  const grants = identityStoreGrants(store);
+  const grants = identityStoreGrants(store, {
+    orgs: devOrgsDirectory(),
+    sso: devSsoAuthority(),
+  });
   const statement: number[] = [];
   const grantId = (
     await admin.query<{ id: string }>('SELECT id FROM uts.refresh_grants WHERE token_hash = $1', [

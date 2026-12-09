@@ -90,6 +90,57 @@ export const gitLabReviewRecoveryWarningSchema = z.enum([
 export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
 
 /**
+ * Event name the wrapper uses inside `session.events` to report one GitHub
+ * code-review publication decision. The Sandbox DO logs it as a countable event
+ * and does not forward it, so telemetry never becomes session content.
+ */
+export const CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT = 'review_publication_result';
+
+/**
+ * Countable publish signal of a GitHub code review. `verified` means the publish
+ * tool confirmed the summary, `error` means it returned one of its terminal
+ * codes, and `absent` means neither was observed.
+ */
+export const CODE_REVIEW_PUBLICATION_SIGNALS = ['verified', 'error', 'absent'] as const;
+
+/**
+ * The publish tool's terminal codes. A tool error with any other text is
+ * reported as `unverified`, so the event never carries raw provider text.
+ */
+export const CODE_REVIEW_PUBLICATION_ERROR_CODES = [
+  'locked',
+  'rate_limited',
+  'scan_limit',
+  'forbidden',
+  'misconfigured',
+  'rejected_body',
+  'unverified',
+] as const;
+export type CodeReviewPublicationErrorCode = (typeof CODE_REVIEW_PUBLICATION_ERROR_CODES)[number];
+
+/**
+ * One publication decision for a GitHub code review: the signal the wrapper read
+ * from the publish tool and the recovery it chose. It carries no comment body,
+ * token, repository name or raw provider error text.
+ */
+export const codeReviewPublicationResultSchema = z
+  .object({
+    signal: z.enum(CODE_REVIEW_PUBLICATION_SIGNALS),
+    errorCode: z.enum(CODE_REVIEW_PUBLICATION_ERROR_CODES).optional(),
+    recovery: z.enum(['prompted', 'sealed']),
+  })
+  .strict()
+  .superRefine((result, context) => {
+    if ((result.signal === 'error') !== (result.errorCode !== undefined)) {
+      context.addIssue({
+        code: 'custom',
+        message: 'errorCode is required only for an error signal',
+      });
+    }
+  });
+export type CodeReviewPublicationResult = z.infer<typeof codeReviewPublicationResultSchema>;
+
+/**
  * Setup-command lifecycle events the wrapper sends inside `session.events`.
  * The Session DO renders them as per-command preparation steps. `command` is
  * the 1-based command number within that event's `kind` (not a global index),
@@ -291,6 +342,7 @@ export const CONTROL_PLANE_WORKSPACE_FAILURE_SUBTYPES = [
   'git_checkout_timeout',
   'commit_read_timeout',
   'git_authentication_failed',
+  'git_ip_allow_list_blocked',
   'git_rate_limited',
   'git_network_failed',
   'git_pack_corrupt',
@@ -1253,6 +1305,20 @@ export const controlPlaneGitHostCredentialSchema = z
   .strict();
 
 /**
+ * Personal commit signing for the workspace runtime. It is projected only to a
+ * wrapper that advertised `supportsGitSigning`, and only when every live route
+ * and every managed repository root in the sandbox agreed on this identity.
+ */
+export const controlPlaneGitSigningSchema = z
+  .object({
+    publicKey: z.string().min(1).max(1024),
+    email: z.string().min(1).max(320),
+    signUrl: z.string().url().max(2048),
+  })
+  .strict();
+export type ControlPlaneGitSigning = z.infer<typeof controlPlaneGitSigningSchema>;
+
+/**
  * The production MCP endpoint, or a development endpoint the sandbox can reach: a local one for
  * Docker, or the dev quick tunnel (`dev/local/scripts/start-public-tunnels.ts`) for remote VMs.
  */
@@ -1271,6 +1337,7 @@ export const controlPlaneSessionCredentialsPayloadSchema = z
       .object({
         token: z.string().min(1).max(4096),
         platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS).optional(),
+        signing: controlPlaneGitSigningSchema.optional(),
       })
       .strict()
       .optional(),
@@ -1345,6 +1412,11 @@ const controlPlaneHelloFrameSchema = z
      * `preview.tunnel` frame. A wrapper without it has no preview.
      */
     previewTunnel: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper builds the pinned personal commit-signing
+     * Git environment. A wrapper without it never receives `git.signing`.
+     */
+    supportsGitSigning: z.literal(true).optional(),
   })
   .strict();
 
@@ -1400,11 +1472,44 @@ const controlPlaneSessionProgressFrameSchema = z
   })
   .strict();
 
+/**
+ * Fresh synthetic review checkout diagnostics: how much the review tree holds
+ * and where its checkout time went. Never paths, refs, URLs or object IDs.
+ */
+export const CONTROL_PLANE_CHECKOUT_PHASES = [
+  'receiving_objects',
+  'resolving_deltas',
+  'updating_files',
+  'checking_out_files',
+  'compressing_objects',
+] as const;
+export type ControlPlaneCheckoutPhase = (typeof CONTROL_PLANE_CHECKOUT_PHASES)[number];
+
+export const controlPlaneReviewCheckoutDiagnosticsSchema = z
+  .object({
+    /** Tree entries counted by `ls-tree`; absent when the probe timed out. */
+    treeEntryCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    /** Root `.gitattributes` only; nested attribute files are not inspected. */
+    rootLfsRule: z.enum(['declared', 'not_declared', 'unknown']),
+    reviewRefFetchMs: z.number().int().nonnegative().max(86_400_000),
+    checkoutMs: z.number().int().nonnegative().max(86_400_000),
+    checkoutPhase: z.enum(CONTROL_PLANE_CHECKOUT_PHASES).optional(),
+  })
+  .strict();
+export type ControlPlaneReviewCheckoutDiagnostics = z.infer<
+  typeof controlPlaneReviewCheckoutDiagnosticsSchema
+>;
+
 const controlPlaneSessionReadyFrameSchema = z
   .object({
     type: z.literal('session.ready'),
     sessionId: z.string().min(1),
     workspace: z.enum(CONTROL_PLANE_WORKSPACE_OUTCOMES).optional().catch(undefined),
+    /**
+     * Fresh synthetic review checkout diagnostics. Present only when the route
+     * checked out a synthetic review ref after a blobless clone.
+     */
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
     /**
      * Non-fatal session setup/start failures. Present only on a start that ran
      * commands; a workspace snapshot restore runs none and reports none.
@@ -1455,6 +1560,12 @@ const controlPlaneWorkspaceCapturedFrameSchema = z
   })
   .strict();
 
+/**
+ * Upper bound on the remote-tracking branch count a missing requested branch
+ * reports. The count classifies the clone's advertisement; it is not a metric.
+ */
+export const CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX = 100_000;
+
 const controlPlaneSessionFailedFrameSchema = z
   .object({
     type: z.literal('session.failed'),
@@ -1462,6 +1573,21 @@ const controlPlaneSessionFailedFrameSchema = z
     reason: controlPlaneFailureReasonSchema,
     step: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
+    /** Present when a fresh synthetic review checkout failed with a checkout timeout. */
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
+    /**
+     * How many `refs/remotes/origin/*` branches the fresh clone had, present only
+     * when a requested branch was absent from it. A count separates a deleted or
+     * renamed branch from an incomplete advertisement; no ref names, URLs or
+     * paths travel with it.
+     */
+    remoteBranchRefCount: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX)
+      .optional()
+      .catch(undefined),
   })
   .strict();
 

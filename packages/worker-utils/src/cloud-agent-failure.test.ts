@@ -3,7 +3,6 @@ import {
   CLOUD_AGENT_ADMISSION_FAILURE_CODES,
   CLOUD_AGENT_ASSISTANT_FAILURE_REASONS,
   CLOUD_AGENT_FAILURE_CODES,
-  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CLOUD_AGENT_FAILURE_STAGES,
   CLOUD_AGENT_PROVIDER_OWNERSHIPS,
   CloudAgentCallbackFailureSchema,
@@ -439,6 +438,7 @@ const WORKSPACE_FAILURE_CLASSIFICATIONS = {
   git_checkout_timeout: { responsibility: 'platform', reason: 'source_control_checkout_timeout' },
   commit_read_timeout: { responsibility: 'platform', reason: 'workspace_unknown' },
   git_authentication_failed: { responsibility: 'user', reason: 'source_control_authentication' },
+  git_ip_allow_list_blocked: { responsibility: 'user', reason: 'source_control_configuration' },
   git_rate_limited: { responsibility: 'platform', reason: 'rate_limited' },
   git_network_failed: { responsibility: 'platform', reason: 'source_control_network' },
   git_pack_corrupt: { responsibility: 'platform', reason: 'source_control_repository_corrupt' },
@@ -920,12 +920,6 @@ describe('classifyCloudAgentFailure ownership matrix', () => {
 
 describe('CloudAgentFailureResponsibilitySchema', () => {
   it('accepts provider alongside the existing responsibilities', () => {
-    expect(CLOUD_AGENT_FAILURE_RESPONSIBILITIES).toEqual([
-      'platform',
-      'provider',
-      'user',
-      'unknown',
-    ]);
     expect(CloudAgentFailureResponsibilitySchema.parse('provider')).toBe('provider');
   });
 });

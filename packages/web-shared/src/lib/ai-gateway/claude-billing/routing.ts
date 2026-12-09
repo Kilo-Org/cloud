@@ -259,7 +259,20 @@ export async function checkClaudeBilling(
     };
   }
 
-  const accessToken = await getClaudeOperatorToken();
+  let accessToken: string;
+  try {
+    accessToken = await getClaudeOperatorToken();
+  } catch (error) {
+    // The token exchange is Kilo's own and may fail transiently, such as on a federation timeout.
+    console.error('[claude-billing] operator token unavailable', {
+      errorType: error instanceof Error ? error.name : 'unknown',
+    });
+    return {
+      kind: 'unavailable',
+      message: CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
+      retryable: true,
+    };
+  }
   return {
     kind: 'provider',
     provider: {

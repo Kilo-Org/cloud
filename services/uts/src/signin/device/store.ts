@@ -1,10 +1,30 @@
 import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
-import { accounts, browserSessions, deviceCodes, gatePasses, stepUps } from '../../db/schema';
+import {
+  accounts,
+  browserSessions,
+  deviceCodes,
+  gatePasses,
+  passkeyCredentials,
+  stepUps,
+  thirdPartyClients,
+} from '../../db/schema';
+import { grantAuthority } from '../../grants/refresh-queries';
+import { createThirdPartyFamily } from '../../grants/third-party-family';
+import { identifyClient } from '../../oauth/clients';
+import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
+import { grantConsent } from '../../third-party/consent-store';
+import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
+import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
+import {
+  browserSessionSatisfiesOrgSso,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../../subjects/selected-sso';
 import { bytes, col, lockAccount, requireInputs } from '../identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
-import { clientNetwork, countUserCodeFailure, userCodeEntriesLeft } from '../rate-store';
+import { checkUserCode, clientNetwork } from '../rate-store';
 import type {
   DeviceCodeCreated,
   DeviceCodeInput,
@@ -23,18 +43,25 @@ export async function createDeviceCode(
   input: DeviceCodeInput
 ): Promise<DeviceCodeCreated> {
   const { userAgent, clientIp, asn, country, city } = input.network;
-  if (
-    clientIp !== null &&
-    (await tx.$count(
-      c,
-      and(
-        eq(c.anonymousWriter, clientNetwork(clientIp, 32)),
-        eq(c.status, 'pending'),
-        gt(c.expiresAt, now)
-      )
-    )) >= 5
-  )
-    return { outcome: 'too_many_pending' };
+  if (clientIp !== null) {
+    // One writer network's pending-code cap is one decision. The transaction-scoped advisory lock
+    // is keyed by that network, so concurrent starts from it count and insert one at a time
+    // instead of each passing the cap before the other inserted.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${clientNetwork(clientIp, 32)}::text, 0))`
+    );
+    if (
+      (await tx.$count(
+        c,
+        and(
+          eq(c.anonymousWriter, clientNetwork(clientIp, 32)),
+          eq(c.status, 'pending'),
+          gt(c.expiresAt, now)
+        )
+      )) >= 5
+    )
+      return { outcome: 'too_many_pending' };
+  }
   const {
     rows: [created],
   } = await tx.execute<{ expires_at: string; poll_interval_seconds: number }>(sql`
@@ -57,45 +84,76 @@ function pendingUserCode(hash: Uint8Array) {
   return and(eq(c.userCodeHash, bytes(hash)), eq(c.status, 'pending'), gt(c.expiresAt, now));
 }
 
+/**
+ * The gate step-up a device approval accepts: this session's, completed within 10 minutes and
+ * unexpired. The approval page and the decision read the same predicate, so the page never
+ * offers an approval, or a recovery that is not needed, for a session the decision disagrees with.
+ */
+function freshGateStepUp(accountId: string, browserSessionId: string) {
+  const s = stepUps;
+  return sql`${s.accountId} = ${accountId} and ${s.browserSessionId} = ${browserSessionId}
+    and ${s.purpose} = 'gate' and ${s.completedAt} > now() - interval '10 minutes'
+    and ${s.expiresAt} > now()`;
+}
+
 export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<DeviceCodeRead> {
   const live = await liveBrowserSession(tx, entry.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
-  if (!(await userCodeEntriesLeft(tx, live.accountId, entry.clientIp)))
-    return { outcome: 'too_many_attempts' };
-  const [code] = await tx
-    .select({
-      clientId: c.clientId,
-      scopes: c.scopes,
-      createdAt: c.createdAt,
-      expiresAt: c.expiresAt,
-      userAgent: c.userAgent,
-      country: c.country,
-      city: c.city,
-      accountEmail: accounts.primaryEmail,
-    })
-    .from(c)
-    .innerJoin(accounts, and(eq(accounts.id, live.accountId), eq(accounts.status, 'active')))
-    .where(pendingUserCode(entry.userCodeHash));
-  if (!code) {
-    await countUserCodeFailure(tx, live.accountId, entry.clientIp);
-    return { outcome: 'unknown_code' };
-  }
+  const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () =>
+    tx
+      .select({
+        id: c.id,
+        clientId: c.clientId,
+        scopes: c.scopes,
+        createdAt: c.createdAt,
+        expiresAt: c.expiresAt,
+        userAgent: c.userAgent,
+        country: c.country,
+        city: c.city,
+        accountEmail: accounts.primaryEmail,
+      })
+      .from(c)
+      .innerJoin(accounts, and(eq(accounts.id, live.accountId), eq(accounts.status, 'active')))
+      .where(pendingUserCode(entry.userCodeHash))
+  );
+  if (result.outcome !== 'found') return { outcome: result.outcome };
+  const { id: deviceCodeId, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
-  return {
-    outcome: 'pending',
+  const p = passkeyCredentials;
+  const s = stepUps;
+  const {
+    rows: [context],
+  } = await tx.execute<{ has_passkey: boolean; has_fresh_step_up: boolean }>(sql`
+    select exists (select 1 from ${p} where ${p.accountId} = ${live.accountId} and ${p.rpId} = ${entry.rpId}) as has_passkey,
+      exists (select 1 from ${s} where ${freshGateStepUp(live.accountId, live.id)}) as has_fresh_step_up
+  `);
+  const view = {
     ...code,
+    deviceCodeId,
     accountEmail: code.accountEmail,
     createdAt: new Date(code.createdAt),
     expiresAt: new Date(code.expiresAt),
+    recent: live.recent,
+    sso: live.ssoConnectionId !== null,
+    hasPasskey: context.has_passkey,
+    hasFreshStepUp: context.has_fresh_step_up,
+    sessionId: live.id,
   };
+  return identifyClient(code.clientId).kind === 'third_party'
+    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }
+    : { ...view, outcome: 'pending' };
 }
 
 export async function decideDeviceCode(
   tx: UtsDb,
-  input: DeviceDecisionInput
+  input: DeviceDecisionInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<DeviceDecision> {
   const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
   requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
+  // The page names the row it rendered: the hash alone would decide a newer row that reused the
+  // same short code after this one expired or was cleaned up.
+  const expected = and(pendingUserCode(userCodeHash), eq(c.id, input.deviceCodeId));
   const initial = await liveBrowserSession(tx, sessionTokenHash);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);
@@ -115,20 +173,27 @@ export async function decideDeviceCode(
       await tx
         .update(c)
         .set({ status: 'denied', accountId: initial.accountId, deniedAt: now })
-        .where(pendingUserCode(userCodeHash));
+        .where(
+          and(
+            expected,
+            input.thirdParty === undefined ? sql`${c.clientId} NOT LIKE 'https://%'` : undefined
+          )
+        );
     }
     return 'no_session';
   }
-  if (!(await userCodeEntriesLeft(tx, live.accountId, clientIp))) return 'too_many_attempts';
+  const checked = await checkUserCode(tx, live.accountId, clientIp, async () =>
+    tx.select({ id: c.id }).from(c).where(expected)
+  );
+  if (checked.outcome !== 'found') return checked.outcome;
   const [code] = await tx
     .select({ id: c.id, clientId: c.clientId, scopes: c.scopes, country: c.country, city: c.city })
     .from(c)
-    .where(pendingUserCode(userCodeHash))
+    .where(and(pendingUserCode(userCodeHash), eq(c.id, checked.row.id)))
     .for('update');
-  if (!code) {
-    await countUserCodeFailure(tx, live.accountId, clientIp);
-    return 'unknown_code';
-  }
+  if (!code) return 'unknown_code';
+  const thirdParty = identifyClient(code.clientId).kind === 'third_party';
+  if (thirdParty && input.thirdParty === undefined) return 'client_denied';
   const accountId = live.accountId;
   const clientId = await auditClientId(code.clientId);
   const attributes = { clientId, deviceCodeId: code.id, sessionId: live.id };
@@ -151,15 +216,7 @@ export async function decideDeviceCode(
   const [step] = await tx
     .select({ time: s.completedAt })
     .from(s)
-    .where(
-      and(
-        eq(s.accountId, accountId),
-        eq(s.browserSessionId, live.id),
-        eq(s.purpose, 'gate'),
-        gt(s.completedAt, sql`now() - interval '10 minutes'`),
-        gt(s.expiresAt, now)
-      )
-    )
+    .where(freshGateStepUp(accountId, live.id))
     .orderBy(desc(s.completedAt))
     .limit(1);
   const checks = [];
@@ -177,6 +234,77 @@ export async function decideDeviceCode(
     );
     return 'gate_required';
   }
+  let consent: GrantConsentResult | undefined;
+  let selectedSso: { connection: string; organization: string; activation: string } | null = null;
+  if (thirdParty && input.thirdParty !== undefined) {
+    const { orgId, consent: ticked, scopes } = input.thirdParty;
+    const [client] = await tx
+      .select({ id: thirdPartyClients.clientId })
+      .from(thirdPartyClients)
+      .where(
+        and(
+          eq(thirdPartyClients.clientId, code.clientId),
+          eq(thirdPartyClients.status, 'active'),
+          gt(thirdPartyClients.cacheExpiresAt, now),
+          declaresDeviceGrant
+        )
+      )
+      .for('share');
+    if (
+      !client ||
+      clientScopeRefusal(code.scopes, { kind: 'third_party', clientId: code.clientId }, scopes) !==
+        null
+    ) {
+      return 'client_denied';
+    }
+    if (
+      ticked.length !== code.scopes.length ||
+      !code.scopes.every(scope => ticked.includes(scope))
+    ) {
+      return 'consent_required';
+    }
+    const granted = await grantAuthority(tx, accountId, authority);
+    if (
+      !granted.active ||
+      !browserSessionSatisfiesOrgSso(authority, live) ||
+      orgScopeRefusal(code.scopes, orgId, granted.role, scopes) !== null ||
+      accountOnlyRefusal(code.scopes, orgId, scopes) !== null
+    ) {
+      return 'org_denied';
+    }
+    if (orgId !== null) {
+      selectedSso = await selectedOrgSsoFromBrowser(
+        tx,
+        authority,
+        live.id,
+        accountId,
+        new Date(live.authTime).toISOString(),
+        orgId
+      );
+      // A required organization must leave a proof the redemption and refresh can re-check.
+      if (selectedSso === null && selectedOrgSsoRequirement(authority) === 'required') {
+        return 'org_denied';
+      }
+    }
+    // The device approval proved the organization above (its required SSO proof and the
+    // redemption's own re-check), so the grant carries that decision.
+    consent = await grantConsent(
+      tx,
+      {
+        environment,
+        sessionTokenHash,
+        clientId: code.clientId,
+        orgId,
+        scopes: code.scopes,
+      },
+      true,
+      authority
+    );
+    if (consent.outcome !== 'granted') {
+      return consent.outcome === 'unknown_client' ? 'client_denied' : consent.outcome;
+    }
+  }
+
   const g = gatePasses;
   const {
     rows: [pass],
@@ -187,7 +315,7 @@ export async function decideDeviceCode(
       now() + interval '10 minutes', 'consumed', now()) returning ${g.id}
   `);
   const amr = [...live.amr, ...(step ? ['passkey'] : []), 'device_grant'];
-  await tx
+  const [approved] = await tx
     .update(c)
     .set({
       status: 'approved',
@@ -198,7 +326,26 @@ export async function decideDeviceCode(
       authTime: sql`greatest(${live.authTime}::timestamptz, ${step?.time ?? null}::timestamptz)`,
       amr: sql`array(select distinct method from unnest(${sql.param(amr)}::uts.auth_method[]) method order by method)`,
     })
-    .where(eq(c.id, code.id));
+    .where(eq(c.id, code.id))
+    .returning({ authTime: sql<string>`${c.authTime}` });
+  if (consent?.outcome === 'granted' && input.thirdParty !== undefined) {
+    // The family carries the verified selected-organization proof so redemption and refresh can
+    // re-check the same organization, whichever scope the device requested.
+    const ssoProof = consent.selectedSso ?? selectedSso;
+    await createThirdPartyFamily(tx, {
+      id: code.id,
+      accountId,
+      clientId: code.clientId,
+      consentId: consent.consentId,
+      scopes: code.scopes,
+      orgId: input.thirdParty.orgId,
+      authTime: ssoProof === null ? approved.authTime : live.authTime,
+      amr,
+      selectedSsoBrowserSessionId: ssoProof === null ? null : live.id,
+      selectedSsoConnection: ssoProof?.connection ?? null,
+      selectedSsoOrganization: ssoProof?.organization ?? null,
+    });
+  }
   const auditId = await writeSignInAudit(
     tx,
     environment,
@@ -212,6 +359,7 @@ export async function decideDeviceCode(
       ...attributes,
       gatePassId: pass.id,
       gateChecks: checks,
+      ...(consent?.outcome === 'granted' && { consentId: consent.consentId, grantId: code.id }),
       scopes: code.scopes,
       deviceCountry: code.country,
     }

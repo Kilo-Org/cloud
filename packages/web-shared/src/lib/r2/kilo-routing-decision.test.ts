@@ -59,8 +59,8 @@ const decision: ProviderRoutingDecision = {
   },
 };
 
-async function runScheduledUpload() {
-  const callback = mockedAfter.mock.calls[0]?.[0];
+async function runScheduledUpload(index = 0) {
+  const callback = mockedAfter.mock.calls[index]?.[0];
   if (typeof callback !== 'function') throw new Error('Expected an after callback');
   await callback();
 }
@@ -181,6 +181,33 @@ test('uploads a route-only decision after the response, keyed by the usage id', 
     usageId: USAGE_ID,
     bucket: 'test-provider-metadata',
   });
+});
+
+test('signs each upload with the key pair read for it, so a rotated pair takes effect', async () => {
+  let accessKeyId = 'first-sts-key-id';
+  const read: ServerSecretRead = async name =>
+    name === 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID' ? accessKeyId : 'sts-secret';
+  read.fromSts = () => true;
+  installServerSecretRead(read);
+  try {
+    createAiProviderMetadataCapture(USAGE_ID)?.captureRoutingDecision(decision);
+    await runScheduledUpload(0);
+    expect(fakeR2.credentials).toEqual({
+      accessKeyId: 'first-sts-key-id',
+      secretAccessKey: 'sts-secret',
+    });
+
+    // One capture schedules one archive, so the rotation is observed on a second capture.
+    accessKeyId = 'rotated-sts-key-id';
+    createAiProviderMetadataCapture(`${USAGE_ID}-rotated`)?.captureRoutingDecision(decision);
+    await runScheduledUpload(1);
+    expect(fakeR2.credentials).toEqual({
+      accessKeyId: 'rotated-sts-key-id',
+      secretAccessKey: 'sts-secret',
+    });
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
 });
 
 test('combines full metadata fidelity and routing fields in exactly one PutObject', async () => {

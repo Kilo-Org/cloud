@@ -67,6 +67,7 @@ export function runtimeBaseCheckScript(): string {
     'test -x /usr/bin/flock; test -x /usr/local/bin/node; test -x /usr/local/bin/bun',
     'test ! -e /usr/local/bin/kilo; test ! -e /usr/local/bin/kilocode-control-plane',
     'test ! -e /opt/kilo-cloud/kilo-git-credential',
+    'test ! -e /opt/kilo-cloud/kilo-git-sign',
     baseBinaryCheckScript(),
   ].join('\n');
 }

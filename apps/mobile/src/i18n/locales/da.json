@@ -3679,7 +3679,8 @@
       "alreadyMember": "Denne person er allerede medlem af denne organisation.",
       "seatsFull": "Alle pladser er i brug ({{used}}/{{total}}). Bed en organisationsejer om at tilføje pladser, før du inviterer flere medlemmer.",
       "seatsFullCanInviteBilling": "Alle pladser er i brug ({{used}}/{{total}}). Du kan stadig invitere faktureringsansvarlige, da de ikke optager en plads.",
-      "noSeatsAvailable": "Alle pladser er i brug. Bed en organisationsejer om at tilføje pladser, før du inviterer flere medlemmer."
+      "noSeatsAvailable": "Alle pladser er i brug. Bed en organisationsejer om at tilføje pladser, før du inviterer flere medlemmer.",
+      "oneTimeLinkNote": "Del eller kopiér dette invitationslink, inden du lukker."
     },
     "invoices": {
       "downloadA11y": "Download faktura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Kunne ikke bekræfte denne enhed. Prøv igen.",
     "couldNotOpenBrowser": "Kunne ikke åbne browseren. Prøv igen.",
     "signInTimedOut": "Tiden til at logge ind er udløbet. Prøv igen.",
-    "tooManySignInAttempts": "For mange loginforsøg. Vent lidt, og prøv igen."
+    "tooManySignInAttempts": "For mange loginforsøg. Vent lidt, og prøv igen.",
+    "emailLinkSent": "Vi har sendt et loginlink til din e-mail. Åbn det for at logge ind, eller brug '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Loginkoder er midlertidigt utilgængelige for denne e-mail. Brug loginlinket i din indbakke, eller vælg '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

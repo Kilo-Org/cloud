@@ -1,5 +1,6 @@
 'use client';
 import { useMemo } from 'react';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   Area,
   AreaChart,
@@ -139,7 +140,7 @@ export function PrimaryChart({
       {splitByLabel && <div className="text-muted-foreground text-xs">split by {splitByLabel}</div>}
       <div className="h-[300px] w-full">
         {loading ? (
-          <div className="bg-muted/20 h-full w-full animate-pulse rounded" />
+          <Skeleton className="h-full w-full" />
         ) : chartData.length === 0 ? (
           <div className="text-muted-foreground flex h-full items-center justify-center">
             No data for the selected period.

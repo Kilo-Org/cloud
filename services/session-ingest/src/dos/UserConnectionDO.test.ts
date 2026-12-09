@@ -2250,6 +2250,7 @@ describe('UserConnectionDO', () => {
       const cliWs = addCliSocket(mockCtx, 'cli-1');
 
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
       expect(ctx.storage.setAlarm).toHaveBeenCalled();
     });
 
@@ -2586,6 +2587,216 @@ describe('UserConnectionDO', () => {
     });
   });
 
+  describe('alarm failure boundaries', () => {
+    it('keeps checking the remaining viewers and backs off the one that threw', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      const now = Math.floor(start / 1000);
+      const viewer = (connectionId: string) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: now - 10,
+            expiresAt: now + 600,
+          },
+          grantCheckBy: start + 10_000,
+        });
+      const failing = viewer('failing');
+      const checked = viewer('checked');
+      mockCtx.addSocket(failing);
+      mockCtx.addSocket(checked);
+      const healthy = Promise.withResolvers<RecordCheckResult>();
+      const check = vi
+        .spyOn(utsGate, 'checkUtsSession')
+        .mockRejectedValueOnce(new Error('feed down'))
+        .mockReturnValueOnce(healthy.promise);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      ctx.storage.setAlarm.mockClear();
+
+      const alarm = doInstance.alarm();
+      for (let turn = 0; turn < 20 && check.mock.calls.length < 2; turn += 1) {
+        await Promise.resolve();
+      }
+      expect(check).toHaveBeenCalledTimes(2);
+      // The healthy viewer's check is still pending, so its lease is untouched.
+      expect(checked.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 10_000 });
+
+      healthy.resolve({ ok: true, feedHeadAt: start + 60_000 });
+      await alarm;
+
+      expect(checked.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 90_000 });
+      expect(failing.deserializeAttachment()).toMatchObject({ grantRetryAt: start + 5_000 });
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(start + 5_000);
+      expect(error).toHaveBeenCalledWith('Web grant recheck failed', { errorClass: 'Error' });
+      expect(failing.close).not.toHaveBeenCalled();
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('closes a viewer whose retry state cannot be stored and backs off the next one', async () => {
+      const { doInstance, mockCtx } = setup();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      const now = Math.floor(start / 1000);
+      const viewer = (connectionId: string) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: now - 10,
+            expiresAt: now + 600,
+          },
+          grantCheckBy: start + 10_000,
+        });
+      const failing = viewer('failing');
+      const next = viewer('next');
+      failing.serializeAttachment = () => {
+        throw new Error('attachment too large');
+      };
+      mockCtx.addSocket(failing);
+      mockCtx.addSocket(next);
+      const check = vi.spyOn(utsGate, 'checkUtsSession').mockRejectedValue(new Error('feed down'));
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await doInstance.alarm();
+
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(error).toHaveBeenCalledWith('Failed to defer web grant retry', {
+        errorClass: 'Error',
+      });
+      expect(failing.close).toHaveBeenCalledWith(1011, 'Grant state unavailable');
+      expect(next.deserializeAttachment()).toMatchObject({ grantRetryAt: start + 5_000 });
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('re-arms the alarm and keeps running later phases when one phase throws', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
+      ctx.storage.setAlarm.mockClear();
+
+      const proto = UserConnectionDO.prototype as unknown as {
+        recheckWebGrants(now: number): Promise<void>;
+        fireReadyPushes(now: number): Promise<void>;
+        firePendingAttentionResets(now: number): Promise<void>;
+      };
+      vi.spyOn(proto, 'recheckWebGrants').mockRejectedValue(new Error('phase down'));
+      const ready = vi.spyOn(proto, 'fireReadyPushes').mockResolvedValue(undefined);
+      const resets = vi.spyOn(proto, 'firePendingAttentionResets').mockResolvedValue(undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await doInstance.alarm();
+
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(resets).toHaveBeenCalledTimes(1);
+      expect(ctx.storage.setAlarm).toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith('User connection alarm phase failed', {
+        phase: 'recheck_web_grants',
+        errorClass: 'Error',
+      });
+      error.mockRestore();
+    });
+
+    it('rethrows a failed alarm write after both schedulers run', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const internal = doInstance as unknown as {
+        readyPushRebuilt: boolean;
+        attentionResetsRebuilt: boolean;
+      };
+      // The mirrors are already rebuilt, so re-arming schedules no background re-lists.
+      internal.readyPushRebuilt = true;
+      internal.attentionResetsRebuilt = true;
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
+
+      const proto = UserConnectionDO.prototype as unknown as {
+        scheduleNextAlarmNow(now: number): Promise<void>;
+        scheduleDurablePendingAlarmNow(): Promise<void>;
+      };
+      const next = vi.spyOn(proto, 'scheduleNextAlarmNow');
+      const durable = vi.spyOn(proto, 'scheduleDurablePendingAlarmNow');
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      ctx.storage.setAlarm.mockRejectedValue(new Error('alarm write failed'));
+
+      await expect(doInstance.alarm()).rejects.toThrow('alarm write failed');
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(durable).toHaveBeenCalledTimes(1);
+      expect(ctx.storage.setAlarm).toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith('Failed to schedule the next alarm', {
+        errorClass: 'Error',
+      });
+      error.mockRestore();
+    });
+
+    it('awaits a cold ready-push read before a rejected alarm write', async () => {
+      const { doInstance, ctx } = setup();
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await ctx.storage.put('readyPush:ses_cold', {
+        kiloUserId: 'usr_1',
+        title: 'Cold',
+        fireAt: now + 2_000,
+        attempts: 0,
+      });
+      const internal = doInstance as unknown as {
+        readyPushFireAt: Map<string, number>;
+        readyPushRebuilt: boolean;
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+      expect(internal.readyPushRebuilt).toBe(false);
+      expect(internal.readyPushFireAt.size).toBe(0);
+      ctx.storage.setAlarm.mockRejectedValue(new Error('alarm write failed'));
+
+      const scheduling = internal.scheduleNextAlarmNow(now);
+      await expect(scheduling).rejects.toThrow('alarm write failed');
+
+      // The read landed before the write: the future durable entry produced the candidate.
+      expect(internal.readyPushRebuilt).toBe(true);
+      expect(internal.readyPushFireAt.get('ses_cold')).toBe(now + 2_000);
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now + 2_000);
+      clock.mockRestore();
+    });
+
+    it('does not arm the alarm for a viewer that is closing', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const now = Math.floor(Date.now() / 1000);
+      const closing = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'closing',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: {
+          sub: 'usr_1',
+          sid: crypto.randomUUID(),
+          issuedAt: now - 10,
+          expiresAt: now + 600,
+        },
+        grantCheckBy: Date.now() - 1,
+      });
+      closing.readyState = WebSocket.CLOSING;
+      mockCtx.addSocket(closing);
+      ctx.storage.setAlarm.mockClear();
+
+      await doInstance.alarm();
+
+      expect(ctx.storage.setAlarm).not.toHaveBeenCalled();
+    });
+  });
+
   describe('subscribe/unsubscribe', () => {
     it('sends subscribe to owning CLI when web subscribes', async () => {
       const { doInstance, mockCtx } = setup();
@@ -2763,6 +2974,90 @@ describe('UserConnectionDO', () => {
         subscribedSessions: [],
         kiloUserId: 'usr_1',
       });
+    });
+  });
+
+  describe('workspace update batches', () => {
+    const worktreeIds = [
+      'worktree_11111111-1111-4111-8111-111111111111',
+      'worktree_22222222-2222-4222-8222-222222222222',
+    ];
+
+    it('broadcasts existing workspace frames only to current viewers and counts sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cli = addCliSocket(mockCtx, 'cli');
+      const first = addWebSocket(mockCtx, 'first');
+      const second = addWebSocket(mockCtx, 'second');
+      const replaced = addWebSocket(mockCtx, 'replaced');
+      replaced.serializeAttachment({
+        role: 'web',
+        connectionId: 'replaced',
+        subscribedSessions: [],
+        replaced: true,
+      });
+
+      expect(await doInstance.notifyWorkspaceUpdates(worktreeIds)).toEqual({ delivered: 2 });
+      for (const viewer of [first, second]) {
+        expect(viewer.send).toHaveBeenCalledTimes(2);
+        expect(worktreeIds.map((_, index) => parseSent(viewer, index))).toEqual(
+          worktreeIds.map(worktreeId => ({
+            type: 'system',
+            event: 'workspace.updated',
+            data: { worktreeId },
+          }))
+        );
+      }
+      expect(cli.send).not.toHaveBeenCalled();
+      expect(replaced.send).not.toHaveBeenCalled();
+    });
+
+    it('broadcasts the maximum batch without changing the workspace event format', async () => {
+      const { doInstance, mockCtx } = setup();
+      const web = addWebSocket(mockCtx, 'web');
+      const ids = Array.from(
+        { length: 200 },
+        (_, index) => `worktree_${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`
+      );
+      expect(await doInstance.notifyWorkspaceUpdates(ids)).toEqual({ delivered: 1 });
+      expect(web.send).toHaveBeenCalledTimes(200);
+      expect(parseSent(web, 199)).toEqual({
+        type: 'system',
+        event: 'workspace.updated',
+        data: { worktreeId: ids[199] },
+      });
+    });
+
+    it('continues delivering the complete batch when another viewer send fails', async () => {
+      const { doInstance, mockCtx } = setup();
+      const failed = addWebSocket(mockCtx, 'failed');
+      const healthy = addWebSocket(mockCtx, 'healthy');
+      failed.send.mockImplementationOnce(() => {
+        throw new Error('socket unavailable');
+      });
+
+      expect(await doInstance.notifyWorkspaceUpdates(worktreeIds)).toEqual({ delivered: 1 });
+      expect(healthy.send).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['invalid'],
+      [worktreeIds[0], worktreeIds[0]],
+      Array.from(
+        { length: 201 },
+        (_, index) => `worktree_${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`
+      ),
+    ])('rejects invalid batches before any fanout %#', async (...ids) => {
+      const { doInstance, mockCtx } = setup();
+      const web = addWebSocket(mockCtx, 'web');
+      await expect(doInstance.notifyWorkspaceUpdates(ids)).rejects.toThrow();
+      expect(web.send).not.toHaveBeenCalled();
+    });
+
+    it('does not count empty batches as deliveries', async () => {
+      const { doInstance, mockCtx } = setup();
+      const web = addWebSocket(mockCtx, 'web');
+      expect(await doInstance.notifyWorkspaceUpdates([])).toEqual({ delivered: 0 });
+      expect(web.send).not.toHaveBeenCalled();
     });
   });
 
@@ -7228,6 +7523,25 @@ describe('UserConnectionDO', () => {
 
       const msgs = allSent(webWs);
       expect(msgs.some((m: Record<string, unknown>) => m.event === 'cli.disconnected')).toBe(true);
+      expect(cliWs.close).toHaveBeenCalledWith(1011, 'Connection error');
+    });
+
+    it('answers a peer close with its own code', async () => {
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+
+      await doInstance.webSocketClose(webWs as never, 4401, 'signed out', true);
+
+      expect(webWs.close).toHaveBeenCalledWith(4401, 'signed out');
+    });
+
+    it('replaces a close code a frame cannot carry with 1000', async () => {
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+
+      await doInstance.webSocketClose(webWs as never, 1005, '', false);
+
+      expect(webWs.close).toHaveBeenCalledWith(1000, '');
     });
 
     it('CLI response for unknown correlation ID is a no-op', async () => {

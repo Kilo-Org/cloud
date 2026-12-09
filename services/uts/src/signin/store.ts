@@ -1,13 +1,31 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsEnvironment,
+  type UtsOrgRole,
+} from '@kilocode/uts-contracts';
 import { readIssuerBrowserSession, type SelectedOrganizationSession } from '../bff/issuer-session';
+import { deviceFamilyBinding, sessionAccountIdByToken } from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  type OrgAuthorityAnswer,
+  type OrgsDirectory,
+} from '../sso-authority/ports';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
 import type { DeviceContext, ProofBinding } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
-import { selectedCliOrgAuthority, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
-import { exchangeDeviceCode } from './device/exchange-store';
+import type { ScopeRegistry } from '../scopes/policy';
+import type { SsoAuthority } from '../sso-authority/ports';
+import {
+  localSsoActivation,
+  selectedCliOrgAuthority,
+  selectedOrgSsoFromBrowser,
+} from '../subjects/selected-sso';
+import { ssoRequiredForSignIn } from './identity-settlement';
+import { DeviceAuthorityPrefetchMissing, exchangeDeviceCode } from './device/exchange-store';
 import { createDeviceCode, decideDeviceCode, readDeviceCode } from './device/store';
+import { consumeEmailChallenge, createEmailChallenge } from './native/email-challenge';
 import {
   completeSignIn,
   completeStepUp,
@@ -16,6 +34,19 @@ import {
   recordPasskeyFailure,
   registerPasskey,
 } from './passkey/store';
+import {
+  completeSecretCrudConfirmation,
+  createSecretCrudConfirmation,
+  readSecretCrudConfirmation,
+  type CompleteConfirmationResult,
+  type CreateConfirmationResult,
+  type SecretCrudConfirmationInput,
+} from './secret-crud-confirm-store';
+import {
+  type EmailNetworkStartCount,
+  countEmailNetworkStart,
+  countEmailStartAttestationAttempt,
+} from './rate-store';
 
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
@@ -25,6 +56,8 @@ export type BrowserSession = {
   accountId: string;
   authTime: Date;
   amr: AuthMethod[];
+  /** Whether the session carries a BFF handle (only handle-backed sessions can redeem codes). */
+  hasHandle?: boolean;
   /** The WorkOS connection the session signed in through; the issuer's own read supplies it. */
   ssoConnectionId?: string | null;
   ssoOrganizationId?: string | null;
@@ -69,7 +102,11 @@ export type ChallengeResult =
       /** A registration's passkeys to exclude, or a step-up's passkeys to allow. */
       passkeys: PasskeyDescriptor[];
     }
-  | { outcome: 'no_session' | 'no_passkey' | 'limit_reached' | 'account_managed_by_web' };
+  // A step-up for an account with no passkey. The outcome names why the session cannot approve,
+  // so a device page can offer the sign-in that would; `email` stays in the Worker (the 409 never
+  // carries it) and only lets the options route check whether that domain can start SSO.
+  | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
+  | { outcome: 'no_session' | 'limit_reached' | 'account_managed_by_web' };
 
 export type AssertionInput = {
   ceremony: 'sign_in' | 'step_up';
@@ -108,16 +145,20 @@ export type SignInInput = PasskeyUse & {
 
 export type SignInResult =
   | { outcome: 'signed_in'; session: BrowserSession }
-  | { outcome: 'challenge_used' | 'counter_conflict' | 'account_inactive' | 'sso_required' };
+  | { outcome: 'challenge_used' | 'counter_conflict' | 'account_inactive' }
+  // Only after the assertion verified: the page names the address its organization requires.
+  | { outcome: 'sso_required'; email: string };
 
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
+  /** The session the page was rendered for; a replaced cookie must not complete its step-up. */
+  expectedSessionId?: string;
 };
 
 export type StepUpResult =
-  | { outcome: 'completed'; stepUpId: string; expiresAt: Date }
-  | { outcome: 'no_session' | 'challenge_used' | 'counter_conflict' };
+  | { outcome: 'completed'; stepUpId: string; expiresAt: Date; handleUpdated: boolean }
+  | { outcome: 'no_session' | 'challenge_used' | 'counter_conflict' | 'session_mismatch' };
 
 export type RegistrationInput = {
   environment: UtsEnvironment;
@@ -161,6 +202,8 @@ export type DeviceCodeCreated =
 
 /** What the approval page shows of a pending device sign-in (design 5.4). */
 export type PendingDevice = {
+  /** The row this page names; its decision must match this id and the user code. */
+  deviceCodeId: string;
   accountEmail: string;
   clientId: string;
   scopes: string[];
@@ -169,10 +212,21 @@ export type PendingDevice = {
   userAgent: string | null;
   country: string | null;
   city: string | null;
+  /** Whether the session signed in within the last 10 minutes (a typed code passes on it). */
+  recent: boolean;
+  /** Whether the session signed in through an SSO connection. */
+  sso: boolean;
+  /** Whether the account has a passkey for the relying party the page was rendered for. */
+  hasPasskey: boolean;
+  /** Whether the session holds the fresh gate step-up the decision itself requires. */
+  hasFreshStepUp: boolean;
+  /** The issuer session this page was rendered for; its decision and step-up are bound to it. */
+  sessionId: string;
 };
 
 export type DeviceCodeRead =
   | ({ outcome: 'pending' } & PendingDevice)
+  | ({ outcome: 'pending_third_party'; accountId: string } & PendingDevice)
   | { outcome: 'no_session' | 'unknown_code' | 'too_many_attempts' };
 
 /**
@@ -187,12 +241,21 @@ export type UserCodeEntry = {
   sessionTokenHash: Uint8Array;
   /** The connecting address; its network shares one count of wrong codes. */
   clientIp: string | null;
+  /** The relying party whose passkeys can approve this code (design 5.14). */
+  rpId: string;
 };
 
-export type DeviceDecisionInput = UserCodeEntry & {
+export type DeviceDecisionInput = Omit<UserCodeEntry, 'rpId'> & {
   environment: UtsEnvironment;
   source: UserCodeSource;
   approve: boolean;
+  /** The pending row the approval page named; the decision matches it and the user code. */
+  deviceCodeId: string;
+  thirdParty?: {
+    orgId: string | null;
+    consent: readonly string[];
+    scopes: ScopeRegistry;
+  };
 };
 
 export type DeviceDecision =
@@ -201,18 +264,22 @@ export type DeviceDecision =
   | 'no_session'
   | 'unknown_code'
   | 'too_many_attempts'
+  | 'consent_required'
+  | 'org_denied'
+  | 'client_denied'
   | 'gate_required';
 
 export type DeviceExchangeInput = {
   environment: UtsEnvironment;
   deviceCodeHash: Uint8Array;
   clientId: string;
-  clientClass: 'desktop' | 'mobile';
-  proof: ProofBinding;
-  /** Derived from the device code (`grantIdOfCode`), so every attempt names one grant. */
-  grantId: string;
+  firstParty?: {
+    clientClass: 'desktop' | 'mobile';
+    proof: ProofBinding;
+    grantId: string;
+    device: DeviceContext;
+  };
   refreshTokenHash: Uint8Array;
-  device: DeviceContext;
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
 };
@@ -221,6 +288,8 @@ export type DeviceExchangeResult =
   | {
       outcome: 'issued';
       subjectId: string;
+      grantId: string;
+      orgRole: UtsOrgRole | null;
       orgId: string | null;
       authTime: Date;
       amr: string[];
@@ -249,9 +318,43 @@ export type SignInStore = {
   cliOrgPreflight(sessionTokenHash: Uint8Array, orgId: string): Promise<CliOrgPreflight>;
   endSession(environment: UtsEnvironment, sessionTokenHash: Uint8Array): Promise<FeedEntry[]>;
   createChallenge(input: ChallengeInput): Promise<ChallengeResult>;
+  /** Stores the single-use challenge of one native email start (design 5.5). */
+  createEmailChallenge(input: {
+    stateHash: Uint8Array;
+    binderHash: Uint8Array;
+    returnTo: string;
+  }): Promise<void>;
+  /** Consumes that challenge once; false when it is unknown, used or expired. */
+  consumeEmailChallenge(input: { stateHash: Uint8Array; binderHash: Uint8Array }): Promise<boolean>;
+  /**
+   * Counts one email start of `clientIp`'s network; refused once the network used its 30 starts
+   * of the hour already (migration `network_email_sign_in_starts`), with the seconds its window
+   * has left. The native endpoint reaches this only after the device proof passed, so a failed
+   * proof never spends a send.
+   */
+  countEmailNetworkStart(clientIp: string | null): Promise<EmailNetworkStartCount>;
+  /**
+   * Counts one device-proof attempt of the unauthenticated native email start's network; refused
+   * once the network attempted 30 this hour already (migration
+   * `network_email_start_attestations`). Its own window, so a failed proof never spends a send a
+   * verified start or the browser sign-in shares.
+   */
+  countEmailStartAttestationAttempt(clientIp: string | null): Promise<EmailNetworkStartCount>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;
   completeSignIn(input: SignInInput): Promise<SignInResult>;
   completeStepUp(input: StepUpInput): Promise<StepUpResult>;
+  createSecretCrudConfirmation(
+    input: SecretCrudConfirmationInput
+  ): Promise<CreateConfirmationResult>;
+  readSecretCrudConfirmation(input: {
+    sessionTokenHash: Uint8Array;
+    challengeHash: Uint8Array;
+  }): Promise<{ id: string; action: string; requestId: string; nonce: string } | null>;
+  completeSecretCrudConfirmation(input: {
+    sessionTokenHash: Uint8Array;
+    challengeHash: Uint8Array;
+    codeHash: Uint8Array;
+  }): Promise<CompleteConfirmationResult>;
   recordPasskeyFailure(
     environment: UtsEnvironment,
     passkeyId: string,
@@ -270,53 +373,160 @@ export type SignInAccess = <Result>(
   work: (store: SignInStore) => Promise<Result>
 ) => Promise<Result>;
 
+/**
+ * The live authorities beside the store's own statements. `freshSso` is the authority every
+ * settlement reads without a memoized answer, so a policy that changed on Web's side since a page
+ * was served is observed at once; the default is the same port, which is correct for a caller
+ * that passes an uncached one.
+ */
+export type SignInPorts = {
+  freshSso?: SsoAuthority | null;
+  freshOrgs?: OrgsDirectory | null;
+};
+
 /** Each call opens one identity-store connection for its work and closes it in the background. */
-export function signInAccess(connectionString: string, context: WaitUntil): SignInAccess {
+export function signInAccess(
+  connectionString: string,
+  context: WaitUntil,
+  sso: SsoAuthority | null,
+  ports: SignInPorts = {}
+): SignInAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreSignIn(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreSignIn(store, sso, ports))
+    );
 }
 
 /** Every sign-in statement over one identity-store connection. */
-export function identityStoreSignIn(store: IdentityStore): SignInStore {
+export function identityStoreSignIn(
+  store: IdentityStore,
+  sso: SsoAuthority | null,
+  ports: SignInPorts = {}
+): SignInStore {
+  const freshSso = ports.freshSso ?? sso;
+  const orgs = ports.freshOrgs ?? null;
+  /** The live membership of the session's account, read before the statement's transaction. */
+  const authorityOf = async (
+    sessionTokenHash: Uint8Array,
+    orgId: string | null,
+    requireSsoAuthority = false
+  ): Promise<OrgAuthorityAnswer | null> => {
+    if (orgId === null) return null;
+    if (orgs === null || freshSso === null) return { kind: 'unavailable' };
+    const accountId = await store.drizzle(db => sessionAccountIdByToken(db, sessionTokenHash));
+    return accountId === null
+      ? null
+      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
+          requireSsoAuthority,
+        });
+  };
   return {
-    readSession: (sessionTokenHash, selectedOrganization) =>
-      store.transaction(tx => readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization)),
-    cliOrgPreflight: (sessionTokenHash, orgId) =>
-      store.transaction(async tx => {
+    readSession: async (sessionTokenHash, selectedOrganization) => {
+      const authority =
+        selectedOrganization === undefined
+          ? null
+          : await authorityOf(
+              sessionTokenHash,
+              selectedOrganization.organizationId,
+              // The mobile and MCP selected-org scopes require the organization's proof even
+              // where its policy is optional, so the authority is resolved to compare it.
+              selectedOrganization.requireSso
+            );
+      return store.transaction(tx =>
+        readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority)
+      );
+    },
+    cliOrgPreflight: async (sessionTokenHash, orgId) => {
+      const authority = await authorityOf(sessionTokenHash, orgId);
+      return store.transaction(async tx => {
         const session = await readIssuerBrowserSession(tx, sessionTokenHash);
         if (session === null) return { kind: 'anonymous' };
-        const authority = await selectedCliOrgAuthority(tx, session.accountId, orgId);
-        if (authority.kind === 'not_member' || authority.kind === 'invalid_sso')
-          return { kind: authority.kind };
-        if (authority.kind === 'open')
-          return { kind: 'eligible', session, hasSelectedProof: false };
+        const cli = selectedCliOrgAuthority(authority);
+        if (cli.kind === 'not_member' || cli.kind === 'invalid_sso') return { kind: cli.kind };
+        if (cli.kind === 'open') return { kind: 'eligible', session, hasSelectedProof: false };
         const proof = await selectedOrgSsoFromBrowser(
           tx,
+          authority,
           session.sessionId,
           session.accountId,
-          orgId,
-          session.authTime.toISOString()
+          session.authTime.toISOString(),
+          orgId
         );
-        return proof?.activation === authority.activation &&
-          proof.connection === authority.connection &&
-          proof.organization === authority.organization
+        return proof !== null &&
+          proof.connection === cli.connection &&
+          proof.organization === cli.organization
           ? { kind: 'eligible', session, hasSelectedProof: true }
-          : { kind: 'needs_sso', session, activation: authority.activation };
-      }),
+          : {
+              kind: 'needs_sso',
+              session,
+              activation: proof?.activation ?? localSsoActivation(session.sessionId, orgId),
+            };
+      });
+    },
     endSession: (environment, sessionTokenHash) =>
       store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
 
     createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
+    createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
+    consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
+    countEmailNetworkStart: clientIp => store.drizzle(db => countEmailNetworkStart(db, clientIp)),
+    countEmailStartAttestationAttempt: clientIp =>
+      store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
     readAssertion: input => store.drizzle(db => readAssertion(db, input)),
-    completeSignIn: input => store.transaction(tx => completeSignIn(tx, input)),
+    completeSignIn: async input => {
+      const decision = await store.drizzle(db =>
+        ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
+      );
+      return await store.transaction(tx => completeSignIn(tx, input, decision));
+    },
     completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
+    createSecretCrudConfirmation: input =>
+      store.transaction(tx => createSecretCrudConfirmation(tx, input)),
+    readSecretCrudConfirmation: input =>
+      store.transaction(tx => readSecretCrudConfirmation(tx, input)),
+    completeSecretCrudConfirmation: input =>
+      store.transaction(tx => completeSecretCrudConfirmation(tx, input)),
     recordPasskeyFailure: (environment, id, ceremony, reason) =>
       store.transaction(tx => recordPasskeyFailure(tx, environment, id, ceremony, reason)),
     registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
     readDeviceCode: entry => store.transaction(tx => readDeviceCode(tx, entry)),
-    decideDeviceCode: input => store.transaction(tx => decideDeviceCode(tx, input)),
-    exchangeDeviceCode: input => store.transaction(tx => exchangeDeviceCode(tx, input)),
+    decideDeviceCode: async input => {
+      const authority = await authorityOf(
+        input.sessionTokenHash,
+        input.thirdParty?.orgId ?? null,
+        input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true
+      );
+      return store.transaction(tx => decideDeviceCode(tx, input, authority));
+    },
+    exchangeDeviceCode: async input => {
+      // The pre-read names the family of an approval that already committed. An approval that
+      // commits between it and the statement is resolved once, outside the rolled-back
+      // transaction, and never read as a personal grant.
+      const authorityFor = async (
+        accountId: string,
+        orgId: string | null,
+        requireSsoAuthority: boolean | undefined
+      ): Promise<OrgAuthorityAnswer | null> => {
+        if (orgId === null) return null;
+        if (orgs === null || freshSso === null) return { kind: 'unavailable' };
+        return await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
+          requireSsoAuthority,
+        });
+      };
+      const binding = await store.drizzle(db => deviceFamilyBinding(db, input.deviceCodeHash));
+      let authority =
+        binding === null
+          ? null
+          : await authorityFor(binding.accountId, binding.orgId, binding.requireSsoAuthority);
+      try {
+        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+      } catch (error) {
+        if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
+        authority = await authorityFor(error.accountId, error.orgId, error.requireSsoAuthority);
+        return await store.transaction(tx => exchangeDeviceCode(tx, input, authority));
+      }
+    },
   };
 }

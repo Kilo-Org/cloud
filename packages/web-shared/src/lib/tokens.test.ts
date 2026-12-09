@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import {
   readKiloBearerSecret,
+  readNextAuthSecret,
   validateAuthorizationHeader,
   isRejectedCredentialReason,
 } from './tokens';
@@ -76,6 +77,32 @@ test.each(['blank', 'denied'])(
     }
   }
 );
+
+test('the replacement read error keeps the STS failure code and drops its cause', async () => {
+  const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+  const previousRead = globalThis.__kilocodeServerSecretRead;
+  const read = jest.fn<Promise<string>, [string, string]>().mockRejectedValue(
+    new SecretUnavailableError('unavailable', {
+      cause: new SyntaxError('fixture diagnostics'),
+      code: 'timeout',
+      retryAfterSeconds: 30,
+    })
+  );
+  installServerSecretRead(
+    Object.assign(read, { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' })
+  );
+  try {
+    const failure = readNextAuthSecret();
+    await expect(failure).rejects.toMatchObject({
+      reason: 'unavailable',
+      code: 'timeout',
+      retryAfterSeconds: 30,
+    });
+    await expect(failure).rejects.not.toHaveProperty('cause');
+  } finally {
+    globalThis.__kilocodeServerSecretRead = previousRead;
+  }
+});
 
 describe('validateAuthorizationHeader (C15 device-session compatibility)', () => {
   test('accepts a signed Bearer JWT carrying deviceSessionId', async () => {

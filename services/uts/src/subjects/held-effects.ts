@@ -59,15 +59,19 @@ export async function beginAuthorityEffect(
     .innerJoin(h, eq(h.intentId, e.intentId))
     .where(eq(e.operationId, input.operationId));
   if (planned === undefined) {
+    // A user's or staff member's own sign out only ends sessions and carries no authority version,
+    // so a hold that already committed must not fence it forever; a hold still being prepared does.
+    const reason = typeof input.body.reason === 'string' ? input.body.reason : '';
+    const standaloneSignOut =
+      input.kind === 'end-browser-sessions' &&
+      input.body.source_version === 0 &&
+      (reason === 'sign_out' || reason === 'staff_signout');
+    const fencedStates: ('prepared' | 'committed')[] =
+      input.workload === 'web' && !standaloneSignOut ? ['prepared', 'committed'] : ['prepared'];
     const [active] = await tx
       .select({ id: h.intentId })
       .from(h)
-      .where(
-        and(
-          eq(h.subject, input.subject),
-          inArray(h.state, input.workload === 'web' ? ['prepared', 'committed'] : ['prepared'])
-        )
-      )
+      .where(and(eq(h.subject, input.subject), inArray(h.state, fencedStates)))
       .limit(1);
     if (active) rejectAuthorityEffect('40001');
     return { kind: 'unheld' } as const;

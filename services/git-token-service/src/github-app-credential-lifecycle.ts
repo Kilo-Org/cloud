@@ -2,6 +2,7 @@ import {
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   EncryptionConfigurationError,
+  type EnvelopePrivateKeySlot,
 } from '@kilocode/encryption';
 import { lockGitHubGrant } from '@kilocode/db/github-identity';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -34,14 +35,18 @@ export type GitHubUserAuthorizationEnv = CloudflareEnv & {
   USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID?: string;
   USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY?: string;
   USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY?: string;
+  /** Optional decrypt-only ring from an earlier wrapping key: `[{ keyId, privateKey }]`. */
+  USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS?: string;
   GITHUB_APP_CLIENT_ID?: string;
   GITHUB_APP_CLIENT_SECRET?: string;
   GITHUB_OAUTH_BASE_URL?: string;
   // Dev-only override that points the REST API at a local stub; absent in
   // production, where the probe uses real api.github.com.
   GITHUB_API_BASE_URL?: string;
+  /** Comma-separated Kilo user ids allowed to use personal commit signing; `*` is every user. */
+  GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string;
 };
-type CredentialKind = 'access' | 'refresh';
+type CredentialKind = 'access' | 'refresh' | 'signing_key';
 type RevokeResult = 'revoked' | 'token_invalid';
 type DisconnectRefreshResult = AuthorizationRow | 'terminal_refresh_token' | null;
 type RefreshResult = 'refreshed' | 'transient_failure' | 'terminal_rejection';
@@ -109,7 +114,9 @@ export class GitHubAppCredentialLifecycle {
       const encrypted =
         kind === 'access'
           ? authorization.access_token_encrypted
-          : authorization.refresh_token_encrypted;
+          : kind === 'refresh'
+            ? authorization.refresh_token_encrypted
+            : authorization.signing_key_encrypted;
       if (encrypted === null) throw new CredentialSelectionError('credential_unreadable');
       return decryptKeyedEnvelope(
         encrypted,
@@ -138,7 +145,51 @@ export class GitHubAppCredentialLifecycle {
     const activePrivateKey = this.decodePemKey(activePrivateKeyEncoded);
     this.validatePrivateKey(activePrivateKey);
 
-    return { active: { keyId: activeKeyId, privateKeyPem: activePrivateKey } };
+    return {
+      active: { keyId: activeKeyId, privateKeyPem: activePrivateKey },
+      decrypt: await this.getPreviousDecryptionKeys(),
+    };
+  }
+
+  /**
+   * Decrypt-only slots for wrapping keys that are no longer active. A key
+   * rotation keeps every envelope written under the previous key readable for
+   * as long as the slot is provisioned. An unconfigured or unparsable ring
+   * yields no slots; the active key still serves every current envelope.
+   */
+  private async getPreviousDecryptionKeys(): Promise<EnvelopePrivateKeySlot[]> {
+    let encoded: string;
+    try {
+      encoded = await readGitTokenServiceSecret(
+        this.env,
+        'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS',
+        this.ctx
+      );
+    } catch {
+      return [];
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(encoded);
+    } catch {
+      return [];
+    }
+    const slots = z
+      .array(z.object({ keyId: z.string().min(1), privateKey: z.string().min(1) }))
+      .max(4)
+      .safeParse(parsed);
+    if (!slots.success) return [];
+    const result: EnvelopePrivateKeySlot[] = [];
+    for (const slot of slots.data) {
+      try {
+        const privateKeyPem = this.decodePemKey(slot.privateKey);
+        this.validatePrivateKey(privateKeyPem);
+        result.push({ keyId: slot.keyId, privateKeyPem });
+      } catch {
+        // One unusable slot must not disable the rest of the ring.
+      }
+    }
+    return result;
   }
 
   protected encryptCredential(
@@ -535,7 +586,15 @@ export class GitHubAppCredentialLifecycle {
   ): Promise<void> {
     await db
       .update(user_github_app_tokens)
-      .set({ revoked_at: new Date().toISOString(), revocation_reason: reason })
+      .set({
+        revoked_at: new Date().toISOString(),
+        revocation_reason: reason,
+        // A later same-account reconnect must not silently reactivate the old key.
+        signing_key_encrypted: null,
+        signing_public_key: null,
+        signing_key_updated_at: null,
+        signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
+      })
       .where(
         and(
           eq(user_github_app_tokens.id, authorization.id),

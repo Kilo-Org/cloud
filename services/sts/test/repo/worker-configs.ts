@@ -5,6 +5,7 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/st
 import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
+import externalWorkloads from './external-workloads.json';
 
 /**
  * Every deployed name of the STS Worker and the STS environment it serves. A consumer's top-level
@@ -145,13 +146,13 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
  * Workloads with a worker-binding policy whose Worker config lives in another repository, which
  * this check cannot read; that repository's review covers the config's STS binding. No config here
  * may deploy under one of these names: it would replace that Worker and, with `props.caller` set to
- * its own top-level name, read that workload's bundle.
+ * its own top-level name, read that workload's bundle. `bouncer-watch` is Kilo-Org/bouncer's watch
+ * Worker, which binds `sts` from its top-level (production) block once bouncer's step 2 lands.
+ * The list lives in external-workloads.json so the deployment-wiring suite reads the same data.
  */
-export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map([
-  // watch/wrangler.jsonc there is to bind `sts` from its top-level (production) block once
-  // bouncer's step 2 lands.
-  ['bouncer-watch', 'Kilo-Org/bouncer'],
-]);
+export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map(
+  Object.entries(externalWorkloads.workloads)
+);
 
 /**
  * Deployment names reserved for Workers whose config lives in another repository even though this
@@ -159,9 +160,9 @@ export const EXTERNAL_WORKLOADS: ReadonlyMap<string, string> = new Map([
  * policy still backs; a name moves here when its policy is retired, so an in-repo config still
  * cannot deploy over that Worker.
  */
-const EXTERNAL_DEPLOYMENT_NAMES: ReadonlyMap<string, string> = new Map([
-  ['bouncer', 'Kilo-Org/bouncer'],
-]);
+const EXTERNAL_DEPLOYMENT_NAMES: ReadonlyMap<string, string> = new Map(
+  Object.entries(externalWorkloads.deploymentNames)
+);
 
 const STS_ENTRYPOINT = 'SecretsBroker';
 
@@ -204,6 +205,7 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'ai',
   'ai_search',
   'ai_search_namespaces',
+  'analytics',
   'analytics_engine_datasets',
   'artifacts',
   'assets',
@@ -225,6 +227,7 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'images',
   'jsx_factory',
   'jsx_fragment',
+  'k2',
   'keep_names',
   'kv_namespaces',
   'limits',
@@ -235,12 +238,14 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'minify',
   'mtls_certificates',
   'no_bundle',
+  'oidc_tokens',
   'pipelines',
   'placement',
   'preserve_file_names',
   'preview_urls',
   'python_modules',
   'ratelimits',
+  'realtimekit',
   'rules',
   'secrets',
   'send_email',
@@ -339,6 +344,7 @@ const WorkflowSchema = z.strictObject({
   class_name: z.string(),
   script_name: z.string().optional(),
   concurrency: z.unknown().optional(),
+  jurisdiction: z.string().optional(),
   default_retention: z.unknown().optional(),
   limits: z.unknown().optional(),
   schedules: z.unknown().optional(),
@@ -381,6 +387,7 @@ const HyperdriveBindingSchema = z.strictObject({
   binding: z.string(),
   id: z.string(),
   localConnectionString: z.string().optional(),
+  remote: z.boolean().optional(),
 });
 
 const RouteObjectSchema = z.strictObject({
@@ -517,7 +524,8 @@ export function parseWorkerConfig(path: string, raw: unknown): WorkerConfig {
 
 /**
  * Every Wrangler config in the checkout that a deploy can read, tracked or untracked, test
- * fixtures included (`cloud-agent-e2e.yml` deploys `test/e2e/wrangler.fake-llm.jsonc`).
+ * fixtures included (`test/e2e/deploy/deploy-e2e-worker.sh` deploys
+ * `test/e2e/wrangler.fake-llm.jsonc`).
  * Ignored files stay out: they are configs a script renders at deploy time from a tracked config
  * this scan already reads (`wrangler.runtime-generated.json`, `.wrangler/wrangler.e2e-test.jsonc`).
  */

@@ -1,8 +1,8 @@
 import { and, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
 
 import {
-  routing_usage_hourly,
-  routing_usage_hourly_hours,
+  auto_routing_usage_hourly,
+  auto_routing_usage_hourly_hours,
   usage_hourly,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
@@ -10,7 +10,6 @@ import { SOFT_DELETED_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
-import { isEligibleAnswer } from '@/lib/usage-analytics/answer-eligibility';
 import { ROUTING_USAGE_ERASURE_LOCK } from '@/lib/usage-analytics/routing-usage-lock';
 import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
@@ -47,12 +46,9 @@ const ROUTING_DIMENSIONS = [
   'project',
   'task_type',
   'subtask_type',
-  'routing_outcome',
-  'picked_model_id',
-  'picked_variant_id',
 ] as const;
 
-const GENERAL_COUNT_MEASURES = [
+const COUNT_MEASURES = [
   'request_count',
   'error_count',
   'cancelled_count',
@@ -60,7 +56,7 @@ const GENERAL_COUNT_MEASURES = [
   'generation_time_count',
 ] as const;
 
-const GENERAL_BIGINT_MEASURES = [
+const BIGINT_MEASURES = [
   'input_tokens',
   'output_tokens',
   'cache_write_tokens',
@@ -70,16 +66,10 @@ const GENERAL_BIGINT_MEASURES = [
   'latency_ms_sum',
   'generation_time_ms_sum',
 ] as const;
-const COUNT_MEASURES = [...GENERAL_COUNT_MEASURES, 'eligible_answer_count'] as const;
-const BIGINT_MEASURES = [
-  ...GENERAL_BIGINT_MEASURES,
-  'eligible_answer_cost_microdollars',
-  'classifier_cost_microdollars',
-] as const;
 type BigintMeasure = (typeof BIGINT_MEASURES)[number];
 
 type SliceAggregate = Omit<
-  typeof routing_usage_hourly.$inferInsert,
+  typeof auto_routing_usage_hourly.$inferInsert,
   | BigintMeasure
   | 'hour'
   | 'model_id'
@@ -97,6 +87,13 @@ type SliceAggregate = Omit<
 
 type Aggregate = Omit<SliceAggregate, BigintMeasure> & Record<BigintMeasure, bigint>;
 
+// Erasure writes the soft-delete reason and the synthetic email together. Either
+// marks the account as erased, so routing reports never attribute usage to it.
+function isErasedUser(user: SQL) {
+  return sql`(${user}.blocked_reason LIKE ${`${SOFT_DELETED_BLOCK_REASON_PREFIX}%`}
+    OR ${user}.google_user_email = 'deleted+' || ${user}.id || '@deleted.invalid')`;
+}
+
 function aggregateRoutingSlice(
   start: string,
   end: string,
@@ -104,16 +101,12 @@ function aggregateRoutingSlice(
 ) {
   return sql`
     WITH requests AS (
-      SELECT
-        source.*,
-        ${isEligibleAnswer(sql`source.is_classifier`, sql`kind.api_kind`)} AS eligible_answer
+      SELECT source.*
       FROM (${usageHourlyRequestSource(start, end, metadataWindow)}) AS source
-      LEFT JOIN api_kind kind ON kind.api_kind_id = source.api_kind_id
       WHERE ${isRoutingUsageCohort(sql`source.auto_model_id`, sql`source.is_classifier`)}
     )
     SELECT
-      CASE WHEN u.blocked_reason LIKE ${`${SOFT_DELETED_BLOCK_REASON_PREFIX}%`}
-        THEN NULL ELSE u.user_numeric_id END AS user_numeric_id,
+      CASE WHEN ${isErasedUser(sql`u`)} THEN NULL ELSE u.user_numeric_id END AS user_numeric_id,
       o.organization_numeric_id,
       r.model,
       r.requested_model,
@@ -125,9 +118,6 @@ function aggregateRoutingSlice(
       r.project,
       r.task_type,
       r.subtask_type,
-      r.routing_outcome,
-      r.picked_model_id,
-      r.picked_variant_id,
       COUNT(*)::integer AS request_count,
       COALESCE(SUM(r.input_tokens), 0)::bigint AS input_tokens,
       COALESCE(SUM(r.output_tokens), 0)::bigint AS output_tokens,
@@ -140,11 +130,7 @@ function aggregateRoutingSlice(
       COALESCE(SUM(round(r.latency)::bigint), 0)::bigint AS latency_ms_sum,
       COUNT(r.latency)::integer AS latency_count,
       COALESCE(SUM(round(r.generation_time)::bigint), 0)::bigint AS generation_time_ms_sum,
-      COUNT(r.generation_time)::integer AS generation_time_count,
-      (COUNT(*) FILTER (WHERE r.eligible_answer))::integer AS eligible_answer_count,
-      COALESCE(SUM(r.cost_microdollars) FILTER (WHERE r.eligible_answer), 0)::bigint
-        AS eligible_answer_cost_microdollars,
-      SUM(r.classifier_cost_microdollars)::bigint AS classifier_cost_microdollars
+      COUNT(r.generation_time)::integer AS generation_time_count
     FROM requests r
     LEFT JOIN kilocode_users u ON u.id = r.kilo_user_id
     LEFT JOIN organizations o ON o.id = r.organization_id
@@ -200,10 +186,18 @@ function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
     GENERAL_DIMENSIONS.map(name => sql.identifier(name)),
     sql`, `
   );
-  const measures = sql.join(
-    [...GENERAL_COUNT_MEASURES, ...GENERAL_BIGINT_MEASURES].map(
-      name => sql`sum(${sql.identifier(name)})`
+  // General usage retains erased users for billing; routing does not. Compare
+  // them as routing stores them, so erasure leaves compatibility unchanged.
+  const generalDimensions = sql.join(
+    GENERAL_DIMENSIONS.map(name =>
+      name === 'user_numeric_id'
+        ? sql`CASE WHEN ${isErasedUser(sql`u`)} THEN NULL ELSE g.user_numeric_id END AS user_numeric_id`
+        : sql`g.${sql.identifier(name)}`
     ),
+    sql`, `
+  );
+  const measures = sql.join(
+    [...COUNT_MEASURES, ...BIGINT_MEASURES].map(name => sql`sum(${sql.identifier(name)})`),
     sql`, `
   );
   // Read the general rows and their version in one snapshot. A general
@@ -216,14 +210,15 @@ function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
         (SELECT built_at FROM general_hour) AS general_usage_built_at,
         CASE WHEN EXISTS (SELECT 1 FROM general_hour) THEN (
           WITH general AS MATERIALIZED (
-            SELECT ${dimensions}, ${measures}
-            FROM ${usage_hourly}
-            WHERE hour = ${hour}::timestamptz
-              AND ${isRoutingUsageRollupRow(sql`auto_model_id`, sql`model_id`)}
-            GROUP BY ${dimensions}
+            SELECT ${generalDimensions}, ${measures}
+            FROM ${usage_hourly} g
+            LEFT JOIN kilocode_users u ON u.user_numeric_id = g.user_numeric_id
+            WHERE g.hour = ${hour}::timestamptz
+              AND ${isRoutingUsageRollupRow(sql`g.auto_model_id`, sql`g.model_id`)}
+            GROUP BY ${sql.raw(GENERAL_DIMENSIONS.map((_, index) => String(index + 1)).join(', '))}
           ), routing AS MATERIALIZED (
             SELECT ${dimensions}, ${measures}
-            FROM ${routing_usage_hourly}
+            FROM ${auto_routing_usage_hourly}
             WHERE hour = ${hour}::timestamptz
             GROUP BY ${dimensions}
           )
@@ -231,7 +226,7 @@ function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
             AND NOT EXISTS (SELECT * FROM routing EXCEPT ALL SELECT * FROM general)
         ) ELSE false END AS general_usage_matches
     )
-    INSERT INTO ${routing_usage_hourly_hours}
+    INSERT INTO ${auto_routing_usage_hourly_hours}
       (hour, rows, built_at, general_usage_built_at, general_usage_matches)
     SELECT ${hour}::timestamptz, ${rows}::integer, built_at, general_usage_built_at,
       general_usage_matches FROM stamp
@@ -285,9 +280,6 @@ async function writeRoutingUsageHour(
   const metadataWindow = { start, end: new Date(endMs).toISOString() };
   return db.transaction(async tx => {
     const checkBudget = () => setRoutingStatementBudget(tx, deadline);
-    await checkBudget();
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
-    await checkBudget();
     await tx.execute(sql`SELECT set_config('work_mem', ${SLICE_WORK_MEM}, true)`);
     const grouped = new Map<string, Aggregate>();
     for (let sliceMs = hourMs; sliceMs < endMs; sliceMs += SLICE_MS) {
@@ -321,11 +313,16 @@ async function writeRoutingUsageHour(
       rows.map(row => row.project),
       checkBudget
     );
+    // Aggregation may read a user before a concurrent erasure commits. Holding
+    // the erasure lock only for the write keeps erasure waits short, and the
+    // scrub below then sees every erasure committed before this hour is replaced.
     await checkBudget();
-    await tx.delete(routing_usage_hourly).where(eq(routing_usage_hourly.hour, start));
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ROUTING_USAGE_ERASURE_LOCK}))`);
+    await checkBudget();
+    await tx.delete(auto_routing_usage_hourly).where(eq(auto_routing_usage_hourly.hour, start));
     for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
       await checkBudget();
-      await tx.insert(routing_usage_hourly).values(
+      await tx.insert(auto_routing_usage_hourly).values(
         rows
           .slice(offset, offset + INSERT_BATCH_SIZE)
           .map(({ model, requested_model, provider, inference_provider, project, ...row }) => ({
@@ -343,6 +340,14 @@ async function writeRoutingUsageHour(
           }))
       );
     }
+    await checkBudget();
+    await tx.execute(sql`
+      UPDATE ${auto_routing_usage_hourly} r SET user_numeric_id = NULL
+      FROM kilocode_users u
+      WHERE r.hour = ${start}::timestamptz
+        AND u.user_numeric_id = r.user_numeric_id
+        AND ${isErasedUser(sql`u`)}
+    `);
     await checkBudget();
     const {
       rows: [marker],
@@ -401,17 +406,20 @@ export async function buildRoutingUsageHours({
     await setRoutingStatementBudget(tx, deadline);
     return tx
       .select({
-        hour: routing_usage_hourly_hours.hour,
+        hour: auto_routing_usage_hourly_hours.hour,
         hasGeneralBuild: sql<boolean>`${usage_hourly_hours.hour} IS NOT NULL`,
-        compared: sql<boolean>`(${routing_usage_hourly_hours.general_usage_built_at} = ${usage_hourly_hours.built_at}) IS TRUE`,
-        matches: routing_usage_hourly_hours.general_usage_matches,
+        compared: sql<boolean>`(${auto_routing_usage_hourly_hours.general_usage_built_at} = ${usage_hourly_hours.built_at}) IS TRUE`,
+        matches: auto_routing_usage_hourly_hours.general_usage_matches,
       })
-      .from(routing_usage_hourly_hours)
-      .leftJoin(usage_hourly_hours, eq(usage_hourly_hours.hour, routing_usage_hourly_hours.hour))
+      .from(auto_routing_usage_hourly_hours)
+      .leftJoin(
+        usage_hourly_hours,
+        eq(usage_hourly_hours.hour, auto_routing_usage_hourly_hours.hour)
+      )
       .where(
         and(
-          gte(routing_usage_hourly_hours.hour, new Date(start).toISOString()),
-          lt(routing_usage_hourly_hours.hour, new Date(end).toISOString())
+          gte(auto_routing_usage_hourly_hours.hour, new Date(start).toISOString()),
+          lt(auto_routing_usage_hourly_hours.hour, new Date(end).toISOString())
         )
       );
   });

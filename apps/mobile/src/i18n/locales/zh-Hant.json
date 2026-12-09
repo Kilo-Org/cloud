@@ -3622,7 +3622,8 @@
       "alreadyMember": "這個人已經是此組織的成員。",
       "seatsFull": "所有席位皆已使用（{{used}}/{{total}}）。請先請組織擁有者增加席位，再邀請更多成員。",
       "seatsFullCanInviteBilling": "所有席位皆已使用（{{used}}/{{total}}）。你仍可邀請帳單管理員，他們不會佔用席位。",
-      "noSeatsAvailable": "所有席位皆已使用。請先請組織擁有者增加席位，再邀請更多成員。"
+      "noSeatsAvailable": "所有席位皆已使用。請先請組織擁有者增加席位，再邀請更多成員。",
+      "oneTimeLinkNote": "關閉前請分享或複製這個邀請連結。"
     },
     "invoices": {
       "downloadA11y": "下載發票 {{number}}，{{amount}}，{{date}}，{{status}}",
@@ -3830,7 +3831,9 @@
     "retryableAdmission": "無法驗證此裝置。請重試。",
     "couldNotOpenBrowser": "無法開啟瀏覽器。請再試一次。",
     "signInTimedOut": "登入逾時。請再試一次。",
-    "tooManySignInAttempts": "登入嘗試次數過多。請稍候再試。"
+    "tooManySignInAttempts": "登入嘗試次數過多。請稍候再試。",
+    "emailLinkSent": "我們已將登入連結寄到你的電子郵件。開啟連結即可登入，或使用「$t(login.moreSignInOptions)」。",
+    "emailCodesStopped": "此電子郵件地址暫時無法使用驗證碼登入。請使用收件匣中的登入連結，或使用「$t(login.moreSignInOptions)」。"
   },
   "models": {
     "auto": {

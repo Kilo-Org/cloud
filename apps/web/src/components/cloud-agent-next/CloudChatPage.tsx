@@ -10,7 +10,7 @@ import {
   type MouseEvent,
 } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
@@ -95,6 +95,7 @@ import { PermissionUnreadableNotice } from './PermissionUnreadableNotice';
 import { QuestionUnreadableNotice } from './QuestionUnreadableNotice';
 import { SuggestionContextProvider } from './SuggestionCard';
 import { SessionContinuationPanel } from './SessionContinuationPanel';
+import { getReadOnlyForkSettings } from './cloud-session-fork';
 import { CloudAgentBillingError } from './CloudAgentBillingError';
 import { OlderMessagesHeader } from './OlderMessagesHeader';
 import { resolveTranscriptPhase, transcriptReadyForEffects } from './transcript-switch';
@@ -248,9 +249,14 @@ export default function CloudChatPage({
   const {
     selectedWorktreeId,
     worktreeChats,
+    workspaceControlChats,
     openWorktreeChats,
     closedWorktreeChats,
+    openChatPages,
+    closedChatPages,
+    requestClosedHistory,
     openSession,
+    reopenSession,
     composerFocusRequest,
     closeSession,
     renameSession,
@@ -259,6 +265,10 @@ export default function CloudChatPage({
     discardLocalChat,
   } = useWorktreeChatTabs();
   const searchParams = useSearchParams();
+  const pathname = usePathname();
+  // A re-authentication returns to the same chat, including its workspace query.
+  const search = searchParams?.toString() ?? '';
+  const signInCallbackPath = search ? `${pathname}?${search}` : pathname;
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
@@ -436,7 +446,7 @@ export default function CloudChatPage({
   const composerBranch =
     sessionBranch ??
     storedChat?.branch ??
-    getWorktreeBranch(selectedWorktreeId, worktreeChats) ??
+    getWorktreeBranch(selectedWorktreeId, workspaceControlChats) ??
     undefined;
   const { data: environment } = useCloudAgentEnvironment(
     isCurrentSession ? (fetchedSessionData?.environmentId ?? null) : null,
@@ -480,7 +490,7 @@ export default function CloudChatPage({
     requestedSessionLoaded: isCurrentSession,
     local: localSession ? { sourceSessionId: localSessionSourceId(localSession) } : null,
     worktreeId: selectedWorktreeId,
-    chats: worktreeChats,
+    chats: workspaceControlChats,
     deletingSessionIds,
   });
   const workspaceCloudSessionId = workspaceControlSession?.cloudAgentSessionId ?? sessionId;
@@ -536,7 +546,7 @@ export default function CloudChatPage({
     fetchedSessionData?.organizationId === (organizationId ?? null);
   const changesControlSession = getWorkspaceControlSession(
     selectedWorktreeId,
-    worktreeChats,
+    workspaceControlChats,
     deletingSessionIds
   );
   const changesCloudSessionId = currentSessionCanOpenChanges
@@ -561,6 +571,12 @@ export default function CloudChatPage({
   const messageInfosForCommits = [...staticMessages, ...dynamicMessages].map(
     message => message.info
   );
+  const readOnlyCloudSettings =
+    activeSessionType === 'read-only' &&
+    isCurrentSession &&
+    fetchedSessionData?.organizationId === (organizationId ?? null)
+      ? getReadOnlyForkSettings(composerSettings, observedModel, messageInfosForCommits)
+      : undefined;
   let commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]>;
   if (
     commitsCache !== null &&
@@ -780,7 +796,9 @@ export default function CloudChatPage({
         fetchedSessionData.kiloSessionId === sessionIdFromParams
         ? sessionIdFromParams
         : null
-      : (worktreeChats.find(chat => !chat.localSync)?.sessionId ?? null);
+      : (workspaceControlChats.find(
+          chat => !chat.localSync && !deletingSessionIds.includes(chat.sessionId)
+        )?.sessionId ?? null);
   const canCreateWorktreeChat = worktreeChatSourceSessionId !== null;
   const newChatComposer = composerSettings
     ? {
@@ -958,8 +976,8 @@ export default function CloudChatPage({
       sessionIdFromParams !== null && fetchedSessionData?.kiloSessionId === sessionIdFromParams;
     const loadedRouteReady = loadedIsCurrent ? fetchedSessionData?.routeReady : undefined;
 
-    const candidates = worktreeChats.flatMap(chat =>
-      chat.cloudAgentSessionId
+    const candidates = workspaceControlChats.flatMap(chat =>
+      chat.cloudAgentSessionId && !deletingSessionIds.includes(chat.sessionId)
         ? [
             {
               kiloSessionId: chat.sessionId,
@@ -990,10 +1008,11 @@ export default function CloudChatPage({
     });
   }, [
     fetchRouteReady,
+    deletingSessionIds,
     fetchedSessionData?.kiloSessionId,
     fetchedSessionData?.routeReady,
     sessionIdFromParams,
-    worktreeChats,
+    workspaceControlChats,
   ]);
 
   const openTerminalTabForSession = useCallback(
@@ -1058,9 +1077,9 @@ export default function CloudChatPage({
       closeChangesView();
       closeArtifactsView();
       setWorkspaceTabs(state => selectWorkspaceTab(state, CHAT_TAB_ID));
-      openSession(destinationKiloSessionId);
+      reopenSession(destinationKiloSessionId);
     },
-    [closeArtifactsView, closeChangesView, openSession, setWorkspaceTabs]
+    [closeArtifactsView, closeChangesView, reopenSession, setWorkspaceTabs]
   );
   const review = useWorktreeReview({
     userId: currentUserId,
@@ -1082,7 +1101,7 @@ export default function CloudChatPage({
           fetchedSessionData?.worktreeId === selectedWorktreeId &&
           !deletingSessionIds.includes(sessionIdFromParams)))
     ),
-    worktreeChats,
+    worktreeChats: workspaceControlChats,
     deletingSessionIds,
     api: reviewApi,
     onAccepted: handleReviewAccepted,
@@ -1136,7 +1155,7 @@ export default function CloudChatPage({
         path: comment.anchor.path,
         scope: comment.anchor.capture.scope,
       };
-      openSession(source.sessionId);
+      reopenSession(source.sessionId);
     }
   };
   useEffect(() => {
@@ -1588,7 +1607,7 @@ export default function CloudChatPage({
   // The worktree's sandbox stays reachable through its control chat while a chat loads.
   const canOpenTerminal =
     !sessionIdFromParams && selectedWorktreeId
-      ? worktreeChats.some(chat => Boolean(chat.cloudAgentSessionId))
+      ? workspaceControlSession !== null
       : workspaceControlSession
         ? Boolean(workspaceControlSession.cloudAgentSessionId)
         : Boolean(sessionId) && !isReadOnly;
@@ -1596,9 +1615,7 @@ export default function CloudChatPage({
   const preview = usePreviewController({
     selectedWorktreeId,
     sessionId: workspaceCloudSessionId,
-    canOpenPreview: selectedWorktreeId
-      ? worktreeChats.some(chat => Boolean(chat.cloudAgentSessionId))
-      : canOpenTerminal,
+    canOpenPreview: selectedWorktreeId ? changesControlSession !== null : canOpenTerminal,
     organizationId,
   });
 
@@ -1666,6 +1683,7 @@ export default function CloudChatPage({
       gitUrl={headerGitUrl}
       model={workspaceControlSession?.model ?? displayModel}
       modelDisplayName={workspaceControlSession ? undefined : modelDisplayName}
+      signInCallbackPath={signInCallbackPath}
       getSessionCostBreakdown={
         !workspaceControlSession && isCurrentSession && fetchedSessionData
           ? getCurrentSessionCostBreakdown
@@ -1839,9 +1857,13 @@ export default function CloudChatPage({
                             currentChatLoadingLabel={currentChatLoadingLabel}
                             openChatSessionIds={openWorktreeChats.map(chat => chat.sessionId)}
                             closedChatSessionIds={closedWorktreeChats.map(chat => chat.sessionId)}
+                            openChatPages={openChatPages}
+                            closedChatPages={closedChatPages}
+                            requestClosedHistory={requestClosedHistory}
                             currentSessionId={sessionIdFromParams}
                             worktreeId={selectedWorktreeId}
-                            onSelectChat={openSession}
+                            onSelectChat={reopenSession}
+                            onSelectOpenChat={openSession}
                             onCloseChat={handleCloseChat}
                             onCreateChat={selectedWorktreeId ? handleCreateWorktreeChat : undefined}
                             canCreateChat={canCreateWorktreeChat}
@@ -2053,7 +2075,14 @@ export default function CloudChatPage({
                               sessionIdFromParams &&
                               fetchedSessionData &&
                               transcriptPhase !== 'opening' ? (
-                                <SessionContinuationPanel sessionId={sessionIdFromParams} />
+                                <SessionContinuationPanel
+                                  key={sessionIdFromParams}
+                                  sessionId={sessionIdFromParams}
+                                  organizationId={organizationId}
+                                  currentUserId={currentUserId}
+                                  gitUrl={fetchedSessionData.gitUrl}
+                                  cloudSettings={readOnlyCloudSettings}
+                                />
                               ) : null)}
                             <div hidden={isReadOnly}>
                               {setupRunQuery.data && (

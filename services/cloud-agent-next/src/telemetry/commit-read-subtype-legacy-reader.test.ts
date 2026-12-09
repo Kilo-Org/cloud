@@ -51,8 +51,8 @@ const FROZEN_LEGACY_WORKSPACE_FAILURE_SUBTYPES = [
 
 const FrozenLegacySubtypeSchema = z.enum(FROZEN_LEGACY_WORKSPACE_FAILURE_SUBTYPES);
 
-/** The current enum is the frozen one plus exactly the reviewed subtype. */
-const REVIEWED_SUBTYPE = 'commit_read_timeout';
+/** The current enum is the frozen one plus exactly the reviewed subtypes. */
+const REVIEWED_SUBTYPES = ['commit_read_timeout', 'git_ip_allow_list_blocked'] as const;
 
 const FrozenLegacyRunSchema = CloudAgentQueueReportSchema.shape.run.safeExtend({
   workspaceFailureSubtype: FrozenLegacySubtypeSchema.optional(),
@@ -118,9 +118,11 @@ function queueReport(subtype: WorkspaceFailureSubtype) {
 }
 
 describe('commit-read subtype legacy reader compatibility', () => {
-  it('freezes the released subtype enum as the current enum minus the reviewed subtype', () => {
+  it('freezes the released subtype enum as the current enum minus the reviewed subtypes', () => {
     expect(FROZEN_LEGACY_WORKSPACE_FAILURE_SUBTYPES).toEqual(
-      WORKSPACE_FAILURE_SUBTYPES.filter(subtype => subtype !== REVIEWED_SUBTYPE)
+      WORKSPACE_FAILURE_SUBTYPES.filter(
+        subtype => !REVIEWED_SUBTYPES.includes(subtype as (typeof REVIEWED_SUBTYPES)[number])
+      )
     );
   });
 
@@ -137,30 +139,37 @@ describe('commit-read subtype legacy reader compatibility', () => {
     }
   );
 
-  it('rejects the reviewed subtype on the frozen old readers and accepts it on the updated ones', () => {
-    const report = queueReport(REVIEWED_SUBTYPE);
-    expect(FrozenLegacyQueueReportSchema.safeParse(report).success).toBe(false);
-    expect(CloudAgentQueueReportSchema.safeParse(report).success).toBe(true);
-    expect(CloudAgentQueueReportSchema.parse(report).run.workspaceFailureSubtype).toBe(
-      REVIEWED_SUBTYPE
-    );
+  it.each(REVIEWED_SUBTYPES)(
+    'rejects the reviewed subtype %s on the frozen old readers and accepts it on the updated ones',
+    subtype => {
+      const report = queueReport(subtype);
+      expect(FrozenLegacyQueueReportSchema.safeParse(report).success).toBe(false);
+      expect(CloudAgentQueueReportSchema.safeParse(report).success).toBe(true);
+      expect(CloudAgentQueueReportSchema.parse(report).run.workspaceFailureSubtype).toBe(subtype);
 
-    const batch = diagnosticBatch(REVIEWED_SUBTYPE);
-    expect(FrozenLegacyControlLogBatchSchema.safeParse(batch).success).toBe(false);
-    expect(controlLogBatchSchema.safeParse(batch).success).toBe(true);
-  });
+      const batch = diagnosticBatch(subtype);
+      expect(FrozenLegacyControlLogBatchSchema.safeParse(batch).success).toBe(false);
+      expect(controlLogBatchSchema.safeParse(batch).success).toBe(true);
+    }
+  );
 
-  it('projects the reviewed subtype to a public failure an old reader still accepts', () => {
-    const projected = projectSettledMessageFailure(failedMessage(), {
-      workspaceSubtype: REVIEWED_SUBTYPE,
-    });
-    if (projected === undefined) throw new Error('missing projection');
+  it.each([
+    ['commit_read_timeout', 'workspace_setup_unknown', 'Reading the repository commit timed out'],
+    ['git_ip_allow_list_blocked', 'git_authentication_failed', 'IP allow list'],
+  ] as const)(
+    'projects the reviewed subtype %s to a public failure an old reader still accepts',
+    (subtype, publicSubtype, message) => {
+      const projected = projectSettledMessageFailure(failedMessage(), {
+        workspaceSubtype: subtype,
+      });
+      if (projected === undefined) throw new Error('missing projection');
 
-    // The public receiver sees the legacy subtype, never the new value, and the
-    // old strict public and callback schemas accept the whole record.
-    expect(projected.subtype).toBe('workspace_setup_unknown');
-    expect(projected.message).toBe('Reading the repository commit timed out');
-    expect(FrozenLegacySafeFailureSchema.safeParse(projected).success).toBe(true);
-    expect(FrozenLegacyCallbackFailureSchema.parse(projected)).toEqual(projected);
-  });
+      // The public receiver sees a released legacy subtype, never the new value, and the
+      // old strict public and callback schemas accept the whole record.
+      expect(projected.subtype).toBe(publicSubtype);
+      expect(projected.message).toContain(message);
+      expect(FrozenLegacySafeFailureSchema.safeParse(projected).success).toBe(true);
+      expect(FrozenLegacyCallbackFailureSchema.parse(projected)).toEqual(projected);
+    }
+  );
 });

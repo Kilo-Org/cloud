@@ -8,6 +8,7 @@ import {
   STS_DENIED_PROBE,
   type STS_ENVIRONMENTS,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_BOT_KEY_LOOKUP,
@@ -318,6 +319,47 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
         })
       )
     );
+  });
+});
+
+describe('UTS bot work-grant scopes of the shipped web policy', () => {
+  const WORK_GRANT_SCOPES = ['uts:token-exchange', 'uts:work-grant.revoke'];
+
+  it.each(WORK_GRANT_SCOPES)('lets web mint $scope in production', async scope => {
+    // The policy admits the token, so the mint reaches the token signer. The test Worker's signers
+    // belong to staging and refuse a production request, so the answer is `unavailable`, never a
+    // denial.
+    expect(await mintAsShipped('production', 'web', { audience: 'uts', scope })).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each(WORK_GRANT_SCOPES)('bounds $scope by workload, audience and environment', async scope => {
+    const entry = { audience: 'uts', scope };
+    // The request schema refuses a scope under an audience it does not belong to, before policy.
+    expect(await mintAsShipped('production', 'web', { audience: 'uts-feed', scope })).toEqual({
+      status: 'invalid_request',
+    });
+    // Staging Web holds the uts audience but neither bot grant: both are production only.
+    expect(await mintAsShipped('staging', 'web', entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+    });
+    // Another workload with the uts audience is refused the scope, and a workload without that
+    // audience is refused the audience.
+    for (const [workload, reason] of [
+      ['ai-gateway', 'scope_not_allowed'],
+      ['container-usage-meter', 'audience_not_allowed'],
+    ] as const) {
+      expect(await mintAsShipped('production', workload, entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason }],
+      });
+    }
+    expect(await issuedRows()).toEqual([]);
   });
 });
 
@@ -671,26 +713,28 @@ describe('Bouncer grants of the shipped web and ai-gateway policies', () => {
   );
 });
 
-describe('scoped session rename notify issuance under the effective policies', () => {
-  it('issues the scope only to production Web', async () => {
-    const entry = STS_SESSION_INGEST_SESSION_RENAME_NOTIFY;
-    const { requests } = productionSigner();
-    expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
-      status: 'ok',
-      tokens: [{ status: 'issued', ...entry }],
-    });
-    expect(await mintAsShipped('staging', 'web', entry)).toMatchObject({
-      status: 'ok',
-      tokens: [{ status: 'denied', ...entry }],
-    });
-    for (const workload of ['ai-gateway', 'o11y', 'session-ingest']) {
-      expect(await mintAsShipped('production', workload, entry)).toMatchObject({
+describe('Session Ingest notification issuance under the effective policies', () => {
+  it.each([STS_SESSION_INGEST_SESSION_RENAME_NOTIFY, STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY])(
+    'issues $scope only to production Web',
+    async entry => {
+      const { requests } = productionSigner();
+      expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
+        status: 'ok',
+        tokens: [{ status: 'issued', ...entry }],
+      });
+      expect(await mintAsShipped('staging', 'web', entry)).toMatchObject({
         status: 'ok',
         tokens: [{ status: 'denied', ...entry }],
       });
+      for (const workload of ['ai-gateway', 'o11y', 'session-ingest']) {
+        expect(await mintAsShipped('production', workload, entry)).toMatchObject({
+          status: 'ok',
+          tokens: [{ status: 'denied', ...entry }],
+        });
+      }
+      expect(requests.map(({ workload }) => workload)).toEqual(['web']);
     }
-    expect(requests.map(({ workload }) => workload)).toEqual(['web']);
-  });
+  );
 });
 
 describe('phase 2 C1 staging refusals under the shipped policies', () => {

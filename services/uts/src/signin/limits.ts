@@ -122,3 +122,33 @@ export function anonymousWriteRefusal(
   if (retryAfter === null) return null;
   return jsonResponse({ error: 'rate_limited' }, 429, { 'Retry-After': String(retryAfter) });
 }
+
+/** The Play Integrity decodes one isolate spares the unauthenticated native email start a minute. */
+const EMAIL_START_PLAY_DECODES = 60;
+/** One isolate's Play Integrity decodes of the native email start, over one minute. */
+let emailStartDecodes: Window = { startedAt: 0, count: 0 };
+
+/**
+ * Counts one Play Integrity decode of the unauthenticated native email start; false once this
+ * isolate spent its minute's 60. The decode's Google quota is shared with the code exchange, which
+ * a signed-in app owns, so a flood of email starts must never starve `POST /token`'s own decodes.
+ */
+export function emailStartPlayDecodeAllowed(now = Date.now()): boolean {
+  if (now - emailStartDecodes.startedAt >= WINDOW_MS) {
+    emailStartDecodes = { startedAt: now, count: 1 };
+    return true;
+  }
+  if (emailStartDecodes.count < EMAIL_START_PLAY_DECODES) {
+    emailStartDecodes.count += 1;
+    return true;
+  }
+  console.log(
+    JSON.stringify({
+      event: 'auth_action',
+      action: 'email_start_play_decode',
+      outcome: 'rate_limited',
+      stored: false,
+    })
+  );
+  return false;
+}

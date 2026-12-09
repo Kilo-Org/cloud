@@ -25,6 +25,17 @@ import {
   type UtsPublicJwk,
 } from './jwks';
 import { AuthorizationServerMetadataSchema } from './metadata';
+import {
+  emailStartAttestationChallengeInput,
+  UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
+} from './attestation';
+import {
+  UTS_NATIVE_CHALLENGE_METHODS,
+  UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_SIGNIN_ERRORS,
+  UtsNativeChallengeResponseSchema,
+  UtsNativeEmailStartRequestSchema,
+} from './native-signin';
 import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
 import {
   GATEWAY_CI_BOTS,
@@ -42,7 +53,6 @@ import {
   aaguidOrNull,
   reasonAllowed,
   SsoDomainSchema,
-  SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
@@ -100,6 +110,8 @@ import {
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
+import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 
 const THUMBPRINT = 'A'.repeat(43);
 
@@ -377,6 +389,13 @@ describe('SignerKeysAnswerSchema', () => {
       status: 'answered',
       answer: { signers: signers(), feeds: feeds() },
     });
+    // The one top-level field this release names: the signers whose keys are held from an
+    // earlier read. An earlier mint Worker omits it; an earlier feed Worker drops it.
+    const held = { signers: signers(), heldSigners: [5] };
+    expect(SignerKeysAnswerSchema.parse(held)).toEqual(held);
+    expect(
+      SignerKeysAnswerSchema.safeParse({ signers: signers(), heldSigners: [16] }).success
+    ).toBe(false);
   });
 
   it('names the signer-keys entrypoint, holds keys 24 hours, and reads an answer, a refusal or a misconfigured shard', () => {
@@ -896,44 +915,6 @@ describe('subject operation contracts', () => {
     ).toBe(false);
   });
 
-  it('refuse an SSO organization sync that names a connection or a domain twice, or a bad domain', () => {
-    const sync = {
-      operation_id: '00000000-0000-4000-8000-000000000003',
-      actor: 'system:scim',
-      source_version: 1,
-      app_organization_id: '00000000-0000-4000-8000-000000000004',
-      workos_organization_id: 'org_1',
-      workos_connection_ids: ['conn_1', 'conn_2'],
-      verified_domains: ['example.com', 'eu.example-corp.co.uk'],
-      enforcement: 'required',
-    };
-    expect(SsoOrganizationSyncRequestSchema.safeParse(sync).success).toBe(true);
-    expect(
-      SsoOrganizationSyncRequestSchema.safeParse({ ...sync, verified_domains: [] }).success
-    ).toBe(true);
-    expect(
-      SsoOrganizationSyncRequestSchema.safeParse({
-        ...sync,
-        workos_connection_ids: ['conn_1', 'conn_1'],
-      }).success
-    ).toBe(false);
-    const { verified_domains: _domains, ...withoutDomains } = sync;
-    expect(SsoOrganizationSyncRequestSchema.safeParse(withoutDomains).success).toBe(false);
-    for (const verified_domains of [
-      ['example.com', 'example.com'],
-      ['Example.com'],
-      ['localhost'],
-      ['example.com.'],
-      [`${'a'.repeat(64)}.example.com`],
-      [`${'a.'.repeat(126)}com`],
-      Array.from({ length: 101 }, (_, index) => `d${index}.example.com`),
-    ]) {
-      expect(
-        SsoOrganizationSyncRequestSchema.safeParse({ ...sync, verified_domains }).success
-      ).toBe(false);
-    }
-  });
-
   it('accept punycode domains and refuse a label that starts or ends with a hyphen', () => {
     for (const domain of [
       'example.xn--p1ai',
@@ -1143,6 +1124,94 @@ describe('the first-party clients', () => {
       redirect: { kind: 'loopback', path: '/callback' },
       deviceGrant: true,
       attestation: 'none',
+    });
+  });
+});
+
+describe('the native email start', () => {
+  it('keeps its attestation challenge in a domain of its own', () => {
+    expect(UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL).toBe(
+      'kilo-uts-email-start-attestation-v1:'
+    );
+    const challenge = 'A'.repeat(43);
+    expect(emailStartAttestationChallengeInput(challenge)).toBe(
+      `${UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL}${challenge}`
+    );
+    // A proof over a code can never be this proof: the hashed inputs differ by their label alone.
+    expect(emailStartAttestationChallengeInput(challenge)).not.toBe(
+      `kilo-uts-attestation-v1:${challenge}`
+    );
+  });
+
+  it('issues an email challenge beside the platform and passkey ones', () => {
+    expect(UTS_NATIVE_CHALLENGE_METHODS).toContain('email');
+    expect(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    const parsed = UtsNativeChallengeResponseSchema.parse({
+      method: 'email',
+      challenge_id: 'B'.repeat(43),
+      challenge: 'C'.repeat(43),
+      expires_in: UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+    });
+    expect(parsed.method).toBe('email');
+  });
+
+  it('requires the challenge pair, and one key id only for App Attest', () => {
+    const start = {
+      client_id: 'kilo-mobile',
+      email: 'user@example.com',
+      challenge_id: 'B'.repeat(43),
+      challenge: 'C'.repeat(43),
+    };
+    expect(UtsNativeEmailStartRequestSchema.safeParse(start).success).toBe(true);
+    expect(
+      UtsNativeEmailStartRequestSchema.safeParse({
+        ...start,
+        attestation: { type: 'play_integrity', proof: 'token' },
+      }).success
+    ).toBe(true);
+    expect(
+      UtsNativeEmailStartRequestSchema.safeParse({
+        ...start,
+        attestation: { type: 'play_integrity', proof: 'token', key_id: 'key' },
+      }).success
+    ).toBe(false);
+    expect(
+      UtsNativeEmailStartRequestSchema.safeParse({
+        ...start,
+        attestation: { type: 'app_attest_assertion', proof: 'assertion' },
+      }).success
+    ).toBe(false);
+    expect(
+      UtsNativeEmailStartRequestSchema.safeParse({
+        ...start,
+        attestation: { type: 'app_attest_assertion', proof: 'assertion', key_id: 'key' },
+      }).success
+    ).toBe(true);
+    const { challenge_id: _challengeId, ...withoutChallenge } = start;
+    expect(UtsNativeEmailStartRequestSchema.safeParse(withoutChallenge).success).toBe(false);
+  });
+
+  it('names attestation_required as a native refusal the app can act on', () => {
+    expect(UTS_NATIVE_SIGNIN_ERRORS).toContain('attestation_required');
+  });
+});
+
+describe('the staff scope step-up policy', () => {
+  it('leaves the recovery clear to the Web target-bound step-up and keeps the UTS mint step-up on the key removal', () => {
+    // The Web repair binds its own target-bound passkey step-up to the account before it mints
+    // this token, so UTS must not demand a second ceremony from an SSO browser session.
+    expect(utsScopeEntry(UTS_RECOVERY_CLEAR_SCOPE)).toMatchObject({
+      audience: 'uts',
+      allowedClients: ['kilo-web'],
+      stepUp: false,
+      privileged: true,
+      requiresSession: true,
+      subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
+    });
+    expect(utsScopeEntry(UTS_KEYS_REVOKE_KID_SCOPE)).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      requiresSession: true,
     });
   });
 });

@@ -8,10 +8,14 @@ import {
   UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
   UTS_ENDPOINTS,
   UTS_WORKFLOW_PURPOSES,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
+  UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   UTS_WORKFLOW_TOKENS_PATH,
   UtsAccessTokenClaimsSchema,
+  WorkflowGrantMigrateGitForgeResponseSchema,
   WorkflowTokenResponseSchema,
   audienceOfScope,
   resourceOriginOf,
@@ -28,6 +32,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { webStsDeployment } from '@/lib/internal-api-auth';
 
 /**
@@ -37,13 +42,59 @@ import { webStsDeployment } from '@/lib/internal-api-auth';
  * The forge's connect flow creates a grant from the user's live UTS browser session and binds it
  * to the connection; every call then mints a 5-minute token from that grant and sends it as the
  * user assertion beside the web app's STS workload token. A refused or unavailable mint is the
- * call's answer; there is no fallback to the legacy credential.
+ * call's answer, never a fallback to the legacy credential.
+ *
+ * The one exception is a connection that never enrolled: a binding key that has never existed on
+ * the connection cannot have been revoked, so the call may keep the pre-enrolment STS + Ed25519
+ * web user assertion until the connection enrols. A binding that exists in any form — malformed,
+ * mismatched or revoked — stays on the strict UTS answer.
  */
 /** The workload that mints from `git-forge` grants: the web app itself. */
 const FORGE_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
 
+/**
+ * Whether a connection with no `git-forge` grant binding at all may fall back to the STS +
+ * Ed25519 web user assertion. `off` is the kill switch; every other value (including unset) keeps
+ * the fallback for unenrolled connections only.
+ */
+export function isUnenrolledGitForgeFallbackEnabled(): boolean {
+  return process.env.UTS_FORGE_GRANT_UNENROLLED_FALLBACK !== 'off';
+}
+
+/**
+ * Records one fallback the unenrolled rule allowed. The identifiers are the connection's own
+ * internal ids; no account, subject or token value is logged.
+ */
+export function logUnenrolledGitForgeFallback(input: {
+  platform: 'gitlab' | 'github' | 'bitbucket_code_review' | 'bitbucket_workspace';
+  resourceId: string;
+}): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'forge_grant.unenrolled',
+      platform: input.platform,
+      resourceId: input.resourceId,
+    })
+  );
+}
+
+/**
+ * Whether a connection's JSON metadata carries `key` strictly. Anything that is not a JSON object
+ * (null, an array, a scalar) carries no key, so the connection never enrolled.
+ */
+export function hasForgeGrantMetadataKey(metadata: unknown, key: string): boolean {
+  return (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, key)
+  );
+}
+
 export type GitForgeGrantCreation =
   | { kind: 'created'; grantId: string }
+  /** The consenting subject is gone: final for the row, never retried for this subject. */
+  | { kind: 'subject_revoked' }
   | { kind: 'denied' }
   | { kind: 'unavailable' };
 
@@ -89,6 +140,131 @@ export async function createGitForgeGrant(
     (answer.kind === 'failed' && answer.httpStatus !== null && answer.httpStatus < 500)
     ? { kind: 'denied' }
     : { kind: 'unavailable' };
+}
+
+/**
+ * One audited `git-forge` grant for a connection that predates the cutover, minted by the web
+ * app's service identity instead of a browser session: the flag-gated backfill's only mint. UTS
+ * admits the production Web workload alone, mints only the six `git-forge` scopes, and writes the
+ * grant's creation audit event with `source: server_migration`. `authorizedAt` is when the
+ * connection's own credential was authorized, read from the credential the row still uses. A
+ * refused subject is final for the row (`subject_revoked`), a refused organization or scope is
+ * `denied`, and anything else is retryable (`unavailable`), so the next tick tries again.
+ */
+export async function migrateGitForgeGrant(input: {
+  userId: string;
+  scopes: readonly string[];
+  org?: string;
+  authorizedAt: string;
+  /**
+   * UTS's deterministic-grant key: a replay of the same key reuses the same audited grant
+   * instead of minting a second one, so a caller may retry an ambiguous mint safely.
+   */
+  idempotencyKey: string;
+}): Promise<GitForgeGrantCreation> {
+  const connection = await gitForgeUtsConnection();
+  if (connection === null) return { kind: 'unavailable' };
+  let response: Response;
+  try {
+    const sts = await stsServiceTokenFrom(connection.sts, {
+      audience: 'uts',
+      scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+    });
+    response = await fetch(new URL(UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH, connection.issuer), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sts}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        user_id: input.userId,
+        scopes: input.scopes,
+        authorized_at: input.authorizedAt,
+        idempotency_key: input.idempotencyKey,
+        ...(input.org === undefined ? {} : { org: input.org }),
+      }),
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error =
+      typeof body === 'object' && body !== null && 'error' in body ? body.error : undefined;
+    // A final refusal for this row: the subject is gone, the organization refuses it, the
+    // organization enforces SSO the backfill never satisfies, or the scopes are not git-forge.
+    if (response.status === 400 || response.status === 403 || response.status === 404) {
+      return response.status === 403 && error === 'subject_revoked'
+        ? { kind: 'subject_revoked' }
+        : { kind: 'denied' };
+    }
+    return { kind: 'unavailable' };
+  }
+  const answer = WorkflowGrantMigrateGitForgeResponseSchema.safeParse(body);
+  return answer.success
+    ? { kind: 'created', grantId: answer.data.grant_id }
+    : { kind: 'unavailable' };
+}
+
+/** A retirement UTS did not confirm is retryable: the orphan grant may still be live. */
+export type MigratedGitForgeGrantRevocation = { kind: 'revoked' } | { kind: 'unavailable' };
+
+export type RevokeMigratedGitForgeGrantInput =
+  /** The exact grant a confirmed mint returned. */
+  | { grantId: string; userId: string }
+  /**
+   * The deterministic key an ambiguous mint used, when no grant id came back: UTS derives the
+   * same grant id server-side and ends it if it exists.
+   */
+  | {
+      idempotencyKey: string;
+      userId: string;
+      scopes: readonly string[];
+      org?: string | null;
+    };
+
+/**
+ * Ends one grant the audited migration minted when the connection did not bind it (a lost race
+ * or a failure before commit). The caller presents the migration mint's own STS scope; UTS ends
+ * the grant only if it is that workload's audited migration grant for exactly `userId`. A `200`
+ * confirms the grant is gone, whether this call ended it or an earlier one did.
+ */
+export async function revokeMigratedGitForgeGrant(
+  input: RevokeMigratedGitForgeGrantInput
+): Promise<MigratedGitForgeGrantRevocation> {
+  const connection = await gitForgeUtsConnection();
+  if (connection === null) return { kind: 'unavailable' };
+  let response: Response;
+  try {
+    const sts = await stsServiceTokenFrom(connection.sts, {
+      audience: 'uts',
+      scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+    });
+    response = await fetch(
+      new URL(UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH, connection.issuer),
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sts}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          'grantId' in input
+            ? { grant_id: input.grantId, user_id: input.userId }
+            : {
+                idempotency_key: input.idempotencyKey,
+                user_id: input.userId,
+                scopes: input.scopes,
+                ...(input.org === undefined ? {} : { org: input.org }),
+              }
+        ),
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000),
+      }
+    );
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  await response.body?.cancel().catch(() => undefined);
+  return response.status === 200 ? { kind: 'revoked' } : { kind: 'unavailable' };
 }
 
 /** The issuer and STS token source of this deployment's UTS environment, or null. */

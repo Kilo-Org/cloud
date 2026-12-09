@@ -295,6 +295,7 @@ describe('secureProxyCredential', () => {
         reason: 'token_denied',
         failure: {
           errorName: 'ServiceTokenError',
+          code: 'denied',
           reason: 'denied',
           deniedReason: 'scope_not_allowed',
         },

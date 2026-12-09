@@ -121,7 +121,7 @@ describe('validateCodingPlanCredential', () => {
     expect(read).toHaveBeenCalledWith('AI_GATEWAY_PROVIDER_API_KEY', gatewayKey);
     expect(createGateway).toHaveBeenCalledWith({ apiKey: 'bundle-provider-key' });
     expect(mockedGenerateText).toHaveBeenCalledWith({
-      model: { modelId: 'minimax/minimax-m2.5' },
+      model: { modelId: 'minimax/minimax-m3.1-flash' },
       prompt: 'Say hi',
       maxOutputTokens: 1,
       providerOptions: {
@@ -199,9 +199,9 @@ describe('validateCodingPlanCredential', () => {
       })
     ).resolves.toEqual({ valid: true, upstreamUsageId: 'seat-lite' });
 
-    expect(mockDirectModel).toHaveBeenCalledWith('bytedance-seed-code');
+    expect(mockDirectModel).toHaveBeenCalledWith('dola-seed-2.0-lite');
     expect(mockedGenerateText).toHaveBeenCalledWith({
-      model: { directModelId: 'bytedance-seed-code' },
+      model: { directModelId: 'dola-seed-2.0-lite' },
       prompt: 'Say hi',
       maxOutputTokens: 1,
     });
@@ -232,7 +232,7 @@ describe('validateCodingPlanCredential', () => {
       })
     ).resolves.toEqual({ valid: true, upstreamUsageId: 'seat-pro' });
 
-    expect(mockDirectModel).toHaveBeenCalledWith('bytedance-seed-code');
+    expect(mockDirectModel).toHaveBeenCalledWith('dola-seed-2.0-lite');
     expect(mockedListBytePlusSeatsByUsername).toHaveBeenCalledWith({
       username: 'byteplus-pro-plan-123',
       bizInfo: 'Pro',

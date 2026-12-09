@@ -3883,7 +3883,8 @@
       "alreadyMember": "Tá an duine seo ina bhall den eagraíocht seo cheana féin.",
       "seatsFull": "Tá gach suíochán in úsáid ({{used}}/{{total}}). Iarr ar úinéir eagraíochta suíocháin a chur leis sula dtabharfaidh tú cuireadh do thuilleadh ball.",
       "seatsFullCanInviteBilling": "Tá gach suíochán in úsáid ({{used}}/{{total}}). Is féidir leat cuireadh a thabhairt fós do bhainisteoirí billeála, nach n-úsáideann suíochán.",
-      "noSeatsAvailable": "Tá gach suíochán in úsáid. Iarr ar úinéir eagraíochta suíocháin a chur leis sula dtabharfaidh tú cuireadh do thuilleadh ball."
+      "noSeatsAvailable": "Tá gach suíochán in úsáid. Iarr ar úinéir eagraíochta suíocháin a chur leis sula dtabharfaidh tú cuireadh do thuilleadh ball.",
+      "oneTimeLinkNote": "Roinn nó cóipeáil nasc an chuiridh seo sula ndúnann tú."
     },
     "invoices": {
       "downloadA11y": "Íoslódáil sonrasc {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4103,7 +4104,9 @@
     "retryableAdmission": "Níorbh fhéidir an gléas seo a fhíorú. Bain triail eile as.",
     "couldNotOpenBrowser": "Níorbh fhéidir an brabhsálaí a oscailt. Bain triail as arís le do thoil.",
     "signInTimedOut": "Chuaigh an síniú isteach thar am. Bain triail as arís le do thoil.",
-    "tooManySignInAttempts": "An iomarca iarrachtaí sínithe isteach. Fan agus bain triail as arís le do thoil."
+    "tooManySignInAttempts": "An iomarca iarrachtaí sínithe isteach. Fan agus bain triail as arís le do thoil.",
+    "emailLinkSent": "Sheolamar nasc sínithe isteach chuig do ríomhphost. Oscail é chun síniú isteach, nó úsáid '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Níl cóid sínithe isteach ar fáil go sealadach don ríomhphost seo. Úsáid an nasc sínithe isteach i do bhosca isteach nó '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

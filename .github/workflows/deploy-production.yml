@@ -22,7 +22,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  VERCEL_VERSION: '59.5.0'
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
 
 jobs:
@@ -299,7 +298,7 @@ jobs:
 
   # The Worker deploy consumes the detected matrix and the SHAs, so it opens as
   # soon as the gate and the matrix are done, beside the Vercel stage-and-promote
-  # chain; deploy-staging.yml runs it the same way. The previous web release runs
+  # chain. The previous web release runs
   # against the new Workers until promotion finishes, so a Worker change keeps
   # every route that release calls until promotion replaces it (ADR 0003,
   # deploy-order contract). record-deployment below still requires every Vercel
@@ -328,6 +327,7 @@ jobs:
       deploy_cloud_agent_after_session_sync: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}
       deploy_uts_feed_after_uts: ${{ needs.detect-workers.outputs.deploy-uts-feed-after-uts }}
       deploy_sts_first: ${{ needs.detect-workers.outputs.deploy-sts-first }}
+      deploy_o11y: ${{ needs.detect-workers.outputs.deploy-o11y }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   # The kilo-mcp changelog, GitHub Release and SBOM. It runs after every

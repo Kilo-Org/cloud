@@ -1,6 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
 import { encodeBase64Url, UtsFeedIndexSchema } from '@kilocode/uts-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { withIdentityStore } from './db/client';
 import { devMetadataFetcher, devStsCallers } from './dev-clients';
@@ -17,8 +16,15 @@ import { readConfig, type Env, type UtsConfig } from './env';
 import { rotationSecretName } from './manager/client';
 import { rotationManager } from './manager/key-set';
 import { identityStoreBinding } from './grants/binding';
-import { handleRequest } from './http';
+import { handleRequest, type MintOptions } from './http';
 import { signerForGrant } from './keys/signer-choice';
+import { resetOrgsDirectoryCache, resetSsoAuthorityCache } from './sso-authority/cache';
+import {
+  DevOrganizationsSchema,
+  devOrgsDirectory,
+  devSsoAuthority,
+  setDevOrganizations,
+} from './sso-authority/dev-resolver';
 import type { AuthorizationHandoff } from './oauth/authorize';
 import { jsonResponse } from './responses';
 import { developmentScopes } from './scopes/development-fixtures';
@@ -40,6 +46,8 @@ import type { SignerAccess } from './token/mint';
  * * `POST /__dev/sign` signs a caller-supplied claim set through the signer the grant picks.
  * * `POST /__dev/feed/stop` makes one feed object fail every call for a number of seconds
  *   (`src/dev-feed.ts`), for the fail-over check of the local end-to-end run.
+ * * `POST /__dev/authority/organizations` replaces the isolate's organization fixture: the SSO
+ *   authority and directory a run needs where no Web deployment answers.
  * * The development sign-in hand-off approves every authorization request for one synthetic
  *   account, `DEV_ACCOUNT_ID`, signed in by passkey now, bound to the organization the request
  *   names in `org` (the identity store checks the membership). `dev_decision=deny` on the
@@ -65,6 +73,7 @@ import type { SignerAccess } from './token/mint';
 export const DEV_SIGN_PATH = '/__dev/sign';
 export const DEV_FEED_STOP_PATH = '/__dev/feed/stop';
 export const DEV_MAIL_PATH = '/__dev/mail';
+export const DEV_AUTHORITY_FIXTURE_PATH = '/__dev/authority/organizations';
 
 /**
  * `POST /__dev/tickets/redeem` with `{ ticket, audience, purpose, resource }` redeems as the
@@ -91,7 +100,13 @@ async function handleDevTicketRedeem(
     return jsonResponse({ error: 'invalid_request' }, 400);
   }
   const result = await redeemTicket(
-    { config, tickets: ticketAccess(binding.connectionString, ctx) },
+    {
+      config,
+      tickets: ticketAccess(binding.connectionString, ctx, {
+        orgs: devOrgsDirectory(),
+        sso: devSsoAuthority(),
+      }),
+    },
     'uts-ticket-test',
     body.data.ticket,
     body.data.audience,
@@ -99,6 +114,21 @@ async function handleDevTicketRedeem(
     body.data.resource
   );
   return jsonResponse(result, result.status === 'redeemed' ? 200 : 400);
+}
+
+/**
+ * The local organization authority: the isolate's fixture, seeded by
+ * `POST /__dev/authority/organizations`, wired like the deployed STS port. `oauthService` memoizes
+ * it for the read-only hints and keeps this raw port for the paths that must read Web's current
+ * answer.
+ */
+function devAuthority(env: DevEnv): Pick<MintOptions, 'ssoAuthority' | 'orgsDirectory'> {
+  const binding = identityStoreBinding(env);
+  if (binding.kind !== 'ready') return {};
+  return {
+    ssoAuthority: devSsoAuthority(),
+    orgsDirectory: devOrgsDirectory(),
+  };
 }
 
 /** The synthetic account the development hand-off signs in. */
@@ -223,6 +253,21 @@ function recordedMail(searchParams: URLSearchParams): Response {
     : jsonResponse(message, 200);
 }
 
+/**
+ * `POST /__dev/authority/organizations` replaces the isolate's organization fixture for the local
+ * end-to-end run, which has no Web deployment to ask. The authority caches go with it, so a run
+ * that changes a role sees the new answer at once. Synthetic values only, and only in development.
+ */
+async function handleDevAuthorityFixture(request: Request): Promise<Response> {
+  if (request.method !== 'POST') return jsonResponse({ error: 'invalid_request' }, 400);
+  const body = DevOrganizationsSchema.safeParse(await request.json().catch(() => undefined));
+  if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
+  setDevOrganizations(body.data);
+  resetSsoAuthorityCache();
+  resetOrgsDirectoryCache();
+  return jsonResponse({ organizations: body.data.length }, 200, { 'Cache-Control': 'no-store' });
+}
+
 async function localStackRequest(
   request: Request,
   env: DevEnv,
@@ -297,13 +342,13 @@ export async function handleDevRequest(
   if (pathname === DEV_ISSUANCE_OUTBOX_PATH && request.method === 'GET') {
     const getOutbox = issuanceFixtureOutbox(env);
     if (getOutbox === null) return jsonResponse({ error: 'not_found' }, 404);
-    return jsonResponse(
-      await withDORetry(getOutbox, stub => stub.read(), 'uts.dev.issuance.read'),
-      200
-    );
+    return jsonResponse(await getOutbox().read(), 200);
   }
   const notices = await handleDevNoticeRequest(request, pathname, env, ctx);
   if (notices !== null) return notices;
+  if (pathname === DEV_AUTHORITY_FIXTURE_PATH) {
+    return await handleDevAuthorityFixture(request);
+  }
   if (pathname === DEV_FEED_STOP_PATH && request.method === 'POST') {
     return await stopFeedObject(request, env, config);
   }
@@ -315,11 +360,7 @@ export async function handleDevRequest(
     return await devManagerWrite(request, env, config);
   }
   if (pathname === DEV_ROTATION_PATH) {
-    const phase = await withDORetry(
-      () => getLoginRotationStub(env, config),
-      stub => stub.phase(),
-      'uts.dev.login_rotation.phase'
-    );
+    const phase = await getLoginRotationStub(env, config).phase();
     return jsonResponse(phase, 200);
   }
   if (pathname !== DEV_SIGN_PATH) {
@@ -342,6 +383,7 @@ export async function handleDevRequest(
       serviceTokens: developmentServiceTokens,
       botTokenCallers: developmentServiceTokens,
       stsCallers,
+      ...devAuthority(env),
       metadataFetcher: devMetadataFetcher(env) ?? ((url, init) => fetch(url, init)),
       runtimeDelegationCallers: async (authorization, scope) => {
         const bearer = authorization?.match(/^Bearer (\S+)$/)?.[1];

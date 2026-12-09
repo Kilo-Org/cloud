@@ -4,7 +4,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
-import { withDORetry } from '@kilocode/worker-utils';
+import type { IngestBatch } from '../types/session-sync';
 import { readCommittedSessionRetirement } from './session-creation-fence';
 
 export type AccessibleKiloSession = {
@@ -20,6 +20,64 @@ type ResolveAccessibleKiloSessionParams = {
   personalOnly?: boolean;
   expectedOrganizationId?: string | null;
 };
+
+export async function isPersonalDiffSession(env: Env, kiloUserId: string, kiloSessionId: string) {
+  const [row] = await getWorkerDb(env.HYPERDRIVE.connectionString)
+    .select({ sessionId: cli_sessions_v2.session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.session_id, kiloSessionId),
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        isNull(cli_sessions_v2.organization_id),
+        isNull(cli_sessions_v2.cloud_agent_session_id),
+        isNull(cli_sessions_v2.cloud_agent_session_scope_id),
+        isNull(cli_sessions_v2.cloud_agent_worktree_id)
+      )
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+export async function provePersonalDiffUpload(
+  env: Env,
+  kiloUserId: string,
+  kiloSessionId: string,
+  items: IngestBatch
+): Promise<true | undefined> {
+  let lastDiffIsPersonal = false;
+  for (const item of items) {
+    if (hasDiffOrganizationHint(item)) return undefined;
+    if (item.type === 'session_diff') lastDiffIsPersonal = item.orgId === null;
+  }
+  if (!lastDiffIsPersonal) return undefined;
+  // The direct path keeps its best-effort spirit: a failed provenance lookup writes the diff
+  // without proof rather than failing the ingest. The queue calls `confirmPersonalDiffUpload`
+  // directly so a transient database error propagates and the delivery retries.
+  try {
+    return await confirmPersonalDiffUpload(env, kiloUserId, kiloSessionId);
+  } catch {
+    console.warn({ event: 'personal_diff_provenance_lookup_failed' });
+    return undefined;
+  }
+}
+
+export function hasDiffOrganizationHint(item: IngestBatch[number]) {
+  return (
+    (item.type === 'kilo_meta' && item.data.orgId !== undefined) ||
+    (item.type === 'session_diff' && item.orgId != null)
+  );
+}
+
+export async function confirmPersonalDiffUpload(
+  env: Env,
+  kiloUserId: string,
+  kiloSessionId: string
+): Promise<true | undefined> {
+  // `undefined` is the terminal authorization refusal: the row is not a personal session.
+  // A database failure is not a refusal and must reach the queue as a transient error.
+  return (await isPersonalDiffSession(env, kiloUserId, kiloSessionId)) ? true : undefined;
+}
 
 export async function resolveAccessibleKiloSession(
   env: Env,
@@ -58,11 +116,11 @@ export async function resolveAccessibleKiloSession(
     );
   }
 
-  const cached = await withDORetry(
-    () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
-    sessionCache => sessionCache.getAccess(params.kiloSessionId),
-    'SessionAccessCacheDO.getAccess'
-  ).catch(() => null);
+  const cached = await getSessionAccessCacheDO(env, {
+    kiloUserId: params.kiloUserId,
+  })
+    .getAccess(params.kiloSessionId)
+    .catch(() => null);
   if (
     cached &&
     (params.expectedCloudAgentSessionScopeId === undefined ||
@@ -90,16 +148,11 @@ export async function resolveAccessibleKiloSession(
   };
 
   try {
-    await withDORetry(
-      () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
-      sessionCache =>
-        sessionCache.putValidated({
-          sessionId: normalizedSession.kiloSessionId,
-          organizationId: normalizedSession.organizationId,
-          cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
-        }),
-      'SessionAccessCacheDO.putValidated'
-    );
+    await getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }).putValidated({
+      sessionId: normalizedSession.kiloSessionId,
+      organizationId: normalizedSession.organizationId,
+      cloudAgentSessionScopeId: normalizedSession.cloudAgentSessionScopeId,
+    });
   } catch {
     // A failed cache write does not invalidate the authoritative database result.
   }

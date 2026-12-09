@@ -19,12 +19,14 @@ describe('container billing configuration', () => {
   ] as const)(
     'enrolls users=%s and organizations=%s independently',
     (users, orgs, userMode, orgMode) => {
-      const config = billingConfigFromEnv({
-        CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-        CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: users,
-        CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: orgs,
-        CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      });
+      const config = billingConfigFromEnv(
+        {
+          CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
+          CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: orgs,
+          CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
+        },
+        users
+      );
       expect(
         billingModeFor(config, 'cloud-agent-next-sandbox-containers-standard3', {
           type: 'user',
@@ -42,14 +44,16 @@ describe('container billing configuration', () => {
   );
 
   it('keeps wildcard payers behind service enrollment and leaves Gastown wildcard behavior unchanged', () => {
-    const config = billingConfigFromEnv({
-      CONTAINER_BILLING_SERVICES: 'gastown,cloud-agent-next-sandbox-containers-standard3',
-      CONTAINER_BILLING_USER_IDS: '*',
-      CONTAINER_BILLING_ORG_IDS: '*',
-      CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: '*',
-      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '*',
-      CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-    });
+    const config = billingConfigFromEnv(
+      {
+        CONTAINER_BILLING_SERVICES: 'gastown,cloud-agent-next-sandbox-containers-standard3',
+        CONTAINER_BILLING_USER_IDS: '*',
+        CONTAINER_BILLING_ORG_IDS: '*',
+        CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '*',
+        CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
+      },
+      '*'
+    );
     expect(
       billingModeFor(config, 'cloud-agent-next-sandbox-containers-standard3', {
         type: 'user',
@@ -73,12 +77,11 @@ describe('container billing configuration', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const configuration = {
       CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-      CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'private-user-id',
       CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: 'private-org-id',
       CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
     };
-    parse(configuration);
-    parse(configuration);
+    parse(configuration, 'private-user-id');
+    parse(configuration, 'private-user-id');
     expect(log).toHaveBeenCalledOnce();
     expect(JSON.parse(log.mock.calls[0][0])).toEqual({
       event: 'container_billing_configuration',
@@ -97,12 +100,14 @@ describe('container billing configuration', () => {
     const { billingConfigFromEnv: parse } = await import('./billing-config');
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const config = parse({
-      CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-      CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'private-user-id',
-      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-      CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: 'invalid-private-value',
-    });
+    const config = parse(
+      {
+        CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
+        CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
+        CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: 'invalid-private-value',
+      },
+      'private-user-id'
+    );
     expect(
       billingModeFor(config, 'cloud-agent-next-sandbox', { type: 'user', id: 'private-user-id' })
     ).toBe('shadow');
@@ -134,14 +139,16 @@ describe('container billing configuration', () => {
     const { billingConfigFromEnv: parse } = await import('./billing-config');
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const config = parse({
-      CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-      CONTAINER_BILLING_USER_IDS: 'private-gastown-user',
-      CONTAINER_BILLING_ORG_IDS: '',
-      CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'private-user,',
-      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-      CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-    });
+    const config = parse(
+      {
+        CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
+        CONTAINER_BILLING_USER_IDS: 'private-gastown-user',
+        CONTAINER_BILLING_ORG_IDS: '',
+        CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
+        CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
+      },
+      'private-user,'
+    );
     expect(config.enabled).toBe(true);
     expect(
       billingModeFor(config, 'cloud-agent-next-sandbox', { type: 'user', id: 'private-user' })
@@ -197,10 +204,10 @@ describe('container billing configuration', () => {
         CONTAINER_BILLING_SERVICES: 'gastown,cloud-agent-next-sandbox',
         CONTAINER_BILLING_USER_IDS: 'gastown-user',
         CONTAINER_BILLING_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'cloud-agent-user',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: 'cloud-agent-org',
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      })
+      }),
+      'cloud-agent-user'
     );
 
     expect(
@@ -220,10 +227,10 @@ describe('container billing configuration', () => {
         CONTAINER_BILLING_SERVICES: 'gastown,cloud-agent-next',
         CONTAINER_BILLING_USER_IDS: 'gastown-user',
         CONTAINER_BILLING_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'cloud-agent-user',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      })
+      }),
+      'cloud-agent-user'
     );
 
     expect(
@@ -252,10 +259,10 @@ describe('container billing configuration', () => {
         CONTAINER_BILLING_SERVICES: 'cloud-agent-next-sandbox',
         CONTAINER_BILLING_USER_IDS: '',
         CONTAINER_BILLING_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'cloud-agent-user',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      })
+      }),
+      'cloud-agent-user'
     );
 
     expect(
@@ -275,10 +282,10 @@ describe('container billing configuration', () => {
         CONTAINER_BILLING_SERVICES: 'gastown',
         CONTAINER_BILLING_USER_IDS: '',
         CONTAINER_BILLING_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'cloud-agent-user',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      })
+      }),
+      'cloud-agent-user'
     );
     expect(
       billingModeFor(config, 'cloud-agent-next-sandbox', { type: 'user', id: 'cloud-agent-user' })
@@ -291,10 +298,10 @@ describe('container billing configuration', () => {
         CONTAINER_BILLING_SERVICES: 'gastown,cloud-agent-next-sandbox',
         CONTAINER_BILLING_USER_IDS: 'gastown-user',
         CONTAINER_BILLING_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: '',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: 'cloud-agent-org',
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      })
+      }),
+      ''
     );
     expect(
       billingModeFor(empty, 'cloud-agent-next-sandbox', { type: 'user', id: 'gastown-user' })
@@ -305,10 +312,10 @@ describe('container billing configuration', () => {
         CONTAINER_BILLING_SERVICES: 'gastown,cloud-agent-next-sandbox',
         CONTAINER_BILLING_USER_IDS: 'gastown-user',
         CONTAINER_BILLING_ORG_IDS: '',
-        CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'cloud-agent-user,',
         CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
         CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-      })
+      }),
+      'cloud-agent-user,'
     );
     expect(
       billingModeFor(malformed, 'cloud-agent-next-sandbox', {

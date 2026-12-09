@@ -391,6 +391,11 @@ describe('shouldRouteToVercel', () => {
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
       getCachedVercelInferenceProviderIdsForModel: jest.fn(async () => vercelInferenceProviders),
       getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => openRouterModels),
+      // Like the real check, an unavailable OpenRouter model list counts every id as served.
+      isValidOpenRouterModelId: jest.fn(
+        async (modelId: string) =>
+          Object.keys(openRouterModels).length === 0 || Object.hasOwn(openRouterModels, modelId)
+      ),
       resolveOpenRouterModelAlias: jest.fn(
         async (modelId: string) => storedOpenRouterModels?.[modelId]?.aliasTarget ?? modelId
       ),
@@ -509,6 +514,26 @@ describe('shouldRouteToVercel', () => {
       await expect(
         shouldRouteToVercel(routing, async () => ({ ignore: ['deepseek', 'deepinfra'] }))
       ).resolves.toBe(true);
+    });
+
+    it('routes to Vercel when OpenRouter does not serve the model', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({
+        ...providerData,
+        optOut: true,
+        openRouterModels: { 'vendor/other-model': { endpoints: [{ tag: 'vendor' }] } },
+      });
+
+      await expect(shouldRouteToVercel(routing, async () => undefined)).resolves.toBe(true);
+    });
+
+    it('stays on OpenRouter when its model list is unavailable', async () => {
+      const shouldRouteToVercel = await loadShouldRouteToVercel({
+        ...providerData,
+        optOut: true,
+        openRouterEndpointTags: null,
+      });
+
+      await expect(shouldRouteToVercel(routing, async () => undefined)).resolves.toBe(false);
     });
 
     it('stays on OpenRouter when its endpoints for the model are unknown', async () => {
@@ -930,23 +955,14 @@ describe('isValidVercelModelId', () => {
 
   it('accepts every Kilo id that shares a Vercel model', async () => {
     const isValidVercelModelId = await loadIsValidVercelModelId({
-      vercelModelIds: ['anthropic/claude-haiku-4.5'],
-      openRouterModelIds: ['anthropic/claude-haiku-4.5'],
-      overrides: [['anthropic/claude-haiku-4-5', 'anthropic/claude-haiku-4.5']],
+      vercelModelIds: ['anthropic/claude-sonnet-5'],
+      openRouterModelIds: ['anthropic/claude-sonnet-5'],
+      overrides: [['claude-sonnet-5', 'anthropic/claude-sonnet-5']],
     });
 
-    await expect(isValidVercelModelId('anthropic/claude-haiku-4-5')).resolves.toBe(true);
-    await expect(isValidVercelModelId('anthropic/claude-haiku-4.5')).resolves.toBe(true);
+    await expect(isValidVercelModelId('claude-sonnet-5')).resolves.toBe(true);
+    await expect(isValidVercelModelId('anthropic/claude-sonnet-5')).resolves.toBe(true);
   });
-
-  it.each(['zai/glm-5.3', 'zai/glm-5.3-flash'])(
-    'accepts the retained legacy alias %s that uses the Vercel spelling',
-    async modelId => {
-      const isValidVercelModelId = await loadIsValidVercelModelId({ vercelModelIds: [modelId] });
-
-      await expect(isValidVercelModelId(modelId)).resolves.toBe(true);
-    }
-  );
 
   it('accepts a retained legacy alias that an override also targets', async () => {
     const isValidVercelModelId = await loadIsValidVercelModelId({

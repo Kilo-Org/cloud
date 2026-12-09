@@ -5,10 +5,11 @@ import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bea
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { presentedUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
-import type { Organization, User } from '@kilocode/db/schema';
+import { organizations, type Organization, type User } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { eq } from 'drizzle-orm';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { readOrganizationAuthorityBinding } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -140,8 +141,11 @@ async function membershipSnapshot(tx: DrizzleTransaction, userId: string, organi
   const policy = await resolveEffectiveOrganizationSsoPolicy(member.organization.id, tx);
   if (policy.status !== 'required') return { memberRows, membershipSso: { status: policy.status } };
 
-  const binding = await readOrganizationAuthorityBinding(policy.sourceOrganizationId, tx);
-  const workosOrganizationId = binding?.workosOrganizationId;
+  const [source] = await tx
+    .select({ workosOrganizationId: organizations.external_org_id })
+    .from(organizations)
+    .where(eq(organizations.id, policy.sourceOrganizationId));
+  const workosOrganizationId = source?.workosOrganizationId;
   const membershipSso: MembershipSso = workosOrganizationId
     ? { status: 'required', workosOrganizationId }
     : { status: 'misconfigured' };
@@ -205,7 +209,7 @@ export async function getAuthorizedOrgContext(
       : getUserFromAuth;
 
   let utsScope = options.uts;
-  let signedOrganizationId: string | undefined;
+  let presentedOrganizationId: string | undefined;
   if (options.uts !== undefined) {
     const headerList = options.requestHeaders ?? (await headers());
     const authorization = headerList.get('authorization');
@@ -213,7 +217,7 @@ export async function getAuthorizedOrgContext(
       const presented = presentedUtsScope(extractBearerToken(authorization ?? '') ?? '');
       if (presented === options.utsAlternate) utsScope = options.utsAlternate;
     }
-    signedOrganizationId = await utsSignedOrganizationId(authorization);
+    presentedOrganizationId = await utsSignedOrganizationId(authorization);
   }
   const auth = await getUserFromAuthFn({
     adminOnly: false,
@@ -225,7 +229,7 @@ export async function getAuthorizedOrgContext(
     ...(utsScope !== undefined && {
       uts: {
         scope: utsScope,
-        ...(signedOrganizationId !== undefined && { organizationId: id }),
+        ...(presentedOrganizationId !== undefined && { organizationId: id }),
       },
     }),
   });
@@ -248,6 +252,57 @@ export async function getAuthorizedOrgContext(
   }
   const organizationId = data;
 
+  // A credential that signs an organization binds it, whichever bearer family signed it: a
+  // request that names another organization is refused before membership or any staff admission,
+  // so a path or a header never upgrades a signed credential to another payer.
+  if (
+    auth.signedOrganizationId !== undefined &&
+    auth.signedOrganizationId.toLowerCase() !== organizationId.toLowerCase()
+  ) {
+    return {
+      success: false,
+      nextResponse: NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      ),
+    };
+  }
+
+  // A verified interactive UTS user bearer answers to the path organization's live SSO policy. A
+  // personal bearer carries no organization, so this route, which resolves the target from its
+  // path rather than from the credential, applies it once membership admits the caller; a workload
+  // or delegated bearer carries no marker and keeps its grant-based admission. A failed policy
+  // read is retryable, never open.
+  const ssoRefusal = async (): Promise<DataOrNextError<AuthorizedOrgData> | null> => {
+    if (auth.userBearerFamily !== 'uts' || auth.utsInteractiveSso === undefined) return null;
+    let admitted: boolean;
+    try {
+      admitted = await admitsInteractiveOrganizationCredential(db, {
+        organizationId,
+        amr: auth.utsInteractiveSso.amr,
+        ...(auth.signedOrganizationId !== undefined && {
+          tokenOrganizationId: auth.signedOrganizationId,
+        }),
+      });
+    } catch {
+      return {
+        success: false,
+        nextResponse: NextResponse.json(
+          { error: 'sso_policy_unavailable' },
+          { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }
+        ),
+      };
+    }
+    if (admitted) return null;
+    return {
+      success: false,
+      nextResponse: NextResponse.json(
+        { error: 'sso_required' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      ),
+    };
+  };
+
   // A qualifying membership authorizes on its own, staff included, and never
   // reaches the staff admission.
   const { memberRows, membershipSso } = options.includeMembershipSso
@@ -266,6 +321,8 @@ export async function getAuthorizedOrgContext(
     );
     const membership = direct ?? memberRows.find(row => row.role === memberRole);
     if (membership) {
+      const refusal = await ssoRefusal();
+      if (refusal !== null) return refusal;
       return successResult({
         data: {
           user: { ...user, role: memberRole },

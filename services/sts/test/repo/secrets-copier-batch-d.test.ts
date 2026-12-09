@@ -33,12 +33,6 @@ type WorkerUnderTest<N extends string> = {
         source: 'sts';
         read: (env: { STS: { getBundle(): Promise<BundleResult> } }, name: N) => Promise<string>;
       };
-  /**
-   * Production Secrets Store bindings that hold an identifier rather than a credential (a key id,
-   * a public key). They are config-like reads left on `env` by design, so the reader never maps
-   * them and the table does not carry them.
-   */
-  identifierStoreBindings?: readonly string[];
 };
 
 /**
@@ -117,24 +111,13 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
   }
 
   // One-to-one: no two policy entries share a binding, and every production Secrets Store binding
-  // is either a row of this table or a declared identifier read.
+  // is a row of this table.
   expect(new Set(rows.map(row => row.oldBinding)).size, worker.workload).toBe(rows.length);
-  const identifierBindings = worker.identifierStoreBindings ?? [];
   for (const entry of storeEntries) {
     expect(
-      [...rows.map(row => row.oldBinding), ...identifierBindings],
+      rows.map(row => row.oldBinding),
       `${worker.workload}: ${entry.binding}`
     ).toContain(entry.binding);
-  }
-  for (const binding of identifierBindings) {
-    expect(
-      rows.map(row => row.oldBinding),
-      `${worker.workload}: ${binding}`
-    ).not.toContain(binding);
-    expect(
-      storeEntries.map(entry => entry.binding),
-      `${worker.workload}: ${binding}`
-    ).toContain(binding);
   }
   return rows;
 }
@@ -161,10 +144,11 @@ describe('the secrets copier table for batch D', () => {
     const gitTokenService = await proveWorker({
       workload: 'git-token-service',
       configPath: 'services/git-token-service/wrangler.jsonc',
+      // Production pins admission to STS (`INTERNAL_CREDENTIAL_ACCEPT=sts-only` plus the
+      // production override), so it reads no shared signer; the reader keeps the name for its
+      // non-production arm.
       names: [
-        'NEXTAUTH_SECRET',
         'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
-        'BITBUCKET_CLIENT_ID',
         'BITBUCKET_CLIENT_SECRET',
         'GITHUB_APP_PRIVATE_KEY',
         'GITHUB_LITE_APP_PRIVATE_KEY',
@@ -172,6 +156,7 @@ describe('the secrets copier table for batch D', () => {
         'GITLAB_CLIENT_SECRET',
         'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
         'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
+        'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS',
       ],
       reader: {
         source: 'legacy',
@@ -181,9 +166,6 @@ describe('the secrets copier table for batch D', () => {
             name
           ),
       },
-      // A key id names a credential, it is not one; services/sts/policy/git-token-service.yaml
-      // lists it with the other public identifiers that stay on `env`.
-      identifierStoreBindings: ['BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID'],
     });
 
     const rows = [...sessionIngest, ...kiloChat, ...gitTokenService];
@@ -193,7 +175,7 @@ describe('the secrets copier table for batch D', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 4 + 10);
+    expect(rows).toHaveLength(2 + 4 + 9);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

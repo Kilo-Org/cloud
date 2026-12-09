@@ -3815,7 +3815,8 @@
       "alreadyMember": "Esta pessoa já é membro desta organização.",
       "seatsFull": "Todos os lugares estão ocupados ({{used}}/{{total}}). Peça a um proprietário da organização que adicione lugares antes de convidar mais membros.",
       "seatsFullCanInviteBilling": "Todos os lugares estão ocupados ({{used}}/{{total}}). Ainda pode convidar gestores de faturação, que não ocupam um lugar.",
-      "noSeatsAvailable": "Todos os lugares estão ocupados. Peça a um proprietário da organização que adicione lugares antes de convidar mais membros."
+      "noSeatsAvailable": "Todos os lugares estão ocupados. Peça a um proprietário da organização que adicione lugares antes de convidar mais membros.",
+      "oneTimeLinkNote": "Partilhe ou copie esta ligação de convite antes de fechar."
     },
     "invoices": {
       "downloadA11y": "Transferir fatura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4033,7 +4034,9 @@
     "retryableAdmission": "Não foi possível verificar este dispositivo. Tenta novamente.",
     "couldNotOpenBrowser": "Não foi possível abrir o navegador. Tenta novamente.",
     "signInTimedOut": "O tempo para iniciar sessão esgotou-se. Tenta novamente.",
-    "tooManySignInAttempts": "Demasiadas tentativas de início de sessão. Aguarda um momento e tenta novamente."
+    "tooManySignInAttempts": "Demasiadas tentativas de início de sessão. Aguarda um momento e tenta novamente.",
+    "emailLinkSent": "Enviamos um link de início de sessão para o teu email. Abre-o para iniciares sessão ou usa '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Os códigos de início de sessão estão temporariamente indisponíveis para este email. Usa o link de início de sessão na tua caixa de entrada ou '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

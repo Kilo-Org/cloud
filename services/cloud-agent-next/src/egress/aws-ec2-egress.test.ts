@@ -108,6 +108,48 @@ describe('EC2 host egress admission', () => {
     });
   });
 
+  it('admits a workspace across an in-place stack update of the mutable image fields', async () => {
+    const f = await fixture();
+    f.workspace.config = { ...f.config, imageId: 'ami-0aaaaaaaaaaaaaaaa' };
+    f.resolveEc2Configuration.mockResolvedValue({
+      ...f.config,
+      templateVersion: 2,
+      imageId: 'ami-0bbbbbbbbbbbbbbbb',
+      launchTemplateVersion: 2,
+    });
+    await expect(f.identity.authenticate(f.context, f.proof)).resolves.toMatchObject({
+      initialBinding: expect.any(String),
+    });
+  });
+
+  it.each([
+    [
+      'stackId',
+      { stackId: 'arn:aws:cloudformation:us-east-1:123456789012:stack/other/12345678-abcd' },
+    ],
+    ['installation', { installation: crypto.randomUUID() }],
+  ])('rejects a workspace whose immutable %s changed', async (_field, change) => {
+    const f = await fixture();
+    f.resolveEc2Configuration.mockResolvedValue({ ...f.config, ...change });
+    await expect(f.identity.authenticate(f.context, f.proof)).rejects.toMatchObject({
+      status: 403,
+      code: 'connection_changed',
+    });
+  });
+
+  it('rejects a workspace whose pinned egress allocation changed', async () => {
+    const f = await fixture();
+    f.workspace.config = { ...f.config, egressAllocationId: 'eipalloc-0123456789abcdef0' };
+    f.resolveEc2Configuration.mockResolvedValue({
+      ...f.config,
+      egressAllocationId: 'eipalloc-0aaaaaaaaaaaaaaaa',
+    });
+    await expect(f.identity.authenticate(f.context, f.proof)).rejects.toMatchObject({
+      status: 403,
+      code: 'connection_changed',
+    });
+  });
+
   it('bounds one admission to its window', async () => {
     const f = await fixture();
     const verified = await f.identity.authenticate(await f.identity.readContext(), f.proof);

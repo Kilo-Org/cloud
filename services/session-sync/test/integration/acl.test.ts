@@ -5,14 +5,14 @@ import {
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { SignJWT } from 'jose';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it } from 'vitest';
 
 import migrations from '../../drizzle/migrations';
 import { AUTH_CLOCK_SKEW_SECONDS } from '../../src/auth';
-import { session, sessionRoles } from '../../src/db/sqlite-schema';
+import { sessionRoles } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
 import { errorBodySchema, sessionStateSchema, type Principal } from '../../src/protocol';
 import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
@@ -298,27 +298,16 @@ describe('session creator ACL', () => {
           ...migrations,
           journal: { entries: migrations.journal.entries.filter(entry => entry.idx < 4) },
         });
-        db.insert(session)
-          .values({
-            key: 1,
-            session_id: id,
-            tenant_type: owner.tenant.type,
-            tenant_id: owner.tenant.id,
-            creator_id: owner.userID,
-            source_id: crypto.randomUUID(),
-            position: 0,
-            revision: 0,
-            batches: 0,
-            entity_count: 0,
-            inline_bytes: 0,
-            blob_bytes: 0,
-            tenant_lease: 0,
-            created_at: 1000,
-            updated_at: 1000,
-            last_write_at: 1000,
-            deleted_at: deletedAt,
-          })
-          .run();
+        db.run(sql`
+          INSERT INTO session (
+            key, session_id, tenant_type, tenant_id, creator_id, source_id, position, revision,
+            batches, entity_count, inline_bytes, blob_bytes, tenant_lease, created_at, updated_at,
+            last_write_at, deleted_at
+          ) VALUES (
+            1, ${id}, ${owner.tenant.type}, ${owner.tenant.id}, ${owner.userID},
+            ${crypto.randomUUID()}, 0, 0, 0, 0, 0, 0, 0, 1000, 1000, 1000, ${deletedAt}
+          )
+        `);
         await migrate(db, migrations);
         expect(db.select().from(sessionRoles).all()).toEqual([
           { principal_id: owner.userID, role: 'owner' },

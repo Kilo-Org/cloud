@@ -36,15 +36,15 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { Session } from 'next-auth';
 import {
   kilocode_users,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
   type User,
-  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
@@ -69,6 +69,7 @@ import {
   browserSessionSetup,
   completeBrowserSignIn,
   endBrowserSession,
+  resetBrowserSessionReadCacheForTest,
   startBrowserSignIn,
   type BrowserCallbackOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -84,6 +85,7 @@ import {
   getBrowserSessionState,
   getUserFromAuth,
   getUserFromAuthOrRedirect,
+  getUserFromSessionForCredentialIssuance,
   getUserFromSessionForStepUp,
 } from './server';
 
@@ -96,6 +98,7 @@ let uts: FakeUts;
 let fetchSpy: jest.SpyInstance;
 
 beforeEach(async () => {
+  resetBrowserSessionReadCacheForTest();
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   mockRedirect.mockClear();
@@ -504,6 +507,45 @@ describe('outage', () => {
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
+  test('a held idle touch denies the current request retryably and evicts the cached session', async () => {
+    const user = await insertTestUser();
+    const cookie = await signInThroughUts(user);
+    requestWith(cookie);
+    // The first request caches the session; no touch is due yet.
+    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
+    // Eleven minutes later the idle clock is due to move, so the next request reads the aged
+    // session and touches it.
+    uts.ageIdle(11 * 60);
+    resetBrowserSessionReadCacheForTest();
+    uts.failNext(
+      '/account/browser-sessions/token',
+      503,
+      { error: 'account_held' },
+      { 'Retry-After': '3' }
+    );
+
+    const held = await getUserFromAuth({ adminOnly: false });
+    // The hold masks the account: this request is refused retryably, never answered as the user.
+    expect(held.user).toBeNull();
+    expect(held.authFailedResponse?.status).toBe(503);
+    expect(held.authFailedResponse?.headers.get('Retry-After')).toBe('3');
+    expect(held.authFailedResponse?.headers.get('set-cookie')).toBeNull();
+    expect(held.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
+    expect(held.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 3 });
+    expect(held.credentialsRejected).toBe(false);
+    expect(held.utsBrowserRefusal).toBe(true);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+
+    // The touch's hold dropped the cached positive read: once UTS sees the session ended, the
+    // same still-sent cookie is refused instead of reusing the cached user.
+    for (const session of uts.sessions.values()) session.ended = true;
+    const after = await getUserFromAuth({ adminOnly: false });
+    expect(after.user).toBeNull();
+    expect(after.authFailedResponse?.status).toBe(401);
+    expect(after.credentialsRejected).toBe(true);
+    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
+  });
+
   test('a page never redirects to sign-in during an outage', async () => {
     const user = await insertTestUser();
     const cookie = await signInThroughUts(user);
@@ -655,64 +697,52 @@ describe('account and SSO policy', () => {
     await getUserFromAuth({ adminOnly: false });
     expect(uts.touches()).toBe(0);
     uts.ageIdle(11 * 60);
+    // The short per-request reuse has expired by the next page load.
+    resetBrowserSessionReadCacheForTest();
     await getUserFromAuth({ adminOnly: false });
     expect(uts.touches()).toBe(1);
   });
 
-  test('a domain that requires SSO admits only the WorkOS organization the authority sync bound', async () => {
+  test('a domain that requires SSO admits only the organization WorkOS binding', async () => {
     const owner = await insertTestUser();
     const domain = `sso-${randomUUID().slice(0, 8)}.example`;
     const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
     const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
-    // As in production: the SSO backfill records the WorkOS binding; no directory sync ever set
-    // `external_org_id`, and a stale one must not decide the session.
-    await db
-      .update(organizations)
-      .set({ sso_domain: domain, external_org_id: 'org_directory_mapping' })
-      .where(eq(organizations.id, organization.id));
-    const binding = { stream: 'organization', subject: organization.id.toLowerCase() };
+    await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
     const member = await insertTestUser({ google_user_email: `person@${domain}` });
     const sso = { amr: ['sso'], sso_connection: 'conn_1', sso_organization: workOsOrganization };
-    try {
-      // No binding yet: the decision refuses rather than trusting the session.
-      expect(await callbackThroughUts(member.id, sso)).toMatchObject({
-        kind: 'failed',
-        code: 'sso_organization_mismatch',
-      });
-      await db.insert(uts_web_authority_versions).values({
-        ...binding,
-        source_version: 1,
-        workos_organization_id: workOsOrganization,
-      });
-      expect(await callbackThroughUts(member.id)).toMatchObject({
-        kind: 'failed',
-        reason: 'account_refused',
-        code: 'sso_required',
-        userId: member.id,
-      });
-      expect(
-        await callbackThroughUts(member.id, {
-          amr: ['sso'],
-          sso_connection: 'conn_1',
-          sso_organization: 'org_directory_mapping',
-        })
-      ).toMatchObject({ kind: 'failed', code: 'sso_organization_mismatch' });
+    const bind = (externalOrgId: string | null) =>
+      db
+        .update(organizations)
+        .set({ external_org_id: externalOrgId })
+        .where(eq(organizations.id, organization.id));
 
-      const cookie = await signInThroughUts(member, sso);
-      requestWith(cookie);
-      const result = await getUserFromAuth({ adminOnly: false });
-      expect(result.user?.id).toBe(member.id);
-      expect(result.ssoSourceOrganizationId).toBe(organization.id);
-    } finally {
-      await db
-        .delete(uts_web_authority_versions)
-        .where(
-          and(
-            eq(uts_web_authority_versions.stream, binding.stream),
-            eq(uts_web_authority_versions.subject, binding.subject)
-          )
-        );
-    }
+    // No binding on the claiming organization: the decision refuses rather than trusting
+    // the session's own WorkOS organization.
+    expect(await callbackThroughUts(member.id, sso)).toMatchObject({
+      kind: 'failed',
+      code: 'sso_organization_mismatch',
+    });
+    // A binding to some other WorkOS organization refuses too.
+    await bind('org_directory_mapping');
+    expect(await callbackThroughUts(member.id, sso)).toMatchObject({
+      kind: 'failed',
+      code: 'sso_organization_mismatch',
+    });
+    expect(await callbackThroughUts(member.id)).toMatchObject({
+      kind: 'failed',
+      reason: 'account_refused',
+      code: 'sso_required',
+      userId: member.id,
+    });
+
+    // Only the organization's own binding admits the session.
+    await bind(workOsOrganization);
+    const cookie = await signInThroughUts(member, sso);
+    requestWith(cookie);
+    const result = await getUserFromAuth({ adminOnly: false });
+    expect(result.user?.id).toBe(member.id);
+    expect(result.ssoSourceOrganizationId).toBe(organization.id);
   });
 });
 
@@ -729,4 +759,21 @@ test('a verified UTS session retries a replica account miss without a second iss
     [user.id, db],
   ]);
   expect(uts.calls.slice(before).filter(call => call.path === READ_PATH)).toHaveLength(1);
+});
+
+test('credential issuance and staff step-up ask the issuer inside the reuse window', async () => {
+  const user = await insertTestUser();
+  requestWith(await signInThroughUts(user));
+  expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
+
+  // The issuer ends the session elsewhere. Ordinary requests reuse the last good read...
+  for (const session of uts.sessions.values()) session.ended = true;
+  expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
+
+  // ...but minting a credential and minting a staff proof read the issuer again.
+  expect((await getUserFromSessionForCredentialIssuance()).user).toBeNull();
+  expect(await getUserFromSessionForStepUp()).toMatchObject({ user: null });
+
+  // The fresh check discredited the cached answer, so ordinary requests stop accepting it too.
+  expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
 });

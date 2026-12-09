@@ -47,6 +47,11 @@ import {
   ReviewGuidelineSourceRepositoriesSchema,
   type CodeReviewCouncilConfig,
 } from '@kilocode/db/schema-types';
+import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  assertReviewAllocationOffered,
+  loadSandboxCapabilities,
+} from '@/lib/cloud-agent-next/sandbox-allocation-offers';
 import { isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -61,6 +66,7 @@ import {
   enrollSelectedGitLabProjects,
   getValidGitLabToken,
   isGitLabCredentialConnected,
+  repairGitLabForgeGrantEnrollment,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -178,6 +184,9 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   // Per-repository council opt-in: repos (by platform id) that run council on automated reviews.
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
+  // Compute allocation this platform's reviews run on. `null` clears to the
+  // dedicated Kilo review container; omission preserves the stored value.
+  sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
   // GitLab-specific: auto-configure webhooks
   autoConfigureWebhooks: z.boolean().optional().default(true),
 }).superRefine((value, ctx) => {
@@ -227,6 +236,11 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
   council: CodeReviewCouncilConfigSchema.nullable().optional(),
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
+  // Compute allocation this platform's reviews run on. `null` clears to the
+  // dedicated Kilo review container; omission preserves the stored value.
+  // Every catalog key is accepted so a retired one is refused with the
+  // picker's reason instead of a bare enum error.
+  sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
   // GitLab-specific: only consulted when `selectedRepositoryIds` or
   // `selectedRepositoryDelta` is also present in the patch.
   autoConfigureWebhooks: z.boolean().optional(),
@@ -520,9 +534,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       }
     }),
 
-  /**
-   * Gets the GitHub App installation status
-   */
   getGitHubStatus: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ input }) => {
@@ -532,9 +543,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       });
     }),
 
-  /**
-   * List GitHub repositories accessible by the organization's GitHub integration
-   */
   listGitHubRepositories: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
@@ -545,13 +553,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     .query(async ({ input }) => {
       return await fetchAllGitHubRepositoriesForOrganization(
         input.organizationId,
-        input.forceRefresh
+        input.forceRefresh,
+        'code_review'
       );
     }),
 
-  /**
-   * Gets the GitLab OAuth integration status for organization
-   */
   getGitLabStatus: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ input, ctx }) => {
@@ -625,9 +631,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       };
     }),
 
-  /**
-   * List GitLab repositories accessible by the organization's GitLab integration
-   */
   listGitLabRepositories: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
@@ -643,9 +646,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       );
     }),
 
-  /**
-   * Gets the review agent configuration
-   */
   getReviewConfig: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(OrganizationIdInputSchema.extend({ platform: PlatformSchema }))
@@ -659,7 +659,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       const isGitLab = platform === PLATFORM.GITLAB;
 
       if (!config) {
-        // Return default configuration
         return {
           isEnabled: false,
           reviewStyle: 'balanced' as const,
@@ -682,6 +681,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           skipBotPullRequests: true,
           autoResolveFixedThreads: false,
           reviewMemoryEnabled: false,
+          sandboxAllocation: null,
           actionRequired: null,
         };
       }
@@ -733,14 +733,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         council: cfg.council ?? null,
         councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
         reviewMemoryEnabled: isBitbucket ? false : getReviewMemoryEnabledFromConfig(config.config),
+        sandboxAllocation: cfg.sandbox_allocation ?? null,
         actionRequired: getCodeReviewActionRequiredState(config),
       };
     }),
 
-  /**
-   * Saves the review agent configuration
-   * For GitLab: optionally syncs webhooks for selected repositories
-   */
   saveReviewConfig: organizationBillingMutationProcedure
     .input(SaveReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
@@ -756,9 +753,24 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           : repositoryModeForPlatform(platform, input.repositorySelectionMode);
 
         const previousConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
-        const previousRepoIds =
-          (previousConfig?.config as CodeReviewAgentConfig | undefined)?.selected_repository_ids ||
-          [];
+        const previousConfigValues = previousConfig?.config as CodeReviewAgentConfig | undefined;
+        const previousRepoIds = previousConfigValues?.selected_repository_ids || [];
+        // A full save carries the compute field only when the client changed it;
+        // otherwise the stored choice must survive. `null` clears it. A carried
+        // value is validated against the same review offers the picker shows.
+        if (input.sandboxAllocation) {
+          const capabilities = await loadSandboxCapabilities(
+            ctx,
+            input.organizationId,
+            platform,
+            'review'
+          );
+          assertReviewAllocationOffered(capabilities, input.sandboxAllocation);
+        }
+        const sandboxAllocation =
+          input.sandboxAllocation !== undefined
+            ? input.sandboxAllocation
+            : (previousConfigValues?.sandbox_allocation ?? null);
         let selectedRepositoryIds = requireRepositoryIdsForPlatform(
           platform,
           input.selectedRepositoryIds
@@ -852,6 +864,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
+            sandbox_allocation: sandboxAllocation,
           },
           preserveCodeReviewFeatureSettings: !isBitbucket,
           isEnabled: isBitbucket && !previousConfig ? false : undefined,
@@ -917,7 +930,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           await writtenConfigRow.publishStagedRetirements(settlement.retirements);
         }
 
-        // For GitLab: sync webhooks if auto-configure is enabled
         let webhookSyncResult = null;
         if (
           platform === PLATFORM.GITLAB &&
@@ -939,7 +951,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
 
             if (webhookSecret) {
               try {
-                // Get a valid access token (handles refresh if expired)
                 const accessToken = await getValidGitLabToken(integration, {
                   userId: ctx.user.id,
                   organizationId: input.organizationId,
@@ -999,7 +1010,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           }
         }
 
-        // Audit log
         await createAuditLog({
           organization_id: input.organizationId,
           action: 'organization.settings.change',
@@ -1079,6 +1089,19 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           });
         }
 
+        // A newly chosen compute allocation is validated against the same live
+        // review offers the settings picker shows. `null` only clears, so it needs
+        // no check. Retired or unoffered keys are refused with the picker's reason.
+        if (input.sandboxAllocation) {
+          const capabilities = await loadSandboxCapabilities(
+            ctx,
+            input.organizationId,
+            platform,
+            'review'
+          );
+          assertReviewAllocationOffered(capabilities, input.sandboxAllocation);
+        }
+
         const previousConfig = await getAgentConfig(input.organizationId, 'code_review', platform);
         const prevCfg: Partial<CodeReviewAgentConfig> = previousConfig
           ? (previousConfig.config as CodeReviewAgentConfig)
@@ -1128,6 +1151,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           councilEnabledRepositoryIds: isBitbucket
             ? []
             : (prevCfg.council_enabled_repository_ids ?? []),
+          sandboxAllocation: prevCfg.sandbox_allocation ?? null,
         };
 
         // Field-merge: every key absent from `input` is preserved from
@@ -1287,6 +1311,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
+            // Omission preserves the stored choice; `null` clears it, so the
+            // dedicated Kilo review container is used again.
+            sandbox_allocation: (merged.sandboxAllocation ??
+              null) as CodeReviewAgentConfig['sandbox_allocation'],
           },
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,
@@ -1351,6 +1379,18 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             });
           }
           await writtenConfigRow.publishStagedRetirements(settlement.retirements);
+          if (
+            !patchesSelection &&
+            input.manuallyAddedRepositories === undefined &&
+            writtenConfigRow.is_enabled
+          ) {
+            // The save changed no selection, but an enabled connection whose binding the
+            // cutover left missing still needs one; the repair never fails the save.
+            await repairGitLabForgeGrantEnrollment(
+              { type: 'org', id: input.organizationId },
+              ctx.user.id
+            );
+          }
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries

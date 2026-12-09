@@ -30,6 +30,7 @@ const UTS_SECRETS = [
   'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
 ];
 const RUNTIME_PEPPER = 'UTS_RUNTIME_DELEGATION_PEPPER';
+const CLIENT_GEO_HASH_KEY = 'CLIENT_GEO_HASH_KEY';
 /**
  * The production aliases this Worker reads instead of a second copy: each local name references
  * the one canonical row /shared holds, which the web app reads too.
@@ -98,7 +99,9 @@ describe('the uts policy', () => {
         workload: 'uts',
         environments: ['staging', 'production'],
         identity: { kind: 'worker-binding' },
-        secrets: production ? [...UTS_SECRETS, RUNTIME_PEPPER] : UTS_SECRETS,
+        secrets: production
+          ? [...UTS_SECRETS, CLIENT_GEO_HASH_KEY, RUNTIME_PEPPER]
+          : [...UTS_SECRETS, CLIENT_GEO_HASH_KEY],
         audiences: ['web'],
         scopes: production
           ? [
@@ -107,8 +110,15 @@ describe('the uts policy', () => {
               'web:bot-link.validate',
               'web:uts-sign-in.resolve',
               'web:uts-sign-in.create',
+              'web:uts-sso.resolve',
+              'web:uts-orgs.list',
             ]
-          : ['web:uts-sign-in.resolve', 'web:uts-sign-in.create'],
+          : [
+              'web:uts-sign-in.resolve',
+              'web:uts-sign-in.create',
+              'web:uts-sso.resolve',
+              'web:uts-orgs.list',
+            ],
         dynamic: [],
         environmentGrants: {},
         ...(production ? { aliases: UTS_ALIASES } : {}),

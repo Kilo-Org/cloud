@@ -3679,7 +3679,8 @@
       "alreadyMember": "Den här personen är redan medlem i den här organisationen.",
       "seatsFull": "Alla platser används ({{used}}/{{total}}). Be en organisationsägare att lägga till platser innan du bjuder in fler medlemmar.",
       "seatsFullCanInviteBilling": "Alla platser används ({{used}}/{{total}}). Du kan fortfarande bjuda in faktureringsansvariga, som inte tar upp någon plats.",
-      "noSeatsAvailable": "Alla platser används. Be en organisationsägare att lägga till platser innan du bjuder in fler medlemmar."
+      "noSeatsAvailable": "Alla platser används. Be en organisationsägare att lägga till platser innan du bjuder in fler medlemmar.",
+      "oneTimeLinkNote": "Dela eller kopiera inbjudningslänken innan du stänger."
     },
     "invoices": {
       "downloadA11y": "Ladda ner faktura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Det gick inte att verifiera den här enheten. Försök igen.",
     "couldNotOpenBrowser": "Kunde inte öppna webbläsaren. Försök igen.",
     "signInTimedOut": "Inloggningen tog för lång tid. Försök igen.",
-    "tooManySignInAttempts": "För många inloggningsförsök. Vänta ett tag och försök igen."
+    "tooManySignInAttempts": "För många inloggningsförsök. Vänta ett tag och försök igen.",
+    "emailLinkSent": "Vi har skickat en inloggningslänk till din e-post. Öppna den för att logga in, eller använd ”$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Inloggningskoder är tillfälligt otillgängliga för den här e-postadressen. Använd inloggningslänken i din inkorg eller ”$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {

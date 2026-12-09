@@ -1,3 +1,7 @@
+import type {
+  ControlPlaneCheckoutPhase,
+  ControlPlaneReviewCheckoutDiagnostics,
+} from '../../src/shared/control-plane-protocol.js';
 import { redactSecrets } from './redact-output.js';
 import { type ExecResult, type ProcessOptions, type ProcessOutputStream } from './utils.js';
 import { workspaceBootstrapError } from './bootstrap-error.js';
@@ -8,12 +12,34 @@ const LONG_GIT_COMMAND_HARD_TIMEOUT_MS = 300_000;
 const GIT_PROGRESS_PATTERN =
   /\b(Receiving objects|Resolving deltas|Updating files|Checking out files|Compressing objects):\s+(\d+)%/g;
 
+// The probe reads local tree metadata only. It runs alongside the checkout and
+// is never awaited on the checkout's critical path, so its bounded time cannot
+// consume the shared clone budget or change the checkout result.
+const REVIEW_METADATA_PROBE_TIMEOUT_MS = 10_000;
+const REVIEW_TREE_COUNT_MAX_OUTPUT_BYTES = 1_024;
+const REVIEW_GITATTRIBUTES_MAX_OUTPUT_BYTES = 64 * 1_024;
+const ROOT_GITATTRIBUTES = '.gitattributes';
+const TREE_ENTRY_PATTERN = /^[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})\t\.gitattributes\0$/;
+
 const GITHUB_PULL_REF_PATTERN = /^refs\/pull\/\d+\/head$/;
 const GITLAB_MR_REF_PATTERN = /^refs\/merge-requests\/\d+\/head$/;
 const MISSING_REMOTE_REF_PATTERN =
   /(?:couldn['’]t|could not|cannot|can't|unable to) find remote ref|remote ref .*?(?:not found|does not exist)/i;
 
 type GitRunner = (args: string[], opts?: ProcessOptions) => Promise<ExecResult>;
+
+/** Synchronous values known when the checkout returns. */
+export type ReviewCheckoutTimings = {
+  reviewRefFetchMs: number;
+  checkoutMs: number;
+  checkoutPhase?: ControlPlaneCheckoutPhase;
+};
+
+/** Probe fields, available only when the probe settled before the frame. */
+export type ReviewCheckoutProbe = Pick<
+  ControlPlaneReviewCheckoutDiagnostics,
+  'treeEntryCount' | 'rootLfsRule'
+>;
 
 export type GitReviewRefOptions = {
   runGit: GitRunner;
@@ -22,13 +48,41 @@ export type GitReviewRefOptions = {
   signal?: AbortSignal;
   onProgress?: (message: string) => void;
   redact?: (text: string) => string;
+  /**
+   * Checkout timings, called when the checkout returns. Never paths, refs, URLs
+   * or object IDs.
+   */
+  onReviewCheckout?: (timings: ReviewCheckoutTimings) => void;
+  /**
+   * Probe fields, called whenever the probe settles. The caller stores what is
+   * available at frame time; it must never await the probe.
+   */
+  onReviewCheckoutProbe?: (probe: ReviewCheckoutProbe) => void;
   /** Diagnostic route class only; never the URL, host or token. */
   route?: GitRouteClass;
 };
 
+function checkoutPhaseOf(label: string): ControlPlaneCheckoutPhase | undefined {
+  switch (label) {
+    case 'Receiving objects':
+      return 'receiving_objects';
+    case 'Resolving deltas':
+      return 'resolving_deltas';
+    case 'Updating files':
+      return 'updating_files';
+    case 'Checking out files':
+      return 'checking_out_files';
+    case 'Compressing objects':
+      return 'compressing_objects';
+    default:
+      return undefined;
+  }
+}
+
 function gitProgressReporter(
   onProgress: ((message: string) => void) | undefined,
-  prefix: string
+  prefix: string,
+  onPhase?: (phase: ControlPlaneCheckoutPhase) => void
 ): (stream: ProcessOutputStream, output: string) => void {
   let bufferedOutput = '';
   let lastReportedProgress = '';
@@ -38,6 +92,11 @@ function gitProgressReporter(
     bufferedOutput = (bufferedOutput + output).slice(-1_024);
     const latest = [...bufferedOutput.matchAll(GIT_PROGRESS_PATTERN)].at(-1);
     if (!latest) return;
+
+    // The phase is telemetry, not a UI update. Record it on every recognized
+    // line, before the report throttle can suppress a later phase.
+    const phase = checkoutPhaseOf(latest[1]);
+    if (phase !== undefined) onPhase?.(phase);
 
     const progressText = `${latest[1]}: ${latest[2]}%`;
     if (progressText === lastReportedProgress) return;
@@ -80,14 +139,112 @@ function reviewCheckoutOptions(
   workspacePath: string,
   signal: AbortSignal | undefined,
   onProgress: ((message: string) => void) | undefined,
-  prefix: string
+  prefix: string,
+  onPhase: (phase: ControlPlaneCheckoutPhase) => void
 ): ProcessOptions {
   return {
     cwd: workspacePath,
     hardTimeoutMs: LONG_GIT_COMMAND_HARD_TIMEOUT_MS,
     ...(signal ? { signal } : {}),
-    onOutput: gitProgressReporter(onProgress, prefix),
+    onOutput: gitProgressReporter(onProgress, prefix, onPhase),
   };
+}
+
+function probeOptions(options: GitReviewRefOptions, maxOutputBytes: number): ProcessOptions {
+  return {
+    cwd: options.workspacePath,
+    timeoutMs: REVIEW_METADATA_PROBE_TIMEOUT_MS,
+    maxOutputBytes,
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
+}
+
+/**
+ * Counts the review tree's entries from trees that are already local. The
+ * object type is the only field read; `-l` would ask for blob sizes and is
+ * intentionally not used. Records are counted as they stream, so the captured
+ * output stays small.
+ */
+async function probeTreeEntryCount(options: GitReviewRefOptions): Promise<number | undefined> {
+  let count = 0;
+  const result = await options.runGit(
+    ['--no-lazy-fetch', 'ls-tree', '-r', '-z', '--format=%(objecttype)', 'FETCH_HEAD'],
+    {
+      ...probeOptions(options, REVIEW_TREE_COUNT_MAX_OUTPUT_BYTES),
+      onOutput: (_stream, output) => {
+        for (const character of output) if (character === '\0') count += 1;
+      },
+    }
+  );
+  if (result.exitCode !== 0 || result.terminationReason !== undefined) return undefined;
+  return count;
+}
+
+/**
+ * Reads only a root `.gitattributes` blob that is already local. The blobless
+ * clone and its review fetch do not download file blobs, so a missing blob is
+ * `unknown`, never a reason to fetch one. A root-only result does not rule out
+ * nested `.gitattributes` files; those are not inspected.
+ */
+async function probeRootLfsRule(
+  options: GitReviewRefOptions
+): Promise<'declared' | 'not_declared' | 'unknown'> {
+  const entry = await options.runGit(
+    ['--no-lazy-fetch', 'ls-tree', '-z', 'FETCH_HEAD', '--', ROOT_GITATTRIBUTES],
+    probeOptions(options, REVIEW_GITATTRIBUTES_MAX_OUTPUT_BYTES)
+  );
+  if (entry.exitCode !== 0 || entry.terminationReason !== undefined) return 'unknown';
+  if (entry.stdout === '') return 'not_declared';
+  const match = TREE_ENTRY_PATTERN.exec(entry.stdout);
+  if (match === null) return 'unknown';
+
+  const content = await options.runGit(
+    ['--no-lazy-fetch', 'cat-file', 'blob', match[1]],
+    probeOptions(options, REVIEW_GITATTRIBUTES_MAX_OUTPUT_BYTES)
+  );
+  if (
+    content.exitCode !== 0 ||
+    content.terminationReason !== undefined ||
+    content.stdoutTruncated === true
+  ) {
+    return 'unknown';
+  }
+  return declaresLfsFilter(content.stdout) ? 'declared' : 'not_declared';
+}
+
+/**
+ * Matches an exact `filter=lfs` attribute token on a rule line. Comments,
+ * path patterns and other filter names such as `filter=lfs-custom` do not
+ * declare LFS.
+ */
+function declaresLfsFilter(attributes: string): boolean {
+  for (const line of attributes.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const tokens = trimmed.split(/\s+/);
+    if (tokens.length < 2) continue;
+    for (const token of tokens.slice(1)) {
+      if (token.replace(/^"|"$/g, '') === 'filter=lfs') return true;
+    }
+  }
+  return false;
+}
+
+async function probeReviewCheckout(
+  options: GitReviewRefOptions
+): Promise<Pick<ControlPlaneReviewCheckoutDiagnostics, 'treeEntryCount' | 'rootLfsRule'>> {
+  const [treeEntryCount, rootLfsRule] = await Promise.all([
+    probeTreeEntryCount(options).catch(() => undefined),
+    probeRootLfsRule(options).catch(() => 'unknown' as const),
+  ]);
+  return {
+    ...(treeEntryCount === undefined ? {} : { treeEntryCount }),
+    rootLfsRule,
+  };
+}
+
+function monotonicMs(): number {
+  return performance.now();
 }
 
 function isMissingRemoteRef(result: ExecResult): boolean {
@@ -100,6 +257,7 @@ export function isSyntheticReviewRef(branchName: string): boolean {
 
 export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): Promise<void> {
   const redact = options.redact ?? redactSecrets;
+  const fetchStartedAt = monotonicMs();
   const fetchResult = await options.runGit(
     ['fetch', '--progress', 'origin', options.branchName],
     longGitOptions(
@@ -109,6 +267,7 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
       'Fetching review branch...'
     )
   );
+  const reviewRefFetchMs = Math.max(0, Math.round(monotonicMs() - fetchStartedAt));
   if (fetchResult.exitCode !== 0) {
     if (isMissingRemoteRef(fetchResult)) {
       throw workspaceBootstrapError(
@@ -121,15 +280,35 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
     throw gitOperationError(fetchResult, 'checkout', redact, options.route);
   }
 
+  // Start the probe beside the checkout and never await it. The checkout begins
+  // immediately and its result and timeout classification do not depend on it.
+  if (options.onReviewCheckoutProbe !== undefined) {
+    void probeReviewCheckout(options)
+      .catch(() => ({ rootLfsRule: 'unknown' as const }))
+      .then(probeResult => {
+        options.onReviewCheckoutProbe?.(probeResult);
+      });
+  }
+  let lastPhase: ControlPlaneCheckoutPhase | undefined;
+  const checkoutStartedAt = monotonicMs();
   const checkoutResult = await options.runGit(
     ['checkout', '--progress', '-B', options.branchName, 'FETCH_HEAD'],
     reviewCheckoutOptions(
       options.workspacePath,
       options.signal,
       options.onProgress,
-      'Checking out review branch...'
+      'Checking out review branch...',
+      phase => {
+        lastPhase = phase;
+      }
     )
   );
+  const checkoutMs = Math.max(0, Math.round(monotonicMs() - checkoutStartedAt));
+  options.onReviewCheckout?.({
+    reviewRefFetchMs,
+    checkoutMs,
+    ...(lastPhase === undefined ? {} : { checkoutPhase: lastPhase }),
+  });
   if (checkoutResult.exitCode !== 0) {
     throw gitOperationError(checkoutResult, 'checkout', redact, options.route);
   }

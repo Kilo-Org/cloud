@@ -22,6 +22,12 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
         devcontainer: z.boolean().optional(),
         repositoryType: z.enum(['github', 'gitlab', 'bitbucket', 'git']).optional(),
         repositoryFullName: z.string().min(1).max(500).optional(),
+        /**
+         * The work the choice is for. `review` hides allocations that cannot run
+         * that work (and scopes eligibility to the organization); omission keeps
+         * the general Cloud Agent offer.
+         */
+        capability: z.literal('review').optional(),
       })
       .strict()
   )
@@ -49,18 +55,23 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       await assertOrganizationMembership(getPgDb(ctx.env), userId, organizationId);
     }
     const owner = { userId, orgId: organizationId };
+    const capability = input.capability;
     const readiness = await resolveVercelSelectionReadiness(
       ctx.env,
       owner,
-      undefined,
+      capability,
       ctx.executionCtx
     );
     const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
       ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
+      ...(capability ? { capability } : {}),
       ...readiness,
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
-    if (!capabilities.enabled || !input.repositoryType) return capabilities;
+    // A review choice never reads Cloud Agent saved settings: the picker only
+    // needs the offers, and the review config owns the saved value.
+    if (!capabilities.enabled || !input.repositoryType || capability !== undefined)
+      return capabilities;
 
     const { repositoryType, repositoryFullName } = input;
     const saved = await resolveSavedSandboxAllocation({

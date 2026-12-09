@@ -1,0 +1,883 @@
+import { DurableObject } from 'cloudflare:workers';
+import {
+  APPROVAL_CHALLENGE_TTL_MS,
+  type SecretChangeOperation,
+  type SecretChangeReasonCode,
+  type SecretChangeRequestView,
+  type SecretCrudChallengeLookupResult,
+  type SecretCrudRefusalReason,
+} from '@kilocode/sts-contracts';
+import {
+  secretCrudEvent,
+  type SecretCrudAuditAction,
+  type SecretCrudAuditRecord,
+} from '../audit/events';
+import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { RELAY_DELAY_MS } from '../constants';
+import { readConfig, type Env, type StsConfig } from '../env';
+import { errorName } from './common';
+import {
+  applyApproval,
+  applyClaimDelete,
+  applyConsumeSlot,
+  applyExecuted,
+  applyFailed,
+  applyOpenSlot,
+  applyReject,
+  applyReleaseDeleteClaim,
+  applyReleaseExecution,
+  EXECUTING_GRACE_MS,
+  expireIfStale,
+  toView,
+  type SecretChangeRow,
+} from '../secret-crud/state';
+
+/**
+ * The production secret-change approval ledger (Step 14). It lives here, not in App Postgres:
+ * the web app holds full DML on App Postgres, so approval rows there could be forged by a
+ * compromised web deployment. This object is the only store of request/approval state,
+ * blind-write slot hashes, single-use approval challenges and spent staff-token `jti`s; the
+ * Worker verifies staff/super-admin identity cryptographically before every call into it.
+ * One object per environment (`secret-crud:<environment>`), EU jurisdiction like every other
+ * STS object. No secret value (and no hash of one) ever reaches this object.
+ */
+
+type StoredRow = {
+  id: string;
+  operation: string;
+  folder: string;
+  key: string;
+  reason_code: string;
+  ticket_ref: string;
+  requester_sub: string;
+  status: string;
+  approver1_sub: string | null;
+  approver1_at: number | null;
+  approver2_sub: string | null;
+  approver2_at: number | null;
+  rejected_by_sub: string | null;
+  claim_attempt_id: string | null;
+  slot_token_hash: string | null;
+  slot_open_count: number;
+  slot_expires_at: number | null;
+  slot_consumed_at: number | null;
+  infisical_version: number | null;
+  failure_code: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+type ChallengeRow = {
+  approver_sub: string;
+  decision: string;
+  nonce_hash: string;
+  expires_at: number;
+  consumed_at: number | null;
+};
+
+export type CrudDoResult =
+  | { ok: true; request: SecretChangeRequestView; fullyApproved?: boolean }
+  | { ok: false; reason: SecretCrudRefusalReason };
+
+function fromStored(row: StoredRow): SecretChangeRow {
+  return {
+    id: row.id,
+    operation: row.operation as SecretChangeOperation,
+    folder: row.folder,
+    key: row.key,
+    reasonCode: row.reason_code as SecretChangeReasonCode,
+    ticketRef: row.ticket_ref,
+    requesterSub: row.requester_sub,
+    status: row.status as SecretChangeRow['status'],
+    approver1Sub: row.approver1_sub,
+    approver1At: row.approver1_at,
+    approver2Sub: row.approver2_sub,
+    approver2At: row.approver2_at,
+    rejectedBySub: row.rejected_by_sub ?? null,
+    claimAttemptId: row.claim_attempt_id,
+    slotTokenHash: row.slot_token_hash,
+    slotOpenCount: row.slot_open_count,
+    slotExpiresAt: row.slot_expires_at,
+    slotConsumedAt: row.slot_consumed_at,
+    infisicalVersion: row.infisical_version,
+    failureCode: row.failure_code,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const ACTIVE_STATUSES = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
+
+function parseCursor(cursor: string | undefined): { createdAt: number; id: string } | null {
+  if (cursor === undefined) return null;
+  const split = cursor.indexOf(':');
+  if (split <= 0) return null;
+  const createdAt = Number(cursor.slice(0, split));
+  const id = cursor.slice(split + 1);
+  return Number.isFinite(createdAt) && id.length > 0 ? { createdAt, id } : null;
+}
+
+export class SecretCrudDO extends DurableObject<Env> {
+  readonly #config: StsConfig;
+  readonly #audit: AuditLog;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.#config = readConfig(env);
+    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
+    void ctx.blockConcurrencyWhile(async () => {
+      ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS secret_change_requests (
+          id TEXT PRIMARY KEY,
+          operation TEXT NOT NULL,
+          folder TEXT NOT NULL,
+          key TEXT NOT NULL,
+          reason_code TEXT NOT NULL,
+          ticket_ref TEXT NOT NULL,
+          requester_sub TEXT NOT NULL,
+          status TEXT NOT NULL,
+          approver1_sub TEXT,
+          approver1_at INTEGER,
+          approver2_sub TEXT,
+          approver2_at INTEGER,
+          rejected_by_sub TEXT,
+          claim_attempt_id TEXT,
+          slot_token_hash TEXT,
+          slot_open_count INTEGER NOT NULL DEFAULT 0,
+          slot_expires_at INTEGER,
+          slot_consumed_at INTEGER,
+          infisical_version INTEGER,
+          failure_code TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_secret_change_status_created
+          ON secret_change_requests (status, created_at);
+        CREATE TABLE IF NOT EXISTS approval_challenges (
+          request_id TEXT NOT NULL,
+          approver_sub TEXT NOT NULL,
+          decision TEXT NOT NULL DEFAULT 'approve',
+          nonce_hash TEXT NOT NULL,
+          expires_at INTEGER NOT NULL,
+          consumed_at INTEGER,
+          PRIMARY KEY (request_id, approver_sub)
+        );
+        CREATE TABLE IF NOT EXISTS used_staff_jtis (
+          jti TEXT PRIMARY KEY,
+          used_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_event (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+          event TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_watermark (
+          id INTEGER PRIMARY KEY NOT NULL,
+          relayed_seq INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_prune (
+          id INTEGER PRIMARY KEY NOT NULL,
+          pruned_at INTEGER NOT NULL
+        );
+
+      `);
+      // Any object created before the decision was recorded with the challenge gains it
+      // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
+      try {
+        ctx.storage.sql.exec(
+          `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`
+        );
+      } catch {
+        // The column already exists.
+      }
+      try {
+        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT`);
+      } catch {
+        // The column already exists.
+      }
+      try {
+        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT`);
+      } catch {
+        // The column already exists.
+      }
+    });
+  }
+
+  #get(id: string): SecretChangeRow | null {
+    const rows = this.ctx.storage.sql
+      .exec<StoredRow>('SELECT * FROM secret_change_requests WHERE id = ?', id)
+      .toArray();
+    return rows.length === 0 ? null : fromStored(rows[0]);
+  }
+
+  #save(row: SecretChangeRow): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO secret_change_requests (
+         id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
+         approver1_sub, approver1_at, approver2_sub, approver2_at, rejected_by_sub, claim_attempt_id, slot_token_hash,
+         slot_open_count, slot_expires_at, slot_consumed_at, infisical_version,
+         failure_code, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         status = excluded.status, approver1_sub = excluded.approver1_sub,
+         approver1_at = excluded.approver1_at, approver2_sub = excluded.approver2_sub,
+         approver2_at = excluded.approver2_at, rejected_by_sub = excluded.rejected_by_sub, claim_attempt_id = excluded.claim_attempt_id, slot_token_hash = excluded.slot_token_hash,
+         slot_open_count = excluded.slot_open_count,
+         slot_expires_at = excluded.slot_expires_at, slot_consumed_at = excluded.slot_consumed_at,
+         infisical_version = excluded.infisical_version, failure_code = excluded.failure_code,
+         updated_at = excluded.updated_at`,
+      row.id,
+      row.operation,
+      row.folder,
+      row.key,
+      row.reasonCode,
+      row.ticketRef,
+      row.requesterSub,
+      row.status,
+      row.approver1Sub,
+      row.approver1At,
+      row.approver2Sub,
+      row.approver2At,
+      row.rejectedBySub,
+      row.claimAttemptId,
+      row.slotTokenHash,
+      row.slotOpenCount,
+      row.slotExpiresAt,
+      row.slotConsumedAt,
+      row.infisicalVersion,
+      row.failureCode,
+      row.createdAt,
+      row.updatedAt
+    );
+  }
+
+  /** This deployment's one secret-CRUD audit stream, relayed to WORM R2 + kilo-audit. */
+  get #stream(): string {
+    return `sts:${this.#config.environment}:secret-crud`;
+  }
+
+  /** The audit record one ledger row's transition emits: names and subjects, never a value. */
+  #rowRecord(
+    action: SecretCrudAuditAction,
+    actorSub: string,
+    row: SecretChangeRow,
+    outcome: SecretCrudAuditRecord['outcome'],
+    extra: Partial<SecretCrudAuditRecord> = {}
+  ): SecretCrudAuditRecord {
+    return {
+      action,
+      actorSub,
+      outcome,
+      requestId: row.id,
+      operation: row.operation,
+      targetEnvironment: 'production',
+      folder: row.folder,
+      key: row.key,
+      reasonCode: row.reasonCode,
+      ticketRef: row.ticketRef,
+      status: row.status,
+      ...(row.rejectedBySub === null ? {} : { rejectedBySub: row.rejectedBySub }),
+      ...extra,
+    };
+  }
+
+  /**
+   * Commits audit rows with the state change they describe: the events are validated
+   * first (a non-relayable event fails the call before anything mutates), then the
+   * mutation and the audit inserts run inside ONE storage transaction, so an audit
+   * insert failure rolls the ledger (and any challenge/JTI spend in `mutate`) back
+   * with it. The relay alarm is armed after the transaction commits.
+   */
+  async #commitAudit(
+    records: readonly SecretCrudAuditRecord[],
+    mutate?: () => void
+  ): Promise<void> {
+    const commit = await this.#audit.prepareAppend(
+      this.#stream,
+      records.map(record => secretCrudEvent(this.#config.environment, record))
+    );
+    this.ctx.storage.transactionSync(() => {
+      mutate?.();
+      commit();
+    });
+    try {
+      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
+    } catch (error) {
+      // The rows are committed; the next append or alarm relays them.
+      console.warn('sts: secret-crud relay alarm could not be set', { reason: errorName(error) });
+    }
+  }
+
+  /**
+   * One Worker-side secret-CRUD record (a dev operation, a metadata listing, or a
+   * refusal the Worker decided before reaching this ledger). The record type carries no
+   * value field, so nothing a caller passes can put a secret into the stream.
+   */
+  async recordAudit(record: SecretCrudAuditRecord): Promise<void> {
+    await this.#commitAudit([record]);
+  }
+
+  /** Relays the audit stream to AUDIT_QUEUE and prunes rows past retention. */
+  async alarm(): Promise<void> {
+    let relayFailed = false;
+    try {
+      await this.#audit.relay(this.#stream);
+    } catch (error) {
+      relayFailed = true;
+      console.warn('sts: secret-crud audit relay failed; rows stay for the next alarm', {
+        reason: errorName(error),
+      });
+    }
+    const now = Date.now();
+    this.#audit.pruneIfDue(now);
+    await scheduleAlarmAt(this.ctx.storage, this.#audit.nextAlarmAt(now, relayFailed));
+  }
+
+  /**
+   * The allowlist this object itself enforces: in every CRUD-enabled deployment its own
+   * configured list is strictly authoritative, even when emptied for an emergency freeze, so
+   * an older HTTP isolate can never widen it by sending its own list. Only a deployment with
+   * no CRUD identity configured (unit tests) falls back to the caller's copy.
+   */
+  #superAdmins(params: { superAdmins?: readonly string[] }): readonly string[] {
+    return this.#config.crud !== null
+      ? this.#config.secretCrudSuperAdmins
+      : (params.superAdmins ?? []);
+  }
+
+  /**
+   * Loads a row with lazy expiry applied, persisted, and audited, so no caller sees a
+   * stale slot and no expiry or interrupted execution leaves the stream silently.
+   */
+  async #load(id: string, now: number): Promise<SecretChangeRow | null> {
+    const row = this.#get(id);
+    if (row === null) return null;
+    const current = expireIfStale(row, now);
+    if (current !== row) {
+      const action = current.status === 'expired' ? 'expired' : 'failed';
+      await this.#commitAudit(
+        [
+          this.#rowRecord(action, `sts:${this.#config.environment}`, current, 'failure', {
+            actorKind: 'system',
+            ...(current.failureCode === null ? {} : { refusalReason: current.failureCode }),
+          }),
+        ],
+        () => this.#save(current)
+      );
+    }
+    return current;
+  }
+
+  async submit(params: {
+    id: string;
+    operation: SecretChangeOperation;
+    folder: string;
+    key: string;
+    reasonCode: SecretChangeReasonCode;
+    ticketRef: string;
+    requesterSub: string;
+    now: number;
+  }): Promise<CrudDoResult> {
+    const pending = this.ctx.storage.sql
+      .exec<StoredRow>(
+        `SELECT * FROM secret_change_requests
+         WHERE folder = ? AND key = ?
+           AND status IN ${ACTIVE_STATUSES}`,
+        params.folder,
+        params.key
+      )
+      .toArray()
+      .map(fromStored)
+      .filter(row => expireIfStale(row, params.now).status !== 'expired');
+    if (pending.length > 0) return { ok: false, reason: 'duplicate_pending_request' };
+    const row: SecretChangeRow = {
+      id: params.id,
+      operation: params.operation,
+      folder: params.folder,
+      key: params.key,
+      reasonCode: params.reasonCode,
+      ticketRef: params.ticketRef,
+      requesterSub: params.requesterSub,
+      status: 'pending_approvals',
+      approver1Sub: null,
+      approver1At: null,
+      approver2Sub: null,
+      approver2At: null,
+      rejectedBySub: null,
+      claimAttemptId: null,
+      slotTokenHash: null,
+      slotOpenCount: 0,
+      slotExpiresAt: null,
+      slotConsumedAt: null,
+      infisicalVersion: null,
+      failureCode: null,
+      createdAt: params.now,
+      updatedAt: params.now,
+    };
+    await this.#commitAudit(
+      [this.#rowRecord('request_created', params.requesterSub, row, 'success')],
+      () => this.#save(row)
+    );
+    return { ok: true, request: toView(row) };
+  }
+
+  /**
+   * Active rows page separately from history so an old pending request can never fall out
+   * of the approval queue. Stale rows are expired in SQL BEFORE paging, so the page never
+   * spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
+   * remain past this page instead of dropping them silently.
+   */
+  async list(params: { now: number; limit: number; activeCursor?: string }): Promise<{
+    requests: SecretChangeRequestView[];
+    activeHasMore: boolean;
+    activeCursor: string | null;
+  }> {
+    // Candidates are selected with the same inclusive boundary `expireIfStale`
+    // applies (`slot_expires_at <= now`, plus the shared executing grace), and the
+    // persisted transition AND its audit payload both come from that one transition
+    // result — no second SQL predicate decides what expired.
+    const expiring = this.ctx.storage.sql
+      .exec<StoredRow>(
+        `SELECT * FROM secret_change_requests
+         WHERE (status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?)
+            OR (status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?)`,
+        params.now,
+        EXECUTING_GRACE_MS,
+        params.now
+      )
+      .toArray()
+      .map(fromStored)
+      .map(row => expireIfStale(row, params.now))
+      .filter(row => row.status === 'expired' || row.status === 'failed');
+    const expire = () => {
+      for (const row of expiring) this.#save(row);
+    };
+    if (expiring.length > 0) {
+      await this.#commitAudit(
+        expiring.map(row =>
+          this.#rowRecord(
+            row.status === 'expired' ? 'expired' : 'failed',
+            `sts:${this.#config.environment}`,
+            row,
+            'failure',
+            {
+              actorKind: 'system',
+              ...(row.failureCode === null ? {} : { refusalReason: row.failureCode }),
+            }
+          )
+        ),
+        expire
+      );
+    } else {
+      expire();
+    }
+    const read = (sql: string, ...args: (string | number)[]) =>
+      this.ctx.storage.sql
+        .exec<StoredRow>(sql, ...args)
+        .toArray()
+        .map(fromStored);
+    const cursor = parseCursor(params.activeCursor);
+    const activePage = read(
+      cursor === null
+        ? `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}
+           ORDER BY created_at DESC, id DESC LIMIT ?`
+        : `SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}
+             AND (created_at < ? OR (created_at = ? AND id < ?))
+           ORDER BY created_at DESC, id DESC LIMIT ?`,
+      ...(cursor === null
+        ? [params.limit + 1]
+        : [cursor.createdAt, cursor.createdAt, cursor.id, params.limit + 1])
+    );
+    const activeHasMore = activePage.length > params.limit;
+    const active = activeHasMore ? activePage.slice(0, params.limit) : activePage;
+    const lastActive = active[active.length - 1];
+    const history =
+      params.activeCursor === undefined
+        ? read(
+            `SELECT * FROM secret_change_requests WHERE status NOT IN ${ACTIVE_STATUSES} ORDER BY created_at DESC LIMIT ?`,
+            params.limit
+          )
+        : [];
+    // The bulk expiry above already settled (and audited) every stale row in storage;
+    // expireIfStale here is only a view-level re-check of the rows just read.
+    const byId = new Map<string, SecretChangeRow>();
+    for (const row of [...active, ...history]) {
+      byId.set(row.id, expireIfStale(row, params.now));
+    }
+    return {
+      requests: [...byId.values()]
+        .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+        .map(toView),
+      activeHasMore,
+      activeCursor:
+        activeHasMore && lastActive !== undefined
+          ? `${lastActive.createdAt}:${lastActive.id}`
+          : null,
+    };
+  }
+
+  /**
+   * Issues the single-use approval challenge for one (request, approver): the nonce the BFF
+   * must present back on approve/reject, so one approval action can never be replayed onto
+   * another request. Only its hash is stored; re-issuing invalidates the previous nonce.
+   */
+  async issueChallenge(params: {
+    requestId: string;
+    approverSub: string;
+    decision: 'approve' | 'reject';
+    nonceHash: string;
+    now: number;
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    if (row.status !== 'pending_approvals') return { ok: false, reason: 'request_not_pending' };
+    this.ctx.storage.sql.exec(
+      `INSERT INTO approval_challenges (request_id, approver_sub, decision, nonce_hash, expires_at, consumed_at)
+       VALUES (?, ?, ?, ?, ?, NULL)
+       ON CONFLICT(request_id, approver_sub) DO UPDATE SET
+         decision = excluded.decision, nonce_hash = excluded.nonce_hash,
+         expires_at = excluded.expires_at, consumed_at = NULL`,
+      params.requestId,
+      params.approverSub,
+      params.decision,
+      params.nonceHash,
+      params.now + APPROVAL_CHALLENGE_TTL_MS
+    );
+    return { ok: true, request: toView(row) };
+  }
+
+  /**
+   * The canonical change behind one live challenge nonce, for the UTS-origin confirmation
+   * page (via the broker, caller `uts` only). The nonce hash identifies the challenge and
+   * its approver; every other field comes from this ledger, never from the caller.
+   */
+  async challengeView(params: {
+    requestId: string;
+    nonceHash: string;
+    now: number;
+  }): Promise<SecretCrudChallengeLookupResult> {
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null || row.status !== 'pending_approvals') return null;
+    const challenges = this.ctx.storage.sql
+      .exec<ChallengeRow>(
+        'SELECT approver_sub, decision, nonce_hash, expires_at, consumed_at FROM approval_challenges WHERE request_id = ? AND nonce_hash = ?',
+        params.requestId,
+        params.nonceHash
+      )
+      .toArray();
+    const challenge = challenges[0];
+    if (
+      challenge === undefined ||
+      challenge.consumed_at !== null ||
+      params.now > challenge.expires_at ||
+      (challenge.decision !== 'approve' && challenge.decision !== 'reject')
+    ) {
+      return null;
+    }
+    return {
+      decision: challenge.decision,
+      operation: row.operation,
+      environment: 'production',
+      folder: row.folder,
+      key: row.key,
+      approverSub: challenge.approver_sub,
+    };
+  }
+
+  /** Refusal for a decision whose challenge or staff `jti` is unusable; spends nothing. */
+  #checkChallenge(params: {
+    requestId: string;
+    approverSub: string;
+    decision: 'approve' | 'reject';
+    nonceHash: string;
+    staffJti: string;
+    now: number;
+  }): SecretCrudRefusalReason | null {
+    const rows = this.ctx.storage.sql
+      .exec<ChallengeRow>(
+        'SELECT approver_sub, decision, nonce_hash, expires_at, consumed_at FROM approval_challenges WHERE request_id = ? AND approver_sub = ?',
+        params.requestId,
+        params.approverSub
+      )
+      .toArray();
+    const challenge = rows[0];
+    if (
+      challenge === undefined ||
+      challenge.decision !== params.decision ||
+      challenge.nonce_hash !== params.nonceHash ||
+      challenge.consumed_at !== null ||
+      params.now > challenge.expires_at
+    ) {
+      return 'approval_challenge_invalid';
+    }
+    const spent = this.ctx.storage.sql
+      .exec('SELECT jti FROM used_staff_jtis WHERE jti = ?', params.staffJti)
+      .toArray();
+    return spent.length > 0 ? 'approval_replayed' : null;
+  }
+
+  /** Spends the (already checked) challenge and staff token `jti`; callers run it in a transaction. */
+  #spendChallenge(params: {
+    requestId: string;
+    approverSub: string;
+    staffJti: string;
+    now: number;
+  }): void {
+    this.ctx.storage.sql.exec(
+      'UPDATE approval_challenges SET consumed_at = ? WHERE request_id = ? AND approver_sub = ?',
+      params.now,
+      params.requestId,
+      params.approverSub
+    );
+    this.ctx.storage.sql.exec(
+      'INSERT INTO used_staff_jtis (jti, used_at) VALUES (?, ?)',
+      params.staffJti,
+      params.now
+    );
+  }
+
+  async approve(params: {
+    requestId: string;
+    approverSub: string;
+    nonceHash: string;
+    staffJti: string;
+    now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
+  }): Promise<CrudDoResult> {
+    const superAdmins = this.#superAdmins(params);
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const refusal = this.#checkChallenge({ ...params, decision: 'approve' });
+    if (refusal !== null) return { ok: false, reason: refusal };
+    const result = applyApproval(row, params.approverSub, params.now, superAdmins);
+    if (!result.ok) {
+      // A presented decision still burns its challenge and jti, as before.
+      this.ctx.storage.transactionSync(() => this.#spendChallenge(params));
+      return result;
+    }
+    await this.#commitAudit(
+      [this.#rowRecord('approved', params.approverSub, result.row, 'success')],
+      () => {
+        this.#spendChallenge(params);
+        this.#save(result.row);
+      }
+    );
+    return { ok: true, request: toView(result.row), fullyApproved: result.fullyApproved };
+  }
+
+  async reject(params: {
+    requestId: string;
+    approverSub: string;
+    nonceHash: string;
+    staffJti: string;
+    now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
+  }): Promise<CrudDoResult> {
+    // A removed super-admin cannot reject through a stale HTTP isolate's cached allowlist.
+    if (!this.#superAdmins(params).includes(params.approverSub)) {
+      return { ok: false, reason: 'not_super_admin' };
+    }
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const refusal = this.#checkChallenge({ ...params, decision: 'reject' });
+    if (refusal !== null) return { ok: false, reason: refusal };
+    const result = applyReject(row, params.approverSub, params.now);
+    if (!result.ok) {
+      this.ctx.storage.transactionSync(() => this.#spendChallenge(params));
+      return result;
+    }
+    await this.#commitAudit(
+      [this.#rowRecord('rejected', params.approverSub, result.row, 'success')],
+      () => {
+        this.#spendChallenge(params);
+        this.#save(result.row);
+      }
+    );
+    return { ok: true, request: toView(result.row) };
+  }
+
+  async openSlot(params: {
+    requestId: string;
+    requesterSub: string;
+    slotTokenHash: string;
+    now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
+  }): Promise<CrudDoResult> {
+    // The later of the caller's clock and this object's own: a stale caller clock can never
+    // claim an expired slot, while a future test clock stays deterministic.
+    const now = Math.max(params.now, Date.now());
+    const superAdmins = this.#superAdmins(params);
+    const row = await this.#load(params.requestId, now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const result = applyOpenSlot(row, params.requesterSub, params.slotTokenHash, now, superAdmins);
+    if (!result.ok) return result;
+    // The slot token (and its hash) never enters the record: the opening alone is named.
+    await this.#commitAudit(
+      [this.#rowRecord('slot_opened', params.requesterSub, result.row, 'success')],
+      () => this.#save(result.row)
+    );
+    return { ok: true, request: toView(result.row) };
+  }
+
+  async consumeSlot(params: {
+    requestId: string;
+    requesterSub: string;
+    slotTokenHash: string;
+    now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
+  }): Promise<CrudDoResult> {
+    // Same authoritative clock as `openSlot`: the slot's expiry is judged on the later of
+    // the two clocks, never on a caller's stale one.
+    const now = Math.max(params.now, Date.now());
+    const superAdmins = this.#superAdmins(params);
+    const row = await this.#load(params.requestId, now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const result = applyConsumeSlot(
+      row,
+      params.requesterSub,
+      params.slotTokenHash,
+      now,
+      superAdmins
+    );
+    if (!result.ok) return result;
+    // The claim and its audit row commit atomically BEFORE the Worker may call
+    // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
+    // the slot token nor its hash ever enters the record.
+    await this.#commitAudit(
+      [this.#rowRecord('production_write_claimed', params.requesterSub, result.row, 'success')],
+      () => this.#save(result.row)
+    );
+    return { ok: true, request: toView(result.row) };
+  }
+
+  async claimDelete(params: {
+    requestId: string;
+    requesterSub: string;
+    attemptId: string;
+    deadlineMs: number;
+    now: number;
+    /**
+     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
+     * configured allowlist is strictly authoritative whenever CRUD is configured.
+     */
+    superAdmins?: readonly string[];
+  }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
+    // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
+    // check and the transition: a stale caller-supplied `now` can never claim an
+    // approval this object's own clock already sees as expired.
+    const now = Date.now();
+    if (now >= params.deadlineMs) return { ok: false, deadlineExceeded: true };
+    const row = await this.#load(params.requestId, now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const result = applyClaimDelete(
+      row,
+      params.requesterSub,
+      now,
+      params.attemptId,
+      this.#superAdmins(params)
+    );
+    if (!result.ok) return result;
+    await this.#commitAudit(
+      [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
+      () => this.#save(result.row)
+    );
+    return { ok: true, request: toView(result.row) };
+  }
+
+  /**
+   * Releases a delete claim whose execution never started (its claim call timed out
+   * after this object committed `executing`): only the owning attempt may release it.
+   */
+  async releaseDeleteClaim(params: {
+    requestId: string;
+    attemptId: string;
+    now: number;
+  }): Promise<void> {
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null) return;
+    const result = applyReleaseDeleteClaim(row, params.attemptId, params.now);
+    if (!result.ok) return;
+    await this.#commitAudit(
+      [
+        this.#rowRecord(
+          'production_delete_claim_released',
+          result.row.requesterSub,
+          result.row,
+          'success'
+        ),
+      ],
+      () => this.#save(result.row)
+    );
+  }
+
+  async releaseExecution(params: { requestId: string; now: number }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    const result = applyReleaseExecution(row, params.now);
+    if (!result.ok) return result;
+    this.#save(result.row);
+    return { ok: true, request: toView(result.row) };
+  }
+
+  /** The target of an awaiting-write request, for the Worker's execute paths. */
+  async target(params: { requestId: string; now: number }): Promise<SecretChangeRow | null> {
+    return this.#load(params.requestId, params.now);
+  }
+
+  async markExecuted(params: {
+    requestId: string;
+    infisicalVersion: number | null;
+    now: number;
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    if (row.status !== 'executing') {
+      return { ok: false, reason: 'request_not_awaiting_write' };
+    }
+    const next = applyExecuted(row, params, params.now);
+    await this.#commitAudit([this.#rowRecord('executed', row.requesterSub, next, 'success')], () =>
+      this.#save(next)
+    );
+    return { ok: true, request: toView(next) };
+  }
+
+  async markFailed(params: {
+    requestId: string;
+    failureCode: string;
+    now: number;
+  }): Promise<CrudDoResult> {
+    const row = await this.#load(params.requestId, params.now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    // A terminal row is never overwritten: a lost reply from a committed execution makes the
+    // caller retry settlement, and that retry must not turn `executed` back into `failed`.
+    if (row.status !== 'executing') {
+      return { ok: false, reason: 'request_not_awaiting_write' };
+    }
+    const next = applyFailed(row, params.failureCode, params.now);
+    await this.#commitAudit(
+      [
+        this.#rowRecord('failed', row.requesterSub, next, 'failure', {
+          refusalReason: params.failureCode,
+        }),
+      ],
+      () => this.#save(next)
+    );
+    return { ok: true, request: toView(next) };
+  }
+}

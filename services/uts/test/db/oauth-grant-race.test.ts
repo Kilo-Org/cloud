@@ -11,6 +11,10 @@ import type {
 } from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
 import { insertAccount, insertGatePass, TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
 const firstGrant = '00000000-0000-4000-8000-000000000001';
@@ -94,8 +98,8 @@ async function capture() {
       [account, client, pass, family, thirdHash]
     );
 
-    const a = identityStoreGrants(new IdentityStore(loginA));
-    const b = identityStoreGrants(new IdentityStore(loginB));
+    const a = identityStoreGrants(new IdentityStore(loginA), authorityFixture.ports);
+    const b = identityStoreGrants(new IdentityStore(loginB), authorityFixture.ports);
 
     async function exchange(label: string) {
       const input: ExchangeCodeInput = {

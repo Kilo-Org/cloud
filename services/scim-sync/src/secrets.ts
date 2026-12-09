@@ -7,12 +7,14 @@ import {
 
 /**
  * Every secret this Worker reads over STS, by its STS bundle name (design 4.7, canonical names, no
- * environment suffix). `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` resolve from
- * `/workloads/cloudflare-scim-sync`; services/sts/policy/cloudflare-scim-sync.yaml grants them.
+ * environment suffix). `WORKOS_API_KEY` resolves from `/workloads/cloudflare-scim-sync`;
+ * services/sts/policy/cloudflare-scim-sync.yaml grants it.
+ *
+ * `WORKOS_CLIENT_ID` is a public identifier, not a credential: production pins it in `vars` and the
+ * staging deployment binds its own value from the Secrets Store, so both read it off `env`.
  */
 const BINDINGS = {
   WORKOS_API_KEY: 'WORKOS_API_KEY',
-  WORKOS_CLIENT_ID: 'WORKOS_CLIENT_ID',
 } as const;
 
 /**

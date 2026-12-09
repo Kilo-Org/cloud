@@ -3679,7 +3679,8 @@
       "alreadyMember": "ይህ ሰው አስቀድሞ የዚህ ድርጅት አባል ነው።",
       "seatsFull": "ሁሉም መቀመጫዎች በጥቅም ላይ ናቸው ({{used}}/{{total}})። ተጨማሪ አባላትን ከመጋበዝዎ በፊት የድርጅት ባለቤት መቀመጫዎችን እንዲጨምር ይጠይቁ።",
       "seatsFullCanInviteBilling": "ሁሉም መቀመጫዎች በጥቅም ላይ ናቸው ({{used}}/{{total}})። መቀመጫ የማይይዙ የክፍያ አስተዳዳሪዎችን አሁንም መጋበዝ ይችላሉ።",
-      "noSeatsAvailable": "ሁሉም መቀመጫዎች በጥቅም ላይ ናቸው። ተጨማሪ አባላትን ከመጋበዝዎ በፊት የድርጅት ባለቤት መቀመጫዎችን እንዲጨምር ይጠይቁ።"
+      "noSeatsAvailable": "ሁሉም መቀመጫዎች በጥቅም ላይ ናቸው። ተጨማሪ አባላትን ከመጋበዝዎ በፊት የድርጅት ባለቤት መቀመጫዎችን እንዲጨምር ይጠይቁ።",
+      "oneTimeLinkNote": "ከመዝጋትዎ በፊት ይህን የግብዣ አገናኝ ያጋሩ ወይም ይቅዱ።"
     },
     "invoices": {
       "downloadA11y": "ደረሰኝ {{number}}ን፣ {{amount}}፣ {{date}}፣ {{status}} ያውርዱ",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "ይህን መሣሪያ ማረጋገጥ አልተቻለም። እንደገና ሞክር።",
     "couldNotOpenBrowser": "አሳሹን መክፈት አልተቻለም። እንደገና ሞክር።",
     "signInTimedOut": "ለመግባት የተፈቀደው ጊዜ አልቋል። እንደገና ሞክር።",
-    "tooManySignInAttempts": "በጣም ብዙ የመግቢያ ሙከራዎች ተደርገዋል። ትንሽ ጠብቅና እንደገና ሞክር።"
+    "tooManySignInAttempts": "በጣም ብዙ የመግቢያ ሙከራዎች ተደርገዋል። ትንሽ ጠብቅና እንደገና ሞክር።",
+    "emailLinkSent": "የመግቢያ አገናኝ ወደ ኢሜይልህ ልከናል። ለመግባት ክፈተው፣ ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።",
+    "emailCodesStopped": "የመግቢያ ኮዶች ለዚህ ኢሜይል ለጊዜው አይገኙም። በመግቢያ ሳጥንህ ውስጥ ያለውን የመግቢያ አገናኝ ተጠቀም ወይም '$t(login.moreSignInOptions)'ን ተጠቀም።"
   },
   "models": {
     "auto": {

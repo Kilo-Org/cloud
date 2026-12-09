@@ -1,5 +1,9 @@
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import { SenderAuthSchema } from '@kilocode/worker-utils/sts-sender';
+import {
+  SERVICE_SENDER_CREDENTIAL_ERROR_NAME,
+  type ServiceSenderCredentialFailure,
+} from './service-credential-failure';
 import type { StsTokenFailure } from './sts-service-tokens';
 
 /**
@@ -65,23 +69,30 @@ export type ServiceSenderAuth =
   | { kind: 'sts'; environment: ServiceSenderStsEnvironment }
   | { kind: 'refused'; reason: ServiceSenderRefusal };
 
-/**
- * Why no credential headers were produced. `refused` is a configuration or policy decision that a
- * retry cannot change; `unavailable` is a mint that failed or was denied now, where a later attempt
- * may succeed. Either way the request was never sent.
- */
-export type ServiceSenderCredentialFailure = {
-  kind: 'refused' | 'unavailable';
-  /** A stable token for logs and the caller's retry decision; never a message or a token. */
-  reason: string;
-};
+/** The failure a sender reports; see `service-credential-failure.ts` for its meaning. */
+export type { ServiceSenderCredentialFailure };
 
 /** The typed error of a credential read, so a caller can tell a permanent refusal from a retry. */
 export class ServiceSenderCredentialError extends Error {
   constructor(readonly failure: ServiceSenderCredentialFailure) {
     super(`Service credential ${failure.kind}: ${failure.reason}`);
-    this.name = 'ServiceSenderCredentialError';
+    this.name = SERVICE_SENDER_CREDENTIAL_ERROR_NAME;
   }
+}
+
+/**
+ * The typed error a failed token read raises. A denial is STS policy and cannot be retried; every
+ * other failure is a mint that may succeed on a later attempt. `code` is carried through so a
+ * caller can classify the failure without reading the reason text.
+ */
+export function serviceSenderCredentialError(
+  failure: StsTokenFailure
+): ServiceSenderCredentialError {
+  return new ServiceSenderCredentialError({
+    kind: failure.deniedReason === undefined ? 'unavailable' : 'refused',
+    reason: failure.deniedReason ?? failure.reason ?? 'mint_failed',
+    ...(failure.code === undefined ? {} : { code: failure.code }),
+  });
 }
 
 const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
@@ -207,12 +218,7 @@ export async function serviceSenderHeaders(config: {
           variable: config.variable,
           ...read.failure,
         });
-        throw new ServiceSenderCredentialError({
-          // A denial is STS policy and cannot be retried; every other failure is a mint that may
-          // succeed on a later attempt.
-          kind: read.failure.deniedReason === undefined ? 'unavailable' : 'refused',
-          reason: read.failure.deniedReason ?? read.failure.reason ?? 'mint_failed',
-        });
+        throw serviceSenderCredentialError(read.failure);
       }
       return { [config.authorizationHeader ?? 'Authorization']: `Bearer ${read.token}` };
     }

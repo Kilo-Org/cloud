@@ -60,7 +60,8 @@ export async function serveDeployToken(
   }
 ): Promise<CloudflareDeployTokenResult> {
   const { caller, waitUntil } = input;
-  if (!CloudflareDeployTokenRequestSchema.safeParse(input.request).success) {
+  const parsed = CloudflareDeployTokenRequestSchema.safeParse(input.request);
+  if (!parsed.success) {
     return { status: 'invalid_request' };
   }
   const policy = input.policies.get(config.environment, caller.workload);
@@ -76,6 +77,12 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
+  // A policy that maps scripts grants only per-Worker tokens. A request that names none must
+  // never fall back to the account-wide `Workers Scripts Write` set.
+  if (grant.scriptTags !== undefined && parsed.data.script === undefined) {
+    recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
+    return { status: 'denied', reason: 'script_not_allowed' };
+  }
 
   const requestedAt = Date.now();
   const result = await callCiObject({
@@ -86,6 +93,7 @@ export async function serveDeployToken(
         environment: config.environment,
         caller: auditCaller,
         grant,
+        ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
         requestedAt,
       }),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,
@@ -128,10 +136,9 @@ export async function serveDeployTokenRevoke(
     return { status: 'not_found' };
   }
   const result = await revokeThroughObject({
-    getStub: () => getDeployTokenStub(env, config),
+    getStub: options => getDeployTokenStub(env, config, options),
     revoke: async (stub): Promise<DeployTokenRevokeOutcome> =>
       stub.revoke({ environment: config.environment, caller: auditCaller, tokenId }),
-    operationName: 'sts.revokeDeployToken',
     label: 'deploy-token',
     workload: caller.workload,
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,

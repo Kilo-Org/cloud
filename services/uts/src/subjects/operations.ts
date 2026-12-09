@@ -9,11 +9,9 @@ import {
   type AuthorityKind,
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
-  MembershipSyncRequestSchema,
   type SubjectOperation,
   SubjectOperationRequestSchema,
   type SubjectOperationResult,
-  SsoOrganizationSyncRequestSchema,
   type UtsEnvironment,
   type WebMirrorImportRequest,
   reasonAllowed,
@@ -78,14 +76,20 @@ export async function runSubjectOperation(
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
   // The Web workload ends browser sessions for a user's own sign out everywhere (`sign_out`, asked
-  // as that same user) and for its authority outbox's two reasons. `actor` narrows the shape only:
-  // the trust boundary is the Web workload itself, not a proof from the end user.
+  // as that same user), for an administrator's staff sign out (`staff_signout`, asked as that
+  // administrator), for its authority outbox's two reasons, and for a directory mailbox move
+  // (`scim_mailbox_move`, asked as the directory sync's system actor). `actor` narrows the shape
+  // only: the trust boundary is the Web workload itself, not a proof from the end user.
   if (
     workload === 'web' &&
     operation === 'end-browser-sessions' &&
     !(request.reason === 'sign_out'
       ? request.actor === `user:${request.subject}`
-      : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
+      : request.reason === 'staff_signout'
+        ? request.actor.startsWith('admin:') && request.actor.length > 'admin:'.length
+        : request.reason === 'scim_mailbox_move'
+          ? request.actor === 'system:scim-mailbox-move'
+          : request.reason === 'apple_consent_revoked' || request.reason === 'workos_relink')
   ) {
     return { outcome: 'refused', error: 'reason_not_allowed' };
   }
@@ -250,44 +254,6 @@ async function syncOf(
           subject: request.subject,
           primaryEmail: request.primary_email,
           move: request.move?.kind,
-        })
-      );
-      return { operationId: request.operation_id, row };
-    }
-    case 'membership': {
-      const parsed = MembershipSyncRequestSchema.safeParse(body);
-      if (!parsed.success) return null;
-      const request = parsed.data;
-      if (request.repair && (workload !== 'web' || request.role === null)) return null;
-      const row = await deps.subjects(store =>
-        store.syncMembership({
-          ...caller,
-          operationId: request.operation_id,
-          actor: request.actor,
-          sourceVersion: request.source_version,
-          subject: request.subject,
-          orgId: request.app_organization_id,
-          role: request.role,
-          repair: request.repair,
-        })
-      );
-      return { operationId: request.operation_id, row };
-    }
-    case 'sso-organization': {
-      const parsed = SsoOrganizationSyncRequestSchema.safeParse(body);
-      if (!parsed.success) return null;
-      const request = parsed.data;
-      const row = await deps.subjects(store =>
-        store.syncSsoOrganization({
-          ...caller,
-          operationId: request.operation_id,
-          actor: request.actor,
-          sourceVersion: request.source_version,
-          orgId: request.app_organization_id,
-          workosOrganizationId: request.workos_organization_id,
-          workosConnectionIds: request.workos_connection_ids,
-          verifiedDomains: request.verified_domains,
-          enforcement: request.enforcement,
         })
       );
       return { operationId: request.operation_id, row };

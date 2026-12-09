@@ -3747,7 +3747,8 @@
       "alreadyMember": "Aquesta persona ja és membre d'aquesta organització.",
       "seatsFull": "Totes les places estan en ús ({{used}}/{{total}}). Demana a un propietari de l'organització que afegeixi places abans de convidar més membres.",
       "seatsFullCanInviteBilling": "Totes les places estan en ús ({{used}}/{{total}}). Encara pots convidar gestors de facturació, que no ocupen cap plaça.",
-      "noSeatsAvailable": "Totes les places estan en ús. Demana a un propietari de l'organització que afegeixi places abans de convidar més membres."
+      "noSeatsAvailable": "Totes les places estan en ús. Demana a un propietari de l'organització que afegeixi places abans de convidar més membres.",
+      "oneTimeLinkNote": "Comparteix o copia aquest enllaç d'invitació abans de tancar."
     },
     "invoices": {
       "downloadA11y": "Baixa la factura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3963,7 +3964,9 @@
     "retryableAdmission": "No s'ha pogut verificar aquest dispositiu. Torna-ho a provar.",
     "couldNotOpenBrowser": "No s'ha pogut obrir el navegador. Torna-ho a provar.",
     "signInTimedOut": "S'ha esgotat el temps per iniciar la sessió. Torna-ho a provar.",
-    "tooManySignInAttempts": "Has fet massa intents d'inici de sessió. Espera un moment i torna-ho a provar."
+    "tooManySignInAttempts": "Has fet massa intents d'inici de sessió. Espera un moment i torna-ho a provar.",
+    "emailLinkSent": "T'hem enviat un enllaç d'inici de sessió al teu correu electrònic. Obre'l per iniciar la sessió o utilitza «$t(login.moreSignInOptions)».",
+    "emailCodesStopped": "Els codis d'inici de sessió no estan disponibles temporalment per a aquest correu electrònic. Utilitza l'enllaç d'inici de sessió de la teva bústia de correu o «$t(login.moreSignInOptions)»."
   },
   "models": {
     "auto": {

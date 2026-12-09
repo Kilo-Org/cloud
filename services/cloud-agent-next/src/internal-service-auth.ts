@@ -17,6 +17,7 @@ import {
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import { readCloudAgentNextSecret } from './secrets.js';
+import { CODE_REVIEW_WORKLOAD } from './session-identity.js';
 import type { Env } from './types.js';
 
 /** The STS audience of this Worker (design 6.5); every `STS_CLOUD_AGENT_NEXT_*` scope belongs to it. */
@@ -40,8 +41,6 @@ export type ServiceContract = {
   localWorkloads?: readonly string[];
 };
 
-/** The STS workload of code-review-infra (services/code-review-infra/wrangler.jsonc). */
-const CODE_REVIEW_WORKLOAD = 'kilo-code-review-worker';
 const WEBHOOK_WORKLOAD = 'cloudflare-webhook-agent-ingest';
 
 /** The tRPC procedures behind `internalApiProtectedProcedure`, one action scope each. */

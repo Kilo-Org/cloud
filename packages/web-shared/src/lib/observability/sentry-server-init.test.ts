@@ -3,7 +3,10 @@ import type { ErrorEvent, EventHint } from '@sentry/nextjs';
 import { captureMessage, init } from '@sentry/nextjs';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
+import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   expectScrubbedServerEvent,
@@ -196,6 +199,51 @@ describe('server Sentry beforeSend', () => {
     expect(beforeSend(leakyServerEvent(), { originalException: outage })).not.toBeNull();
   });
 
+  test.each([
+    'cloudAgentNext.sendMessage',
+    'organizations.cloudAgentNext.sendMessage',
+    'cloudAgentNext.prepareSession',
+    'organizations.cloudAgentNext.prepareSession',
+    'cloudAgentNext.initiateFromPreparedSession',
+    'organizations.cloudAgentNext.initiateFromPreparedSession',
+  ])('drops a retryable credential failure on %s and keeps every other report', procedure => {
+    const credential = new ServiceSenderCredentialError({
+      kind: 'unavailable',
+      reason: 'unavailable',
+    });
+    const wrapped = new Error('Service credential unavailable: unavailable', {
+      cause: new Error('tRPC client error', { cause: credential }),
+    });
+
+    expect(
+      beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+        originalException: wrapped,
+      })
+    ).toBeNull();
+
+    // A procedure outside the dispatch paths wraps the same failure in a
+    // different flow's report and stays visible.
+    expect(
+      beforeSend(
+        errorEvent({ contexts: { trpc: { procedure_path: 'cloudAgentNext.cleanupSession' } } }),
+        {
+          originalException: wrapped,
+        }
+      )
+    ).not.toBeNull();
+
+    // A refused sender configuration cannot be fixed by a retry, so it stays
+    // a defect even on a dispatch path.
+    const refused = new ServiceSenderCredentialError({ kind: 'refused', reason: 'invalid_auth' });
+    expect(
+      beforeSend(errorEvent({ contexts: { trpc: { procedure_path: procedure } } }), {
+        originalException: new Error('Service credential refused: invalid_auth', {
+          cause: refused,
+        }),
+      })
+    ).not.toBeNull();
+  });
+
   test('drops only the typed read-budget expiry and keeps every other 5xx', () => {
     const expiry = new ControlPlaneReadBudgetExceededError(
       'Session details took too long to load. Try again.'
@@ -217,6 +265,73 @@ describe('server Sentry beforeSend', () => {
       { code: 'SERVICE_UNAVAILABLE' }
     );
     expect(beforeSend(leakyServerEvent(), { originalException: sameMessage })).not.toBeNull();
+  });
+
+  test('drops only the confirmed rate-limited credential and keeps ambiguous answers', () => {
+    const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+
+    expect(beforeSend(leakyServerEvent(), { originalException: rateLimited })).toBeNull();
+
+    // The issuer answers 503 both for an outage and for a deployment whose `kilo-web`
+    // client is missing or invalid. The client cannot tell them apart, so this answer
+    // keeps its retry hint but must report.
+    const issuerUnavailable = new SessionIngestCredentialUnavailableError(
+      'mint',
+      'unavailable',
+      60
+    );
+    expect(beforeSend(leakyServerEvent(), { originalException: issuerUnavailable })).not.toBeNull();
+
+    // A misconfiguration, an unexpected issuer answer or a rejected assertion carries
+    // the same code and copy, but the plain error still reports.
+    const misconfigured = Object.assign(new Error('Session Ingest authorization is unavailable'), {
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(beforeSend(leakyServerEvent(), { originalException: misconfigured })).not.toBeNull();
+  });
+
+  test('drops only the typed retryable session read and keeps the same procedures reporting', () => {
+    const event = errorEvent({
+      contexts: {
+        trpc: { procedure_path: 'cloudAgentNext.getSession', procedure_type: 'query' },
+      },
+    });
+
+    const retryable = new SessionReadUnavailableError(
+      'Session state is temporarily unavailable. Try again.',
+      new Error('The operation was aborted due to timeout')
+    );
+    expect(beforeSend(event, { originalException: retryable })).toBeNull();
+
+    // The same code and copy behind another error type is a defect, not the
+    // retryable read answer, so the filter must not match on either.
+    const sameCopy = Object.assign(
+      new Error('Session state is temporarily unavailable. Try again.'),
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: sameCopy })).not.toBeNull();
+
+    // A genuinely unexpected failure on the same procedure still reports.
+    const unexpected = Object.assign(new Error('session state is corrupt'), {
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+    expect(beforeSend(event, { originalException: unexpected })).not.toBeNull();
+
+    // A permanent transport failure answers the same copy as a plain TRPCError,
+    // so it keeps its report.
+    const permanentTransport = Object.assign(
+      new Error('Session state is temporarily unavailable. Try again.'),
+      { name: 'TRPCError', code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: permanentTransport })).not.toBeNull();
+
+    // Matching is by class name, so a typed read from another server bundle is
+    // still dropped.
+    const otherBundle = Object.assign(
+      new Error('Session messages are temporarily unavailable. Try again.'),
+      { name: 'SessionReadUnavailableError', code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect(beforeSend(event, { originalException: otherBundle })).toBeNull();
   });
 
   test('still rewrites Drizzle query errors and keeps only the parameterized query', () => {

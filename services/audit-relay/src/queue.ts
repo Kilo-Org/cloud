@@ -125,6 +125,27 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       message.ack();
       return;
     }
+    if (
+      !(error instanceof AxiomDeliveryError) &&
+      queue.endsWith(DLQ_SUFFIX) &&
+      message.attempts >= FINAL_DLQ_ATTEMPT
+    ) {
+      // Terminal: the DLQ will never offer this batch again and no sink has custody of
+      // it. Distinct from ordinary retryable failures so downstream proofs can key on
+      // unrecovered drops only.
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.batch_delivery_dropped',
+          queue,
+          stream: auditBatch.stream,
+          fromSeq: auditBatch.fromSeq,
+          toSeq: auditBatch.toSeq,
+          error: errorName(error),
+        })
+      );
+      message.ack();
+      return;
+    }
     const failure =
       error instanceof AxiomDeliveryError
         ? { stage: 'axiom' as const, error: `${error.kind}:${error.detail}` }

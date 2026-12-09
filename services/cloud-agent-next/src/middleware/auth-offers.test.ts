@@ -8,6 +8,7 @@ import {
   type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
 import type * as ValidateKiloTokenModule from '../validate-kilo-token.js';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 
@@ -24,6 +25,12 @@ vi.mock('@kilocode/worker-utils/kilo-token-auth', async importActual => {
   return { ...actual, findKiloUserPepper: vi.fn() };
 });
 
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
+
 vi.mock('../logger.js', () => {
   const logger = {
     setTags: vi.fn(),
@@ -31,8 +38,10 @@ vi.mock('../logger.js', () => {
     warn: vi.fn(),
     error: vi.fn(),
     withFields: vi.fn(),
+    withTags: vi.fn(),
   };
   logger.withFields.mockReturnValue(logger);
+  logger.withTags.mockReturnValue(logger);
   return {
     logger,
     withLogTags: async (_tags: unknown, fn: () => Promise<unknown>) => fn(),
@@ -67,6 +76,7 @@ describe('UTS allocation-offers admission', () => {
     vi.clearAllMocks();
     vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   });
 
   async function request(

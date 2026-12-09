@@ -9,8 +9,6 @@ const mockListInstallationRequests = jest.fn();
 const mockPaginate = jest.fn();
 const mockInstallationAuth = jest.fn();
 const mockOctokitRequest = jest.fn();
-const mockAppsGetAuthenticated = jest.fn();
-const mockUsersGetByUsername = jest.fn();
 
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
@@ -18,9 +16,7 @@ jest.mock('@octokit/rest', () => ({
     apps: {
       listReposAccessibleToInstallation: mockListReposAccessibleToInstallation,
       listInstallationRequestsForAuthenticatedApp: mockListInstallationRequests,
-      getAuthenticated: mockAppsGetAuthenticated,
     },
-    users: { getByUsername: mockUsersGetByUsername },
     repos: {
       get: mockReposGet,
       getCollaboratorPermissionLevel: mockReposGetCollaboratorPermissionLevel,
@@ -57,7 +53,6 @@ import {
   fetchGitHubRepositories,
   fetchPullRequestByNumber,
   getCollaboratorPermissionLevel,
-  getGitHubAppBotUserId,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
   isGitHubCredentialRejection,
@@ -977,6 +972,48 @@ describe('fetchGitHubBranches', () => {
     });
   });
 
+  it('rejects a repository redirect from the egress with a clear moved-or-renamed error', async () => {
+    mockReposGet.mockRejectedValueOnce(
+      Object.assign(new Error('Moved Permanently'), { name: 'HttpError', status: 301 })
+    );
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(
+      'GitHub repository kilo/old-name moved or was renamed. The shared egress does not follow redirects; use the current repository name.'
+    );
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
+  it('rejects a returned repository redirect status with the same clear error', async () => {
+    mockReposGet.mockResolvedValueOnce({ status: 301, data: {} });
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain('moved or was renamed');
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
+  it('rejects a repository response without a default branch', async () => {
+    mockReposGet.mockResolvedValueOnce({ data: {} });
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(
+      'GitHub repository kilo/old-name moved or was renamed. The shared egress does not follow redirects; use the current repository name.'
+    );
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
   it('rejects a listing whose full pages pass the page cap', async () => {
     mockReposListBranches.mockResolvedValue({ data: branchNames(100) });
 
@@ -1247,22 +1284,5 @@ describe('fetchGitHubInstallationRequests', () => {
     } finally {
       jest.useRealTimers();
     }
-  });
-});
-
-describe('getGitHubAppBotUserId', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockInstallationAuth.mockReset().mockResolvedValue({
-      token: 'app-token',
-      expiresAt: '2099-01-01T00:00:00.000Z',
-    });
-    mockAppsGetAuthenticated.mockResolvedValue({ data: { slug: 'kilo-review' } });
-    mockUsersGetByUsername.mockResolvedValue({ data: { id: 4242 } });
-  });
-
-  it('resolves the immutable bot user id for the app slug', async () => {
-    await expect(getGitHubAppBotUserId('inst-1', 'standard')).resolves.toBe('4242');
-    expect(mockUsersGetByUsername).toHaveBeenCalledWith({ username: 'kilo-review[bot]' });
   });
 });

@@ -1,7 +1,7 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   BundleRequestSchema,
   JWKS_PATH,
+  SECRET_CRUD_MAX_BODY_BYTES,
   STS_BUNDLE_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
@@ -71,6 +71,7 @@ import type { PolicyIndex } from './policy/load';
 import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
+import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
 
 /** Infisical posts `secrets.modified` for this environment here (README). */
 export const MANAGER_WEBHOOK_PATH = '/manager-webhook';
@@ -250,11 +251,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
     return jsonResponse(cached.jwks, 200, 'public, max-age=300');
   }
   // Partial: only a workerd RPC result carries a disposer (see serveBundle in broker.ts).
-  const fetched: ManagerJwks & Partial<Disposable> = await withDORetry(
-    () => getSignerStub(env, config),
-    stub => stub.getJwks(),
-    'sts.getJwks'
-  );
+  const fetched: ManagerJwks & Partial<Disposable> = await getSignerStub(env, config).getJwks();
   // A plain copy (nested values are plain data after structured clone), then the result's disposer.
   const jwks: ManagerJwks = plainCopy(fetched);
   jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
@@ -294,11 +291,7 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
   } else {
     const outcome = await callWithDeadline(
       async (): Promise<TokenKeySetRead> =>
-        await withDORetry(
-          () => getTokenKeySetStub(env, config),
-          async (stub): Promise<TokenKeySetRead> => await stub.read(config.revokedTokenKids),
-          'sts.readTokenKeySet'
-        ),
+        await getTokenKeySetStub(env, config).read(config.revokedTokenKids),
       TOKEN_KEY_SET_DEADLINE_MS
     );
     if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
@@ -370,12 +363,7 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   }
 
   const result = await callWithDeadline(
-    () =>
-      withDORetry(
-        () => getTokenKeySetStub(env, config),
-        stub => stub.signSnapshot(keyVersion, config.revokedTokenKids),
-        'sts.signJwksSnapshot'
-      ),
+    () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
     TOKEN_KEY_SET_DEADLINE_MS
   );
   if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
@@ -739,12 +727,7 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   let outcome: WebhookOutcome;
   try {
     outcome = await webhookGate(config).verify(body.text, signature, {
-      loadSecret: () =>
-        withDORetry(
-          () => getRefresherStub(env, config),
-          stub => stub.webhookSecret(),
-          'sts.webhookSecret'
-        ),
+      loadSecret: () => getRefresherStub(env, config).webhookSecret(),
       projectId: config.manager.projectId,
       environmentSlug: config.manager.environmentSlug,
     });
@@ -759,11 +742,7 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   }
   if (outcome.status === 'refresh') {
     try {
-      await withDORetry(
-        () => getRefresherStub(env, config),
-        stub => stub.requestWebhookRefresh(),
-        'sts.requestWebhookRefresh'
-      );
+      await getRefresherStub(env, config).requestWebhookRefresh();
     } catch (error) {
       console.warn('sts: manager webhook refresh request failed', {
         reason: errorName(error),
@@ -911,6 +890,18 @@ export async function handleRequest(
         respond: dbMigrationLeaseRevokeResponse,
       }
     );
+  }
+  if (request.method === 'POST' && isSecretCrudPath(pathname)) {
+    const read = await readCappedText(request, SECRET_CRUD_MAX_BODY_BYTES);
+    return await handleSecretCrudRequest({
+      request,
+      env,
+      config,
+      policies: authority.policies,
+      tokenJwks: await tokenKeySetKeys(env, config),
+      bodyText: read.status === 'ok' ? read.text : null,
+      waitUntil: promise => ctx.waitUntil(promise),
+    });
   }
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {
     return await managerWebhook(request, env, config);

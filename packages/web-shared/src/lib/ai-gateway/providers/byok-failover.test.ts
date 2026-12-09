@@ -298,6 +298,211 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
     expect(JSON.stringify(failoverAttempts)).not.toMatch(/quota, please|request tokens|closed/);
   });
 
+  describe('the Kilo-credits fallback route', () => {
+    function kiloRoute(type: ProviderType = 'vercel'): ProviderRoute {
+      return {
+        provider: { type, apiKey: 'kilo-key' } as Provider,
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        kiloCreditsFallback: true,
+      };
+    }
+
+    it('flags the Kilo attempt that follows failed BYOK attempts, leaving the key attempts unflagged', async () => {
+      const kilo = kiloRoute();
+      answerAfter(100, upstreamJsonFailure(429, { error: { code: 'insufficient_quota' } }));
+      answerAfter(200, upstreamJsonFailure(401, { error: { code: 'invalid_api_key' } }));
+      answerAfter(300, servedAttempt());
+
+      const result = await sendUpstreamAttemptWithByokFailover(
+        input(route('openai-key', 'openai', 'vercel')),
+        failoverTo(route('anthropic-key', 'anthropic', 'vercel'), kilo)
+      );
+
+      expect(result.providerContext).toBe(kilo);
+      expect(await failoverAttemptsOf(result)).toEqual([
+        {
+          provider_type: 'vercel',
+          byok_provider_ids: ['openai'],
+          status: 429,
+          error_code: 'insufficient_quota',
+          duration_ms: 100,
+          outcome: 'failed-over',
+        },
+        {
+          provider_type: 'vercel',
+          byok_provider_ids: ['anthropic'],
+          status: 401,
+          error_code: 'invalid_api_key',
+          duration_ms: 200,
+          outcome: 'failed-over',
+        },
+        {
+          provider_type: 'vercel',
+          byok_provider_ids: [],
+          status: 200,
+          duration_ms: 300,
+          outcome: 'served',
+          kilo_credits_fallback: true,
+        },
+      ]);
+    });
+
+    it('records the flag on a Kilo attempt that fails too', async () => {
+      answerAfter(100, upstreamJsonFailure(503, { error: { code: 'unavailable' } }));
+      answerAfter(100, upstreamJsonFailure(502, { error: { code: 'bad_gateway' } }));
+
+      const result = await sendUpstreamAttemptWithByokFailover(
+        input(route('openai-key', 'openai', 'vercel')),
+        failoverTo(kiloRoute('openrouter'))
+      );
+
+      const attempts = await failoverAttemptsOf(result);
+      expect(attempts.at(-1)).toEqual({
+        provider_type: 'openrouter',
+        byok_provider_ids: [],
+        status: 502,
+        error_code: 'bad_gateway',
+        duration_ms: 100,
+        outcome: 'failed',
+        stop_reason: 'no-keys-left',
+        kilo_credits_fallback: true,
+      });
+      expect(attempts[0]).not.toHaveProperty('kilo_credits_fallback');
+    });
+
+    it('does not record the flag when the key serves, and never resolves the Kilo route', async () => {
+      answerAfter(100, servedAttempt());
+      const failoverRoutes = failoverTo(kiloRoute());
+
+      const result = await sendUpstreamAttemptWithByokFailover(
+        input(route('openai-key', 'openai', 'vercel')),
+        failoverRoutes
+      );
+
+      expect(result.failoverAttempts).toBeNull();
+      expect(failoverRoutes[0]).not.toHaveBeenCalled();
+    });
+
+    it('stops at the last BYOK failure without the route, as when falling back is off', async () => {
+      answerAfter(100, upstreamJsonFailure(429, { error: { code: 'insufficient_quota' } }));
+      answerAfter(100, upstreamJsonFailure(429, { error: { code: 'rate_limit_error' } }));
+
+      const result = await sendUpstreamAttemptWithByokFailover(
+        input(route('openai-key', 'openai', 'vercel')),
+        failoverTo(route('anthropic-key', 'anthropic', 'vercel'))
+      );
+
+      const attempts = await failoverAttemptsOf(result);
+      expect(attempts).toHaveLength(2);
+      expect(JSON.stringify(attempts)).not.toContain('kilo_credits_fallback');
+      expect(attempts.at(-1)).toMatchObject({ outcome: 'failed', stop_reason: 'no-keys-left' });
+    });
+
+    it('fails over from the ChatGPT connection to the owner’s key before Kilo’s route', async () => {
+      answerAfter(100, upstreamJsonFailure(429, { error: { code: 'usage_limit_reached' } }));
+      answerAfter(200, servedAttempt());
+      const chatGpt: ProviderRoute = {
+        provider: { type: 'openai-chatgpt' } as Provider,
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      };
+      const key = route('openrouter-key', 'openrouter', 'openrouter');
+      const failoverRoutes = failoverTo(key, kiloRoute());
+
+      const result = await sendUpstreamAttemptWithByokFailover(input(chatGpt), failoverRoutes);
+
+      expect(result.providerContext).toBe(key);
+      expect(failoverRoutes[0]).toHaveBeenCalledTimes(1);
+      expect(failoverRoutes[1]).not.toHaveBeenCalled();
+      expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(2);
+      expect(await failoverAttemptsOf(result)).toEqual([
+        {
+          provider_type: 'openai-chatgpt',
+          byok_provider_ids: [],
+          status: 429,
+          error_code: 'usage_limit_reached',
+          duration_ms: 100,
+          outcome: 'failed-over',
+        },
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: ['openrouter'],
+          status: 200,
+          duration_ms: 200,
+          outcome: 'served',
+        },
+      ]);
+    });
+
+    it('reaches Kilo’s route last when the connection and the owner’s key both fail', async () => {
+      answerAfter(100, upstreamJsonFailure(429, { error: { code: 'usage_limit_reached' } }));
+      answerAfter(100, upstreamJsonFailure(401, { error: { code: 'invalid_api_key' } }));
+      answerAfter(100, servedAttempt());
+      const chatGpt: ProviderRoute = {
+        provider: { type: 'openai-chatgpt' } as Provider,
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      };
+      const kilo = kiloRoute();
+
+      const result = await sendUpstreamAttemptWithByokFailover(
+        input(chatGpt),
+        failoverTo(route('openrouter-key', 'openrouter', 'openrouter'), kilo)
+      );
+
+      expect(result.providerContext).toBe(kilo);
+      const attempts = await failoverAttemptsOf(result);
+      expect(attempts.map(attempt => attempt.byok_provider_ids)).toEqual([[], ['openrouter'], []]);
+      expect(attempts.map(attempt => attempt.kilo_credits_fallback)).toEqual([
+        undefined,
+        undefined,
+        true,
+      ]);
+    });
+
+    it('flags a Kilo route that follows a single BYOK route, such as the ChatGPT connection', async () => {
+      answerAfter(100, upstreamJsonFailure(429, { error: { code: 'usage_limit_reached' } }));
+      answerAfter(100, servedAttempt());
+      const chatGpt: ProviderRoute = {
+        provider: { type: 'openai-chatgpt' } as Provider,
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      };
+
+      const result = await sendUpstreamAttemptWithByokFailover(
+        input(chatGpt),
+        failoverTo(kiloRoute())
+      );
+
+      expect(await failoverAttemptsOf(result)).toEqual([
+        {
+          provider_type: 'openai-chatgpt',
+          byok_provider_ids: [],
+          status: 429,
+          error_code: 'usage_limit_reached',
+          duration_ms: 100,
+          outcome: 'failed-over',
+        },
+        {
+          provider_type: 'vercel',
+          byok_provider_ids: [],
+          status: 200,
+          duration_ms: 100,
+          outcome: 'served',
+          kilo_credits_fallback: true,
+        },
+      ]);
+    });
+  });
+
   it('records a gateway error response from the upstream request itself', async () => {
     answerAfter(40, {
       type: 'error',

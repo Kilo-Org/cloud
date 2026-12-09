@@ -116,7 +116,9 @@ export type PasskeySignInFailure =
 
 export type PasskeySignInResult =
   | { outcome: 'signed_in'; session: BrowserSession }
-  | { outcome: PasskeySignInFailure };
+  // The verified account's address, so the page can name it and pre-fill it.
+  | { outcome: 'sso_required'; email: string }
+  | { outcome: Exclude<PasskeySignInFailure, 'sso_required'> };
 
 /**
  * Signs in with a discoverable passkey assertion: the stored passkey (or the Web's copy, through
@@ -132,9 +134,17 @@ export async function signInWithPasskeyAssertion(
   sessionTokenHash: Uint8Array,
   options: { native?: boolean } = {}
 ): Promise<PasskeySignInResult> {
+  // iOS reports the platform origin of its passkey assertion as `https://<rpId>`, the app's
+  // associated domain; a browser page never does, so only the native flow admits it.
   const expectedOrigins =
     options.native === true
-      ? [...deps.config.relyingParty.origins, ...(deps.config.relyingParty.androidOrigins ?? [])]
+      ? [
+          ...new Set([
+            ...deps.config.relyingParty.origins,
+            ...(deps.config.relyingParty.androidOrigins ?? []),
+            `https://${deps.config.relyingParty.rpId}`,
+          ]),
+        ]
       : deps.config.relyingParty.origins;
   const challenge = await challengeHashOf(response.response.clientDataJSON);
   if (challenge === null) return { outcome: 'unknown_challenge' };
@@ -224,6 +234,9 @@ export async function signInWithPasskeyAssertion(
     sessionTokenHash,
     network,
   });
+  if (signedIn.outcome === 'sso_required') {
+    return { outcome: 'sso_required', email: signedIn.email };
+  }
   if (signedIn.outcome !== 'signed_in') {
     return {
       outcome: signedIn.outcome === 'counter_conflict' ? 'challenge_used' : signedIn.outcome,

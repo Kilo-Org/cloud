@@ -11,32 +11,28 @@ import {
   accounts,
   authorityHolds,
   credentialRemovalFences,
-  orgMemberships,
   passkeyCredentials,
   pendingMailboxMoves,
   signInMethods,
-  ssoConnections,
-  ssoDomains,
   subjectTombstones,
   webAccountMirrors,
-  webOrganizationAuthorityDomains,
-  webOrganizationAuthorityHolds,
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { recordImportReceipts } from './account-import-receipts';
-import { lockSsoDomain, lockSubject, tryLockOrganizationAuthorityShared } from './authority-locks';
+import { lockSsoDomain, lockSubject } from './authority-locks';
+import type { OrgAuthority } from '../sso-authority/ports';
 import {
   identityRef,
   importBytes,
   lockMailboxes,
   mailboxDomain,
   passkeyRef,
-  requiredSsoOrganization,
+  type RequiredSso,
+  type UnmirroredWorkos,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { syncPrimaryEmail } from './mailbox-sync';
-import { syncOrgMembership } from './membership-sync';
 import { rejectAuthorityEffect } from './held-effects';
 import { readWebInvalidationFloor } from './web-invalidation-floor';
 import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
@@ -88,23 +84,20 @@ function snapshotHash(request: WebMirrorImportRequest) {
   return createHash('sha256').update(JSON.stringify(state)).digest();
 }
 
+/**
+ * The live answers a mirror statement needs, read before its transaction: the domain's SSO policy,
+ * where the snapshot names a connection that connection's live authority, and every WorkOS
+ * connection the account's methods or the snapshot name, so a settlement never asks Web.
+ */
+export type MirrorAuthority = {
+  required: RequiredSso;
+  connection: OrgAuthority | null;
+  unmirrored: UnmirroredWorkos;
+};
+
 async function lockMirrorAuthority(tx: UtsDb, subject: string, request: LiveSnapshot) {
-  const orgId = request.sso_authority?.app_organization_id.toLowerCase();
-  if (orgId !== undefined) {
-    if (!(await tryLockOrganizationAuthorityShared(tx, orgId))) rejectAuthorityEffect('40001');
-    const h = webOrganizationAuthorityHolds;
-    const [held] = await tx
-      .select({ id: h.intentId })
-      .from(h)
-      .where(and(eq(h.orgId, orgId), eq(h.state, 'prepared')))
-      .limit(1);
-    if (held) rejectAuthorityEffect('40001');
-  }
   const domain = mailboxDomain(request.primary_email);
   await lockSsoDomain(tx, domain, 'shared');
-  const d = webOrganizationAuthorityDomains;
-  const [reservation] = await tx.select({ domain: d.domain }).from(d).where(eq(d.domain, domain));
-  if (reservation) rejectAuthorityEffect('40001');
   const h = authorityHolds;
   const [held] = await tx
     .select({ id: h.intentId })
@@ -119,7 +112,8 @@ export async function reconcileWebAccount(
   tx: UtsDb,
   request: WebMirrorImportRequest,
   environment: UtsEnvironment,
-  rpId: string
+  rpId: string,
+  authority: MirrorAuthority
 ): Promise<MirrorImportRow> {
   const { app_user_id: subject, source_version: sourceVersion } = request;
   const version = String(sourceVersion);
@@ -232,7 +226,8 @@ export async function reconcileWebAccount(
     .limit(1);
   if (holder) return refuse('email_taken');
 
-  const required = await requiredSsoOrganization(tx, email);
+  const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
+  const ssoRequired = required !== undefined;
   const orgId = sso?.app_organization_id.toLowerCase();
   const workos = identities.filter(identity => identity.provider === 'workos');
   if (
@@ -241,52 +236,19 @@ export async function reconcileWebAccount(
     workos.some(identity => identity.workos_connection_id !== sso?.workos_connection_id)
   )
     return ssoMismatch;
-  let connectionId: string | null = null;
-  let membershipNeedsSync = false;
   if (sso !== null) {
-    const c = ssoConnections;
-    const [connection] = await tx
-      .select({ id: c.id, org: c.orgId, status: c.status, organization: c.workosOrganizationId })
-      .from(c)
-      .where(eq(c.workosConnectionId, sso.workos_connection_id));
-    if (!connection) return { outcome: 'retry_later', error: 'sso_connection_unknown' };
+    const connection = authority.connection;
+    if (connection === null) return { outcome: 'retry_later', error: 'sso_connection_unknown' };
+    if (connection.kind === 'unavailable')
+      return { outcome: 'retry_later', error: 'sso_connection_unknown' };
     if (
-      connection.org !== orgId ||
-      connection.organization !== sso.workos_organization_id ||
-      connection.status !== 'active'
+      connection.kind !== 'ok' ||
+      connection.appOrganizationId !== orgId ||
+      connection.workosOrganizationId !== sso.workos_organization_id ||
+      !connection.workosConnectionIds.includes(sso.workos_connection_id) ||
+      !connection.verifiedDomains.includes(domain)
     )
       return ssoMismatch;
-    const d = ssoDomains;
-    const [verified] = await tx
-      .select({ id: d.id })
-      .from(d)
-      .where(and(eq(d.orgId, connection.org), eq(d.domain, domain), eq(d.status, 'verified')));
-    if (!verified) return ssoMismatch;
-    const o = orgMemberships;
-    const [membership] = await tx
-      .select({ status: o.status, role: o.role, eventVersion: o.eventVersion })
-      .from(o)
-      .where(and(eq(o.orgId, connection.org), eq(o.accountId, subject)));
-    const membershipChanged = membership?.status !== 'active' || membership.role !== sso.role;
-    if (
-      membership &&
-      (BigInt(membership.eventVersion) > BigInt(version) ||
-        (membership.eventVersion === version && membershipChanged))
-    )
-      return stale;
-    if (replay && membershipChanged) return conflict;
-    if (!replay && membership?.eventVersion !== version) {
-      // Only a planned hold effect can change membership after a committed hold.
-      const h = authorityHolds;
-      const [committed] = await tx
-        .select({ id: h.intentId })
-        .from(h)
-        .where(and(eq(h.subject, subject), eq(h.state, 'committed')))
-        .limit(1);
-      if (committed && membershipChanged) rejectAuthorityEffect('40001');
-      membershipNeedsSync = committed === undefined;
-    }
-    connectionId = connection.id;
   }
   if (
     identities.some(
@@ -308,7 +270,7 @@ export async function reconcileWebAccount(
         provider: identity.provider,
         providerSubject: identity.provider_subject,
         verifiedEmail: identity.verified_email,
-        ssoConnectionId: identity.provider === 'workos' ? connectionId : null,
+        workosConnectionId: identity.provider === 'workos' ? identity.workos_connection_id : null,
         legacyCredentialRef: identityRef(
           identity.provider,
           identity.legacy_provider_subject ?? identity.provider_subject
@@ -345,7 +307,7 @@ export async function reconcileWebAccount(
   for (const row of wantedKeys.values()) refs.push(passkeyRef(row.credentialId));
   const f = credentialRemovalFences;
   const fences = await tx
-    .select({ version: f.sourceVersion, ref: f.targetRef })
+    .select({ version: f.sourceVersion, ref: f.targetRef, legacyClass: f.legacyClass })
     .from(f)
     .where(eq(f.subject, subject));
   if (
@@ -356,6 +318,32 @@ export async function reconcileWebAccount(
     )
   )
     return stale;
+  if (!account) {
+    // An absent account has no state to compare a fence with, so the snapshot must still carry the
+    // strength a removed credential proved: the same absent-account check as the import statement.
+    if (
+      fences.length !== 0 &&
+      ((identities.length === 0 && passkeys.length === 0) ||
+        (passkeys.length === 0 && fences.some(fence => fence.legacyClass === 'passkey')))
+    )
+      return refuse('credential_recovery_required');
+    if (
+      fences.some(fence => fence.legacyClass === 'sso') &&
+      (passkeys.length === 0 || ssoRequired)
+    ) {
+      // Earlier SSO validation already guaranteed every WorkOS identity matches
+      // `sso.workos_connection_id` and `authority.connection.kind === 'ok'`.
+      const qualified = identities.filter(identity => {
+        if (identity.provider !== 'workos' || sso === null || authority.connection?.kind !== 'ok') {
+          return false;
+        }
+        return authority.connection.verifiedDomains.includes(
+          mailboxDomain(identity.verified_email ?? email)
+        );
+      });
+      if (qualified.length === 0) return refuse('credential_recovery_required');
+    }
+  }
 
   const methods = await tx
     .select({
@@ -365,7 +353,7 @@ export async function reconcileWebAccount(
       providerSubject: m.providerSubject,
       legacyCredentialRef: m.legacyCredentialRef,
       verifiedEmail: m.verifiedEmail,
-      ssoConnectionId: m.ssoConnectionId,
+      workosConnectionId: m.workosConnectionId,
     })
     .from(m)
     .where(
@@ -426,7 +414,7 @@ export async function reconcileWebAccount(
     const desired = wantedMethods.get(key);
     if (row.legacyCredentialRef === null) {
       if (desired) {
-        if (row.ssoConnectionId !== desired.ssoConnectionId) return conflict;
+        if (row.workosConnectionId !== desired.workosConnectionId) return conflict;
         const narrowed = row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail;
         if (replay && narrowed) return conflict;
         adoptions.push({
@@ -447,7 +435,7 @@ export async function reconcileWebAccount(
       replay &&
       (!desired ||
         row.verifiedEmail !== desired.verifiedEmail ||
-        row.ssoConnectionId !== desired.ssoConnectionId)
+        row.workosConnectionId !== desired.workosConnectionId)
     )
       return conflict;
     if (!desired) removeMethods.push(row);
@@ -482,7 +470,11 @@ export async function reconcileWebAccount(
     )
       return conflict;
     await adoptMethods();
-    return { outcome: 'already_imported', feedEntries: replay.feedEntries };
+    const feedEntries =
+      account.status === 'active'
+        ? replay.feedEntries.filter(entry => entry.kind !== 'blocked_account')
+        : replay.feedEntries;
+    return { outcome: 'already_imported', feedEntries };
   }
 
   const lastStatus = tombstones.find(
@@ -521,7 +513,7 @@ export async function reconcileWebAccount(
         const desired = wantedMethods.get(methodKey(row.provider, row.providerSubject));
         return (
           desired &&
-          (row.ssoConnectionId !== desired.ssoConnectionId ||
+          (row.workosConnectionId !== desired.workosConnectionId ||
             (row.verifiedEmail !== null && row.verifiedEmail !== desired.verifiedEmail))
         );
       });
@@ -538,12 +530,15 @@ export async function reconcileWebAccount(
     const desired = wantedMethods.get(key);
     if (!desired) continue;
     if (
-      row.ssoConnectionId !== desired.ssoConnectionId ||
+      row.workosConnectionId !== desired.workosConnectionId ||
       row.verifiedEmail !== desired.verifiedEmail
     ) {
       await tx
         .update(m)
-        .set({ verifiedEmail: desired.verifiedEmail, ssoConnectionId: desired.ssoConnectionId })
+        .set({
+          verifiedEmail: desired.verifiedEmail,
+          workosConnectionId: desired.workosConnectionId,
+        })
         .where(eq(m.id, row.id));
       updatedMethods.push(desired);
     }
@@ -564,13 +559,13 @@ export async function reconcileWebAccount(
   }
   if (wantedMethods.size !== 0)
     await tx.execute(sql`
-    INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, sso_connection_id,
+    INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id,
       legacy_credential_ref, added_at)
     VALUES ${sql.join(
       [...wantedMethods.values()].map(
         row => sql`(${subject}, ${row.provider},
-      ${row.providerSubject}, ${row.verifiedEmail}, ${row.ssoConnectionId}, ${row.legacyCredentialRef},
-      ${row.addedAt})`
+      ${row.providerSubject}, ${row.verifiedEmail}, ${row.workosConnectionId},
+      ${row.legacyCredentialRef}, ${row.addedAt})`
       ),
       sql`, `
     )}
@@ -590,21 +585,18 @@ export async function reconcileWebAccount(
       sql`, `
     )}
   `);
-  if (sso && orgId && membershipNeedsSync) {
-    await syncOrgMembership(tx, {
-      ...operation,
-      operationId: randomUUID(),
-      orgId,
-      role: sso.role,
-    });
-  }
   if (account && account.primaryEmail !== email) {
     // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
-    const result = await syncPrimaryEmail(tx, {
-      ...operation,
-      operationId: randomUUID(),
-      primaryEmail: email,
-    });
+    const result = await syncPrimaryEmail(
+      tx,
+      {
+        ...operation,
+        operationId: randomUUID(),
+        primaryEmail: email,
+      },
+      ssoRequired,
+      authority.unmirrored
+    );
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') {
       await mark(result.feedEntries);
@@ -637,23 +629,31 @@ export async function reconcileWebAccount(
           assurance: { kind: 'not_attested' },
         },
       },
-      row.legacyCredentialRef ?? undefined
+      row.legacyCredentialRef ?? undefined,
+      ssoRequired,
+      authority.unmirrored
     );
     if (result.outcome === 'refused') recovery = true;
   }
   for (const row of removeKeys) {
-    const result = await syncCredentialRemoval(tx, {
-      workload: 'web',
-      environment,
-      request: {
-        operation_id: randomUUID(),
-        subject,
-        actor: operation.actor,
-        source_version: sourceVersion,
-        credential: { kind: 'passkey', credential_id: row.credentialId.toString('base64url') },
-        assurance: { kind: 'not_attested' },
+    const result = await syncCredentialRemoval(
+      tx,
+      {
+        workload: 'web',
+        environment,
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          actor: operation.actor,
+          source_version: sourceVersion,
+          credential: { kind: 'passkey', credential_id: row.credentialId.toString('base64url') },
+          assurance: { kind: 'not_attested' },
+        },
       },
-    });
+      undefined,
+      ssoRequired,
+      authority.unmirrored
+    );
     if (result.outcome === 'refused') recovery = true;
   }
   if (recovery) {

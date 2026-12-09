@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from 'vitest';
+import { FEED_DEPLOYMENTS, readConfig, type Env } from '../../src/env';
+import { WidgetGrantReads } from '../../src/widget-grants';
+import { env } from '../runtime/test-env';
+
+/**
+ * The `WidgetGrantReads` entrypoint's answer to a feed Worker: a caller that asks for `held` gets
+ * the held SIDs, and one that cannot ask (an earlier `uts-feed` release) gets `unavailable` for a
+ * chunk with a held grant instead of an `ok` answer it would deliver from. test/db runs the grant
+ * statement itself.
+ */
+
+const REVOKED_SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
+const HELD_SID = '6a8f8e43-1d2f-4c84-9f62-0d6c4c1b2e33';
+const LIVE_SID = 'f2a6b9c4-8d1e-4b73-9c05-3e7a1d2b8f60';
+
+const states = vi.hoisted(() => ({
+  value: { revoked: [] as string[], held: [] as string[] },
+}));
+
+vi.mock('../../src/db/client', async () => ({
+  ...(await vi.importActual<Record<string, unknown>>('../../src/db/client')),
+  withIdentityStore: async () => states.value,
+}));
+
+/** The ExecutionContext a feed binding with `props: { caller }` gives the entrypoint. */
+function bindingContext(): ExecutionContext {
+  const ctx: Pick<ExecutionContext, 'props' | 'waitUntil' | 'passThroughOnException'> = {
+    props: { caller: FEED_DEPLOYMENTS[readConfig(env).environment] },
+    waitUntil: () => undefined,
+    passThroughOnException: () => undefined,
+  };
+  return ctx as ExecutionContext;
+}
+
+const grants = () =>
+  new WidgetGrantReads(bindingContext(), {
+    ...env,
+    IDENTITY_STORE: { connectionString: 'postgres://unused' },
+  } as unknown as Env);
+
+describe('WidgetGrantReads.status', () => {
+  it('answers unavailable to a caller that cannot ask for held when the chunk holds a grant', async () => {
+    states.value = { revoked: [REVOKED_SID], held: [HELD_SID] };
+    expect(await grants().status([REVOKED_SID, HELD_SID])).toEqual({ status: 'unavailable' });
+  });
+
+  it('still answers an unheld chunk of that caller with its revocations', async () => {
+    states.value = { revoked: [REVOKED_SID], held: [] };
+    expect(await grants().status([REVOKED_SID, LIVE_SID])).toEqual({
+      status: 'ok',
+      revoked: [REVOKED_SID],
+    });
+  });
+
+  it('returns the held grants to a caller that asks for them', async () => {
+    states.value = { revoked: [REVOKED_SID], held: [HELD_SID] };
+    expect(await grants().status([REVOKED_SID, HELD_SID, LIVE_SID], { held: true })).toEqual({
+      status: 'ok',
+      revoked: [REVOKED_SID],
+      held: [HELD_SID],
+    });
+  });
+});

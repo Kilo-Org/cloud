@@ -56,7 +56,6 @@ import {
   workspaceSpawnContextSchema,
   type WorkspaceSpawnConfiguration,
 } from '../../cloud-agent-authority.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
@@ -683,10 +682,10 @@ export async function preflightSessionCreation(
       // The workspace records the policy it was created with; the environment's
       // current settings do not apply to an existing workspace.
       const workspace = workspaceSpawnContextSchema.parse(
-        await withDORetry(
-          () => getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId),
-          stub => stub.getSpawnContext(authority),
-          'getSpawnContext'
+        await Promise.resolve(
+          getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).getSpawnContext(
+            authority
+          )
         )
       );
       token = workspace.token;

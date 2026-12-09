@@ -4,7 +4,7 @@ import type { GrantsAccess, ProofBinding } from '../grants/store';
 import { jsonResponse } from '../responses';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { requestClient } from './clients';
-import { failureResponse, oauthError } from './errors';
+import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
 
@@ -63,6 +63,7 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
       grants.introspect({ tokenHash: await sha256(token.value), clientId, proof })
     );
     if (result.outcome !== 'active') {
+      if (result.outcome === 'temporarily_unavailable') return temporarilyUnavailable();
       return result.outcome === 'dpop_replay' ? replayedDpopProof() : answer(INACTIVE);
     }
     return answer({

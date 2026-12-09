@@ -1,6 +1,7 @@
-import { withDORetry } from './do-retry';
+import { getRegistryDOStub } from './dos/RegistryDO';
 import { getVerifierCoordinatorStub, getVerifierDOStub } from './dos/VerifierDO';
 import type { Env } from './env';
+import { runInfisicalAuditExport } from './infisical-audit-export';
 import { ARCHIVE_PREFIX } from './relay/archive';
 import { errorName } from './relay/error-name';
 
@@ -8,11 +9,32 @@ const STREAMS_PER_PAGE = 128;
 const MAX_PAGES = 8;
 const CONCURRENT_STREAMS = 8;
 
+/** The Infisical audit export runs after the hour has closed, between hole sweeps. */
+export const INFISICAL_AUDIT_CRON = '10 * * * *';
+
 /** Only the hourly cron scans. Queue deliveries do not register streams or inspect their order. */
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
+  if (controller.cron === INFISICAL_AUDIT_CRON) {
+    const result = await runInfisicalAuditExport(env);
+    // A failed or incomplete run is marked failed so the Cloudflare alert and Axiom monitor
+    // see it; a gap never silently succeeds.
+    if (result.status === 'incomplete') {
+      console.error(
+        JSON.stringify({
+          event: 'infisical_audit.scheduled_incomplete',
+          hours: result.hours,
+          days: result.days,
+          gaps: result.gaps,
+        })
+      );
+      throw new Error(`infisical_audit_export_incomplete:${result.gaps}`);
+    }
+    if (result.status === 'failed')
+      throw new Error(`infisical_audit_export_failed:${result.detail}`);
+    return;
+  }
   if (controller.cron !== '0 * * * *') return;
-  const coordinator = () => getVerifierCoordinatorStub(env);
-  let cursor = await withDORetry(coordinator, stub => stub.readSweepCursor(), 'readSweepCursor');
+  let cursor = await getVerifierCoordinatorStub(env).readSweepCursor();
   let checked = 0;
   let failures = 0;
   for (let chunk = 0; chunk < MAX_PAGES; chunk += 1) {
@@ -48,6 +70,34 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     cursor = page.truncated ? page.cursor : undefined;
     if (cursor === undefined) break;
   }
-  await withDORetry(coordinator, stub => stub.writeSweepCursor(cursor), 'writeSweepCursor');
-  console.log(JSON.stringify({ event: 'audit_relay.hole_sweep', checked, failures }));
+  await getVerifierCoordinatorStub(env).writeSweepCursor(cursor);
+  // The STS delete gate verifies this line: custody counts come from the registry's
+  // authoritative per-stream read. A failed read omits every count (never a false zero),
+  // which the gate treats as unverified and fails closed.
+  let custody: {
+    hot_copy_parked: number;
+    dead_letter_axiom_owed: number;
+    direct_axiom_pending: number;
+    incomplete_scans: number;
+    sequence_holes: number;
+    sts_bundle_streams: number;
+  } | null = null;
+  try {
+    const totals = await getRegistryDOStub(env).stsBundleCustody();
+    custody = {
+      hot_copy_parked: totals.hotCopyParked,
+      dead_letter_axiom_owed: totals.deadLetterAxiomOwed,
+      direct_axiom_pending: totals.directAxiomPending,
+      incomplete_scans: totals.incompleteScans,
+      sequence_holes: totals.sequenceHoles,
+      sts_bundle_streams: totals.streamsChecked,
+    };
+  } catch (error) {
+    console.error(
+      JSON.stringify({ event: 'audit_relay.custody_check_failed', error: errorName(error) })
+    );
+  }
+  console.log(
+    JSON.stringify({ event: 'audit_relay.hole_sweep', checked, failures, ...(custody ?? {}) })
+  );
 }

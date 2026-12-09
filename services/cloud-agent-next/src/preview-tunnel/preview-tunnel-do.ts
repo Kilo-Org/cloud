@@ -2,7 +2,6 @@ import { DurableObject } from 'cloudflare:workers';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
   PREVIEW_MARKER_PORT_HEADER,
@@ -200,10 +199,8 @@ export class PreviewTunnel extends DurableObject<Env> {
     const identity = this.identity;
     if (identity === null) return Promise.resolve('not_ready');
     // A repeated demand only replaces the tunnel, so a retry is safe.
-    return withDORetry(
-      () => getSandboxControlStub(this.env, identity.sandboxId),
-      stub => stub.requestPreviewTunnel(identity.allocationId),
-      'requestPreviewTunnel'
+    return getSandboxControlStub(this.env, identity.sandboxId).requestPreviewTunnel(
+      identity.allocationId
     );
   }
 

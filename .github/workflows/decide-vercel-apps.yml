@@ -26,24 +26,24 @@ permissions:
 # times out or is cancelled publishes no output, which the callers read as
 # "stage both". The release (database gate, Worker deploy) never waits for it.
 #
-# Two jobs keep the deploy-capable tokens away from candidate code. `verify` runs
-# this repository's code at the workflow revision and is the one job with
-# `id-token: write`; the tokens exist only in its single read step. `decide`
-# checks out the candidate and installs packages, with no token permission and
-# no STS read.
+# Two jobs keep the read token away from candidate code. `verify` runs this
+# repository's code at the workflow revision and is the one job with
+# `id-token: write`; it exchanges that OIDC token for one short-lived Vercel
+# token inside its single read step. `decide` checks out the candidate and
+# installs packages, with no token permission and no exchange.
 #
-# The bundle is the only source: a failed read stages both apps, never falls
-# back to a caller secret.
+# The Vercel OIDC policy is the only source: a failed exchange stages both apps,
+# never falls back to a caller secret.
 jobs:
   verify:
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.source_sha != ''
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 8
-    # The STS policy `ci-vercel-decision` names this environment; its deployment
-    # branch policy admits `main` alone. The token of a called reusable workflow
-    # carries its own `job_workflow_ref` whatever caller invoked it, so the
-    # environment is what bounds who can open the bundle.
+    # The Vercel OIDC policy names this environment; its claims admit `main`
+    # alone. The token of a called reusable workflow carries
+    # its own `job_workflow_ref` whatever caller invoked it, so the environment
+    # is what bounds who can exchange.
     environment:
       name: production-vercel-decision
       deployment: false
@@ -91,23 +91,23 @@ jobs:
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      # The action fails on any refusal; the step's failure leaves the tokens
-      # empty and the read below stages both apps.
-      - name: Read the project tokens from STS
-        id: bundle
+      # One read-only policy covers both projects (`ls`, `project ls`,
+      # `env pull (production)`), so a single short-lived token serves both
+      # selectors. The action fails on any refusal; the step's failure leaves
+      # the token empty and the read below stages both apps.
+      - name: Exchange the GitHub OIDC token for a Vercel token
+        id: vercel_oidc
         continue-on-error: true
-        uses: ./.github/actions/sts-bundle
+        uses: ./.github/actions/vercel-oidc-token
         with:
-          workload: ci-vercel-decision
-          secrets: |
-            VERCEL_TOKEN_APP
-            VERCEL_TOKEN_AI_GATEWAY
+          policy-id: pol_3fbd6516-2427-4c5e-ba46-e43664562c71
 
-      # The selected app reads the commit its environment serves with the stage
-      # jobs' own project tokens. Those tokens can deploy, so they exist only in
-      # this step, which runs selector code at this workflow's revision before
-      # any candidate checkout or package install, and publishes two commits.
-      # Every later job sees the commits, never the tokens.
+      # The selected app reads the commit its environment serves with the
+      # policy's token. Its grants are read-only (project, deployment, production
+      # env metadata) for these two projects, and it exists only in this step,
+      # which runs selector code at this workflow's revision before any candidate
+      # checkout or package install, and publishes two commits. Every later job
+      # sees the commits, never the token.
       #
       # The stamp's trust boundary is Vercel deploy rights: anyone who can create
       # a deployment in the project can set `kiloCommitSha`. A selector that
@@ -126,13 +126,14 @@ jobs:
         env:
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
-          APP_TOKEN: ${{ steps.bundle.outputs.VERCEL_TOKEN_APP }}
-          AI_GATEWAY_TOKEN: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY }}
+          APP_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
+          AI_GATEWAY_TOKEN: ${{ steps.vercel_oidc.outputs.token }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           APP_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_APP }}
           AI_GATEWAY_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}
         run: |
           set -uo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           # Warnings go to stderr: stdout is the commit this function returns.
           live_commit() {
             local name="$1" project="$2" token="$3" reason_file="$4"

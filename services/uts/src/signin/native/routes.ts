@@ -2,6 +2,7 @@ import {
   KILO_MOBILE_CLIENT_ID,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
+  UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_NONCE_LABEL,
@@ -19,7 +20,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { z } from 'zod';
-import type { AttestationService } from '../../attest/gate';
+import { attestEmailStart, type AttestationService } from '../../attest/gate';
 import type { UtsConfig } from '../../env';
 import type { GrantsAccess } from '../../grants/store';
 import { classifyFailure } from '../../oauth/errors';
@@ -33,7 +34,12 @@ import {
 } from '../../oauth/clients';
 import { readBoundedText } from '../../request-body';
 import { jsonResponse } from '../../responses';
-import { accountOnlyRefusal, clientScopeRefusal, type ScopeRegistry } from '../../scopes/policy';
+import {
+  accountOnlyRefusal,
+  clientScopeRefusal,
+  orgScopeRefusal,
+  type ScopeRegistry,
+} from '../../scopes/policy';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
 import type { SignInMethods } from '../flows';
 import { emailHashes, newCode } from '../email/codes';
@@ -42,6 +48,7 @@ import { requestNetwork } from '../network';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../limits';
 import type { SignInAccess } from '../store';
 import { recipientAllowed, type SignInConfig } from '../providers/config';
+import type { EmailNetworkStartCount } from '../rate-store';
 import {
   IdTokenClaimsSchema,
   ProviderError,
@@ -101,10 +108,12 @@ const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
   account_blocked: 403,
   method_in_use: 409,
   invalid_code: 400,
+  code_locked: 403,
   codes_stopped: 403,
   recipient_not_allowed: 403,
   delivery_failed: 502,
   rate_limited: 429,
+  attestation_required: 400,
   method_unavailable: 503,
   temporarily_unavailable: 503,
 };
@@ -130,6 +139,13 @@ function retryLater(retryAfterSeconds = 2): Response {
     {},
     { 'Retry-After': String(Math.max(1, Math.ceil(retryAfterSeconds))) }
   );
+}
+
+/** The seconds until the email start's daily decode budget resets, at the next UTC midnight. */
+function secondsUntilUtcMidnight(now = Date.now()): number {
+  const today = new Date(now);
+  const next = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1);
+  return Math.max(1, Math.ceil((next - now) / 1000));
 }
 
 async function readJson<Schema extends z.ZodType>(
@@ -280,7 +296,7 @@ async function resolvedAccount(
 }
 
 /** What the request's scopes and resources name, or the refusal to answer. */
-function scopeRefusal(
+export function scopeRefusal(
   body: {
     client_id: string;
     scope: readonly string[];
@@ -307,6 +323,11 @@ function scopeRefusal(
   const orgId = body.org ?? null;
   if (accountOnlyRefusal(scopes, orgId, deps.scopes) !== null) {
     return refusal('invalid_scope', 'an account-only scope cannot be bound to an organization');
+  }
+  // A personal-only scope cannot be minted for an organization. Refusing here keeps the
+  // native sign-in from storing a code that the token exchange must then discard.
+  if (orgId !== null && orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null) {
+    return refusal('invalid_scope', 'a requested scope is personal only');
   }
   if (
     scopes.some(scope => {
@@ -445,7 +466,16 @@ export async function handleNativeChallenge(
   if (read instanceof Response) return read;
   const clientFailed = clientRefusal(deps);
   if (clientFailed !== null) return clientFailed;
-  if (read.method !== 'passkey') {
+  if (read.method === 'email') {
+    if (deps.config.nativeEmailSignin !== true) {
+      return refusal('method_unavailable', 'native email sign-in is not enabled');
+    }
+    const email = deps.methods.email;
+    if (email.status === 'unavailable') return retryLater();
+    if (email.status !== 'on') {
+      return refusal('method_unavailable', 'email sign-in is not available');
+    }
+  } else if (read.method !== 'passkey') {
     const provider = deps.methods.settings.providers[read.method];
     if (provider.status === 'unavailable') return retryLater();
     if (provider.status !== 'on') {
@@ -462,6 +492,7 @@ export async function handleNativeChallenge(
     const started = await passkeyOptions(deps);
     return started;
   }
+  if (read.method === 'email') return await emailChallenge(deps);
   const oidcMethod = read.method;
   const challengeId = randomCredential();
   const challenge = randomCredential();
@@ -497,6 +528,32 @@ export async function handleNativeChallenge(
   );
 }
 
+/** The single-use challenge of one native email start, over which the app proves its device. */
+async function emailChallenge(deps: NativeSignInDeps): Promise<Response> {
+  const challengeId = randomCredential();
+  const challenge = randomCredential();
+  const stateHash = await sha256(challengeId);
+  const binderHash = await sha256(challenge);
+  try {
+    await deps.signIn(store =>
+      store.createEmailChallenge({ stateHash, binderHash, returnTo: UTS_SIGNED_IN_PATH })
+    );
+  } catch (error) {
+    return classifyFailure(error, 'native_email_challenge') === 'retryable'
+      ? retryLater()
+      : refusal('temporarily_unavailable', 'the challenge could not be stored');
+  }
+  return jsonResponse(
+    {
+      method: 'email',
+      challenge_id: challengeId,
+      challenge,
+      expires_in: UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+    },
+    200
+  );
+}
+
 /** The passkey sign-in options the app's authenticator answers (the pages' own ceremony store). */
 async function passkeyOptions(deps: NativeSignInDeps): Promise<Response> {
   try {
@@ -524,6 +581,12 @@ async function passkeyOptions(deps: NativeSignInDeps): Promise<Response> {
   }
 }
 
+/**
+ * The challenge ids whose email start this isolate verifies now: a second request for the same
+ * challenge answers a retryable 503 before its first await, exactly as the code exchange does.
+ */
+const emailStartsInFlight = new Set<string>();
+
 /** POST /signin/native/email/start: sends the sign-in email with the six-digit code. */
 export async function handleNativeEmailStart(
   request: Request,
@@ -544,9 +607,15 @@ export async function handleNativeEmailStart(
   if (setting.status !== 'on') {
     return refusal('method_unavailable', 'email sign-in is not available');
   }
-  // The pages guard this start with Turnstile because it sends mail. The app proves its build at
-  // the code exchange instead, so the start relies on the shared anonymous-write window and the
-  // store's own per-address caps (5 codes an hour, then 5 link-only messages).
+  // The pages guard this start with Turnstile because it sends mail. The app proves its build over
+  // a single-use challenge instead (design 5.5, decision Q67), so an unread attestation policy
+  // answers a retryable 503 rather than sending mail no proof guarded.
+  const attestation = deps.attestation;
+  if (attestation.kind === 'unavailable') return retryLater();
+  const proof = read.attestation;
+  if (attestation.kind === 'verified' && proof === undefined) {
+    return refusal('attestation_required', 'this environment requires a device attestation');
+  }
   const network = requestNetwork(request);
   const limited = anonymousWriteRetryAfter(network.clientIp, 'email_sign_in_start');
   if (limited !== null) {
@@ -563,54 +632,139 @@ export async function handleNativeEmailStart(
   ) {
     return refusal('recipient_not_allowed', 'this address cannot receive a sign-in email');
   }
-  const linkToken = randomCredential();
-  const linkHash = await sha256(linkToken);
-  const binder = randomCredential();
-  const code = newCode();
-  const { emailHash, codeHash } = await emailHashes(setting.hashKey, email, code);
-  let stored;
+  if (emailStartsInFlight.has(read.challenge_id)) return retryLater();
+  emailStartsInFlight.add(read.challenge_id);
   try {
-    stored = await deps.methods.store(async store =>
-      store.startEmail({
-        environment: deps.config.environment,
-        email,
-        emailHash,
-        linkHash,
-        codeHash,
-        binderHash: await sha256(binder),
-        returnTo: UTS_SIGNED_IN_PATH,
-      })
+    // The challenge is consumed before the proof is verified or mail is sent: a replayed pair
+    // never reaches Apple, Google or Mailgun, and a refused proof cannot retry its challenge.
+    const stateHash = await sha256(read.challenge_id);
+    const challengeHash = await sha256(read.challenge);
+    let consumed: boolean;
+    try {
+      consumed = await deps.signIn(store =>
+        store.consumeEmailChallenge({ stateHash, binderHash: challengeHash })
+      );
+    } catch (error) {
+      return classifyFailure(error, 'native_email_challenge') === 'retryable'
+        ? retryLater()
+        : refusal('temporarily_unavailable', 'the challenge could not be read');
+    }
+    if (!consumed) {
+      return refusal('invalid_grant', 'the challenge is unknown, used or expired');
+    }
+    // The network's durable 30 device proofs an hour are counted before Play Integrity (migration
+    // `network_email_start_attestations`): a capped network spends no decode and no message, and
+    // this window is apart from the sends a verified start or the browser sign-in shares. A store
+    // failure here is retryable and left the proof unverified.
+    if (attestation.kind === 'verified' && proof !== undefined) {
+      let admitted: EmailNetworkStartCount;
+      try {
+        admitted = await deps.signIn(store =>
+          store.countEmailStartAttestationAttempt(network.clientIp)
+        );
+      } catch (error) {
+        return classifyFailure(error, 'native_email_attestation') === 'retryable'
+          ? retryLater()
+          : refusal('temporarily_unavailable', 'the device attestation could not be verified');
+      }
+      if (!admitted.allowed) {
+        return refusal(
+          'rate_limited',
+          'too many device attestations',
+          {},
+          { 'Retry-After': String(admitted.retryAfterSeconds) }
+        );
+      }
+      try {
+        const verdict = await attestEmailStart({
+          attestation: proof,
+          challenge: read.challenge,
+          deps: attestation.gate,
+        });
+        if (verdict === 'retryable') return retryLater();
+        if (verdict === 'rate_limited') {
+          return refusal(
+            'rate_limited',
+            'too many sign-in emails',
+            {},
+            { 'Retry-After': String(secondsUntilUtcMidnight()) }
+          );
+        }
+        if (verdict === 'attestation_required') {
+          return refusal(
+            'attestation_required',
+            'attest a new App Attest key over a fresh challenge and retry'
+          );
+        }
+        if (verdict === 'refused') {
+          return refusal('invalid_grant', 'the device attestation was refused');
+        }
+      } catch (error) {
+        return classifyFailure(error, 'native_email_attestation') === 'retryable'
+          ? retryLater()
+          : refusal('temporarily_unavailable', 'the device attestation could not be verified');
+      }
+    }
+    const linkToken = randomCredential();
+    const linkHash = await sha256(linkToken);
+    const binder = randomCredential();
+    const code = newCode();
+    const { emailHash, codeHash } = await emailHashes(setting.hashKey, email, code);
+    let stored;
+    try {
+      stored = await deps.methods.store(async store =>
+        store.startEmail({
+          environment: deps.config.environment,
+          email,
+          emailHash,
+          linkHash,
+          codeHash,
+          binderHash: await sha256(binder),
+          returnTo: UTS_SIGNED_IN_PATH,
+          clientIp: network.clientIp,
+        })
+      );
+    } catch (error) {
+      return classifyFailure(error, 'native_email_start') === 'retryable'
+        ? retryLater()
+        : refusal('temporarily_unavailable', 'the sign-in email could not be stored');
+    }
+    if (stored.outcome === 'sso_required') {
+      return refusal('sso_required', 'the address signs in through its organization');
+    }
+    if (stored.outcome === 'rate_limited') {
+      return refusal(
+        'rate_limited',
+        'too many sign-in emails',
+        {},
+        { 'Retry-After': String(stored.retryAfterSeconds) }
+      );
+    }
+    if (stored.outcome !== 'stored') {
+      return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });
+    }
+    const sent = await setting.delivery.mailer({
+      to: email,
+      link: `${deps.config.endpoints.issuer}${UTS_EMAIL_LINK_PATH}#t=${linkToken}`,
+      code: stored.withCode ? code : null,
+      expiresAt: stored.expiresAt,
+    });
+    if (sent !== 'sent') {
+      return sent === 'retryable'
+        ? retryLater()
+        : refusal('delivery_failed', 'the sign-in email could not be sent');
+    }
+    return jsonResponse(
+      {
+        sent: true,
+        with_code: stored.withCode,
+        expires_in: Math.max(1, Math.ceil((stored.expiresAt.getTime() - Date.now()) / 1000)),
+      },
+      200
     );
-  } catch (error) {
-    return classifyFailure(error, 'native_email_start') === 'retryable'
-      ? retryLater()
-      : refusal('temporarily_unavailable', 'the sign-in email could not be stored');
+  } finally {
+    emailStartsInFlight.delete(read.challenge_id);
   }
-  if (stored.outcome === 'sso_required') {
-    return refusal('sso_required', 'the address signs in through its organization');
-  }
-  if (stored.outcome !== 'stored') {
-    return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });
-  }
-  const sent = await setting.delivery.mailer({
-    to: email,
-    link: `${deps.config.endpoints.issuer}${UTS_EMAIL_LINK_PATH}#t=${linkToken}`,
-    code: stored.withCode ? code : null,
-    expiresAt: stored.expiresAt,
-  });
-  if (sent !== 'sent') {
-    return sent === 'retryable'
-      ? retryLater()
-      : refusal('delivery_failed', 'the sign-in email could not be sent');
-  }
-  return jsonResponse(
-    {
-      sent: true,
-      with_code: stored.withCode,
-      expires_in: Math.max(1, Math.ceil((stored.expiresAt.getTime() - Date.now()) / 1000)),
-    },
-    200
-  );
 }
 
 /** POST /signin/native/token: settles one proved identity, then issues its authorization code. */
@@ -731,10 +885,17 @@ async function settleIdentity(
           entries_left: verified.entriesLeft,
         });
       }
-      if (verified.outcome === 'code_locked' || verified.outcome === 'codes_stopped') {
-        return refusal('codes_stopped', 'the code is exhausted; request a new email', {
+      if (verified.outcome === 'code_locked') {
+        return refusal('code_locked', 'the code is exhausted; request a new email', {
           entries_left: 0,
         });
+      }
+      if (verified.outcome === 'codes_stopped') {
+        return refusal(
+          'codes_stopped',
+          'codes are stopped for this address; use the emailed link or the browser sign-in',
+          { entries_left: 0 }
+        );
       }
       if (verified.outcome === 'network_limited') {
         return refusal('rate_limited', 'too many wrong codes', {}, { 'Retry-After': '3600' });
@@ -832,6 +993,8 @@ function flowRefusal(outcome: Exclude<CompleteFlowResult['outcome'], 'signed_in'
       return refusal('method_in_use', 'this sign-in method belongs to another account');
     case 'sso_refused':
       return refusal('sso_required', 'the organization sign-in did not match');
+    case 'authority_unavailable':
+      return retryLater();
     case 'invalid_state':
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     default:

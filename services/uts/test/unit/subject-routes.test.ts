@@ -4,8 +4,6 @@ import {
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
-  UTS_AUTHORITY_SCOPE,
-  UTS_MEMBERSHIP_PROJECTION_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -19,7 +17,6 @@ import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type {
   OperationRow,
   CredentialRemovalInput,
-  SsoOrganizationSyncInput,
   SubjectStore,
   SyncRow,
 } from '../../src/subjects/store';
@@ -53,18 +50,15 @@ const entry: FeedEntry = {
 type Stub = {
   operation?: OperationRow | Error;
   publish?: 'published' | 'unpublished';
-  sso?: SyncRow | Error;
   credentialRemoval?: SyncRow;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
 
 function deps(stub: Stub = {}): InternalDeps & {
   published: FeedEntry[][];
-  ssoSyncs: SsoOrganizationSyncInput[];
   removals: CredentialRemovalInput[];
 } {
   const published: FeedEntry[][] = [];
-  const ssoSyncs: SsoOrganizationSyncInput[] = [];
   const removals: CredentialRemovalInput[] = [];
   const store: SubjectStore = {
     async applyOperation() {
@@ -84,17 +78,6 @@ function deps(stub: Stub = {}): InternalDeps & {
     async syncCredentialRemoval(input) {
       removals.push(input);
       return stub.credentialRemoval ?? { outcome: 'applied', feedEntries: [entry] };
-    },
-    async syncMembership() {
-      return { outcome: 'applied', feedEntries: [entry] };
-    },
-    async readMembershipProjection() {
-      return { outcome: 'active', memberships: [] };
-    },
-    async syncSsoOrganization(input) {
-      ssoSyncs.push(input);
-      if (stub.sso instanceof Error) throw stub.sso;
-      return stub.sso ?? { outcome: 'already_applied', feedEntries: [] };
     },
     async authorityHold({ request }) {
       return {
@@ -122,7 +105,6 @@ function deps(stub: Stub = {}): InternalDeps & {
     subjects,
     importSubjects: subjects,
     published,
-    ssoSyncs,
     removals,
   };
 }
@@ -177,27 +159,6 @@ it('only reads receiver continuity for a scoped Web workload without caller-supp
   expect(response?.headers.get('Cache-Control')).toBe('no-store');
   expect(await response?.json()).toEqual({ openai: { status: 'unattested' } });
   expect(read).toHaveBeenCalledTimes(1);
-});
-
-it('only reads a bounded membership projection for the authorized Web workload', async () => {
-  const path = UTS_MEMBERSHIP_PROJECTION_PATH;
-  const body = { subject: 'oauth/test-user', organization_ids: [randomUUID()] };
-  const routeDeps = deps();
-  const web = `web ${UTS_AUTHORITY_SCOPE}`;
-  expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
-  expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
-  expect((await call(post(path, body, `other ${UTS_AUTHORITY_SCOPE}`), routeDeps)).status).toBe(
-    403
-  );
-  expect((await call(post(path, { ...body, organization_ids: [] }, web), routeDeps)).status).toBe(
-    400
-  );
-  expect((await call(post(path, body, web), { ...routeDeps, subjects: null })).status).toBe(503);
-  expect(await call(post(path, body, web), routeDeps)).toMatchObject({
-    status: 200,
-    body: { outcome: 'active', memberships: [] },
-  });
-  expect(routeDeps.published).toEqual([]);
 });
 
 describe('Web authority holds', () => {
@@ -267,13 +228,15 @@ describe('admission', () => {
     expect((await call(post(path, body, 'web uts:browser-sessions.end'), deps())).status).toBe(200);
   });
 
-  it('lets the web workload end browser sessions for a user sign out and its outbox reasons only', async () => {
+  it('lets the web workload end browser sessions for a user sign out, its outbox reasons and a mailbox move only', async () => {
     const path = '/internal/subjects/end-browser-sessions';
     const scope = 'web uts:browser-sessions.end';
     for (const allowed of [
       operationBody({ reason: 'sign_out', actor: 'user:user-1' }),
       operationBody({ reason: 'apple_consent_revoked', actor: 'system:apple-notification' }),
       operationBody({ reason: 'workos_relink', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'staff_signout', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'scim_mailbox_move', actor: 'system:scim-mailbox-move' }),
     ]) {
       expect({
         reason: allowed.reason,
@@ -281,8 +244,10 @@ describe('admission', () => {
       }).toMatchObject({ reason: allowed.reason, status: 200 });
     }
     for (const refused of [
-      operationBody({ reason: 'staff_signout', actor: 'admin:staff-1' }),
       operationBody({ reason: 'scim_mailbox_move', actor: 'system:scim' }),
+      operationBody({ reason: 'scim_mailbox_move', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'staff_signout', actor: 'user:user-1' }),
+      operationBody({ reason: 'staff_signout', actor: 'system:web' }),
       operationBody({ reason: 'sign_out', actor: 'user:user-2' }),
       operationBody({ reason: 'sign_out', actor: 'admin:staff-1' }),
       operationBody({ reason: 'sign_out', actor: 'system:web' }),
@@ -296,6 +261,17 @@ describe('admission', () => {
       });
       expect(routeDeps.published).toEqual([]);
     }
+    // An empty administrator id never reaches the guard: the actor shape rejects it first.
+    const emptyAdmin = deps();
+    expect(
+      (
+        await call(
+          post(path, operationBody({ reason: 'staff_signout', actor: 'admin:' }), scope),
+          emptyAdmin
+        )
+      ).status
+    ).toBe(400);
+    expect(emptyAdmin.published).toEqual([]);
   });
 
   it('answers a refused workload with a bare 403 and logs the scope and the workload', async () => {
@@ -652,72 +628,6 @@ describe('import and authority sync', () => {
       retryAfter: '30',
       body: { outcome: 'retry_later', error: 'email_taken', operation_id: common.operation_id },
     });
-    const routeDeps = deps();
-    expect(
-      await call(
-        post(
-          '/internal/authority/membership',
-          { ...common, subject: 'u', app_organization_id: randomUUID(), role: null },
-          sync
-        ),
-        routeDeps
-      )
-    ).toMatchObject({
-      status: 200,
-      body: { outcome: 'applied', operation_id: common.operation_id },
-    });
-    expect(routeDeps.published).toEqual([[entry]]);
-
-    const ssoBody = {
-      ...common,
-      app_organization_id: randomUUID(),
-      workos_organization_id: 'org_1',
-      workos_connection_ids: ['conn_1'],
-      verified_domains: ['example.com', 'eu.example.org'],
-      enforcement: 'required',
-    };
-    const ssoDeps = deps({ sso: { outcome: 'retry_later', error: 'domain_conflict' } });
-    expect(
-      await call(post('/internal/authority/sso-organization', ssoBody, sync), ssoDeps)
-    ).toEqual({
-      status: 409,
-      retryAfter: '30',
-      body: {
-        outcome: 'retry_later',
-        error: 'domain_conflict',
-        operation_id: common.operation_id,
-      },
-    });
-    expect(ssoDeps.ssoSyncs.map(input => input.verifiedDomains)).toEqual([
-      ['example.com', 'eu.example.org'],
-    ]);
-    // The aborted side of a deadlock between two organizations' syncs asks for a retry.
-    const deadlock = new IdentityStoreError('retryable', {
-      sqlState: '40P01',
-      constraint: undefined,
-      table: undefined,
-      systemCode: undefined,
-    });
-    expect(
-      await call(
-        post('/internal/authority/sso-organization', ssoBody, sync),
-        deps({ sso: deadlock })
-      )
-    ).toMatchObject({ status: 503, retryAfter: '2' });
-    for (const invalid of [
-      Object.fromEntries(Object.entries(ssoBody).filter(([key]) => key !== 'verified_domains')),
-      { ...ssoBody, verified_domains: ['Example.com'] },
-      { ...ssoBody, verified_domains: ['example.com', 'example.com'] },
-      { ...ssoBody, verified_domains: ['localhost'] },
-      { ...ssoBody, verified_domains: ['-a.example.com'] },
-    ]) {
-      const refusedDeps = deps();
-      expect(
-        (await call(post('/internal/authority/sso-organization', invalid, sync), refusedDeps))
-          .status
-      ).toBe(400);
-      expect(refusedDeps.ssoSyncs).toEqual([]);
-    }
   });
 });
 

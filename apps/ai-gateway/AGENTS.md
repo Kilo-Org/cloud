@@ -53,12 +53,10 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   accepts only `/api/v1` and rejects the legacy `apps/web` prefixes.
 - `pnpm dev` runs with the web app's environment files. `pnpm dev:start`
   starts it with the web app and points the web app's rewrites at it.
-- The automatic `deploy-production.yml` and `deploy-staging.yml` pipelines
-  deploy this app with the web apps, from the same CI-green commit. Production
-  promotes the gateway only after the migrations finish; staging starts the
-  deploy beside the migration gate, so a slow staging migration can finish after
-  the new gateway is reachable. A release is only recorded as complete once the
-  gateway is live too.
+- The automatic `deploy-production.yml` pipeline
+  deploys this app with the web app, from the same CI-green commit. Production
+  promotes the gateway only after the migrations finish. A release is only
+  recorded as complete once the gateway is live too.
   `redeploy-web.yml` does not touch this app. Crons stay on the web app; do not
   add them to this app's `vercel.mjs`.
 - Server-side Sentry and OpenTelemetry come from

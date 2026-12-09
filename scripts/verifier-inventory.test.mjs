@@ -191,7 +191,7 @@ const SURFACES = [
       dir: 'services/pages',
       pin: 'services/pages/source.json',
       repository: 'nteract/nteract',
-      webSide: ['apps/web/src/lib/pages-auth/pages-auth-clients.ts', 'primitive'],
+      webSide: ['apps/web/src/lib/pages-auth/pages-auth-caller.ts', 'helper-call'],
     },
   },
   {
@@ -538,6 +538,18 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: ['url.origin !== LOCAL_STS_ISSUER', 'env.STS_ISSUER !== LOCAL_STS_ISSUER'],
   },
+  'services/sts/src/secret-crud/http.ts': {
+    reason:
+      'STS secret CRUD (Step 14): STS verifies its own scoped service token (audience sts, scope sts:secret-crud, subject service:web) against its own token key set; the issuer checking its own tokens, not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['STS_SECRET_CRUD.scope', "serviceSubject('web')"],
+  },
+  'services/sts/src/secret-crud/staff-token.ts': {
+    reason:
+      'STS secret CRUD (Step 14): verifies the staff member UTS access token (audience sts, scope sts:secret-crud, kilo-web session) with @kilocode/verify against the UTS key set and the signed revocation feed, so approvals rest on UTS, not on the web BFF; a third-party issuer check inside STS, not a phase 4 verifier',
+    signals: { 'verify-library': 1 },
+    pins: ["feed: 'refresh'", "client_id: z.literal('kilo-web')"],
+  },
   'services/uts/src/dev.ts': {
     reason: 'Local UTS entrypoint checks a fixture handoff against a synthetic account',
     signals: { primitive: 1 },
@@ -620,6 +632,12 @@ const EXCEPTIONS = {
       "{ name: 'ECDSA', hash: 'SHA-256' }, key, raw, nonce",
     ],
   },
+  'services/uts/src/signin/device/verification.ts': {
+    reason:
+      'UTS, the issuer: the device approval page compares a session-bound page binding MAC it minted itself to hold the user code to one device code; not a Kilo API credential accepted by a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: ['timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))'],
+  },
   'services/uts-feed/src/https-auth.ts': {
     reason:
       'UTS feed Worker (design section 5.6): the HTTPS revocation feed admits STS service tokens for the uts-feed audience through the phase 2 library under UTS_FEED_HTTPS_WORKLOADS; not a phase 4 surface',
@@ -675,7 +693,7 @@ test('services/pages is verified in the pinned nteract/nteract source', () => {
     [],
     'the Pages service source lives in the pinned repository'
   );
-  assert.ok(hasHit(external.webSide), 'the web app still checks the Pages exchange secret');
+  assert.ok(hasHit(external.webSide), 'the web app still verifies the Pages scoped token');
 });
 
 test('every credential check outside the listed surfaces is classified', () => {

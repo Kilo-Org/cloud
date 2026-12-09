@@ -68,6 +68,22 @@ function tokenParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Bitbucket runtime token resolver', () => {
+  it('releases a grant-bearing workspace to internal callers without the fallback requirement', async () => {
+    const deps = dependencies();
+
+    await expect(
+      listBitbucketRepositories(
+        {} as CloudflareEnv,
+        { userId: 'member-1', orgId: organizationId },
+        deps
+      )
+    ).resolves.toMatchObject({ status: 'available' });
+    expect(deps.authorizationService.getAuthorization).toHaveBeenCalledWith({
+      userId: 'member-1',
+      orgId: organizationId,
+    });
+  });
+
   it('requires an organization before static credential lookup', async () => {
     const deps = dependencies();
 

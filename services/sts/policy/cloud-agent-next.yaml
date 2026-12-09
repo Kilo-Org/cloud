@@ -15,6 +15,10 @@
 # requests at the web app, and sends its callbacks: bot session, security analysis and code review
 # agent status to the web app, execution to Webhook Agent Ingest, and analysis and remediation to
 # Security Auto Analysis, one scope each.
+#
+# It also mints the GitHub egress REST service token for the hosted-workspace pull-request read,
+# only for an enrolled workspace organization. Sandbox traffic keeps its provider route; nothing in
+# this Worker forwards a sandbox-selected GitHub request through the shared egress.
 workload: cloud-agent-next
 environments:
   - production
@@ -23,12 +27,21 @@ identity:
 secrets:
   - NEXTAUTH_SECRET
   - AGENT_ENV_VARS_PRIVATE_KEY
+  - R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID
   - R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY
+  # AWS BYOC onboarding and every EC2 launch or resume: the bootstrap principal, its role, the
+  # pinned release manifest and the approved host images.
+  - AWS_BYOC_CREDENTIALS
+  - AWS_BYOC_KILO_ROLE_ARN
+  - AWS_EC2_BYOC_RELEASE
+  - AWS_EC2_HOST_AMI_IDS
 audiences:
   - web
   - webhook-agent-ingest
   - security-auto-analysis
   - uts
+  - github-egress-rest
+  - session-sync
 scopes:
   - web:byoc-credentials.read
   - web:byoc-credentials.write
@@ -42,6 +55,9 @@ scopes:
   - webhook-agent-ingest:execution.callback
   - security-auto-analysis:analysis.callback
   - security-auto-analysis:remediation.callback
+  - session-sync:hosted-lifecycle.write
+  - session-sync:summaries.read
+  - github-egress-rest:cloud-agent-next
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify
   - uts:preview-session.issue

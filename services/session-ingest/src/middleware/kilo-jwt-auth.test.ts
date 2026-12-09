@@ -8,6 +8,7 @@ import {
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import {
   clearSecretCacheForTest,
   signKiloToken,
@@ -17,6 +18,7 @@ import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
@@ -24,7 +26,9 @@ import {
 
 import {
   kiloJwtAuthMiddleware,
+  selectUtsActiveSessionsRoute,
   selectUtsCliRoute,
+  selectUtsDiffRoute,
   selectUtsUserRoute,
   type KiloJwtAuthVariables,
 } from './kilo-jwt-auth';
@@ -43,6 +47,12 @@ const dbState = vi.hoisted(() => ({
   downstreamCalls: 0,
 }));
 const getWorkerDbMock = vi.hoisted(() => vi.fn());
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: getWorkerDbMock.mockImplementation(() => ({
@@ -146,6 +156,7 @@ type TestEnv = {
   CONNECTION_TICKET_DO: TicketStore['namespace'];
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
+  NEXTAUTH_SECRET_PROD?: { get: () => Promise<string | null> };
 };
 
 function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketStore()): TestEnv {
@@ -159,12 +170,14 @@ function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketSto
 function makeApp() {
   const app = new Hono<{ Bindings: TestEnv; Variables: KiloJwtAuthVariables }>();
   app.on('GET', '/api/me', selectUtsUserRoute('read'));
+  app.on('GET', '/api/session/:sessionId/diff', selectUtsUserRoute('read'), selectUtsDiffRoute());
   app.on(
     'POST',
     ['/api/user/web-ticket', '/api/user/web-subscription-ticket'],
     selectUtsUserRoute('connect')
   );
   app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+  app.on('GET', '/api/sessions/active', selectUtsActiveSessionsRoute());
   app.on('GET', '/api/user/cli', selectUtsCliRoute());
   app.use('/api/*', kiloJwtAuthMiddleware);
   app.get('/api/me', c => {
@@ -180,6 +193,11 @@ function makeApp() {
   app.get('/api/instances/active', c => {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id'), instances: [] });
+  });
+  app.get('/api/sessions/active', c => c.json({ user_id: c.get('user_id') }));
+  app.get('/api/session/:sessionId/diff', c => {
+    dbState.downstreamCalls++;
+    return c.json({ user_id: c.get('user_id'), userBearer: c.get('userBearer') ?? null });
   });
   app.get('/api/user/cli', c => {
     dbState.downstreamCalls++;
@@ -337,6 +355,7 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.queries = 0;
     dbState.downstreamCalls = 0;
     getWorkerDbMock.mockClear();
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   });
 
   it('keeps the legacy verifier for a legacy bearer on the active-sessions read', async () => {
@@ -348,6 +367,50 @@ describe('kiloJwtAuthMiddleware', () => {
     const response = await request(await signUserToken('pepper-current'), { env }).response;
     expect(response.status).toBe(200);
     expect(dbState.queries).toBe(1);
+  });
+
+  // One production fixture for the whole isolate: the gate binds the first feed it reads.
+  let connectFixture: Promise<UtsFixture> | undefined;
+
+  it('serves the native diff scope on the diff path alone', async () => {
+    // Production, and shared with the relay-ticket tests below: the gate holds one verifier per
+    // environment for the whole isolate, so every production token in this file must come from
+    // one fixture.
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:sessions.diff',
+      client_id: 'kilo-mobile',
+    };
+    const diffToken = await fixture.mint(claims);
+    const diffPath = '/api/session/ses_abc/diff';
+
+    const diff = await request(diffToken, { env, path: diffPath }).response;
+    expect(diff.status).toBe(200);
+    expect(await diff.json()).toEqual({ user_id: 'usr_123', userBearer: 'uts' });
+
+    // The diff scope opens the diff and no other read: the transcript stays behind the read scope.
+    expect((await request(diffToken, { env }).response).status).toBe(403);
+
+    // A read credential keeps the diff access it had before the diff scope existed.
+    const readToken = await fixture.mint({
+      ...claims,
+      scope: 'session-ingest:sessions.read',
+      client_id: 'kilo-cli',
+    });
+    expect((await request(readToken, { env, path: diffPath }).response).status).toBe(200);
+
+    // Another client cannot hold the diff scope, whatever its token says.
+    const foreign = await fixture.mint({ ...claims, client_id: 'kilo-web' });
+    expect((await request(foreign, { env, path: diffPath }).response).status).toBe(403);
   });
 
   it('uses one signed UTS bootstrap, verifies warm locally and never falls back to legacy', async () => {
@@ -446,8 +509,49 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(legacySecret).not.toHaveBeenCalled();
   });
 
-  // The Worker's gate holds the first feed it reads for the isolate, so both mints share one.
-  let connectFixture: Promise<UtsFixture> | undefined;
+  it('enforces the organization SSO policy on an interactive organization token', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(await refused.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    const admitted = await request(await fixture.mint({ ...claims, amr: ['sso'] }), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+    expect(admitted.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId,
+      amr: ['sso'],
+    });
+  });
+
   it.each(['/api/user/web-ticket', '/api/user/web-subscription-ticket'])(
     'admits the right live.connect client at the %s relay ticket mint and preserves legacy tickets',
     async path => {

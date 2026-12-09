@@ -4,6 +4,7 @@ import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
   organizations,
+  organization_sso_domains,
   external_side_effect_outbox,
   organization_audit_logs,
   organization_invitations,
@@ -23,6 +24,7 @@ import {
   addSsoUserToOrganization,
   updateUserRoleInOrganization,
   inviteUserToOrganization,
+  hashOrganizationInviteToken,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   CHILD_ORGANIZATION_ACCEPT_REQUIRES_PARENT_MEMBER,
   getOrganizationMembers,
@@ -696,10 +698,10 @@ describe('Organizations', () => {
       async (accountKind, role) => {
         const owner = await insertTestUser();
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const email = `jit-invite-${accountKind}-${role}@example.com`;
         const invitation = await inviteUserToOrganization(organization.id, owner.id, email, role);
         const member = await insertTestUser({
@@ -750,10 +752,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'independent-jit@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -789,10 +791,10 @@ describe('Organizations', () => {
           google_user_email: `jit-invite-${status}@example.com`,
         });
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -832,10 +834,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'jit-revoked-after@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -867,10 +869,10 @@ describe('Organizations', () => {
         google_user_email: 'jit-invite-invalid@example.com',
       });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -899,10 +901,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'jit-alias+tag@example.com' });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -936,10 +938,10 @@ describe('Organizations', () => {
         normalized_email: 'jit-stale-old@example.com',
       });
       const organization = await createOrganization('SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -976,10 +978,10 @@ describe('Organizations', () => {
         const member = await insertTestUser({ google_user_email: `jit-scope-${kind}@example.com` });
         const organization = await createOrganization('SSO Org', owner.id);
         const otherOrganization = await createOrganization('Other Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           kind === 'other-org' ? otherOrganization.id : organization.id,
           owner.id,
@@ -1019,10 +1021,10 @@ describe('Organizations', () => {
         const owner = await insertTestUser();
         const member = await insertTestUser({ google_user_email: `jit-race-${order}@example.com` });
         const organization = await createOrganization('SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -1117,10 +1119,10 @@ describe('Organizations', () => {
       const invitee = await insertTestUser({ google_user_email: 'child-sso-invite@example.com' });
       const parent = await createOrganization('Parent Org', owner.id);
       const child = await createOrganization('Child Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, parent.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: parent.id,
+        domain: 'example.com',
+      });
       await addUserToOrganization(parent.id, invitee.id, 'member');
       await db
         .update(organizations)
@@ -1465,6 +1467,27 @@ describe('Organizations', () => {
       expect(uuidRegex.test(invitation.token)).toBe(true);
     });
 
+    test('persists the raw token with its digest for the rolling release', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Digest Only Org', owner.id);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'digest-only@example.com',
+        'member'
+      );
+
+      const stored = await db.query.organization_invitations.findFirst({
+        where: eq(organization_invitations.id, invitation.id),
+      });
+      // Phase 1 dual-writes the raw token so an instance that predates the
+      // digest lookup can still accept the invitation.
+      expect(stored?.token).toBe(invitation.token);
+      expect(stored?.token_hash).toBe(hashOrganizationInviteToken(invitation.token));
+      expect(stored?.token_hash).not.toBe(invitation.token);
+    });
+
     test('should create invitation with owner role', async () => {
       const owner = await insertTestUser();
       const organization = await createOrganization('Test Org', owner.id);
@@ -1774,10 +1797,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'member@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
 
       const invitation = await inviteUserToOrganization(
         organization.id,
@@ -1810,14 +1833,35 @@ describe('Organizations', () => {
       expect(await isOrganizationMember(db, organization.id, invitee.id)).toBe(true);
     });
 
+    test('requires direct SSO authentication for an invitation on a second claimed domain', async () => {
+      const owner = await insertTestUser();
+      const invitee = await insertTestUser({
+        google_user_email: 'second-domain-member@second-multi.example.com',
+      });
+      const organization = await createOrganization('Multi Domain SSO Org', owner.id);
+      await db.insert(organization_sso_domains).values([
+        { organization_id: organization.id, domain: 'first-multi.example.com' },
+        { organization_id: organization.id, domain: 'second-multi.example.com' },
+      ]);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        invitee.google_user_email,
+        'member'
+      );
+      expect(invitation.authentication_requirement).toBe('workos');
+      expect(invitation.sso_source_organization_id).toBe(organization.id);
+    });
+
     test('a fresh direct SSO invitation restores a removed member', async () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'removed@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       await db.insert(organization_membership_removals).values({
         organization_id: organization.id,
         kilo_user_id: invitee.id,
@@ -1870,10 +1914,10 @@ describe('Organizations', () => {
         invitee.google_user_email,
         'member'
       );
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       try {
         await db.insert(external_side_effect_outbox).values({
           invitation_id: invitation.id,
@@ -1934,10 +1978,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'policy@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -1945,9 +1989,8 @@ describe('Organizations', () => {
         'member'
       );
       await db
-        .update(organizations)
-        .set({ sso_domain: null })
-        .where(eq(organizations.id, organization.id));
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organization.id));
       const result = await acceptOrganizationInvite(invitee.id, invitation.token, {
         provider: 'workos',
         ssoSourceOrganizationId: organization.id,
@@ -1960,10 +2003,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'stale@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -2008,10 +2051,10 @@ describe('Organizations', () => {
           google_user_email: `stale-outbox-${createdOffsetMs}@example.com`,
         });
         const organization = await createOrganization('Direct SSO Org', owner.id);
-        await db
-          .update(organizations)
-          .set({ sso_domain: 'example.com' })
-          .where(eq(organizations.id, organization.id));
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'example.com',
+        });
         const invitation = await inviteUserToOrganization(
           organization.id,
           owner.id,
@@ -2107,10 +2150,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'rollback-outbox@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const invitation = await inviteUserToOrganization(
         organization.id,
         owner.id,
@@ -2174,10 +2217,10 @@ describe('Organizations', () => {
       const owner = await insertTestUser();
       const invitee = await insertTestUser({ google_user_email: 'fresh-outbox@example.com' });
       const organization = await createOrganization('Direct SSO Org', owner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: 'example.com' })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'example.com',
+      });
       const [removal] = await db
         .insert(organization_membership_removals)
         .values({
@@ -2680,6 +2723,56 @@ describe('Organizations', () => {
       });
     });
     describe('acceptOrganizationInvite', () => {
+      test('accepts an invitation written with a raw token before the digest cutover', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const organization = await createOrganization('Legacy Invite Org', owner.id);
+        const legacyToken = randomUUID();
+
+        await db.insert(organization_invitations).values({
+          organization_id: organization.id,
+          email: invitee.google_user_email,
+          role: 'member',
+          invited_by: owner.id,
+          token: legacyToken,
+          expires_at: sql`NOW() + INTERVAL '7 days'`,
+        });
+
+        const result = await acceptOrganizationInvite(invitee.id, legacyToken);
+
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.organizationId).toBe(organization.id);
+          expect(result.role).toBe('member');
+        }
+      });
+
+      test('accepts an invitation after its token rotates and drops the previous link', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const other = await insertTestUser();
+        const organization = await createOrganization('Rotated Invite Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'member'
+        );
+
+        // What `resendInvite` does atomically: a new raw token and its digest.
+        const rotated = randomUUID();
+        await db
+          .update(organization_invitations)
+          .set({ token: rotated, token_hash: hashOrganizationInviteToken(rotated) })
+          .where(eq(organization_invitations.id, invitation.id));
+
+        const stale = await acceptOrganizationInvite(other.id, invitation.token);
+        expect(stale).toEqual({ success: false, error: 'Invitation not found' });
+
+        const accepted = await acceptOrganizationInvite(invitee.id, rotated);
+        expect(accepted.success).toBe(true);
+      });
+
       test('should accept valid invitation and add user to organization', async () => {
         const owner = await insertTestUser();
         const invitee = await insertTestUser();
@@ -2708,7 +2801,7 @@ describe('Organizations', () => {
         expect(userOrgs[0].role).toBe('member');
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeDefined();
         expect(storedInvitation?.accepted_at).not.toBeNull();
@@ -3046,7 +3139,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeNull();
 
@@ -3410,7 +3503,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).not.toBeNull();
 
@@ -3447,12 +3540,12 @@ describe('Organizations', () => {
         await acceptOrganizationInvite(invitee1.id, invitation1.token);
 
         const storedInvitation1 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation1.token),
+          where: eq(organization_invitations.id, invitation1.id),
         });
         expect(storedInvitation1?.accepted_at).not.toBeNull();
 
         const storedInvitation2 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation2.token),
+          where: eq(organization_invitations.id, invitation2.id),
         });
         expect(storedInvitation2?.accepted_at).toBeNull();
 

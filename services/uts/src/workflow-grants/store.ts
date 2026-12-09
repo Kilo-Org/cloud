@@ -1,5 +1,11 @@
-import { type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import {
+  deriveMigratedGitForgeGrantId,
+  isCanonicalGitForgeGrantScopeSet,
+  type UtsEnvironment,
+  type UtsOrgRole,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
+import { and, eq, gt, sql, type Column, type SQL } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
 import {
@@ -11,17 +17,29 @@ import {
 } from '../db/client';
 import {
   accounts,
+  auditEvents,
   browserSessions,
   dpopProofs,
-  orgMemberships,
+  retiredWorkflowMigrations,
   revocations,
   workflowGrants,
   workSources,
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import { handleAccountId, workflowGrantBinding } from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
-import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import {
+  browserSessionSatisfiesOrgSso,
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 
 export type WorkflowGrantInput = {
   environment: UtsEnvironment;
@@ -67,8 +85,53 @@ export type MintWorkflowTokenResult =
         | 'purpose_not_allowed';
     };
 
+/**
+ * One audited `git-forge` migration mint: a pre-existing connection's owner and the exact scopes
+ * its live code mints. The caller is the verified STS workload (`web` in production).
+ */
+export type MigrateGitForgeGrantInput = {
+  environment: UtsEnvironment;
+  accountId: string;
+  scopes: readonly string[];
+  org: string | null;
+  /** The instant the connection's owner last authorized it, as the Web backfill read it. */
+  authorizedAt: string;
+  /** The backfill checkpoint's key; the grant id is derived from it, so replays are idempotent. */
+  idempotencyKey: string;
+  migratedByWorkload: string;
+};
+
+export type MigrateGitForgeGrantResult =
+  | { outcome: 'created'; grantId: string }
+  | {
+      outcome:
+        | 'invalid_scopes'
+        | 'invalid_request'
+        | 'subject_not_found'
+        | 'subject_revoked'
+        | 'org_denied'
+        | 'sso_required';
+    };
+
+/**
+ * The fields that identify one migration grant for its revocation: its id, or the request fields
+ * the id is derived from. The derived arm retires a grant the backfill never learned the id of.
+ */
+export type MigratedGitForgeGrantRevocation = {
+  environment: UtsEnvironment;
+  accountId: string;
+  revokedByWorkload: string;
+} & (
+  | { grantId: string }
+  | { idempotencyKey: string; scopes: readonly string[]; org: string | null }
+);
+
 export type WorkflowGrantStore = {
   create(input: WorkflowGrantInput): Promise<CreateWorkflowGrantResult>;
+  /** The audited server-side migration mint of one pre-existing `git-forge` connection. */
+  migrateGitForgeGrant(input: MigrateGitForgeGrantInput): Promise<MigrateGitForgeGrantResult>;
+  /** Ends one migration grant the backfill created; a browser consent is never ended here. */
+  revokeMigratedGitForgeGrant(input: MigratedGitForgeGrantRevocation): Promise<FeedEntry[]>;
   mint(input: MintWorkflowTokenInput): Promise<MintWorkflowTokenResult>;
   /** Ends the organization's Bitbucket workspace access-token grant; see the migration. */
   revokeBitbucketWorkspaceAccessToken(input: {
@@ -91,6 +154,9 @@ export type WorkflowGrantAccess = <Result>(
 const workloadName = /^[a-z][a-z0-9-]{0,62}$/;
 const scopeName = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
 
+/** How far ahead of this server the Web backfill's `authorized_at` may be. */
+const AUTHORIZED_AT_CLOCK_SKEW_MS = 5 * 60_000;
+
 function invalidInput(): never {
   throw new IdentityStoreError('permanent', {
     sqlState: '22023',
@@ -104,10 +170,7 @@ function audiences(scopes: readonly string[]) {
   return scopes.map(scope => scope.slice(0, scope.indexOf(':')));
 }
 
-function allowsScopes(
-  scopes: readonly string[],
-  role: typeof orgMemberships.$inferSelect.role | null
-) {
+function allowsScopes(scopes: readonly string[], role: UtsOrgRole | null) {
   return scopes.every(scope => {
     const subjects = utsScopeEntry(scope)?.subjects;
     return (
@@ -118,13 +181,17 @@ function allowsScopes(
   });
 }
 
-function subjectNotRevoked(
-  issuedAt: typeof browserSessions.handleIssuedAt | typeof workflowGrants.createdAt
-) {
-  return sql<boolean>`(${accounts.revokedBefore} >= ${issuedAt}) is not true
+/**
+ * The subject's own revocation cutoff and its subject-wide revocation row, against `issuedAt`.
+ * The accounts columns are fully qualified: Drizzle drops the table qualifier in a single-table
+ * select, and a bare `"id"` inside the subquery would resolve to `uts.revocations.id`.
+ */
+function subjectNotRevoked(issuedAt: Column | SQL) {
+  return sql<boolean>`(("uts"."accounts"."revoked_before" >= ${issuedAt}) is not true
     and not exists (select 1 from ${revocations}
-      where ${revocations.kind} = 'subject' and ${revocations.subjectId} = ${accounts.id}
-        and ${revocations.revokedBefore} >= ${issuedAt})`;
+      where ${revocations.kind} = 'subject'
+        and ${revocations.subjectId} = "uts"."accounts"."id"
+        and ${revocations.revokedBefore} >= ${issuedAt}))`;
 }
 
 export async function readWorkflowAuthorizer(tx: UtsDb, handleHash: Uint8Array) {
@@ -157,7 +224,8 @@ export async function readWorkflowAuthorizer(tx: UtsDb, handleHash: Uint8Array) 
 export async function createWorkflowGrant(
   tx: UtsDb,
   input: WorkflowGrantInput,
-  sourceBound: boolean
+  sourceBound: boolean,
+  authority: OrgAuthorityAnswer | null
 ): Promise<CreateWorkflowGrantResult> {
   if (
     !workloadName.test(input.purpose) ||
@@ -192,21 +260,12 @@ export async function createWorkflowGrant(
   const { orgId, scopes } = input;
   if (orgId === null) {
     if (!allowsScopes(scopes, null)) return { outcome: 'org_denied' };
-  } else {
-    const [member] = await tx
-      .select({
-        status: orgMemberships.status,
-        role: orgMemberships.role,
-      })
-      .from(orgMemberships)
-      .where(and(eq(orgMemberships.orgId, orgId), eq(orgMemberships.accountId, live.accountId)));
-    if (
-      member?.status !== 'active' ||
-      !allowsScopes(scopes, member.role) ||
-      !(await browserSessionSatisfiesOrgSso(tx, live.id, live.accountId, orgId))
-    ) {
-      return { outcome: 'org_denied' };
-    }
+  } else if (
+    !orgAuthorityIsMember(authority) ||
+    !allowsScopes(scopes, orgAuthorityRole(authority)) ||
+    !browserSessionSatisfiesOrgSso(authority, live)
+  ) {
+    return { outcome: 'org_denied' };
   }
   const grantId = crypto.randomUUID();
   await tx.execute(sql`
@@ -237,6 +296,140 @@ export async function createWorkflowGrant(
   return { outcome: 'created', grantId };
 }
 
+/**
+ * One `git-forge` grant minted for an existing connection, with the creation audit event the
+ * `workflow_grant_creation_audited` trigger requires in the same transaction. The caller is a
+ * verified STS workload (`web` in production), never a browser session: only one connection's
+ * canonical scope set is mintable, and only for a subject the organization still admits and whose
+ * authorization no later revocation outlived.
+ */
+export async function migrateGitForgeGrant(
+  tx: UtsDb,
+  input: MigrateGitForgeGrantInput,
+  authority: OrgAuthorityAnswer | null
+): Promise<MigrateGitForgeGrantResult> {
+  if (!isCanonicalGitForgeGrantScopeSet(input.scopes, input.org))
+    return { outcome: 'invalid_scopes' };
+  const authorizedAt = Date.parse(input.authorizedAt);
+  if (!Number.isFinite(authorizedAt) || authorizedAt > Date.now() + AUTHORIZED_AT_CLOCK_SKEW_MS)
+    return { outcome: 'invalid_request' };
+  const scopes = [...input.scopes].sort();
+  const grantId = await deriveMigratedGitForgeGrantId({
+    environment: input.environment,
+    accountId: input.accountId,
+    org: input.org,
+    scopes,
+    idempotencyKey: input.idempotencyKey,
+  });
+  await lockSubject(tx, input.accountId);
+  const [subject] = await tx
+    .select({
+      status: accounts.status,
+      notRevoked: subjectNotRevoked(sql`${input.authorizedAt}::timestamptz`),
+    })
+    .from(accounts)
+    .where(eq(accounts.id, input.accountId));
+  if (subject?.status !== 'active') return { outcome: 'subject_not_found' };
+  // No grant may outlive a revocation that fell after the connection was authorized.
+  if (!subject.notRevoked) return { outcome: 'subject_revoked' };
+  let role: UtsOrgRole | null = null;
+  if (input.org !== null) {
+    const requirement = selectedOrgSsoRequirement(authority);
+    if (requirement === 'not_member') return { outcome: 'org_denied' };
+    // A backfill never stands in for the SSO sign-in an enforcing organization requires.
+    if (requirement === 'required') return { outcome: 'sso_required' };
+    role = orgAuthorityRole(authority);
+  }
+  if (!allowsScopes(scopes, role)) return { outcome: 'org_denied' };
+  // A retirement that ran while no grant row existed left this cancellation tombstone: a delayed
+  // or replayed mint must never create the grant the backfill already abandoned. The tombstone
+  // names the abandoning account as well as the grant, so a cancellation recorded against another
+  // account never blocks the grant's real owner. The feed entry expires with its 20-minute window,
+  // so the durable table is the answer that outlives it; the feed row still covers a cancellation
+  // an older Worker recorded before the table existed.
+  const [retired] = await tx
+    .select({ grantId: retiredWorkflowMigrations.grantId })
+    .from(retiredWorkflowMigrations)
+    .where(
+      and(
+        eq(retiredWorkflowMigrations.grantId, grantId),
+        eq(retiredWorkflowMigrations.accountId, input.accountId)
+      )
+    )
+    .limit(1);
+  if (retired !== undefined) return { outcome: 'subject_revoked' };
+  const [tombstone] = await tx
+    .select({ id: revocations.id })
+    .from(revocations)
+    .where(and(eq(revocations.kind, 'workflow_grant'), eq(revocations.subjectId, grantId)))
+    .limit(1);
+  if (tombstone !== undefined) return { outcome: 'subject_revoked' };
+  const [existing] = await tx
+    .select({
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      purpose: workflowGrants.purpose,
+      requestingWorkload: workflowGrants.requestingWorkload,
+      allowedScopes: workflowGrants.allowedScopes,
+      status: workflowGrants.status,
+      createdAt: workflowGrants.createdAt,
+      serverMigration: workflowGrants.serverMigration,
+    })
+    .from(workflowGrants)
+    .where(eq(workflowGrants.id, grantId))
+    .limit(1);
+  if (existing !== undefined) {
+    // A replay of the same backfill step addresses the grant it already minted, with no second
+    // grant and no second creation audit. A mismatched or already revoked grant is never
+    // resurrected, so the replay learns the grant is gone.
+    const matches =
+      existing.accountId === input.accountId &&
+      existing.orgId === input.org &&
+      existing.purpose === 'git-forge' &&
+      existing.requestingWorkload === 'web' &&
+      existing.allowedScopes.length === scopes.length &&
+      existing.allowedScopes.every((scope, i) => scope === scopes[i]);
+    if (
+      existing.status === 'active' &&
+      matches &&
+      (existing.serverMigration ||
+        (await isServerMigrationGrant(tx, grantId, input.accountId, existing.createdAt)))
+    ) {
+      return { outcome: 'created', grantId };
+    }
+    return { outcome: 'subject_revoked' };
+  }
+  await tx.execute(sql`
+    insert into ${workflowGrants}
+      (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id, source_bound,
+        server_migration)
+    values (${grantId}, ${input.accountId}, 'git-forge', 'web',
+      'kilo-web', ${sql.param(scopes)}, ${input.org}, false, true)
+  `);
+  await writeAuditEvent(tx, {
+    environment: input.environment,
+    type: 'ai.kilo.uts.workflow_grant.created',
+    classUid: 3002,
+    activityId: 1,
+    outcome: 'success',
+    accountId: input.accountId,
+    actor: { kind: 'workload', id: input.migratedByWorkload },
+    attributes: {
+      clientId: 'kilo-web',
+      clientKind: 'confidential_web',
+      grantId,
+      purpose: 'git-forge',
+      requestingWorkload: 'web',
+      scopes,
+      audiences: audiences(scopes),
+      source: 'server_migration',
+      migratedByWorkload: input.migratedByWorkload,
+      idempotencyKey: input.idempotencyKey,
+    },
+  });
+  return { outcome: 'created', grantId };
+}
+
 /** Revoke and record the bearer feed entry together before the enclosing audit and commit. */
 export async function revokeWorkflowGrant(tx: UtsDb, grantId: string, accountId?: string) {
   const [ended] = await tx
@@ -258,6 +451,34 @@ export async function revokeWorkflowGrant(tx: UtsDb, grantId: string, accountId?
     `);
   }
   return ended;
+}
+
+/**
+ * Whether the named account's grant carries the creation audit event the audited migration wrote.
+ * The grant's own transaction timestamp bounds the read to its one audit partition, and a browser
+ * consent has a session instead of `source: server_migration`.
+ */
+async function isServerMigrationGrant(
+  tx: UtsDb,
+  grantId: string,
+  accountId: string,
+  createdAt: string
+): Promise<boolean> {
+  const [migrated] = await tx
+    .select({ eventId: auditEvents.eventId })
+    .from(auditEvents)
+    .where(
+      and(
+        sql`${auditEvents.createdAt} between ${createdAt}::timestamptz - interval '1 minute'
+          and ${createdAt}::timestamptz + interval '1 minute'`,
+        eq(auditEvents.eventType, 'ai.kilo.uts.workflow_grant.created'),
+        eq(auditEvents.accountId, accountId),
+        sql`${auditEvents.event} -> 'data' -> 'attributes' ->> 'grantId' = ${grantId}`,
+        sql`${auditEvents.event} -> 'data' -> 'attributes' ->> 'source' = 'server_migration'`
+      )
+    )
+    .limit(1);
+  return migrated !== undefined;
 }
 
 type BitbucketRevocation = { environment: UtsEnvironment; grantId: string; organizationId: string };
@@ -308,11 +529,114 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
   return liveFeedEntries(tx, 'workflow_grant', grantId);
 }
 
-export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrantStore {
+/**
+ * Ends one migration grant for the caller that abandoned its backfill. The grant must be the
+ * `git-forge` grant of the named account, and it must be a server migration: the grant's own
+ * `server_migration` flag proves it for every row minted since the flag existed, and the creation
+ * audit event the migration wrote proves it for an older row while its audit partition is kept. A
+ * grant a browser consented to is never ended here. A second call answers the live feed entry of
+ * the already ended grant. A retirement that finds no row leaves a durable cancellation tombstone
+ * bound to the abandoning account, so a delayed mint of that account can never create that grant
+ * afterwards; another account's cancellation of the same id never blocks the real owner. The
+ * subject lock serializes the retirement against the mint it may cancel.
+ */
+async function revokeMigratedGitForgeGrant(tx: UtsDb, input: MigratedGitForgeGrantRevocation) {
+  let grantId: string;
+  if ('grantId' in input) {
+    grantId = input.grantId.toLowerCase();
+  } else {
+    // The caller may not know the grant id: the same connection fields derive it. A scope set
+    // that names no connection derives no grant.
+    const derivedScopes = [...input.scopes].sort();
+    if (!isCanonicalGitForgeGrantScopeSet(derivedScopes, input.org)) return [];
+    grantId = await deriveMigratedGitForgeGrantId({
+      environment: input.environment,
+      accountId: input.accountId,
+      org: input.org,
+      scopes: derivedScopes,
+      idempotencyKey: input.idempotencyKey,
+    });
+  }
+  await lockSubject(tx, input.accountId);
+  const g = workflowGrants;
+  const [grant] = await tx
+    .select({
+      accountId: g.accountId,
+      purpose: g.purpose,
+      requestingWorkload: g.requestingWorkload,
+      status: g.status,
+      createdAt: g.createdAt,
+      serverMigration: g.serverMigration,
+    })
+    .from(g)
+    .where(eq(g.id, grantId))
+    .for('update');
+  if (grant === undefined) {
+    // No row yet: a delayed or crashed mint may still create this exact grant, so the
+    // abandonment is recorded as a cancellation tombstone the mint refuses to cross. The durable
+    // row outlives the 20-minute feed entry that tells live consumers about the cancellation, and
+    // it names the abandoning account, so no feed row is published: no consumer holds a token for
+    // a grant that never existed, and an ownerless feed row would let a retirement naming another
+    // account block the grant's real owner for its whole window.
+    await tx.execute(sql`
+      insert into ${retiredWorkflowMigrations} (grant_id, account_id)
+      values (${grantId}, ${input.accountId})
+      on conflict (grant_id, account_id) do nothing
+    `);
+    return [];
+  }
+  if (
+    grant.accountId !== input.accountId ||
+    grant.purpose !== 'git-forge' ||
+    grant.requestingWorkload !== 'web'
+  )
+    return [];
+  if (
+    !grant.serverMigration &&
+    !(await isServerMigrationGrant(tx, grantId, grant.accountId, grant.createdAt))
+  )
+    return [];
+  if (grant.status === 'active') {
+    await revokeWorkflowGrant(tx, grantId, grant.accountId);
+    await writeAuditEvent(tx, {
+      environment: input.environment,
+      type: 'ai.kilo.uts.workflow_grant.revoked',
+      classUid: 3002,
+      activityId: 2,
+      outcome: 'success',
+      accountId: grant.accountId,
+      actor: { kind: 'workload', id: input.revokedByWorkload },
+      attributes: { grantIds: [grantId], reason: 'migration_abandoned' },
+    });
+    return feedEntriesOfTransaction(tx);
+  }
+  return liveFeedEntries(tx, 'workflow_grant', grantId);
+}
+
+export function identityStoreWorkflowGrants(
+  store: IdentityStore,
+  ports: AuthorityPorts
+): WorkflowGrantStore {
   return {
-    create: input => store.transaction(tx => createWorkflowGrant(tx, input, false)),
-    mint: input =>
-      store.transaction<MintWorkflowTokenResult>(async tx => {
+    async create(input) {
+      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
+      const authority =
+        accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
+      return store.transaction(tx => createWorkflowGrant(tx, input, false, authority));
+    },
+    async migrateGitForgeGrant(input) {
+      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.org);
+      return store.transaction(tx => migrateGitForgeGrant(tx, input, authority));
+    },
+    revokeMigratedGitForgeGrant: input =>
+      store.transaction(tx => revokeMigratedGitForgeGrant(tx, input)),
+    async mint(input) {
+      const binding = await store.drizzle(db => workflowGrantBinding(db, input.grantId));
+      const authority =
+        binding === null
+          ? null
+          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      return store.transaction<MintWorkflowTokenResult>(async tx => {
         const { workload, scope, purposes, lifetimeSeconds } = input;
         const grantId = input.grantId.toLowerCase();
         const [grant] = await tx
@@ -324,21 +648,12 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
             scopes: workflowGrants.allowedScopes,
             grantStatus: workflowGrants.status,
             accountStatus: accounts.status,
-            memberStatus: orgMemberships.status,
-            role: orgMemberships.role,
             notRevoked: subjectNotRevoked(workflowGrants.createdAt),
             bound: sql<boolean>`${workflowGrants.sourceBound} or ${workSources.grantId} is not null`,
           })
           .from(workflowGrants)
           .innerJoin(accounts, eq(accounts.id, workflowGrants.accountId))
           .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
-          .leftJoin(
-            orgMemberships,
-            and(
-              eq(orgMemberships.orgId, workflowGrants.orgId),
-              eq(orgMemberships.accountId, workflowGrants.accountId)
-            )
-          )
           .where(eq(workflowGrants.id, grantId));
         if (grant?.bound) return { outcome: 'grant_inactive' };
         if (
@@ -363,7 +678,8 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
                     : !purposes.includes(grant.purpose)
                       ? 'purpose_not_allowed'
                       : grant.orgId !== null &&
-                          (grant.memberStatus !== 'active' || !allowsScopes([scope], grant.role))
+                          (!orgAuthorityIsMember(authority) ||
+                            !allowsScopes([scope], orgAuthorityRole(authority)))
                         ? 'membership_denied'
                         : 'issued';
         const tokenId = outcome === 'issued' ? crypto.randomUUID() : null;
@@ -402,7 +718,8 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
           orgId: grant.orgId,
           purpose: grant.purpose,
         };
-      }),
+      });
+    },
     revokeBitbucketWorkspaceAccessToken: input =>
       store.transaction(tx => revokeBitbucketGrant(tx, input, false)),
     revokeBitbucketCodeReview: input =>
@@ -413,8 +730,11 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function workflowGrantAccess(
   connectionString: string,
-  context: WaitUntil
+  context: WaitUntil,
+  ports: AuthorityPorts
 ): WorkflowGrantAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreWorkflowGrants(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreWorkflowGrants(store, ports))
+    );
 }

@@ -14,6 +14,23 @@ export function generateSessionId(): SessionId {
 export const CODE_REVIEW_PLATFORM = 'code-review';
 
 /**
+ * The STS workload of `services/code-review-infra`. Only this caller (or a
+ * `code-review` bot work grant) may combine a sandbox allocation with the
+ * code-review origin; a public request keeps the rejection.
+ */
+export const CODE_REVIEW_WORKLOAD = 'kilo-code-review-worker';
+
+export function isTrustedCodeReviewAllocationOrigin(input: {
+  internalServiceWorkload?: string;
+  botGrantPlatform?: string;
+}): boolean {
+  return (
+    input.internalServiceWorkload === CODE_REVIEW_WORKLOAD ||
+    input.botGrantPlatform === CODE_REVIEW_PLATFORM
+  );
+}
+
+/**
  * The one place a Session DO is named (spec §3): `ownerId:sessionId`. The Worker
  * stub and both V2 DOs must address the same instance through this function.
  */

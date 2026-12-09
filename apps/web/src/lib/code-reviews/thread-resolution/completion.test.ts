@@ -4,7 +4,7 @@ const mockGetManualConfig = jest.fn();
 const mockEnsureGitLabInstance = jest.fn();
 const mockGetProjectToken = jest.fn();
 const mockFetchGitLabUser = jest.fn();
-const mockGetGitHubAppCredentials = jest.fn();
+const mockGetGitHubAppBotUserId = jest.fn(() => '4242');
 const mockFetchGitHubInstallationDetails = jest.fn();
 const mockReadGitHubChangedPaths = jest.fn();
 const mockRecheckGitHub = jest.fn();
@@ -39,12 +39,24 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabUser: (...args: unknown[]) => mockFetchGitLabUser(...args),
 }));
 
-jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
-  getGitHubAppCredentials: (...args: unknown[]) => mockGetGitHubAppCredentials(...args),
-}));
+jest.mock('@/lib/integrations/platforms/github/app-identity', () => {
+  class GitHubAppIdentityError extends Error {
+    readonly reason: string;
+
+    constructor(reason: string) {
+      super(reason);
+      this.name = 'GitHubAppIdentityError';
+      this.reason = reason;
+    }
+  }
+
+  return {
+    getGitHubAppBotUserId: () => mockGetGitHubAppBotUserId(),
+    GitHubAppIdentityError,
+  };
+});
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
-  getGitHubAppBotUserId: jest.fn().mockResolvedValue('4242'),
   fetchGitHubInstallationDetails: (...args: unknown[]) =>
     mockFetchGitHubInstallationDetails(...args),
 }));
@@ -75,6 +87,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
+import { GitHubAppIdentityError } from '@/lib/integrations/platforms/github/app-identity';
 import { resolveConfirmedReviewThreads } from './completion';
 
 const PREVIOUS = 'a'.repeat(40);
@@ -166,7 +179,6 @@ beforeEach(() => {
     config: { auto_resolve_fixed_threads: true },
   });
   mockResolveIntegration.mockResolvedValue(integration());
-  mockGetGitHubAppCredentials.mockResolvedValue({ appId: '42' });
   mockFetchGitHubInstallationDetails.mockResolvedValue({
     permissions: { pull_requests: 'write' },
   });
@@ -202,10 +214,41 @@ describe('resolveConfirmedReviewThreads', () => {
       config: { auto_resolve_fixed_threads: false },
     });
     await resolveConfirmedReviewThreads(params());
+    expect(mockGetGitHubAppBotUserId).not.toHaveBeenCalled();
+    expect(mockFetchGitHubInstallationDetails).not.toHaveBeenCalled();
     expect(mockResolveGitHub).not.toHaveBeenCalled();
     expect(mockLog).toHaveBeenCalledWith(
       'code_review_thread_resolution_opt_in_off',
       expect.objectContaining({ reviewId: 'review-1' })
+    );
+  });
+
+  it('stops when the setting is missing after dispatch', async () => {
+    mockGetAgentConfig.mockResolvedValue({ config: {} });
+    await resolveConfirmedReviewThreads(params());
+    expect(mockGetGitHubAppBotUserId).not.toHaveBeenCalled();
+    expect(mockFetchGitHubInstallationDetails).not.toHaveBeenCalled();
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_opt_in_off',
+      expect.objectContaining({ reviewId: 'review-1' })
+    );
+  });
+
+  it('stops before a provider call when the app identity is not verified', async () => {
+    mockGetGitHubAppBotUserId.mockImplementationOnce(() => {
+      throw new GitHubAppIdentityError('app_id_unknown');
+    });
+    await resolveConfirmedReviewThreads(params());
+    expect(mockFetchGitHubInstallationDetails).not.toHaveBeenCalled();
+    expect(mockRecheckGitHub).not.toHaveBeenCalled();
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_integration_unavailable',
+      expect.objectContaining({
+        reason: 'app_identity_unverified',
+        identityReason: 'app_id_unknown',
+      })
     );
   });
 

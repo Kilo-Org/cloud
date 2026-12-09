@@ -3679,7 +3679,8 @@
       "alreadyMember": "He mema kē tēnei tangata o tēnei rōpū.",
       "seatsFull": "Kei te whakamahia ngā tūru katoa ({{used}}/{{total}}). Tonoa tētahi rangatira o te rōpū kia tāpiri tūru anō i mua i te pōwhiri i ētahi atu mema.",
       "seatsFullCanInviteBilling": "Kei te whakamahia ngā tūru katoa ({{used}}/{{total}}). Ka taea tonu e koe te pōwhiri i ngā kaiwhakahaere utu, i te mea kāore rātou e whakapau i tētahi tūru.",
-      "noSeatsAvailable": "Kei te whakamahia ngā tūru katoa. Tonoa tētahi rangatira o te rōpū kia tāpiri tūru anō i mua i te pōwhiri i ētahi atu mema."
+      "noSeatsAvailable": "Kei te whakamahia ngā tūru katoa. Tonoa tētahi rangatira o te rōpū kia tāpiri tūru anō i mua i te pōwhiri i ētahi atu mema.",
+      "oneTimeLinkNote": "Tuaritia, tāruatia rānei tēnei hononga pōwhiri i mua i te katinga."
     },
     "invoices": {
       "downloadA11y": "Tīkina ake te nama {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Kāore i taea tēnei pūrere te manatoko. Whakamātau anō.",
     "couldNotOpenBrowser": "Kāore i taea te whakatuwhera i te pūtirotiro. Whakamātau anō.",
     "signInTimedOut": "Kua pau te wā mō te takiuru. Whakamātau anō.",
-    "tooManySignInAttempts": "He nui rawa ngā whakamātau takiuru. Tatari, ka whakamātau anō."
+    "tooManySignInAttempts": "He nui rawa ngā whakamātau takiuru. Tatari, ka whakamātau anō.",
+    "emailLinkSent": "Kua tukuna e mātou he hononga takiuru ki tō īmēra. Whakatuwheratia kia takiuru ai, whakamahia rānei te '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kāore ngā waehere takiuru e wātea ana mō tēnei īmēra mō te wā. Whakamahia te hononga takiuru kei tō pounamu īmēra, te '$t(login.moreSignInOptions)' rānei."
   },
   "models": {
     "auto": {

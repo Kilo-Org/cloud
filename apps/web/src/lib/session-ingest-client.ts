@@ -4,6 +4,8 @@ import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { SESSION_INGEST_UNAVAILABLE_ERROR_NAME } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
+import { sessionIngestCredentialRetryAfterSeconds } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -16,6 +18,13 @@ import {
   readTextWithinBudget,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
+import {
+  createWorkerConnectRetryCall,
+  isConnectPhaseFailure,
+  logWorkerConnectProcedure,
+  statusClassOf,
+  type WorkerConnectProcedureOutcome,
+} from '@kilocode/web-shared/lib/worker-connect-retry';
 import {
   toSharedTranscriptMessages,
   type SharedTranscriptMessage,
@@ -203,7 +212,7 @@ export class SessionIngestAuthDeniedError extends Error {
 export class SessionIngestUnavailableError extends Error {
   constructor(readonly retryAfterSeconds: number | null) {
     super('Session Ingest is temporarily unavailable');
-    this.name = 'SessionIngestUnavailableError';
+    this.name = SESSION_INGEST_UNAVAILABLE_ERROR_NAME;
   }
 }
 
@@ -218,12 +227,26 @@ function retryAfterSecondsOf(response: Response): number | null {
 type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare' | 'delete';
 
 /**
+ * The endpoints whose UTS 503 is the worker's documented retryable answer, not
+ * an unexpected one. The transcript page read is the one endpoint a cold UTS
+ * key set refuses this way: the worker names a retry window, the router answers
+ * with it unchanged and counts the occurrence, and the server `beforeSend`
+ * keeps the answer out of the error tracker. Every other endpoint keeps
+ * reporting its 503.
+ */
+const RETRYABLE_UTS_UNAVAILABLE_ENDPOINTS: ReadonlySet<SessionIngestFailureEndpoint> = new Set([
+  'messagesPage',
+]);
+
+/**
  * The error one refused Session Ingest answer becomes.
  *
  * The selected UTS arm keeps the worker's meaning: 401 is a typed auth denial
  * and 503 is retryable unavailability with the worker's `Retry-After`. Its body
  * is never read, so no worker text reaches a client, an error message or
  * Sentry. The legacy arm keeps today's error text, which includes the body.
+ * A retryable unavailability on an endpoint that expects it is returned without
+ * a capture here; the router that owns the procedure records the occurrence.
  */
 async function sessionIngestFailure(
   response: Response,
@@ -241,6 +264,12 @@ async function sessionIngestFailure(
         : response.status === 503
           ? new SessionIngestUnavailableError(retryAfterSecondsOf(response))
           : new Error(`${label} failed: ${response.status} ${response.statusText}`);
+    if (
+      error instanceof SessionIngestUnavailableError &&
+      RETRYABLE_UTS_UNAVAILABLE_ENDPOINTS.has(endpoint)
+    ) {
+      return error;
+    }
     captureException(error, {
       tags: { source: 'session-ingest-client', endpoint },
       extra: { sessionId, status: response.status },
@@ -289,15 +318,17 @@ export function sessionIngestTrpcError(message: string, cause: unknown): TRPCErr
 
 /**
  * The `Retry-After` a session-ingest procedure failure asks for, for the route
- * adapter's `responseMeta`; empty otherwise.
+ * adapter's `responseMeta`; empty otherwise. A worker's own 503 names its retry
+ * window, and so does the typed interactive-credential answer.
  */
 export function sessionIngestResponseHeaders(errors: readonly TRPCError[]): Record<string, string> {
   for (const error of errors) {
-    if (
-      error.cause instanceof SessionIngestUnavailableError &&
-      error.cause.retryAfterSeconds !== null
-    ) {
-      return { 'Retry-After': String(error.cause.retryAfterSeconds) };
+    const retryAfterSeconds =
+      error.cause instanceof SessionIngestUnavailableError
+        ? error.cause.retryAfterSeconds
+        : sessionIngestCredentialRetryAfterSeconds(error);
+    if (retryAfterSeconds !== null) {
+      return { 'Retry-After': String(retryAfterSeconds) };
     }
   }
   return {};
@@ -389,6 +420,11 @@ export type SessionMessagesPageOptions = {
    * own. Omitted means the full {@link CONTROL_PLANE_UPSTREAM_BUDGET_MS}.
    */
   budgetMs?: number;
+  /**
+   * The caller's cancellation signal. It bounds the fetch and the response
+   * body read, so a client that gave up is not kept transferring a transcript.
+   */
+  signal?: AbortSignal;
 };
 
 export type SessionMessagesPageResult = {
@@ -431,6 +467,7 @@ export async function fetchSessionMessagesPage(
   }`;
 
   const { progress } = options;
+  const signal = options.signal;
   const budgetMs = options.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const deadlineAt = Date.now() + budgetMs;
   const { token, ...transport } = await withinBudget(
@@ -438,53 +475,129 @@ export async function fetchSessionMessagesPage(
     deadlineAt - Date.now(),
     'credential'
   );
-  if (progress) progress.pendingPhase = 'session_ingest_history_headers';
-  const response = await fetchWithinBudget(
-    url,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-      ...transport,
-    },
-    { budgetMs: deadlineAt - Date.now() }
-  );
-
-  if (response.status === 404) {
-    return null;
-  }
-
-  if (progress) progress.pendingPhase = 'session_ingest_history_body';
-  if (!response.ok) {
-    throw await sessionIngestFailure(
-      response,
-      'messagesPage',
-      'Session ingest messages page',
-      sessionId,
-      typeof credential !== 'string',
-      () => readTextWithinBudget(response, deadlineAt - Date.now(), budgetMs)
-    );
-  }
-
-  const parsed = SessionMessagesPageResponseSchema.safeParse(
-    await readJsonWithinBudget(response, deadlineAt - Date.now(), budgetMs)
-  );
-  if (!parsed.success) {
-    const error = new Error(
-      `Session ingest messages page returned an unexpected response: ${parsed.error.message}`
-    );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
-      extra: { sessionId, issues: parsed.error.issues },
+  // A transcript page is an idempotent read: one replay after a connect that
+  // delivered nothing recovers a transient stall inside the same
+  // messages-page budget. The handle records whether a replay was dispatched,
+  // so a procedure outcome is logged only for a retried call.
+  const retry = createWorkerConnectRetryCall({
+    destination: 'session-ingest',
+    procedure: 'session_messages_page',
+  });
+  let retryOutcomeLogged = false;
+  const logRetryOutcome = (outcome: WorkerConnectProcedureOutcome): void => {
+    if (retryOutcomeLogged || !retry.dispatched) return;
+    retryOutcomeLogged = true;
+    logWorkerConnectProcedure({
+      destination: retry.destination,
+      procedure: retry.procedure,
+      ...outcome,
     });
+  };
+
+  try {
+    if (progress) progress.pendingPhase = 'session_ingest_history_headers';
+    let response: Response;
+    try {
+      response = await fetchWithinBudget(
+        url,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          ...transport,
+          signal,
+        },
+        {
+          budgetMs: deadlineAt - Date.now(),
+          connectRetry: retry,
+        }
+      );
+    } catch (error) {
+      // A connection that delivered nothing means the worker was unreachable
+      // for this budget, whether or not a replay fit. Answer it with the typed
+      // fetch timeout the route already maps to the retryable
+      // SERVICE_UNAVAILABLE (503), not a raw transport error it would report as
+      // an internal failure.
+      if (isConnectPhaseFailure(error) && signal?.aborted !== true) {
+        logRetryOutcome({ outcome: 'error', errorKind: 'transport' });
+        throw new ServiceFetchTimeoutError(
+          Math.max(0, deadlineAt - Date.now()),
+          budgetMs,
+          'fetch_headers'
+        );
+      }
+      throw error;
+    }
+
+    if (response.status === 404) {
+      // The resolver turns this null into NOT_FOUND; the read did not complete,
+      // so the replay's terminal outcome is an error, not a completion.
+      logRetryOutcome({
+        outcome: 'error',
+        errorKind: 'transport',
+        statusClass: statusClassOf(response.status),
+      });
+      return null;
+    }
+
+    if (progress) progress.pendingPhase = 'session_ingest_history_body';
+    if (!response.ok) {
+      logRetryOutcome({
+        outcome: 'error',
+        errorKind: 'transport',
+        statusClass: statusClassOf(response.status),
+      });
+      throw await sessionIngestFailure(
+        response,
+        'messagesPage',
+        'Session ingest messages page',
+        sessionId,
+        typeof credential !== 'string',
+        () => readTextWithinBudget(response, deadlineAt - Date.now(), budgetMs, undefined, signal)
+      );
+    }
+
+    const parsed = SessionMessagesPageResponseSchema.safeParse(
+      await readJsonWithinBudget(response, deadlineAt - Date.now(), budgetMs, signal)
+    );
+    if (!parsed.success) {
+      const error = new Error(
+        `Session ingest messages page returned an unexpected response: ${parsed.error.message}`
+      );
+      captureException(error, {
+        tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
+        extra: { sessionId, issues: parsed.error.issues },
+      });
+      throw error;
+    }
+
+    const history = parsed.data.history;
+    if (history !== null && 'kind' in history) {
+      // The worker answered 200 with a typed history failure; the caller still
+      // receives that outcome verbatim, but the replay did not complete.
+      logRetryOutcome({
+        outcome: 'error',
+        errorKind: 'history',
+        failureKind: history.kind,
+      });
+    } else {
+      logRetryOutcome({ outcome: 'completed' });
+    }
+    return {
+      kiloSessionId: parsed.data.kiloSessionId,
+      history,
+      ...(parsed.data.sessionMetadata === undefined
+        ? {}
+        : { sessionMetadata: parsed.data.sessionMetadata }),
+    };
+  } catch (error) {
+    if (error instanceof ServiceFetchTimeoutError) {
+      logRetryOutcome({ outcome: 'expiry' });
+    } else if (signal?.aborted === true) {
+      logRetryOutcome({ outcome: 'cancellation' });
+    } else {
+      logRetryOutcome({ outcome: 'error', errorKind: 'transport' });
+    }
     throw error;
   }
-
-  return {
-    kiloSessionId: parsed.data.kiloSessionId,
-    history: parsed.data.history,
-    ...(parsed.data.sessionMetadata === undefined
-      ? {}
-      : { sessionMetadata: parsed.data.sessionMetadata }),
-  };
 }
 
 const SessionDiffResponseSchema = z.object({

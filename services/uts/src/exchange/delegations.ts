@@ -8,6 +8,12 @@ import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import { deviceSessions, refreshGrants, runtimeDelegations as leases } from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
+import { grantBinding, runtimeDelegationBinding } from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
 import { exchangeDelegated } from '../token/delegated-store';
 
@@ -55,12 +61,23 @@ export type RuntimeDelegations = {
 
 export function runtimeDelegations(
   connectionString: string,
-  context: WaitUntil
+  context: WaitUntil,
+  ports: AuthorityPorts
 ): RuntimeDelegations {
+  const authorityOf = (
+    binding: { accountId: string; orgId: string | null } | null
+  ): Promise<OrgAuthorityAnswer | null> =>
+    binding === null
+      ? Promise.resolve(null)
+      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+
   return {
     create: input =>
-      withIdentityStore(connectionString, context, store =>
-        store.transaction(async tx => {
+      withIdentityStore(connectionString, context, async store => {
+        const authority = await authorityOf(
+          await store.drizzle(db => grantBinding(db, input.grantId))
+        );
+        return store.transaction(async tx => {
           if (
             input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
             input.scope !== KILO_GATEWAY_INFERENCE_SCOPE ||
@@ -91,7 +108,7 @@ export function runtimeDelegations(
           ) {
             return { outcome: 'invalid_grant' };
           }
-          const issuance = await exchangeDelegated(tx, input);
+          const issuance = await exchangeDelegated(tx, input, authority);
           if (issuance.outcome !== 'issued') return issuance;
           await tx.insert(leases).values({
             id: input.id,
@@ -111,11 +128,14 @@ export function runtimeDelegations(
             pepperTag: Buffer.from(input.pepper.tag),
           });
           return issuance;
-        })
-      ),
+        });
+      }),
     renew: ({ environment, actor, id, pepper, issuedAt, maxLifetimeSeconds }) =>
-      withIdentityStore(connectionString, context, store =>
-        store.transaction(async tx => {
+      withIdentityStore(connectionString, context, async store => {
+        const authority = await authorityOf(
+          await store.drizzle(db => runtimeDelegationBinding(db, id))
+        );
+        return store.transaction(async tx => {
           const generation = await lockRuntimePepper(tx, environment);
           if (generation === null) return null;
           const issued = issuedAt.toISOString();
@@ -164,18 +184,22 @@ export function runtimeDelegations(
             const current = await grantAuthority(tx, lease);
             return current?.live &&
               current.scopeHeld &&
-              (await selectedOrgCurrent(tx, lease, current))
+              selectedOrgCurrent(authority, lease, current)
               ? { outcome: 'pepper_unavailable' }
               : null;
           }
           if (!lease.tagMatches) return null;
-          const issuance = await exchangeDelegated(tx, {
-            ...lease,
-            environment,
-            actor,
-            clientKind: 'first_party',
-            subjectIssuedAt: new Date(lease.subjectIssuedAt),
-          });
+          const issuance = await exchangeDelegated(
+            tx,
+            {
+              ...lease,
+              environment,
+              actor,
+              clientKind: 'first_party',
+              subjectIssuedAt: new Date(lease.subjectIssuedAt),
+            },
+            authority
+          );
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({
             outcome: 'issued',
@@ -186,8 +210,8 @@ export function runtimeDelegations(
             org_id: lease.orgId,
             lifetime_seconds: lease.lifetimeSeconds,
           });
-        })
-      ),
+        });
+      }),
     async revoke({ environment, actor, id }) {
       await withIdentityStore(connectionString, context, store =>
         store.drizzle(tx =>

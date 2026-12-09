@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import type { ByokPrivateProviderConnection } from '@kilocode/db/schema-types';
 import {
   ByokPrivateProviderRequestError,
   describeByokPrivateProviderError,
+  fetchByokPrivateProvider,
   fetchByokPrivateProviderModels,
   type ByokPrivateProviderResponse,
 } from './private-provider-upstream';
@@ -34,9 +36,37 @@ describe('describeByokPrivateProviderError', () => {
   });
 });
 
+describe('fetchByokPrivateProvider', () => {
+  test.each([null, 'x-api-key'] as const)(
+    'refuses a credential that cannot be a header value without repeating it (%s)',
+    async apiKeyHeader => {
+      const error = await fetchByokPrivateProvider({
+        url: 'https://llm.example.com/v1/models',
+        method: 'GET',
+        auth: { apiKey: 'header-secret\nX-Injected: 1', apiKeyHeader },
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).not.toContain('header-secret');
+    }
+  );
+});
+
 describe('fetchByokPrivateProviderModels', () => {
   const BASE_URL = 'https://llm.example.com/v1';
   const CREDENTIALS = { type: 'api_key', api_key: 'listing-secret' } as const;
+  const openAiCompatible = (
+    base_url: string
+  ): Extract<ByokPrivateProviderConnection, { type: 'standard' }> => ({
+    type: 'standard',
+    credentials_type: 'api_key',
+    base_url,
+    api_kinds: ['chat_completions'],
+    client_api: 'chat_completions',
+    reasoning_format: 'reasoning-content',
+    send_prompt_cache_key: false,
+    send_max_completion_tokens: false,
+    disable_url_suffix: false,
+  });
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -55,7 +85,10 @@ describe('fetchByokPrivateProviderModels', () => {
 
   const models = (...ids: string[]) => ids.map(id => ({ id }));
   const list = () =>
-    fetchByokPrivateProviderModels({ baseUrl: BASE_URL, credentials: CREDENTIALS });
+    fetchByokPrivateProviderModels({
+      connection: openAiCompatible(BASE_URL),
+      credentials: CREDENTIALS,
+    });
   const internalIds = (result: Awaited<ReturnType<typeof list>>) =>
     result.models.map(model => model.internal_id);
 
@@ -89,14 +122,14 @@ describe('fetchByokPrivateProviderModels', () => {
     );
 
     const result = await fetchByokPrivateProviderModels({
-      baseUrl: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+      connection: openAiCompatible('https://llm.example.com/openai/v1?api-version=preview'),
       credentials: CREDENTIALS,
     });
 
     expect(internalIds(result)).toEqual(['a', 'b']);
     expect(urls).toEqual([
-      'https://acme.openai.azure.com/openai/v1/models?api-version=preview',
-      'https://acme.openai.azure.com/openai/v1/models?api-version=preview&after_id=a&limit=1000',
+      'https://llm.example.com/openai/v1/models?api-version=preview',
+      'https://llm.example.com/openai/v1/models?api-version=preview&after_id=a&limit=1000',
     ]);
   });
 
@@ -107,7 +140,7 @@ describe('fetchByokPrivateProviderModels', () => {
     );
 
     await fetchByokPrivateProviderModels({
-      baseUrl: 'https://llm.example.com/v1?tags=a,b&name=x%20y',
+      connection: openAiCompatible('https://llm.example.com/v1?tags=a,b&name=x%20y'),
       credentials: CREDENTIALS,
     });
 
@@ -224,5 +257,40 @@ describe('fetchByokPrivateProviderModels', () => {
 
     expect(internalIds(result)).toEqual(['a']);
     expect(result.truncated).toBe(true);
+  });
+
+  test('lists Amazon Bedrock models on mantle, where they are imported to', async () => {
+    const urls = mockPages({ data: models('openai.gpt-oss-120b') });
+
+    const result = await fetchByokPrivateProviderModels({
+      connection: { type: 'bedrock', credentials_type: 'api_key', region: 'eu-west-1' },
+      credentials: CREDENTIALS,
+    });
+
+    expect(urls).toEqual(['https://bedrock-mantle.eu-west-1.api.aws/v1/models']);
+    expect(result.models.map(model => model.endpoint)).toEqual(['mantle-chat']);
+  });
+
+  test('refuses provider types without a model list before sending anything', async () => {
+    const urls = mockPages();
+    const unlisted: ByokPrivateProviderConnection[] = [
+      {
+        type: 'vertex',
+        credentials_type: 'service_account',
+        project: 'my-project',
+        location: 'global',
+      },
+      {
+        ...openAiCompatible('https://llm.example.com/v1/chat/completions'),
+        disable_url_suffix: true,
+      },
+    ];
+
+    for (const connection of unlisted) {
+      await expect(
+        fetchByokPrivateProviderModels({ connection, credentials: CREDENTIALS })
+      ).rejects.toThrow(ByokPrivateProviderRequestError);
+    }
+    expect(urls).toEqual([]);
   });
 });

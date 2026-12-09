@@ -4,16 +4,17 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { connect as connectTls } from 'node:tls';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  AwsStackProxyGrant,
-  AwsStackProxyMessage,
-  AwsStackProxyWorkerMessage,
+import {
+  AWS_STACK_PROXY_PROTOCOL_VERSION,
+  type AwsStackProxyGrant,
+  type AwsStackProxyMessage,
+  type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
 import { createStackLink, type LinkSocket } from './stack-link.js';
+import { createOwnershipMonitor } from './stack-proxy.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
-
 const installationId = '00000000-0000-4000-8000-000000000000';
 const nonce = 'n'.repeat(43);
 const grant: AwsStackProxyGrant = {
@@ -134,8 +135,11 @@ describe('stack proxy link', () => {
     expect(socket.url).toBe(`wss://worker.example/aws-stack-proxy/${installationId}/link`);
     await handshake(socket);
     expect(f.prove).toHaveBeenCalledWith(nonce, expect.anything());
-    expect(socket.sent[0]).toEqual({ type: 'proof', protocolVersion: 1, proof });
-    expect(f.stack.grants.lookup('10.0.1.20')?.sandboxId).toBe('sbx_test');
+    expect(socket.sent[0]).toEqual({
+      type: 'proof',
+      protocolVersion: AWS_STACK_PROXY_PROTOCOL_VERSION,
+      proof,
+    });
     socket.receive({ type: 'grant', grant: { ...grant, address: '10.0.1.21' } });
     const order: string[] = [];
     await f.stack.grants.acquire(
@@ -162,6 +166,92 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
+  it('sends proxyVersion and generation in proof and invokes ready/disconnect callbacks', async () => {
+    const onReady = vi.fn();
+    const onDisconnected = vi.fn();
+    const generation = '22222222-2222-4222-8222-222222222222';
+    const f = link({ proxyVersion: '2026.12.08-1', generation, onReady, onDisconnected });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    expect(socket.sent[0]).toEqual({
+      type: 'proof',
+      protocolVersion: AWS_STACK_PROXY_PROTOCOL_VERSION,
+      proof,
+      proxyVersion: '2026.12.08-1',
+      generation,
+    });
+    expect(onReady).toHaveBeenCalledTimes(1);
+    socket.close(4409);
+    expect(onDisconnected).toHaveBeenCalledTimes(1);
+    await f.stop();
+  });
+
+  it('active ownership monitor fences immediately when .10 or EIP is lost or IMDS fails repeatedly', async () => {
+    const onLost = vi.fn();
+    let state: {
+      interfaceId: string;
+      primaryPrivateIp: string;
+      localIpv4s: string[];
+      publicIp?: string;
+    } = {
+      interfaceId: 'eni-0123456789abcdef0',
+      primaryPrivateIp: '10.84.0.25',
+      localIpv4s: ['10.84.0.25', '10.84.0.10'],
+      publicIp: '203.0.113.7',
+    };
+    const monitor = createOwnershipMonitor({
+      readNetworkState: async () => state,
+      proxyAddress: '10.84.0.10',
+      expectedEgressIp: '203.0.113.7',
+      onLost,
+      intervalMs: 60_000,
+    });
+    expect(await monitor.check()).toBe(true);
+    expect(onLost).not.toHaveBeenCalled();
+
+    // Losing EIP must fence immediately so traffic cannot leak over an ephemeral public IP.
+    state = { ...state, publicIp: '198.51.100.99' };
+    expect(await monitor.check()).toBe(false);
+    expect(onLost).toHaveBeenCalledTimes(1);
+    expect(onLost.mock.calls[0]?.[0]).toContain('203.0.113.7');
+    monitor.stop();
+
+    // Losing .10 also fences immediately.
+    const onLostPrivate = vi.fn();
+    const monitor2 = createOwnershipMonitor({
+      readNetworkState: async () => ({
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25'],
+        publicIp: '203.0.113.7',
+      }),
+      proxyAddress: '10.84.0.10',
+      expectedEgressIp: '203.0.113.7',
+      onLost: onLostPrivate,
+      intervalMs: 60_000,
+    });
+    expect(await monitor2.check()).toBe(false);
+    expect(onLostPrivate).toHaveBeenCalledTimes(1);
+    monitor2.stop();
+
+    // Repeated IMDS failures fail closed after maxConsecutiveErrors.
+    const onImdsLost = vi.fn();
+    const monitor3 = createOwnershipMonitor({
+      readNetworkState: async () => {
+        throw new Error('IMDS timeout');
+      },
+      proxyAddress: '10.84.0.10',
+      expectedEgressIp: '203.0.113.7',
+      onLost: onImdsLost,
+      intervalMs: 60_000,
+      maxConsecutiveErrors: 2,
+    });
+    expect(await monitor3.check()).toBe(true);
+    expect(onImdsLost).not.toHaveBeenCalled();
+    expect(await monitor3.check()).toBe(false);
+    expect(onImdsLost).toHaveBeenCalledTimes(1);
+    monitor3.stop();
+  });
   it('closes the link on a message out of order and applies nothing', async () => {
     const f = link();
     const [first] = f.sockets;

@@ -40,6 +40,9 @@ export type BrowserSessionTicket = z.infer<typeof BrowserSessionTicketSchema>;
 
 export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 
+/** The single-use secret-CRUD confirmation code a browser-session mint redeems. */
+export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
+
 /** An effective membership in the organization named by the form's `org` field. */
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({
@@ -47,6 +50,22 @@ export const BrowserInheritedMembershipSchema = z.strictObject({
   role: z.enum(['owner', 'admin']),
 });
 export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
+
+/**
+ * A signed approval-decision binding for one STS secret-CRUD decision (Step 14): the BFF
+ * presents it at the per-session mint of the step-up-gated `sts:secret-crud.approve`
+ * scope, and UTS signs it into the token's `decision_binding` claim, so the approval a
+ * fresh-passkey token authorizes is bound inside the token itself to one request, one
+ * decision and the STS-issued single-use nonce.
+ */
+export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
+export const STS_SECRET_CRUD_APPROVE_SCOPE = 'sts:secret-crud.approve';
+export const BrowserDecisionBindingSchema = z.strictObject({
+  action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+  request_id: z.uuid(),
+  nonce: z.string().min(32).max(128),
+});
+export type BrowserDecisionBinding = z.infer<typeof BrowserDecisionBindingSchema>;
 
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;

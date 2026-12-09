@@ -12,6 +12,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
   gatewaySettingsIneligibleCandidates,
+  kiloRouteIneligibleCandidates,
   type GatewaySettingsRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import { getOpenAiChatGptByokModelIds } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
@@ -27,12 +28,27 @@ import {
   getVercelLanguageModelIdsFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 import {
   getEffectiveModelDecision,
   isModelAllowedForProviderKey,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { resolveByokOnlyProviders } = jest.requireActual<typeof ByokOnlyProvidersModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+  );
+  const { TEST_BYOK_ONLY_PROVIDERS_CONFIG } = jest.requireActual<typeof ByokOnlyProvidersHelper>(
+    '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+  );
+  return {
+    getByokOnlyProvidersConfig: async () => TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(TEST_BYOK_ONLY_PROVIDERS_CONFIG, modelId, isNonTrialEnterprise),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   ...jest.requireActual<object>(
     '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog'
@@ -576,11 +592,16 @@ describe('gatewaySettingsIneligibleCandidates', () => {
     const PRIVATE_PROVIDER_ID = 'private-a1b2c3d4e5';
     const BESPOKE = `${PRIVATE_PROVIDER_ID}/acme/kimi`;
     const privateProvider = {
+      type: 'standard',
+      credentials_type: 'api_key',
       name: 'Acme',
       base_url: 'https://llm.acme.example/v1',
       api_kinds: ['chat_completions'],
-      client_provider: 'openrouter',
+      client_api: 'chat_completions',
       reasoning_format: 'reasoning-details',
+      send_prompt_cache_key: false,
+      disable_url_suffix: false,
+      send_max_completion_tokens: false,
       models: [
         { id: 'acme/kimi', internal_id: 'kimi', context_length: 1, max_completion_tokens: 1 },
       ],
@@ -1041,5 +1062,68 @@ describe('gatewaySettingsIneligibleCandidates', () => {
         expect(claudeBillingLinkTakesRequests).toHaveBeenCalledTimes(1);
       });
     });
+  });
+});
+
+describe('kiloRouteIneligibleCandidates', () => {
+  /** The routing without the caller and key loader, which this variant does not take. */
+  function kiloIneligible(
+    candidateIds: string[],
+    overrides: Partial<Omit<GatewaySettingsRouting, 'caller' | 'loadStoredByokKeys'>> = {}
+  ) {
+    const { caller: _caller, loadStoredByokKeys: _loader, ...kiloRouting } = routing(overrides);
+    return kiloRouteIneligibleCandidates(kiloRouting, candidateIds);
+  }
+
+  it('denies a model no provider serves in the region and keeps one that does', async () => {
+    await expect(kiloIneligible([IN_REGION, US_ONLY])).resolves.toEqual([US_ONLY]);
+  });
+
+  it('denies a model Vercel does not list', async () => {
+    await expect(kiloIneligible([UNLISTED])).resolves.toEqual([UNLISTED]);
+  });
+
+  it('ignores virtual auto model ids and deduplicates candidates', async () => {
+    await expect(
+      kiloIneligible(['kilo-auto/balanced', US_ONLY, US_ONLY, IN_REGION])
+    ).resolves.toEqual([US_ONLY]);
+  });
+
+  it('applies the provider routing settings like the gateway settings check', async () => {
+    await expect(
+      kiloIneligible([GPT], { requestProvider: { only: ['amazon-bedrock'] } })
+    ).resolves.toEqual([GPT]);
+    await expect(kiloIneligible([GPT])).resolves.toEqual([]);
+  });
+
+  it('with no region, denies a model Vercel does not serve and keeps one it serves outside any region', async () => {
+    await expect(kiloIneligible([UNLISTED, US_ONLY], { region: null })).resolves.toEqual([
+      UNLISTED,
+    ]);
+  });
+
+  it('ignores the caller’s keys and connections', async () => {
+    useKeys({ providerId: 'moonshotai' });
+    jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue(['moonshotai']);
+    jest.mocked(getModelGatewayUserByokProviders).mockResolvedValue(['vercel-ai-gateway']);
+    jest.mocked(claudeBillingLinkTakesRequests).mockResolvedValue(true);
+    jest.mocked(getOpenAiChatGptByokModelIds).mockResolvedValue(new Set([GPT_US_ONLY]));
+
+    await expect(
+      kiloIneligible([CLAUDE_US_ONLY, US_ONLY, GPT_US_ONLY, IN_REGION], { apiKind: 'responses' })
+    ).resolves.toEqual([CLAUDE_US_ONLY, US_ONLY, GPT_US_ONLY]);
+
+    expect(readStoredKeys).not.toHaveBeenCalled();
+    expect(getModelInferenceUserByokProviders).not.toHaveBeenCalled();
+    expect(getModelGatewayUserByokProviders).not.toHaveBeenCalled();
+    expect(claudeBillingLinkTakesRequests).not.toHaveBeenCalled();
+    expect(getOpenAiChatGptByokModelIds).not.toHaveBeenCalled();
+  });
+
+  it('denies what the caller-aware check exempts for a connection or key', async () => {
+    jest.mocked(claudeBillingLinkTakesRequests).mockResolvedValue(true);
+
+    await expect(ineligible([CLAUDE_US_ONLY], withKeys())).resolves.toEqual([]);
+    await expect(kiloIneligible([CLAUDE_US_ONLY])).resolves.toEqual([CLAUDE_US_ONLY]);
   });
 });

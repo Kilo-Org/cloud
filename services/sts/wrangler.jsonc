@@ -33,6 +33,8 @@
     "traces": { "enabled": false },
   },
   "logpush": true,
+  // Names the deployed Worker version to the audit row a policy change writes.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   // Starts the refresher after a deploy without waiting for a read (README).
   "triggers": { "crons": ["*/5 * * * *"] },
   "routes": [
@@ -40,6 +42,17 @@
       "pattern": "sts.kiloapps.io",
       "zone_name": "kiloapps.io",
       "custom_domain": true,
+    },
+  ],
+  // The UTS verifier sources (staff tokens): the key set and the signed revocation feed. STS
+  // reads the verifier methods only; the feed admits this deployed name in production
+  // (services/uts-feed/src/reader.ts).
+  "services": [
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "sts" },
     },
   ],
   "vars": {
@@ -56,6 +69,12 @@
     "MANAGER_IDENTITY_ID": "c531ad9b-eec9-4f93-b173-e14d3d94f6ef",
     // The identity that reads /ci/minting (README "Cloudflare deploy tokens").
     "MINTING_MANAGER_IDENTITY_ID": "8b68c33e-49fe-4588-9fe8-9c4242337b42",
+    // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
+    "CRUD_MANAGER_IDENTITY_ID": "f9b0b8c4-63ea-4ccc-90db-399108df97d5",
+    "SECRET_CRUD_SUPER_ADMINS": "bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048",
+    "SECRET_CRUD_STAFF": "f255e8f9-4073-4cf9-917a-3222ed53d299,3ddeda1e-f1fe-497a-8d0e-5808160073b0,01ff4a6c-94ad-4262-8294-e36f03a7f3d4,oauth/google:110119083409020777232,2bbc9955-5dc2-428c-a353-be59d89a8130,e3719637-c3de-4fed-9418-3d6e6bf83e1c,2d28a93d-85d4-48bf-94a8-963a02da25fa,1a69559e-029c-48f3-bffc-8a5c5c05efe3,99895b37-9d98-4480-81b1-0575ed4d85ab,2c954f49-b030-4426-9863-5eacff6de078,f630cb28-efe9-45bd-900a-c1a4eae5e78e",
+    // The delete gate queries kilo-audit + cloudflare-logpush via the Axiom US regional edge domain.
+    "AXIOM_EDGE_URL": "https://us-east-1.aws.edge.axiom.co/v1/query/_apl",
     // Durable Objects hold secret material, so production and staging pin them to the EU.
     "DO_JURISDICTION": "eu",
     // Emergency removal of a service-token signing key: comma list of kids (README runbook).
@@ -65,7 +84,7 @@
     // Cloudflare account STS mints CI deploy tokens in; empty mints none (README "Cloudflare deploy tokens").
     "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     // JSON map of CI DB migration lease targets (README "Database migration leases"); empty turns leases off.
-    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.ngggrkxdmuyzmfcuopql.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
+    "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.ngggrkxdmuyzmfcuopql.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"app-readonly\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"app-dml\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.nfgbhsncmleckmvzblyn.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit" }],
@@ -91,6 +110,7 @@
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
       { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
       { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
+      { "name": "STS_SECRET_CRUD_DO", "class_name": "SecretCrudDO" },
     ],
   },
   "migrations": [
@@ -103,11 +123,13 @@
     { "tag": "v7", "new_sqlite_classes": ["GithubAppTokenDO"] },
     { "tag": "v8", "new_sqlite_classes": ["DbMigrationLeaseDO"] },
     { "tag": "v9", "deleted_classes": ["LeaseDO"] },
+    { "tag": "v10", "new_sqlite_classes": ["SecretCrudDO"] },
   ],
   "env": {
     "staging": {
       "name": "sts-staging",
       "logpush": true,
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "triggers": { "crons": ["*/5 * * * *"] },
       "workers_dev": false,
       "routes": [
@@ -115,6 +137,15 @@
           "pattern": "sts-staging.kiloapps.io",
           "zone_name": "kiloapps.io",
           "custom_domain": true,
+        },
+      ],
+      // The staging feed deployment, under this block's own deployed name.
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-staging",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "sts-staging" },
         },
       ],
       "vars": {
@@ -126,10 +157,15 @@
         "MANAGER_IDENTITY_ID": "5bb6ddef-1c61-4bb2-ba3f-8af511fed4f4",
         // The identity that reads /ci/minting (README "Cloudflare deploy tokens").
         "MINTING_MANAGER_IDENTITY_ID": "bf38ee5d-6a46-4f64-8536-f40dbbe126b6",
+        // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
+        "CRUD_MANAGER_IDENTITY_ID": "",
+        "SECRET_CRUD_SUPER_ADMINS": "",
+        "SECRET_CRUD_STAFF": "",
         "DO_JURISDICTION": "eu",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
         "GITHUB_APP_RELAY_URL": "",
         "CF_DEPLOY_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
+        "AXIOM_EDGE_URL": "https://us-east-1.aws.edge.axiom.co/v1/query/_apl",
         "DB_MIGRATION_LEASE_TARGETS": "{\"app\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_APP\",\"clientHost\":\"db.xrcpuwfztrhiazsslhuu.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"},\"uts\":{\"mode\":\"hyperdrive\",\"binding\":\"DB_MIGRATION_LEASE_UTS\",\"clientHost\":\"db.oqjbuiwoyfjesqqvumif.supabase.co\",\"clientPort\":5432,\"clientDatabase\":\"postgres\",\"sslMode\":\"verify-full\"}}",
       },
       "queues": {
@@ -156,6 +192,7 @@
           { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
           { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
           { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
+          { "name": "STS_SECRET_CRUD_DO", "class_name": "SecretCrudDO" },
         ],
       },
     },
@@ -163,9 +200,19 @@
     "local": {
       "name": "sts-local",
       "logpush": true,
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
       "triggers": { "crons": [] },
       "workers_dev": false,
       "routes": [],
+      // The local feed deployment only, under this block's own deployed name.
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "sts-local" },
+        },
+      ],
       "vars": {
         "STS_ENVIRONMENT": "staging",
         // Its own loopback issuer: the local run signs with its own keys, never the hosted ones.
@@ -176,6 +223,13 @@
         "MANAGER_IDENTITY_ID": "sts-local",
         // A local-only placeholder: local mints nothing, so this login is never used.
         "MINTING_MANAGER_IDENTITY_ID": "sts-local-minting",
+        // Self-serve secret CRUD identity + approver allowlist (Step 14); empty = routes answer not_configured / nobody approves.
+        "CRUD_MANAGER_IDENTITY_ID": "",
+        "SECRET_CRUD_SUPER_ADMINS": "",
+        "SECRET_CRUD_STAFF": "",
+        // Local delete-gate queries stay on the local audit deployment, never hosted staging.
+        "AXIOM_AUDIT_DATASET": "kilo-audit-local",
+        "AXIOM_RELAY_SCRIPT": "audit-relay-local",
         // workerd enforces no data residency, so local development keeps objects unscoped.
         "DO_JURISDICTION": "none",
         "TOKEN_SIGNING_KIDS_REVOKED": "",
@@ -197,6 +251,7 @@
           { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
           { "name": "STS_GITHUB_APP_TOKEN_DO", "class_name": "GithubAppTokenDO" },
           { "name": "STS_DB_MIGRATION_LEASE_DO", "class_name": "DbMigrationLeaseDO" },
+          { "name": "STS_SECRET_CRUD_DO", "class_name": "SecretCrudDO" },
         ],
       },
     },

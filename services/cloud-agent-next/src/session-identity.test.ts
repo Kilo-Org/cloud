@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CODE_REVIEW_WORKLOAD,
   generateSessionId,
   isControlSession,
+  isTrustedCodeReviewAllocationOrigin,
   requiredProviderCapability,
   sessionDoName,
   sessionIdFromDoName,
@@ -56,5 +58,15 @@ describe('session identity', () => {
     ).toBe('remediation');
     expect(requiredProviderCapability({ createdOnPlatform: 'app-builder' })).toBeUndefined();
     expect(requiredProviderCapability()).toBeUndefined();
+  });
+
+  it.each([
+    ['only the code-review service token', { internalServiceWorkload: CODE_REVIEW_WORKLOAD }, true],
+    ['only the code-review bot grant', { botGrantPlatform: 'code-review' }, true],
+    ['the web workload', { internalServiceWorkload: 'web' }, false],
+    ['another bot grant', { botGrantPlatform: 'github' }, false],
+    ['no trusted caller', {}, false],
+  ] as const)('trusts an allocation with code-review origin from %s', (_name, input, trusted) => {
+    expect(isTrustedCodeReviewAllocationOrigin(input)).toBe(trusted);
   });
 });

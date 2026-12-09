@@ -46,13 +46,17 @@ describe('kiloclaw-inbound-email wrangler.jsonc', () => {
         props: { caller: 'kiloclaw-inbound-email' },
       },
     ]);
-    expect(production.secrets_store_secrets).toEqual([
-      {
-        binding: 'INTERNAL_API_SECRET',
-        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-        secret_name: 'INTERNAL_API_SECRET_PROD',
-      },
-    ]);
+    expect(production.secrets_store_secrets).toEqual([]);
     expect(production.logpush).toBe(true);
+    // Email Routing and the queue consumer are the only ingress; the public hostname only ever
+    // answered scanner probes, so the deploy retires it instead of attaching a route. Wrangler's
+    // resolved config can leave `routes` out, and the legacy `route` is the other key a deploy
+    // applies: read both, so a route under either fails here.
+    const declaredRoutes: { routes?: readonly unknown[]; route?: unknown } = production;
+    expect(
+      declaredRoutes.routes ?? (declaredRoutes.route === undefined ? [] : [declaredRoutes.route])
+    ).toEqual([]);
+    expect(production.workers_dev).toBe(false);
+    expect(production.preview_urls).toBe(false);
   });
 });

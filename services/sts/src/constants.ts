@@ -119,6 +119,13 @@ export const TOKEN_SIGNER_DEADLINE_MS = 5_000;
  */
 export const TOKEN_SIGNER_RETRY_AFTER_SECONDS = 10;
 
+/**
+ * A signer hop that takes at least this long is logged with its workload, shard, elapsed and
+ * outcome. The signer's p99.9 was 442 ms over 2026-11-30 to 2026-12-04, so 1 s sits above ordinary
+ * calls and the record holds only the rare slow one.
+ */
+export const TOKEN_SIGNER_SLOW_MS = 1_000;
+
 /** A mint whose lifetime, capped at the attestation's `exp`, is below this is refused. */
 export const MIN_TOKEN_LIFETIME_SECONDS = 60;
 
@@ -288,6 +295,11 @@ export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' }
  *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
  *   `kiloapps.io` is shared; the remaining zones are in production only.
+ * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A mint that names one
+ *   Worker replaces this group with `perWorkerScriptsGroup` on that Worker's script tag.
+ * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
+ *   `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
+ *   It is never declared by a policy, so it is not in `allowedGroups`; only the mint adds it.
  * While `forbiddenGroupIds` or `allowedGroups` is empty the deploy-token object mints nothing
  * once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect before step 3.
  */
@@ -295,6 +307,8 @@ export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
   allowedGroups: readonly CloudflareDeployGroupPin[];
   allowedZones: Readonly<Record<'staging' | 'production', readonly string[]>>;
+  scriptsWriteGroupId: string;
+  perWorkerScriptsGroup: { id: string; name: string };
 };
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
@@ -339,6 +353,13 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
       '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
       'c37507f74abf24160449831e998a03cc', // kilousercontent.com
     ],
+  },
+  // Proved live on 2026-12-08 (Step 08 IMP-05, `exec-github-cf-live-proof.md` section 5): the
+  // `/tokens/permission_groups` ids `POST /tokens` accepts, and the nested resource shape.
+  scriptsWriteGroupId: 'e086da7e2179491d91ee5f35b3ca210a', // Workers Scripts Write
+  perWorkerScriptsGroup: {
+    id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
+    name: 'Individual Workers Editor',
   },
 };
 
@@ -481,3 +502,10 @@ export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_RUN = 5;
 
 /** Failed DB migration lease attempts allowed per workload within an hour. */
 export const DB_MIGRATION_LEASE_MAX_FAILURES_PER_HOUR = 30;
+
+/**
+ * Denial windows one alarm writes, each an audit append and a queue send. A flood of varied
+ * denials can close thousands in one minute; the rest stay in SQLite and the alarm keeps coming
+ * back a second later (`DenialDO`), so one slow append cannot run the alarm past its budget.
+ */
+export const DENIAL_FLUSH_PER_ALARM = 500;

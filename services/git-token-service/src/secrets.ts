@@ -6,17 +6,19 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). `NEXTAUTH_SECRET`, `GITHUB_APP_CLIENT_SECRET` and `GITLAB_CLIENT_SECRET`
- * resolve from `/shared`; every other name resolves from `/workloads/git-token-service`.
- * services/sts/policy/git-token-service.yaml grants them all.
+ * environment suffix). `GITHUB_APP_CLIENT_SECRET` and `GITLAB_CLIENT_SECRET` resolve from
+ * `/shared`; every other name resolves from `/workloads/git-token-service`.
+ * services/sts/policy/git-token-service.yaml grants the production reads. `NEXTAUTH_SECRET` serves
+ * the legacy shared-key arm only, and production pins admission to STS, so no production path
+ * reads it; a rollback that re-admits the shared key must restore that grant first, because every
+ * read goes over STS.
  *
- * Config-like identifiers stay on `env`: the GitHub client and app ids, `GITLAB_CLIENT_ID` and the
- * active key ids and public keys name no credential.
+ * Config-like identifiers stay on `env`: the GitHub client and app ids, `GITLAB_CLIENT_ID`, the
+ * public `BITBUCKET_CLIENT_ID` and the active key ids and public keys name no credential.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
-  BITBUCKET_CLIENT_ID: 'BITBUCKET_CLIENT_ID',
   BITBUCKET_CLIENT_SECRET: 'BITBUCKET_CLIENT_SECRET',
   GITHUB_APP_PRIVATE_KEY: 'GITHUB_APP_PRIVATE_KEY',
   GITHUB_LITE_APP_PRIVATE_KEY: 'GITHUB_LITE_APP_PRIVATE_KEY',
@@ -24,6 +26,7 @@ const BINDINGS = {
   GITLAB_CLIENT_SECRET: 'GITLAB_CLIENT_SECRET',
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: 'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
   USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: 'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
+  USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS: 'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS',
 } as const;
 
 export type GitTokenServiceSecretName = keyof typeof BINDINGS;

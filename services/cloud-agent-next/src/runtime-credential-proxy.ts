@@ -147,6 +147,15 @@ export function sameRuntimeProxyControlBinding(
   );
 }
 
+/** Whether a stored grant names the same allocation as the live fence. */
+export function sameRuntimeProxyGrantFence(
+  grant: RuntimeProxyGrant,
+  fence: RuntimeProxyFence
+): boolean {
+  if (fence.plane === 'legacy') return sameRuntimeProxyPhysicalBinding(grant, fence);
+  return grant.plane === 'control' && sameRuntimeProxyControlBinding(grant, fence);
+}
+
 export async function issueRuntimeCredentialProxyHandle(
   env: CloudAgentNextSecretsEnv,
   input: RuntimeProxyGrant,
@@ -467,6 +476,13 @@ export function runtimeCredentialProxyFacadeBaseUrl(workerUrl: string): string |
   } catch {
     return null;
   }
+}
+
+/** Where the sandbox posts commit bytes for personal signing, or null without a facade. */
+export function gitCommitSigningFacadeUrl(workerUrl: string | undefined): string | null {
+  if (!workerUrl) return null;
+  const facade = runtimeCredentialProxyFacadeBaseUrl(workerUrl);
+  return facade === null ? null : `${facade}/api/git-sign`;
 }
 
 function hasUnsafeFacadePathEncoding(value: string): boolean {

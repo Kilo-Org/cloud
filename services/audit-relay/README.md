@@ -35,8 +35,10 @@ Once an hour, the relay lists R2 object **keys only**, by stream. It remembers i
 - A late arrival can close or shrink a hole. Recovery is not paged.
 - At 256 tracked ranges the forward scan pauses before the next new range and continues once space opens. Splits keep both fragments at their original age without evicting another range. At 4,096 tracked ranges a split leaves the original range intact until space opens; coverage that shrinks or closes a range is still recorded.
 - A missing tail has no later sequence to establish a hole, so this check cannot detect it.
+- `AUDIT_LEGACY_FLOOR_OVERRIDES` is a JSON map of stream to its last pre-cutover sequence. It only raises that stream's floor, and the raised floor persists in Durable Object storage. Set it once for a stream whose legacy writer never archived its final sequences; never use it to hide a hole after direct writes began.
 
 <a id="on-call-runbook-gap"></a>
+
 ### On-call: an archive sequence hole has persisted for 24 hours
 
 1. **Preserve the evidence.** Record the stream, missing range, and first observation time from the page. List the keys on either side of the range in the archive bucket. Do not fetch retained payloads.
@@ -93,6 +95,61 @@ with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It uses `SECR
 and reads the canonical paging name. Current releases do not use a selector. Do not deploy an
 older version that reads the staging-only paging name. This does not replace the archive and
 custody constraints above.
+
+## Infisical EU audit export (IMP-04)
+
+The `10 * * * *` cron exports the EU Infisical organization audit log into the same WORM bucket and
+the `kilo-audit` dataset. It is off until the read-only token exists:
+
+1. In the EU Infisical project create an organization-scoped, read-only token with access to
+   **Audit Logs** only. Do not grant secret or config reads.
+2. Store it as `INFISICAL_EU_AUDIT_READ_TOKEN` in the environment's `/workloads/audit-relay`
+   path. The policy `services/sts/policy/audit-relay.yaml` grants the name; while the value is
+   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing.
+3. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
+   exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
+   `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
+4. No deploy is needed after the value lands: the `*/5` refresher publishes it within 10 minutes
+   and the next `10 * * * *` run starts exporting.
+
+Each run writes the previous complete UTC hour as
+`infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`, and reconciles the two most recent
+closed UTC days as 24 exact parts under `infisical-audit/daily/<YYYY-MM-DD>/hour-HH-<sha256>.jsonl.gz`
+plus one `manifest-<sha256>.json` listing each part key, event count and digest. The run holds one
+hour in memory at a time; a day is never merged into a large object. Keys carry the SHA-256 of
+their body (the manifest's own digest) and the write is create-only, so a retry writes nothing and
+can never rewrite an object. The checkpoint lives in the `AUDIT_REGISTRY` Durable Object, records
+each part's exact key/digest and the last Axiom-delivered digest, and advances only after both the
+R2 write and the Axiom receipt; a failed post retries the same part on the next run and an
+unchanged part is never re-ingested.
+
+The archives strip the raw user agent, actor email, username and permission blocks, expiry
+fields, and every event-metadata field except `environment`, `secretPath`, `secretKey` and
+`secretVersion`. Axiom receives the sanitized events as CloudEvents/OCSF envelopes whose `id` is
+the Infisical log id, so a retried window dedupes at query time.
+
+Rollback and pause: set `INFISICAL_AUDIT_EXPORT_ENABLED` to `"false"` in the environment's `vars`
+and deploy. The cron stays registered and the run logs `infisical_audit.export_skipped`; no cursor
+moves, so re-enabling resumes from the same window.
+
+Verify after provisioning:
+
+The window log lines are Worker logs, so they live in `cloudflare-logpush` with the same parsed
+shape as the drain query above:
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'audit-relay'
+| project Logs
+| mv-expand Logs
+| extend event = parse_json(tostring(Logs.Message[0]))
+| where tostring(event.event) == 'infisical_audit.window_exported'
+| summarize windows = count(), last = max(_time) by window = tostring(event.window)
+```
+
+The exported events are in `kilo-audit` as `ai.kilo.infisical.audit_log`. In R2 (dashboard or
+`wrangler r2 object list`), `infisical-audit/hourly/`, `infisical-audit/daily/` and the resumable
+`infisical-audit/daily-parts/` gain objects as windows complete.
 
 ## Configuration and local checks
 

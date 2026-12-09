@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import {
   deleteWorkspaceArtifactOutputSchema,
@@ -20,18 +21,17 @@ import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { Env } from '../../types.js';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../../secrets.js';
-import { withDORetry } from '../../utils/do-retry.js';
+import {
+  readCloudAgentNextAttachmentsR2Credentials,
+  type CloudAgentNextSecretsEnv,
+} from '../../secrets.js';
 import { createDOReplayBudget, type DOReplayBudget } from '../../utils/do-replay-budget.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
 import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
 
 type SandboxControlStub = ReturnType<typeof getSandboxControlStub>;
-type SandboxTransferEnv = Pick<
-  Env,
-  'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_NAME' | 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID'
-> &
+type SandboxTransferEnv = Pick<Env, 'R2_ENDPOINT' | 'WORKSPACE_ARTIFACTS_BUCKET_NAME'> &
   CloudAgentNextSecretsEnv;
 
 const ListWorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
@@ -59,7 +59,8 @@ export type RetiredSharedArtifactReason =
 
 type WorkspaceArtifactSandbox =
   | { kind: 'ready'; sandboxId: string }
-  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason };
+  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason }
+  | { kind: 'unregistered' };
 
 async function resolveWorkspaceArtifactSandbox(
   env: Env,
@@ -84,13 +85,13 @@ async function resolveWorkspaceArtifactSandbox(
         async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
         budget
       )
-    : await withDORetry(
-        () => getSandboxSessionStub(env, userId, cloudAgentSessionId),
-        (session): Promise<SessionMetadata | null> => session.getMetadata(),
-        'getMetadata'
-      );
+    : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
   if (!metadata) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+    // Access came from the database, so this session exists. Its Durable
+    // Object has no metadata until preparation registers it, which a later
+    // read settles. Answering "not found" would make a temporary state look
+    // permanent.
+    return { kind: 'unregistered' };
   }
   if (
     metadata.identity.userId !== userId ||
@@ -121,6 +122,11 @@ async function resolveWorkspaceArtifactSandbox(
 }
 
 function requireWorkspaceArtifactSandboxId(sandbox: WorkspaceArtifactSandbox): string {
+  if (sandbox.kind === 'unregistered') {
+    // A download or delete is user-initiated after a successful list, so this
+    // keeps the existing not-found refusal rather than the list's retry copy.
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+  }
   if (sandbox.kind === 'retired-shared') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifacts are unavailable' });
   }
@@ -132,11 +138,12 @@ function workspaceArtifactsFor<T>(
   sandboxId: string,
   operation: (stub: SandboxControlStub) => Promise<T>
 ): Promise<T> {
-  return withDORetry(() => getSandboxControlStub(env, sandboxId), operation, 'workspaceArtifacts');
+  return operation(getSandboxControlStub(env, sandboxId));
 }
 
 function requireDownloadConfig(
   env: SandboxTransferEnv,
+  accessKeyId: string | undefined,
   secretAccessKey: string | undefined
 ): {
   bucketName: string;
@@ -145,7 +152,6 @@ function requireDownloadConfig(
   endpoint: string;
 } {
   const bucketName = env.WORKSPACE_ARTIFACTS_BUCKET_NAME;
-  const accessKeyId = env.R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID;
   const endpoint = env.R2_ENDPOINT;
 
   if (!bucketName || !accessKeyId || !secretAccessKey || !endpoint) {
@@ -200,6 +206,14 @@ export function createSessionWorkspaceArtifactsHandlers() {
             ctx.cloudAgentAuthority?.organizationId,
             createDOReplayBudget(signal)
           );
+          if (sandbox.kind === 'unregistered') {
+            // The database granted access, so preparation is still registering
+            // the session in its Durable Object. The panel retries this read.
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: SESSION_READ_UNAVAILABLE_MESSAGES.listWorkspaceArtifacts,
+            });
+          }
           if (sandbox.kind === 'retired-shared') {
             // A retired shared key can carry identifying data, and the caller's
             // identity and session are not this event's to keep. Report only
@@ -242,13 +256,17 @@ export function createSessionWorkspaceArtifactsHandlers() {
             sandboxId,
           });
 
+          // Both key halves come from one bundle snapshot, so a rotation takes effect without a
+          // redeploy and never pairs the old id with the new secret. A missing or unreadable
+          // secret keeps the explicit configuration error.
+          const credentials = await readCloudAgentNextAttachmentsR2Credentials(
+            ctx.env,
+            ctx.executionCtx
+          );
           const config = requireDownloadConfig(
             ctx.env,
-            await readCloudAgentNextSecret(
-              ctx.env,
-              'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
-              ctx.executionCtx
-            ).catch(() => undefined)
+            credentials?.accessKeyId,
+            credentials?.secretAccessKey
           );
           const artifact = await workspaceArtifactsFor(ctx.env, sandboxId, stub =>
             stub.getWorkspaceArtifact(input.relativePath)

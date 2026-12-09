@@ -28,6 +28,8 @@ import {
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import type { UtsUserGate } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -45,29 +47,39 @@ export class CustomRouterError extends Error {
   readonly code: CustomRouterErrorCode;
   // Set when a dependency was briefly unavailable and the same request can be retried.
   readonly retryAfterSeconds: number | null;
+  // A dependency outage is not an internal fault, and a policy answer may not be cached: both
+  // travel on the error so every route serializes the same response.
+  readonly httpStatus: number | null;
+  readonly cacheControlNoStore: boolean;
 
   constructor(
     code: CustomRouterErrorCode,
     message: string,
-    retryAfterSeconds: number | null = null
+    retryAfterSeconds: number | null = null,
+    response: { httpStatus?: number; cacheControlNoStore?: boolean } = {}
   ) {
     super(message);
     this.name = 'CustomRouterError';
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.httpStatus = response.httpStatus ?? null;
+    this.cacheControlNoStore = response.cacheControlNoStore ?? false;
   }
 }
 
 export const DEPENDENCY_RETRY_AFTER_SECONDS = 5;
 
 export function customRouterErrorResponse(error: CustomRouterError): Response {
+  const headers: Record<string, string> = {};
+  if (error.retryAfterSeconds !== null) {
+    headers['retry-after'] = String(error.retryAfterSeconds);
+  }
+  if (error.cacheControlNoStore) headers['cache-control'] = 'no-store';
   return Response.json(
     { error: { code: error.code, message: error.message } } satisfies CustomRouterErrorResponse,
     {
-      status: CUSTOM_ROUTER_ERROR_HTTP_STATUS[error.code],
-      ...(error.retryAfterSeconds === null
-        ? {}
-        : { headers: { 'retry-after': String(error.retryAfterSeconds) } }),
+      status: error.httpStatus ?? CUSTOM_ROUTER_ERROR_HTTP_STATUS[error.code],
+      ...(Object.keys(headers).length === 0 ? {} : { headers }),
     }
   );
 }
@@ -207,6 +219,35 @@ export async function authenticateCaller(
     });
     if (organizationRole === null) {
       throw new CustomRouterError('forbidden', 'Not a member of the organization');
+    }
+    // An interactive user token answers to the organization's live SSO policy. A workload or
+    // delegated token keeps its grant-based admission.
+    if (credential.kind === 'uts' && isInteractiveUserUtsGrant(credential.claims)) {
+      let admitted: boolean;
+      try {
+        admitted = await admitsInteractiveOrganizationCredential(db, {
+          organizationId,
+          amr: credential.claims.amr,
+        });
+      } catch (error) {
+        console.warn(
+          JSON.stringify({
+            event: 'auto_routing_sso_policy_read_failed',
+            ...formatError(error),
+          })
+        );
+        throw new CustomRouterError(
+          'internal_error',
+          'Account checks are temporarily unavailable',
+          DEPENDENCY_RETRY_AFTER_SECONDS,
+          { httpStatus: 503, cacheControlNoStore: true }
+        );
+      }
+      if (!admitted) {
+        throw new CustomRouterError('forbidden', 'Access denied', null, {
+          cacheControlNoStore: true,
+        });
+      }
     }
   }
 

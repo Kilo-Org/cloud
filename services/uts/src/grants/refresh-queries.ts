@@ -6,19 +6,40 @@ import {
   accounts,
   deviceSessions,
   dpopProofs,
-  orgMemberships,
-  orgSsoPolicies,
   refreshGrants as refreshGrantsTable,
-  ssoConnections,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
 } from '../db/schema';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
 const thirdPartyRefreshTokens = alias(thirdPartyRefreshTokensTable, 'token');
+
+/**
+ * The account and its active membership of `orgId`, without any SSO judgement: an SSO sign-in for
+ * another organization cannot stand in for this one, so callers verify the selected organization's
+ * authority through `browserSessionSatisfiesOrgSso` (a browser session) or
+ * `selectedOrgAuthorityIsCurrent` (a stored proof). Both come from the authority read the caller
+ * hoisted before its transaction.
+ */
+export async function grantAuthority(
+  tx: UtsDb,
+  accountId: string,
+  authority: OrgAuthorityAnswer | null
+) {
+  const [account] = await tx
+    .select({ status: accounts.status })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
+  return {
+    active: account?.status === 'active' && orgAuthorityIsMember(authority),
+    role: orgAuthorityRole(authority),
+  };
+}
 
 export type ScopedRefresh = {
   scopes: readonly string[] | null;
@@ -99,38 +120,35 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       revision: refreshGrants.widgetRevision,
       authTime: deviceSessions.authTime,
       amr: deviceSessions.amr,
-      live: sql<boolean>`(${and(
+      /**
+       * The grant itself is live: its row and device session are active and unexpired. It says
+       * nothing about the account, so a read can compare it with `accountActive` and `accountHeld`
+       * from the same snapshot instead of treating a prepared hold's masked account as ended.
+       */
+      grantLive: sql<boolean>`(${and(
         eq(refreshGrants.status, 'active'),
         eq(deviceSessions.status, 'active'),
-        eq(accounts.status, 'active'),
         gt(refreshGrants.expiresAt, sql`now()`),
         gt(refreshGrants.idleExpiresAt, sql`now()`)
       )})`,
-      orgAllowed: sql<boolean>`(${refreshGrants.orgId} IS NULL OR (
-      ${orgMemberships.status} IS NOT DISTINCT FROM 'active'
-      AND (${orgSsoPolicies.enforcement} IS DISTINCT FROM 'required' OR EXISTS (
-        SELECT 1 FROM ${ssoConnections}
-        WHERE ${ssoConnections.orgId} = ${refreshGrants.orgId}
-          AND ${ssoConnections.status} = 'active'
-          AND ${ssoConnections.workosConnectionId} = ${refreshGrants.selectedSsoConnection}
-          AND ${ssoConnections.workosOrganizationId} = ${refreshGrants.selectedSsoOrganization}
-          AND ${ssoConnections.selectedSsoActivation} = ${refreshGrants.selectedSsoActivation}
-      ))
-    ))`,
-      role: orgMemberships.role,
+      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      /**
+       * A prepared hold that began on an active account masks it as blocked while the removal is
+       * in flight. The hold clears without the account being blocked, so a caller answers a
+       * retryable 503 instead of the terminal refusal that would make a client delete its
+       * credentials. A hold that began blocked stays terminal.
+       */
+      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
+        SELECT 1 FROM uts.authority_holds AS h
+        WHERE h.subject = ${accounts.id}
+          AND h.state = 'prepared'
+          AND h.saved_status = 'active'
+      ))`,
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
     })
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-    .leftJoin(
-      orgMemberships,
-      and(
-        eq(orgMemberships.orgId, refreshGrants.orgId),
-        eq(orgMemberships.accountId, refreshGrants.accountId)
-      )
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, refreshGrants.orgId))
     .where(sql`${refreshGrants.tokenHash} = ${tokenHash}`);
   const [row] = await (lock ? query.for('no key update', { of: refreshGrants }) : query);
   return row;
@@ -146,6 +164,9 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       scopes: thirdPartyGrantFamilies.scopes,
       authTime: thirdPartyGrantFamilies.authTime,
       amr: thirdPartyGrantFamilies.amr,
+      browserSessionId: thirdPartyGrantFamilies.selectedSsoBrowserSessionId,
+      connection: thirdPartyGrantFamilies.selectedSsoConnection,
+      organization: thirdPartyGrantFamilies.selectedSsoOrganization,
       issuedAt: thirdPartyRefreshTokens.issuedAt,
       expiresAt: thirdPartyGrantFamilies.expiresAt,
       deadline: sql<string>`least(${thirdPartyGrantFamilies.expiresAt}, ${thirdPartyRefreshTokens.idleExpiresAt})::text`,
@@ -154,19 +175,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       AND ${thirdPartyGrantFamilies.expiresAt} > now()
       AND ${thirdPartyConsents.status} = 'active'
       AND ${accounts.status} = 'active'
-      AND (SELECT client.status FROM ${thirdPartyClients} AS client WHERE client.client_id = ${thirdPartyGrantFamilies.clientId}) = 'active'
-      AND (${thirdPartyGrantFamilies.orgId} IS NULL OR (
-        (SELECT membership.status FROM ${orgMemberships} AS membership
-          WHERE membership.org_id = ${thirdPartyGrantFamilies.orgId} AND membership.account_id = ${thirdPartyGrantFamilies.accountId}) IS NOT DISTINCT FROM 'active'
-        AND ((SELECT policy.enforcement FROM ${orgSsoPolicies} AS policy
-          WHERE policy.org_id = ${thirdPartyGrantFamilies.orgId}) IS DISTINCT FROM 'required' OR EXISTS (
-          SELECT 1 FROM ${ssoConnections}
-          WHERE ${ssoConnections.orgId} = ${thirdPartyGrantFamilies.orgId}
-            AND ${ssoConnections.status} = 'active'
-            AND ${ssoConnections.workosConnectionId} = ${thirdPartyGrantFamilies.selectedSsoConnection}
-            AND ${ssoConnections.workosOrganizationId} = ${thirdPartyGrantFamilies.selectedSsoOrganization}
-        ))
-      )))`,
+      AND (SELECT client.status FROM ${thirdPartyClients} AS client WHERE client.client_id = ${thirdPartyGrantFamilies.clientId}) = 'active')`,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(

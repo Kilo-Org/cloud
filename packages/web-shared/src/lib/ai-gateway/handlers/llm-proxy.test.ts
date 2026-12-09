@@ -67,11 +67,9 @@ import {
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import {
-  accountForMicrodollarUsage,
-  INVALID_TOKEN_CODE,
-  RESOLVED_MODEL_HEADER,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { RESOLVED_MODEL_HEADER } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { accountForMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
   ReasoningDetailsTransform,
   type Provider,
@@ -93,6 +91,7 @@ import {
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
   deniedAutoRoutingCandidates,
+  policyNeedsCandidateEvaluation,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import {
   enabledStoredByokKeys,
@@ -102,6 +101,10 @@ import {
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import type * as AutoRoutingDeniedModelsModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import { TEST_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import { getByokOnlyProvidersConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import {
   extractUsageContextInfo,
   logMicrodollarUsage,
@@ -155,6 +158,7 @@ import {
   isCustomLlm,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { getCustomLlmDataConsentDate } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
 import { after, NextRequest, NextResponse } from 'next/server';
 import { handleLlmProxyRequest } from './llm-proxy';
 import {
@@ -270,6 +274,13 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
   hasEffectiveOrganizationAccess: jest.fn(async () => true),
 }));
+// The gateway reads the organization SSO policy from the real database; these proxy cases fix the
+// policy answer so the readDb stub stays a stub. The dedicated gateway-bearer suite covers the
+// policy itself.
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
+  admitsInteractiveOrganizationCredential: jest.fn(async () => true),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets'
@@ -282,6 +293,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', (
   ) as Record<string, unknown>),
   findCustomLlm: jest.fn(async () => null),
   isCustomLlm: jest.fn(async () => false),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent') as Record<
+    string,
+    unknown
+  >),
+  getCustomLlmDataConsentDate: jest.fn(async () => null),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/ai-gateway/unavailable-models') as Record<
@@ -304,6 +322,20 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-orde
     ],
   })),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { resolveByokOnlyProviders } = jest.requireActual<typeof ByokOnlyProvidersModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+  );
+  const { TEST_BYOK_ONLY_PROVIDERS_CONFIG } = jest.requireActual<typeof ByokOnlyProvidersHelper>(
+    '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+  );
+  const getByokOnlyProvidersConfig = jest.fn(async () => TEST_BYOK_ONLY_PROVIDERS_CONFIG);
+  return {
+    getByokOnlyProvidersConfig,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(await getByokOnlyProvidersConfig(), modelId, isNonTrialEnterprise),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -368,7 +400,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => (
 jest.mock('@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse');
   const { wrapInSafeNextResponse } = jest.requireActual(
-    '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'
+    '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers'
   );
   return {
     ...actual,
@@ -427,11 +459,17 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     getDeferredRedisClient: async () => client,
   };
 });
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/usage-accounting');
   return {
     ...actual,
     accountForMicrodollarUsage: jest.fn(),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture');
+  return {
+    ...actual,
     captureProxyError: jest.fn(),
   };
 });
@@ -449,6 +487,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () =
   candidateModelIdsFromTable: jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'
   ).candidateModelIdsFromTable,
+  // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
+  policyNeedsCandidateEvaluation: jest.fn(() => false),
   collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
   collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
   deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
@@ -511,6 +551,7 @@ beforeEach(() => {
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+  jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue(TEST_BYOK_ONLY_PROVIDERS_CONFIG);
 });
 afterEach(() => {
   if (originalEnkryptApiKey === undefined) delete process.env.ENKRYPT_API_KEY;
@@ -573,6 +614,7 @@ const mockedDecide = jest.mocked(decide);
 const mockedIsNonTrialEnterpriseOrganization = jest.mocked(isNonTrialEnterpriseOrganization);
 const mockedGetProviderSlugsForModel = jest.mocked(getProviderSlugsForModel);
 const mockedFindCustomLlm = jest.mocked(findCustomLlm);
+const mockedGetCustomLlmDataConsentDate = jest.mocked(getCustomLlmDataConsentDate);
 const mockedGetRuntimeOrganizationFeatures = jest.mocked(getRuntimeOrganizationFeatures);
 function mockCustomLlm(customLlm: CustomLlm) {
   mockedFindCustomLlm.mockResolvedValue(customLlm);
@@ -645,6 +687,7 @@ function setUserAuth() {
   mockedGetUserFromAuth.mockResolvedValue({
     user: {
       id: 'user-123',
+      user_numeric_id: 42,
       google_user_email: 'test@example.com',
       microdollars_used: 0,
     } as User,
@@ -674,10 +717,10 @@ function setAnonymousAuth() {
   } as unknown as Awaited<ReturnType<typeof getUserFromAuth>>);
 }
 
-function upstreamJsonResponse(body: unknown, status = 200) {
+function upstreamJsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json', 'request-id': 'req-123' },
+    headers: { 'content-type': 'application/json', 'request-id': 'req-123', ...headers },
   });
 }
 
@@ -2909,6 +2952,35 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(mockedIsNonTrialEnterpriseOrganization).not.toHaveBeenCalled();
     });
 
+    it('ignores the providers of the configured rules', async () => {
+      jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue({
+        rules: [
+          {
+            includes: ['claude'],
+            providers: ['google-vertex', 'azure'],
+            includePaidEnterprise: true,
+          },
+          { includes: ['sonnet'], providers: ['amazon-bedrock'], includePaidEnterprise: false },
+        ],
+      });
+      setOrganizationAuth('enterprise');
+      mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
+
+      const { kiloIgnoredProviders, upstreamProvider } = await sendRequest(CLAUDE_MODEL);
+
+      expect(kiloIgnoredProviders).toEqual(['google-vertex', 'azure']);
+      expect(upstreamProvider?.ignore).toEqual(['google-vertex', 'azure']);
+    });
+
+    it('ignores nothing when no rule is configured', async () => {
+      jest.mocked(getByokOnlyProvidersConfig).mockResolvedValue({ rules: [] });
+
+      const { kiloIgnoredProviders, upstreamProvider } = await sendRequest(OPENAI_MODEL);
+
+      expect(kiloIgnoredProviders).toEqual([]);
+      expect(upstreamProvider).toEqual({ order: ['openai'] });
+    });
+
     it('ignores Amazon Bedrock for OpenAI models of non-trial enterprise organizations too', async () => {
       setOrganizationAuth('enterprise');
       mockedIsNonTrialEnterpriseOrganization.mockResolvedValueOnce(true);
@@ -2984,6 +3056,64 @@ describe('POST /api/v1/chat/completions request handling', () => {
         const response = await send(CLAUDE_MODEL);
 
         expect(response.status).toBe(200);
+      });
+
+      it('refuses a request whose own ignore list leaves only providers Kilo ignores', async () => {
+        mockedGetProviderSlugsForModel.mockResolvedValueOnce(
+          new Set(['openai', 'amazon-bedrock', 'azure'])
+        );
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['amazon-bedrock', 'openai'], ignore: ['openai'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(403);
+        await expect(response.json()).resolves.toMatchObject({
+          message:
+            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+        });
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
+
+      it('does not read an ignored endpoint as the whole provider', async () => {
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['amazon-bedrock', 'azure'], ignore: ['azure/eu'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
+      });
+
+      it('leaves a request whose own ignore list leaves no provider to the upstream', async () => {
+        mockedGetProvider.mockImplementationOnce(async () =>
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({
+            ...makeBody(OPENAI_MODEL),
+            provider: { only: ['openai'], ignore: ['openai'] },
+          }) as never
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
       });
 
       it('serves the model on the caller’s own key', async () => {
@@ -4360,6 +4490,57 @@ describe('POST /api/v1/chat/completions request handling', () => {
       expect(response.headers.get('Retry-After')).toBe('30');
       expect(body.error_type).toBe('temporarily_unavailable');
       expect(body.error).toContain(subject);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { organizationId: undefined, hint: 'Falling back to Kilo credits is off; you can turn it on' },
+    { organizationId: 'org-1', hint: 'Falling back to Kilo credits is off for this organization' },
+  ])(
+    'names the Kilo-credits fallback setting for an unreadable key of a catalog model in $organizationId',
+    async ({ organizationId, hint }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: 'user-123', google_user_email: 'test@example.com' } as User,
+        authFailedResponse: null,
+        organizationId,
+      });
+      mockedGetProvider.mockResolvedValue({ kind: 'byok-key-unreadable' });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      const body = (await response.json()) as { message: string };
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      expect(body.message).toContain('Your BYOK API key');
+      expect(body.message).toContain(hint);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([undefined, 'org-1'])(
+    'leaves the fallback setting out of an unreadable key of a provider model id, which no setting can reroute (%s)',
+    async organizationId => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: 'user-123', google_user_email: 'test@example.com' } as User,
+        authFailedResponse: null,
+        organizationId,
+      });
+      mockedGetProvider.mockResolvedValue({ kind: 'byok-key-unreadable', providerModelId: true });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('synthetic/hf:moonshotai/kimi-k2.6')) as never
+      );
+      const body = (await response.json()) as { error_type: string; message: string };
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      expect(body.error_type).toBe('temporarily_unavailable');
+      expect(body.message).toContain('Your BYOK API key');
+      expect(body.message).not.toContain('Falling back to Kilo credits');
+      expect(body.message).not.toContain('/byok');
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     }
   );
@@ -5782,6 +5963,110 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(ctx.user_byok).toBe(false);
   });
 
+  describe('with the owner’s Kilo-credits fallback setting off', () => {
+    const REFUSAL: Awaited<ReturnType<typeof getProvider>> = {
+      kind: 'byok-kilo-credits-fallback-refused',
+      reasons: [{ route: 'byok-key', provider_id: 'anthropic', reason: 'unreadable-credential' }],
+    };
+    const kiloRoute = providerResult({
+      provider,
+      userByok: null,
+      isFree: false,
+      bypassAccessCheck: false,
+    });
+
+    /**
+     * Routing as `getProvider` decides it for a model whose BYOK key cannot serve: it falls back
+     * to Kilo's route only when the request may, and refuses otherwise.
+     */
+    function byokKeyCannotServe() {
+      mockedGetProvider.mockImplementation(async input =>
+        input.autoModel || input.byokKiloCreditsFallback ? kiloRoute : REFUSAL
+      );
+    }
+
+    function efficientDecision() {
+      mockedFetchEfficientAutoDecision.mockResolvedValue({
+        decision: {
+          model: 'anthropic/claude-haiku-4',
+          taskType: 'implementation',
+          subtaskType: 'feature_development',
+          source: 'benchmark',
+          tableVersion: 'v1',
+          sticky: false,
+        },
+        costUsd: 0,
+        routingUsage: NO_ROUTING_USAGE,
+      });
+    }
+
+    beforeEach(() => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: {
+          id: 'user-123',
+          google_user_email: 'test@example.com',
+          microdollars_used: 0,
+          byok_kilo_credits_fallback: false,
+        } as User,
+        authFailedResponse: null,
+        organizationId: undefined,
+      });
+      byokKeyCannotServe();
+    });
+
+    it.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
+      'serves %s on Kilo’s route when the model it picks has a BYOK key that cannot serve',
+      async model => {
+        efficientDecision();
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody(model)));
+
+        expect(response.status).toBe(200);
+        expect(mockedGetProvider).toHaveBeenCalledTimes(1);
+        expect(mockedGetProvider).toHaveBeenCalledWith(
+          expect.objectContaining({
+            requestedModel: 'anthropic/claude-haiku-4',
+            byokKiloCreditsFallback: false,
+            autoModel: true,
+          })
+        );
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    it('refuses a direct request for the same model', async () => {
+      const response = await handleLlmProxyRequest(
+        makeRequest(makeBody('anthropic/claude-haiku-4'))
+      );
+      const body = (await response.json()) as { error_type: string; message: string };
+
+      expect(response.status).toBe(503);
+      expect(body.error_type).toBe('temporarily_unavailable');
+      expect(body.message).toContain('The BYOK key for anthropic could not be decrypted.');
+      expect(body.message).toContain('Falling back to Kilo credits is off');
+      expect(mockedGetProvider).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestedModel: 'anthropic/claude-haiku-4',
+          byokKiloCreditsFallback: false,
+          autoModel: false,
+        })
+      );
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it('treats a direct request as a direct one even after the auto model of an earlier request', async () => {
+      efficientDecision();
+      expect(
+        (await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')))).status
+      ).toBe(200);
+
+      const direct = await handleLlmProxyRequest(makeRequest(makeBody('anthropic/claude-haiku-4')));
+
+      expect(direct.status).toBe(503);
+      expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('skips the paid classifier and does not bill for unauthenticated requests', async () => {
     // Unauthenticated: efficient resolves to a paid model and is rejected, so
     // the classifier must not run (no Kilo-funded spend with no user to bill).
@@ -5883,6 +6168,140 @@ describe('kilo-auto/efficient classifier billing', () => {
         deniedModelIds: ['openai/gpt-4o'],
       })
     );
+  });
+
+  it('serves the fallback when the policy denies a pick missing from the gateway routing table', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue([]);
+    mockedDeniedAutoRoutingCandidates.mockImplementationOnce(async (_policy, candidateIds) =>
+      candidateIds.filter(id => id === 'anthropic/claude-haiku-4')
+    );
+    mockedApplyResolvedAutoModel.mockImplementation(
+      jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      ).applyResolvedAutoModel
+    );
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v2',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedDeniedAutoRoutingCandidates).toHaveBeenCalledWith(expect.anything(), [
+      'anthropic/claude-haiku-4',
+    ]);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe(PRIMARY_DEFAULT_MODEL);
+  });
+
+  it('does not recheck a pick the denials already evaluated', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    jest.mocked(policyNeedsCandidateEvaluation).mockReturnValueOnce(true);
+    jest.mocked(getCachedRoutingTable).mockResolvedValueOnce({
+      routes: { 'implementation/feature_development': [{ model: 'anthropic/claude-haiku-4' }] },
+    } as never);
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v1',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedDeniedAutoRoutingCandidates).not.toHaveBeenCalled();
+  });
+
+  it('serves an admitted pick although the organization deny list names other models', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: {
+        id: 'user-123',
+        google_user_email: 'test@example.com',
+        microdollars_used: 0,
+      } as User,
+      authFailedResponse: null,
+      organizationId: 'org-123',
+    });
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 1000,
+      settings: {},
+      plan: 'enterprise',
+    });
+    mockedCollectDeniedAutoRoutingModelIds.mockResolvedValue(['openai/gpt-4o']);
+    mockedDeniedAutoRoutingCandidates.mockResolvedValueOnce(['openai/gpt-4o']);
+    mockedApplyResolvedAutoModel.mockImplementation(
+      jest.requireActual<typeof AutoModelResolution>(
+        '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+      ).applyResolvedAutoModel
+    );
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: {
+        model: 'anthropic/claude-haiku-4',
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        source: 'benchmark',
+        tableVersion: 'v1',
+        sticky: false,
+      },
+      costUsd: 0.003,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('kilo-auto/efficient')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].body.model).toBe('anthropic/claude-haiku-4');
   });
 
   it('passes models forbidden by provider access policy to the efficient decision worker', async () => {
@@ -6698,6 +7117,20 @@ describe('custom routers and signed auto decisions', () => {
         auto_model: 'kilo-auto/custom/mine',
         requested_model: haiku,
       });
+    });
+
+    it('lets a custom router’s pick fall back to Kilo credits, but not a direct request for it', async () => {
+      const routed = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/custom/mine')));
+      expect(routed.status).toBe(200);
+      expect(mockedGetProvider).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestedModel: haiku, autoModel: true })
+      );
+
+      const direct = await handleLlmProxyRequest(makeRequest(makeBody(haiku)));
+      expect(direct.status).toBe(200);
+      expect(mockedGetProvider).toHaveBeenLastCalledWith(
+        expect.objectContaining({ requestedModel: haiku, autoModel: false })
+      );
     });
 
     it('forwards the stored pool, not a definition supplied in the request body', async () => {
@@ -7677,7 +8110,8 @@ describe('auto routing with organization gateway settings', () => {
     it('reads them once when the region check runs several times', async () => {
       regionEnabled();
       const { keysSeenByRegionCheck } = consultKeysLikeRouting();
-      // The classifier picks a model outside the region after the denials were computed.
+      // The classifier picks a model outside the region from a newer table than the gateway's.
+      mockedGetCachedRoutingTable.mockResolvedValue(routingTable(inRegionModel, 'openai/gpt-5'));
       mockedFetchEfficientAutoDecision.mockResolvedValue({
         decision: {
           model: outOfRegionModel,
@@ -8001,7 +8435,7 @@ describe('custom LLM requests', () => {
     );
   });
 
-  function authenticatedCustomLlm(publicId: string): CustomLlm {
+  function consentRequiredCustomLlm(publicId: string): CustomLlm {
     const base = customLlm(publicId, true);
     return {
       ...base,
@@ -8010,16 +8444,16 @@ describe('custom LLM requests', () => {
         public: {
           inference_providers: ['acme'],
           description: 'Public model',
-          require_authentication: true,
+          require_data_consent: true,
         },
       },
     };
   }
 
-  it('requires an anonymous caller to sign in for a free public custom LLM that requires authentication', async () => {
+  it('requires an anonymous caller to sign in for a free public custom LLM that requires data consent', async () => {
     setAnonymousAuth();
     mockedIsFreeModelRateLimited.mockClear();
-    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
 
     const response = await handleLlmProxyRequest(
       makeRequest(makeBody('acme/public-model-free')) as never
@@ -8034,10 +8468,11 @@ describe('custom LLM requests', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  it('serves a free public custom LLM that requires authentication to a signed-in caller under free model rate limits', async () => {
+  it('serves a free public custom LLM that requires data consent to a consenting caller under free model rate limits', async () => {
     mockedIsFreeModelRateLimited.mockResolvedValue(false);
     mockedIsFreeModelRateLimited.mockClear();
-    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+    mockedGetCustomLlmDataConsentDate.mockResolvedValueOnce('2026-12-01 10:00:00+00');
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
 
     const response = await handleLlmProxyRequest(
       makeRequest(makeBody('acme/public-model-free')) as never
@@ -8046,6 +8481,81 @@ describe('custom LLM requests', () => {
     expect(response.status).toBe(200);
     expect(mockedIsFreeModelRateLimited).toHaveBeenCalled();
     expect(mockedGetProvider).toHaveBeenCalled();
+    expect(mockedGetCustomLlmDataConsentDate).toHaveBeenCalledWith(
+      expect.anything(),
+      42,
+      'acme/public-model-free'
+    );
+  });
+
+  it('refuses a caller who has not consented with a non-retryable error that links to the consent page', async () => {
+    mockedIsFreeModelRateLimited.mockResolvedValue(false);
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('x-should-retry')).toBe('false');
+    const consentUrl = 'http://localhost:3000/consent/acme/public-model-free';
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: 'MODEL_DATA_CONSENT_REQUIRED',
+        message: expect.stringContaining(` ${consentUrl} `),
+        metadata: { modelId: 'acme/public-model-free', consentUrl },
+      },
+      error_type: 'model_data_consent_required',
+      message: expect.stringContaining(consentUrl),
+    });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization bot key for a model that requires data consent', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'owner-1', user_numeric_id: 7, google_user_email: 'owner@example.com' } as User,
+      authFailedResponse: null,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      botId: 'organization-bot-key',
+    } as AuthResult);
+    mockedGetCustomLlmDataConsentDate.mockResolvedValue('2026-12-01 10:00:00+00');
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('x-should-retry')).toBe('false');
+    await expect(response.json()).resolves.toMatchObject({
+      error_type: 'model_data_consent_required',
+    });
+    expect(mockedGetCustomLlmDataConsentDate).not.toHaveBeenCalled();
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('applies provider policy before asking for data consent', async () => {
+    mockedIsFreeModelRateLimited.mockResolvedValue(false);
+    mockCustomLlm(consentRequiredCustomLlm('acme/public-model-free'));
+    mockedGetProvider.mockResolvedValueOnce({ kind: 'custom-llm-unavailable' });
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(404);
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not look up data consent for a public custom LLM that does not require it', async () => {
+    mockCustomLlm(customLlm('acme/public-model-free', true));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedGetCustomLlmDataConsentDate).not.toHaveBeenCalled();
   });
 
   it('requires an anonymous caller to sign in for an unpriced public custom LLM without a free id', async () => {
@@ -9578,7 +10088,7 @@ describe('Enkrypt output guardrail', () => {
     let enkryptCallsAtRewrite: number | undefined;
     const { wrapInSafeNextResponse } = jest.requireActual<{
       wrapInSafeNextResponse: (response: Response) => NextResponse;
-    }>('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
+    }>('@kilocode/web-shared/lib/ai-gateway/upstream-response-headers');
     mockedRewriteModelResponse.mockImplementationOnce(async ({ response }) => {
       enkryptCallsAtRewrite = fetchSpy.mock.calls.length;
       return wrapInSafeNextResponse(response);
@@ -11609,6 +12119,36 @@ describe('BYOK failover', () => {
     }
   );
 
+  it('answers a Z.ai coding-plan concurrency refusal with a retry wait', async () => {
+    const zaiProvider = byokProvider('zai-key', { type: 'direct-byok' });
+    mockedGetProvider.mockResolvedValue(
+      providerResult(
+        byokRoute('zai-coding', zaiProvider, { kind: 'provider', providerSlug: 'z-ai' })
+      )
+    );
+    mockedUpstreamRequest.mockResolvedValueOnce({
+      type: 'success',
+      response: upstreamJsonResponse(
+        { error: { code: '1302', message: 'Rate limit reached for requests' } },
+        429,
+        { 'Retry-After': '19' }
+      ),
+    });
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+    const expected =
+      '[BYOK] The Z.ai Coding Plan concurrency limit has been reached, so Z.ai is rate limiting this account. Wait for another request on the plan to finish before you retry.';
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('19');
+    expect(response.headers.get('x-should-retry')).toBeNull();
+    await expect(response.json()).resolves.toEqual({
+      error: expected,
+      error_type: 'byok_error',
+      message: expected,
+    });
+  });
+
   it('returns the last failure when every BYOK key fails, never falling back to Kilo', async () => {
     const { result, failovers } = withFailover(
       byokRoute('openai', byokProvider('primary-byok-key')),
@@ -11923,6 +12463,338 @@ describe('BYOK failover', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
+  describe('with the owner’s Kilo-credits fallback setting', () => {
+    function kiloFallbackRoute(): ProviderRoute {
+      return {
+        provider: byokProvider('kilo-key'),
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        kiloCreditsFallback: true,
+      };
+    }
+
+    function setOwner({
+      organizationId,
+      settings,
+      userSetting = false,
+    }: {
+      organizationId?: string;
+      settings?: OrganizationSettings;
+      userSetting?: boolean;
+    }) {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: {
+          id: 'user-123',
+          google_user_email: 'test@example.com',
+          microdollars_used: 0,
+          byok_kilo_credits_fallback: userSetting,
+        } as User,
+        authFailedResponse: null,
+        organizationId,
+      });
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({
+        balance: 1000,
+        settings,
+        plan: organizationId ? 'enterprise' : undefined,
+      });
+      mockedGetProvider.mockResolvedValue(providerResult(byokRoute('openai', byokProvider('k'))));
+      mockedUpstreamRequest.mockResolvedValue(upstreamWithStatus(200));
+    }
+
+    function passedSetting() {
+      return mockedGetProvider.mock.calls[0]?.[0].byokKiloCreditsFallback;
+    }
+
+    it.each([true, false])(
+      'passes the user’s setting for a personal request: %s',
+      async userSetting => {
+        setOwner({ userSetting });
+
+        await handleLlmProxyRequest(makeRequest(makeBody()));
+
+        expect(passedSetting()).toBe(userSetting);
+      }
+    );
+
+    it.each([
+      ['turned on', { byok_kilo_credits_fallback: true }, true],
+      ['turned off', { byok_kilo_credits_fallback: false }, false],
+      ['never changed', {}, false],
+      ['missing settings', undefined, false],
+    ])('passes the organization’s setting when it is %s', async (_label, settings, expected) => {
+      // The user’s own setting never applies to an organization request.
+      setOwner({ organizationId: 'org-1', settings, userSetting: !expected });
+
+      await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(passedSetting()).toBe(expected);
+    });
+
+    it('retries a 429 from the BYOK key on Kilo’s route and bills Kilo for it', async () => {
+      setOwner({ userSetting: true });
+      const primary = byokRoute('openai', byokProvider('primary-byok-key'));
+      const kilo = kiloFallbackRoute();
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [async () => primary, async () => kilo],
+      });
+      mockedUpstreamRequest
+        .mockReset()
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(sentApiKeys()).toEqual(['primary-byok-key', 'kilo-key']);
+      expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
+      expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ user_byok: false, status_code: 200 }),
+        expect.anything(),
+        kilo.provider
+      );
+    });
+
+    it.each([429, 500])(
+      'serves a ChatGPT %s with the owner’s key, billed to the key, before Kilo’s route',
+      async status => {
+        setOwner({ userSetting: true });
+        const chatGpt: ProviderRoute = {
+          provider: byokProvider('chatgpt-token', { type: 'openai-chatgpt' }),
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+          skipBalanceCheck: true,
+        };
+        const key = byokRoute('openai', byokProvider('owner-byok-key'));
+        const kiloResolver = jest.fn(async () => kiloFallbackRoute());
+        mockedGetProvider.mockResolvedValue({
+          kind: 'provider',
+          routes: [async () => chatGpt, async () => key, kiloResolver],
+        });
+        mockedUpstreamRequest
+          .mockReset()
+          .mockResolvedValueOnce(upstreamWithStatus(status))
+          .mockResolvedValueOnce(upstreamWithStatus(200));
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+        expect(response.status).toBe(200);
+        expect(sentApiKeys()).toEqual(['chatgpt-token', 'owner-byok-key']);
+        expect(kiloResolver).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          user_byok: true,
+          status_code: 200,
+        });
+      }
+    );
+
+    it('reaches Kilo’s route only after the ChatGPT connection and the owner’s key both fail', async () => {
+      setOwner({ userSetting: true });
+      const chatGpt: ProviderRoute = {
+        provider: byokProvider('chatgpt-token', { type: 'openai-chatgpt' }),
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      };
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [
+          async () => chatGpt,
+          async () => byokRoute('openai', byokProvider('owner-byok-key')),
+          async () => kiloFallbackRoute(),
+        ],
+      });
+      mockedUpstreamRequest
+        .mockReset()
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(401))
+        .mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(sentApiKeys()).toEqual(['chatgpt-token', 'owner-byok-key', 'kilo-key']);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: false,
+        status_code: 200,
+      });
+    });
+
+    it('bills the BYOK key, not Kilo, when the key serves', async () => {
+      setOwner({ userSetting: true });
+      const primary = byokRoute('openai', byokProvider('primary-byok-key'));
+      const kiloResolver = jest.fn(async () => kiloFallbackRoute());
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [async () => primary, kiloResolver],
+      });
+      mockedUpstreamRequest.mockReset().mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(kiloResolver).not.toHaveBeenCalled();
+      expect(sentApiKeys()).toEqual(['primary-byok-key']);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: true,
+      });
+    });
+
+    it('returns the BYOK error when falling back is off, as the provider lists no Kilo route', async () => {
+      setOwner({ userSetting: false });
+      mockedGetProvider.mockResolvedValue(
+        providerResult(byokRoute('openai', byokProvider('primary-byok-key')))
+      );
+      mockedUpstreamRequest.mockReset().mockResolvedValueOnce(upstreamWithStatus(429));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(429);
+      expect(sentApiKeys()).toEqual(['primary-byok-key']);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: true,
+        status_code: 429,
+      });
+    });
+
+    it('returns Kilo’s failure when the BYOK key and the Kilo route both fail', async () => {
+      setOwner({ userSetting: true });
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [
+          async () => byokRoute('openai', byokProvider('primary-byok-key')),
+          async () => kiloFallbackRoute(),
+        ],
+      });
+      mockedUpstreamRequest
+        .mockReset()
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(502));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(502);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: false,
+        status_code: 502,
+      });
+    });
+
+    describe('when routing refuses a BYOK route that cannot serve', () => {
+      const providerSettingsKey = {
+        route: 'byok-key',
+        provider_id: 'openai',
+        reason: 'provider-settings',
+      } as const;
+
+      it('answers 400 naming the key and the personal setting, without any upstream call', async () => {
+        setOwner({ userSetting: false });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'byok-kilo-credits-fallback-refused',
+          reasons: [providerSettingsKey],
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { error_type: string; message: string };
+
+        expect(response.status).toBe(400);
+        expect(body.error_type).toBe('byok_error');
+        expect(body.message).toContain(
+          'The BYOK key for openai cannot serve this model under the request'
+        );
+        expect(body.message).toContain(
+          'Falling back to Kilo credits is off; you can turn it on at'
+        );
+        expect(body.message).toContain('/byok');
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+      });
+
+      it('names the organization setting for an organization request', async () => {
+        setOwner({ organizationId: 'org-1', settings: {} });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'byok-kilo-credits-fallback-refused',
+          reasons: [providerSettingsKey],
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { message: string };
+
+        expect(response.status).toBe(400);
+        expect(body.message).toContain('Falling back to Kilo credits is off for this organization');
+        expect(body.message).toContain('/organizations/org-1/byok');
+      });
+
+      it('answers a retryable reason as a 503 with Retry-After', async () => {
+        setOwner({ userSetting: false });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'byok-kilo-credits-fallback-refused',
+          reasons: [{ route: 'chatgpt', reason: 'refresh-failed' }],
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { error_type: string };
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe('30');
+        expect(body.error_type).toBe('temporarily_unavailable');
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        [
+          { kind: 'chatgpt-reconnect', message: 'Reconnect ChatGPT.' } as const,
+          400,
+          'Reconnect ChatGPT.',
+        ],
+        [{ kind: 'chatgpt-connection-unreadable' } as const, 503, 'Your ChatGPT connection'],
+        [{ kind: 'byok-key-unreadable' } as const, 503, 'Your BYOK API key'],
+        [
+          {
+            kind: 'claude-billing-unavailable',
+            message: 'Cannot bill.',
+            retryable: false,
+          } as const,
+          400,
+          'Cannot bill.',
+        ],
+      ])('appends the setting hint to %j', async (refusal, status, text) => {
+        setOwner({ organizationId: 'org-1', settings: {} });
+        mockedGetProvider.mockResolvedValue(refusal);
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { message: string };
+
+        expect(response.status).toBe(status);
+        expect(body.message).toContain(text);
+        expect(body.message).toContain('Falling back to Kilo credits is off for this organization');
+        expect(body.message).toContain('/organizations/org-1/byok');
+      });
+
+      it('appends the personal setting hint to the Claude billing reconnect response', async () => {
+        setOwner({ userSetting: false });
+        mockedGetProvider.mockResolvedValue({
+          kind: 'claude-billing-reconnect',
+          message: 'Link Claude billing again.',
+        });
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+        const body = (await response.json()) as { message: string };
+
+        expect(response.status).toBe(400);
+        expect(body.message).toContain('Link Claude billing again.');
+        expect(body.message).toContain(
+          'Falling back to Kilo credits is off; you can turn it on at'
+        );
+      });
+    });
+  });
+
   describe('provider metadata archive', () => {
     const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
       '@kilocode/web-shared/lib/r2/create-client'
@@ -12027,6 +12899,42 @@ describe('BYOK failover', () => {
         },
       ]);
       expect(raw).not.toMatch(/exceeded your current quota|primary-byok-key|failover-byok-key/);
+    });
+
+    it('archives the Kilo-credits fallback attempt that follows a failed BYOK attempt', async () => {
+      const { result } = withFailover(byokRoute('openai', byokProvider('primary-byok-key')), {
+        provider: byokProvider('kilo-key'),
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        kiloCreditsFallback: true,
+      });
+      mockedUpstreamRequest
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const { response, raw, record } = await archivedRecord(result);
+
+      expect(response.status).toBe(200);
+      expect(record.byok_failover_attempts).toEqual([
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: ['openai'],
+          status: 429,
+          duration_ms: expect.any(Number),
+          outcome: 'failed-over',
+        },
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: [],
+          status: 200,
+          duration_ms: expect.any(Number),
+          outcome: 'served',
+          kilo_credits_fallback: true,
+        },
+      ]);
+      expect(record.byok_failover_attempts?.[0]).not.toHaveProperty('kilo_credits_fallback');
+      expect(raw).not.toMatch(/primary-byok-key|kilo-key/);
     });
 
     it('archives a final failure while the client still receives its body', async () => {

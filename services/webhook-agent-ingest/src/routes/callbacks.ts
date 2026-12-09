@@ -13,7 +13,6 @@ import {
   serviceBindingCallerSchema,
   serviceBindingProps,
 } from '@kilocode/worker-utils/service-binding-caller';
-import { withDORetry } from '../util/do-retry';
 import { expectedSecret, secretUnavailableResponse } from '../secrets';
 import {
   callbackAuthMisconfigured,
@@ -86,11 +85,7 @@ async function capabilityCheck(
   );
   const live =
     presentedHash !== null &&
-    (await withDORetry(
-      () => stub,
-      doStub => doStub.hasLiveCallbackCapability(resource.requestId, presentedHash),
-      'hasLiveCallbackCapability'
-    ));
+    (await stub.hasLiveCallbackCapability(resource.requestId, presentedHash));
   if (live) return null;
   // Never the value or its hash: the request identity and the rule only.
   logger.warn('Execution callback capability refused', {
@@ -189,20 +184,15 @@ callbacks.post('/execution', async c => {
   const doId = c.env.TRIGGER_DO.idFromName(doKey);
   const stub = c.env.TRIGGER_DO.get(doId);
 
-  const outcome = await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.settleExecutionCallback(
-        requestId,
-        payload.cloudAgentSessionId,
-        {
-          process_status: payload.status === 'completed' ? 'success' : 'failed',
-          completed_at: new Date().toISOString(),
-          error_message: payload.failure?.message ?? payload.errorMessage,
-        },
-        auth === 'sts'
-      ),
-    'settleExecutionCallback'
+  const outcome = await stub.settleExecutionCallback(
+    requestId,
+    payload.cloudAgentSessionId,
+    {
+      process_status: payload.status === 'completed' ? 'success' : 'failed',
+      completed_at: new Date().toISOString(),
+      error_message: payload.failure?.message ?? payload.errorMessage,
+    },
+    auth === 'sts'
   );
 
   if (outcome === 'wrong-target') return c.json(resError('Forbidden'), 403);

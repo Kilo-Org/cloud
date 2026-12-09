@@ -17,6 +17,15 @@ export type Env = SecretsEnv & {
   AXIOM_DATASET: string;
   AXIOM_URL: string;
   AUDIT_ENVIRONMENT: AuditEnvironment;
+  /** Base URL of the Infisical deployment whose organization audit log is exported. */
+  INFISICAL_AUDIT_URL?: string;
+  /** `false` pauses the scheduled Infisical audit export without removing its cron. */
+  INFISICAL_AUDIT_EXPORT_ENABLED?: string;
+  /**
+   * JSON object of `{ "<stream>": <last pre-cutover sequence> }`. Only raises a stream's hole-scan
+   * floor, and the raised floor persists in Durable Object storage.
+   */
+  AUDIT_LEGACY_FLOOR_OVERRIDES?: string;
   CREDENTIAL_ISSUANCE_RECEIPTS?: string;
   CREDENTIAL_ISSUANCE_WEB_QUEUE?: Pick<Queue<Uint8Array>, 'send'>;
 };

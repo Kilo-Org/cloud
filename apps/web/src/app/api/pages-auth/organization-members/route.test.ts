@@ -32,14 +32,40 @@ const mockCaptureMessage = jest.mocked(captureMessage);
 /** The retired production deployment; no longer a client. */
 const PAGES_RETIRED = 'pages';
 const PAGES_DEV = 'pages-dev';
-/** The retired production secret, kept configured to prove it buys nothing. */
-const SECRET = 'p'.repeat(40);
-/** The configured pages-dev deployment secret. */
-const DEV_SECRET = 'd'.repeat(40);
+/** A bearer credential STS does not verify. */
+const WRONG_BEARER = 'p'.repeat(40);
+/** The scoped STS token the Pages workload mints for itself. */
+const STS_BEARER = 'synthetic-sts-bearer';
+const STS_DEPLOYMENT: WebStsDeployment = {
+  environment: 'production',
+  issuer: 'https://sts.test',
+  origin: 'http://localhost:3000',
+};
+const STS_GRANT = {
+  scope: 'web:pages-auth.organization-members.read',
+  workload: 'pages-dev',
+  caller: 'pages',
+} as const;
+
+/** Accepts only the scoped token, so a wrong bearer is the verifier's refusal. */
+function acceptSts() {
+  jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
+  jest.mocked(verifyServiceToken).mockImplementation(async request =>
+    request.headers.get('authorization') === `Bearer ${STS_BEARER}`
+      ? { ok: true, grant: STS_GRANT }
+      : {
+          ok: false,
+          response: Response.json({ error: 'invalid_credential' }, { status: 401 }),
+          status: 401,
+          error: 'invalid_credential',
+          reason: 'invalid',
+        }
+  );
+}
 
 function call(
   body: unknown,
-  secret: string | null = DEV_SECRET,
+  credential: string | null = STS_BEARER,
   extraHeaders: Record<string, string> = {}
 ) {
   return POST(
@@ -48,7 +74,7 @@ function call(
       body: typeof body === 'string' ? body : JSON.stringify(body),
       headers: {
         'Content-Type': 'application/json',
-        ...(secret === null ? {} : { Authorization: `Bearer ${secret}` }),
+        ...(credential === null ? {} : { Authorization: `Bearer ${credential}` }),
         ...extraHeaders,
       },
     })
@@ -73,9 +99,8 @@ async function searchBody(overrides: Record<string, unknown> = {}) {
 function setMemberSearch(value: string | undefined) {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    PAGES_DEV_AUTH_SECRET: DEV_SECRET,
     PAGES_MEMBER_SEARCH_ENABLED: value,
-    PAGES_AUTH_ACCEPT: 'legacy-only',
+    PAGES_AUTH_ACCEPT: 'sts-only',
   });
 }
 
@@ -92,6 +117,7 @@ describe('POST /api/pages-auth/organization-members', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    acceptSts();
     rateLimitTest.resetReportThrottle();
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
     setMemberSearch(undefined);
@@ -104,12 +130,12 @@ describe('POST /api/pages-auth/organization-members', () => {
   test('answers 404 to every call while the setting is "false"', async () => {
     setMemberSearch('false');
 
-    for (const [body, secret] of [
-      [await searchBody(), DEV_SECRET],
+    for (const [body, credential] of [
+      [await searchBody(), STS_BEARER],
       [await searchBody(), null],
-      ['not json', DEV_SECRET],
+      ['not json', STS_BEARER],
     ] as const) {
-      const response = await call(body, secret);
+      const response = await call(body, credential);
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({ error: 'not_found' });
     }
@@ -179,15 +205,13 @@ describe('POST /api/pages-auth/organization-members', () => {
   });
 
   test.each([
-    ['no secret', null, PAGES_DEV],
-    ['a wrong secret', 'w'.repeat(40), PAGES_DEV],
-    ['the retired production secret', SECRET, PAGES_DEV],
-    ['the retired production deployment', DEV_SECRET, PAGES_RETIRED],
-    ['an unknown audience', DEV_SECRET, 'pages-other'],
+    ['no credential', null, PAGES_DEV],
+    ['the retired production deployment', STS_BEARER, PAGES_RETIRED],
+    ['an unknown audience', STS_BEARER, 'pages-other'],
   ])(
     'refuses %s with 401 invalid_client before any rate limit',
-    async (_label, secret, audience) => {
-      const response = await call(await searchBody({ audience }), secret);
+    async (_label, credential, audience) => {
+      const response = await call(await searchBody({ audience }), credential);
 
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({ error: 'invalid_client' });
@@ -195,29 +219,24 @@ describe('POST /api/pages-auth/organization-members', () => {
     }
   );
 
-  describe('pages-auth acceptance', () => {
-    const STS_DEPLOYMENT: WebStsDeployment = {
-      environment: 'production',
-      issuer: 'https://sts.test',
-      origin: 'http://localhost:3000',
-    };
-    const STS_GRANT = {
-      scope: 'web:pages-auth.organization-members.read',
-      workload: 'pages-dev',
-      caller: 'pages',
-    } as const;
+  test('refuses a bearer STS does not verify before any rate limit', async () => {
+    const response = await call(await searchBody(), WRONG_BEARER);
 
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'invalid_credential' });
+    expect(verifyServiceToken).toHaveBeenCalled();
+    expect(mockCheckRateLimit).not.toHaveBeenCalled();
+  });
+
+  describe('pages-auth acceptance', () => {
     beforeEach(() => {
       jest.mocked(webStsDeployment).mockReset();
       jest.mocked(verifyServiceToken).mockReset();
-      process.env.PAGES_AUTH_ACCEPT = 'legacy-and-sts';
+      acceptSts();
     });
 
-    test('accepts an STS token for the members scope beside the legacy secret', async () => {
-      jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
-      jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant: STS_GRANT });
-
-      const response = await call(await searchBody(), 'sts-bearer');
+    test('accepts a scoped STS token for the members scope', async () => {
+      const response = await call(await searchBody(), STS_BEARER);
 
       expect(response.status).toBe(200);
       expect(verifyServiceToken).toHaveBeenCalledWith(
@@ -233,27 +252,10 @@ describe('POST /api/pages-auth/organization-members', () => {
       );
     });
 
-    test('sts-only refuses the shared secret and checks STS instead', async () => {
-      process.env.PAGES_AUTH_ACCEPT = 'sts-only';
-      jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
-      jest.mocked(verifyServiceToken).mockResolvedValue({
-        ok: false,
-        response: Response.json({ error: 'invalid_credential' }, { status: 401 }),
-        status: 401,
-        error: 'invalid_credential',
-        reason: 'invalid',
-      });
-
-      const response = await call(await searchBody(), DEV_SECRET);
-
-      expect(response.status).toBe(401);
-      expect(mockCheckRateLimit).not.toHaveBeenCalled();
-    });
-
     test('fails closed with 503 when the STS deployment is not configured', async () => {
       jest.mocked(webStsDeployment).mockResolvedValue(undefined as never);
 
-      const response = await call(await searchBody(), 'sts-bearer');
+      const response = await call(await searchBody(), STS_BEARER);
 
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
@@ -264,7 +266,7 @@ describe('POST /api/pages-auth/organization-members', () => {
       process.env.PAGES_AUTH_ACCEPT = 'dual';
       process.env.PAGES_MEMBER_SEARCH_ENABLED = 'false';
 
-      const response = await call(await searchBody(), DEV_SECRET);
+      const response = await call(await searchBody(), STS_BEARER);
 
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
@@ -353,7 +355,7 @@ describe('POST /api/pages-auth/organization-members', () => {
   });
 
   test('passes only routing headers to checkRateLimit without authorization, cookie, or request', async () => {
-    const response = await call(await searchBody(), DEV_SECRET, {
+    const response = await call(await searchBody(), STS_BEARER, {
       host: 'app.kilo.ai',
       'x-real-ip': '203.0.113.15',
       'x-forwarded-for': '203.0.113.15, 10.0.0.2',

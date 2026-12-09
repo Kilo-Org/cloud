@@ -210,6 +210,13 @@ jest.mock('@/components/code-reviews/CodeReviewComputeNotice', () => ({
   CodeReviewComputeNotice: () => createElement('div', { 'data-testid': 'compute-notice' }),
 }));
 
+// The compute picker fetches sandbox offers through its own tRPC query; this
+// suite covers the form's draft/baseline bookkeeping, and the picker has its
+// own tests.
+jest.mock('./CodeReviewComputeField', () => ({
+  CodeReviewComputeField: () => createElement('div', { 'data-testid': 'compute-field' }),
+}));
+
 jest.mock('@/components/shared/ModelCombobox', () => ({
   ModelCombobox: ({
     value,

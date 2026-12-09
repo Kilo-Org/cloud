@@ -1,5 +1,6 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
+import { TRPCError } from '@trpc/server';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
@@ -22,7 +23,6 @@ import {
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from '../session-access.js';
 import { requestContext } from '../request-context.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   workspaceSpawnContextSchema,
@@ -204,6 +204,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       return buildTrpcErrorResponse(401, 'Missing auth token', procedureLabel);
     }
     const cloudAgentAuthority = c.get('cloudAgentAuthority');
+    const hostedTenant = c.get('hostedTenant');
 
     const validationCache = new Map<string, Promise<BalanceOnlyResult>>();
     const validateScope = (
@@ -249,7 +250,14 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
             env: c.env,
             kiloUserId: userId,
             cloudAgentSessionId: scope.sessionId,
-            expectedOrganizationId: authority === undefined ? orgId : authority.organizationId,
+            // A hosted CLI credential is bound to its verified personal tenant, so the session
+            // must be personal before any balance lookup or queue admission.
+            expectedOrganizationId:
+              authority !== undefined
+                ? authority.organizationId
+                : hostedTenant !== undefined
+                  ? hostedTenant.organizationId
+                  : orgId,
           });
           sessionAccessCount += 1;
           validatedSessionAccess = {
@@ -259,6 +267,17 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
           };
           orgId = access.organizationId ?? undefined;
         } catch (error) {
+          if (hostedTenant !== undefined) {
+            const refused = error instanceof TRPCError && error.code === 'FORBIDDEN';
+            logger
+              .withFields({
+                event: refused
+                  ? 'cloud_agent_next_hosted_cli_send_refused'
+                  : 'cloud_agent_next_hosted_cli_send_failed',
+                reason: refused ? 'session_access_denied' : 'session_access_unavailable',
+              })
+              .warn('Hosted CLI send was not admitted');
+          }
           const response = projectSessionAccessHttpError(error);
           return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
         }
@@ -267,13 +286,15 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       let token = authToken;
       if (authority !== undefined) {
         try {
-          token = workspaceSpawnContextSchema.pick({ token: true }).parse(
-            await withDORetry(
-              () => getWorkspaceStub(c.env, userId, authority.parentSessionId),
-              stub => stub.getSpawnContext(authority),
-              'getSpawnContext'
-            )
-          ).token;
+          token = workspaceSpawnContextSchema
+            .pick({ token: true })
+            .parse(
+              await Promise.resolve(
+                getWorkspaceStub(c.env, userId, authority.parentSessionId).getSpawnContext(
+                  authority
+                )
+              )
+            ).token;
         } catch (error) {
           const denied =
             error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);

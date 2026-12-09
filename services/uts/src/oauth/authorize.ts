@@ -1,9 +1,12 @@
 import {
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  UtsOAuthProviderSchema,
   type OAuthErrorCode,
+  type UtsOAuthProvider,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -29,7 +32,7 @@ import {
   type ScopeRegistry,
   accountOnlyRefusal,
   clientScopeRefusal,
-  needsStepUp,
+  needsPerSessionMint,
   orgScopeRefusal,
 } from '../scopes/policy';
 import { requestNetwork } from '../signin/network';
@@ -96,11 +99,16 @@ export type AuthorizingClient =
    */
   | { kind: 'confidential_web'; clientId: string; name: string };
 
-/** The SSO routing hint a Web sign-in may carry: context only, never authority. */
-export type AuthorizationSignInHint = {
-  /** A lower-case company domain, or null when the hint named none (or an invalid one). */
-  domain: string | null;
-};
+/** A sign-in routing hint: context only, never authority. */
+export type AuthorizationSignInHint =
+  /** The SSO hint a Web or mobile sign-in may carry: show the company form first. */
+  | {
+      kind: 'sso';
+      /** A lower-case company domain, or null when the hint named none (or an invalid one). */
+      domain: string | null;
+    }
+  /** A mobile sign-in that names the provider to start at once, skipping the chooser. */
+  | { kind: 'provider'; provider: UtsOAuthProvider };
 
 /** What the hand-off shows and decides on. */
 export type PendingAuthorization = {
@@ -181,7 +189,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (request.method !== 'GET' && request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET, POST' });
   }
-  const params = paramsOf(new URL(request.url).searchParams);
+  const searchParams = new URL(request.url).searchParams;
+  const params = paramsOf(searchParams);
 
   const clientIdParam = params.one('client_id');
   const redirectParam = params.one('redirect_uri');
@@ -223,7 +232,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     };
   } else if (identity.kind === 'third_party') {
     const resolved = await deps.clients(identity.clientId, requestNetwork(request).clientIp);
-    if (resolved.kind === 'unavailable') return temporarilyUnavailable();
+    if (resolved.kind === 'unavailable') {
+      return temporarilyUnavailable(resolved.retryAfterSeconds);
+    }
     if (resolved.kind === 'rate_limited') {
       return oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
         'Retry-After': String(resolved.retryAfterSeconds),
@@ -231,6 +242,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     if (resolved.kind === 'refused') return directError('invalid_client', 'unknown client', 401);
     const record = resolved.client;
+    if (!record.authorizationCode) {
+      return directError('unauthorized_client', 'this client does not use authorization_code');
+    }
     // A copy cached under an earlier rule is checked again, never trusted.
     if (!record.redirectUris.includes(redirectUri) || !isAllowedThirdPartyRedirect(redirectUri)) {
       return directError('invalid_request', 'redirect_uri is not registered for this client');
@@ -300,11 +314,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
   }
-  if (client.kind === 'confidential_web' && needsStepUp(scopes, deps.scopes)) {
-    return refuse(
-      'invalid_scope',
-      'a scope that needs a step-up is minted only per browser session'
-    );
+  if (client.kind === 'confidential_web' && needsPerSessionMint(scopes, deps.scopes)) {
+    return refuse('invalid_scope', 'a staff or step-up scope is minted only per browser session');
   }
 
   const resources = params.all('resource');
@@ -400,8 +411,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   let freshAfterMs: number | undefined;
   if (webKeys !== undefined) {
     if (
-      params.one('max_age').status !== 'absent' ||
-      params.one('fresh_after').status !== 'absent'
+      searchParams.getAll('max_age').length > 0 ||
+      searchParams.getAll('fresh_after').length > 0
     ) {
       return refuse('invalid_request', 'browser recovery requires a signed request');
     }
@@ -429,19 +440,38 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
-  // Routing context only (design §4.3): the Web sign-in may ask the page to show the company form
-  // first. A malformed or repeated hint is dropped; it never changes the issuer, audience,
-  // organization, callback or return host.
+  // Routing context only (design §4.3): the sign-in page may ask to show the company form
+  // first, and a mobile app may name the provider it starts at once. A malformed or repeated
+  // hint is dropped; it never changes the issuer, audience, organization, callback or return
+  // host.
   let signInHint: AuthorizationSignInHint | undefined;
   let ssoConnectionId: string | undefined;
-  if (client.kind === 'confidential_web') {
-    const sso = params.one('sso');
-    const domain = params.one('domain');
-    if ((sso.status === 'present' && sso.value === 'true') || domain.status === 'present') {
-      signInHint = {
-        domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
-      };
+  const sso = params.one('sso');
+  const domain = params.one('domain');
+  const ssoHint: AuthorizationSignInHint | undefined =
+    (sso.status === 'present' && sso.value === 'true') || domain.status === 'present'
+      ? {
+          kind: 'sso',
+          domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
+        }
+      : undefined;
+  const mobileClient = client.kind === 'first_party' && client.clientId === KILO_MOBILE_CLIENT_ID;
+  if (client.kind === 'confidential_web' || mobileClient) {
+    // Both clients share the SSO hint; the mobile app also names a provider to start at once.
+    // The SSO hint wins when both arrive, so one request never starts two different sign-ins.
+    signInHint = ssoHint;
+    if (signInHint === undefined && mobileClient) {
+      const provider = params.one('provider');
+      const parsed =
+        provider.status === 'present'
+          ? UtsOAuthProviderSchema.safeParse(provider.value)
+          : undefined;
+      if (parsed?.success) {
+        signInHint = { kind: 'provider', provider: parsed.data };
+      }
     }
+  }
+  if (client.kind === 'confidential_web') {
     // The IdP-initiated sign-in (`connection_id`): the shape is checked here, and the store checks
     // whether the connection is one its synced SSO authority serves. Only this client may name a
     // connection: a public client cannot prove it, and a repeated or malformed value is dropped.
@@ -472,10 +502,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       : refuse(decision.error, 'the authorization could not be completed');
   }
   const { approval } = decision;
-  if (
-    freshAfterMs !== undefined &&
-    (approval.authTime.getTime() <= freshAfterMs || approval.orgId !== null)
-  ) {
+  if (freshAfterMs !== undefined && approval.authTime.getTime() <= freshAfterMs) {
+    return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  // A recovery request restores one personal session; an approval that selected an organization
+  // is a different action and would mint a code the signed request never asked for.
+  if (recoveryRequest !== undefined && approval.orgId !== null) {
     return fail('access_denied', 'a fresh browser sign-in is required');
   }
   if (isExtension && approval.orgId !== orgHint) {
@@ -490,6 +522,14 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   // Without an organization no organization scope can pass, so no code is stored for it.
   if (approval.orgId === null && orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
     return fail('invalid_scope', 'a requested scope needs an organization');
+  }
+  // A scope whose entry forbids an organization claim stays personal: an approval that selected
+  // an organization cannot mint it, so no code is stored for it.
+  if (
+    approval.orgId !== null &&
+    orgScopeRefusal(scopes, approval.orgId, undefined, deps.scopes) !== null
+  ) {
+    return fail('invalid_scope', 'a requested scope is personal only');
   }
   // An account-only scope acts for the account alone, so no code is stored for an organization.
   if (accountOnlyRefusal(scopes, approval.orgId, deps.scopes) !== null) {

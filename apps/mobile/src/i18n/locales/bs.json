@@ -3747,7 +3747,8 @@
       "alreadyMember": "Ova osoba je već član ove organizacije.",
       "seatsFull": "Sva mjesta su zauzeta ({{used}}/{{total}}). Zamoli vlasnika organizacije da doda mjesta prije nego što pozoveš još članova.",
       "seatsFullCanInviteBilling": "Sva mjesta su zauzeta ({{used}}/{{total}}). I dalje možeš pozvati menadžere za naplatu, koji ne zauzimaju mjesto.",
-      "noSeatsAvailable": "Sva mjesta su zauzeta. Zamoli vlasnika organizacije da doda mjesta prije nego što pozoveš još članova."
+      "noSeatsAvailable": "Sva mjesta su zauzeta. Zamoli vlasnika organizacije da doda mjesta prije nego što pozoveš još članova.",
+      "oneTimeLinkNote": "Podijeli ili kopiraj ovaj link pozivnice prije zatvaranja."
     },
     "invoices": {
       "downloadA11y": "Preuzmi fakturu {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3963,7 +3964,9 @@
     "retryableAdmission": "Nije bilo moguće potvrditi ovaj uređaj. Pokušaj ponovo.",
     "couldNotOpenBrowser": "Otvaranje preglednika nije uspjelo. Pokušaj ponovo.",
     "signInTimedOut": "Vrijeme za prijavu je isteklo. Pokušaj ponovo.",
-    "tooManySignInAttempts": "Previše pokušaja prijave. Sačekaj pa pokušaj ponovo."
+    "tooManySignInAttempts": "Previše pokušaja prijave. Sačekaj pa pokušaj ponovo.",
+    "emailLinkSent": "Poslali smo ti link za prijavu na tvoj email. Otvori ga da se prijaviš ili koristi „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Kodovi za prijavu su privremeno nedostupni za ovaj email. Koristi link za prijavu u svom inboxu ili „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {

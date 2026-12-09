@@ -3620,7 +3620,8 @@
       "alreadyMember": "此人已是该组织的成员。",
       "seatsFull": "所有席位均已占用（{{used}}/{{total}}）。请先联系组织所有者增加席位，再邀请更多成员。",
       "seatsFullCanInviteBilling": "所有席位均已占用（{{used}}/{{total}}）。你仍可邀请账单管理员，他们不占用席位。",
-      "noSeatsAvailable": "所有席位均已占用。请先联系组织所有者增加席位，再邀请更多成员。"
+      "noSeatsAvailable": "所有席位均已占用。请先联系组织所有者增加席位，再邀请更多成员。",
+      "oneTimeLinkNote": "关闭前请分享或复制此邀请链接。"
     },
     "invoices": {
       "downloadA11y": "下载发票 {{number}}，{{amount}}，{{date}}，{{status}}",
@@ -3829,7 +3830,9 @@
     "retryableAdmission": "无法验证此设备。请重试。",
     "couldNotOpenBrowser": "无法打开浏览器。请重试。",
     "signInTimedOut": "登录超时。请重试。",
-    "tooManySignInAttempts": "登录尝试次数过多。请稍等片刻再试。"
+    "tooManySignInAttempts": "登录尝试次数过多。请稍等片刻再试。",
+    "emailLinkSent": "我们已向你的邮箱发送了登录链接。打开链接即可登录，或使用“$t(login.moreSignInOptions)”。",
+    "emailCodesStopped": "该邮箱的验证码暂时无法使用。请使用收件箱中的登录链接，或使用“$t(login.moreSignInOptions)”。"
   },
   "models": {
     "auto": {

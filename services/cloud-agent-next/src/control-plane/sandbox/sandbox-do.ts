@@ -39,7 +39,10 @@ import {
   runtimeProxyOriginAdmitted,
   runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
+import { admitGitSigningAttempt } from './git-sign-quota.js';
+import { gitCommitSigningFacadeUrl } from '../../runtime-credential-proxy.js';
 import { DurableObject } from 'cloudflare:workers';
+import { markRetryable } from '../../utils/retryable-registry.js';
 import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
 import type {
   SandboxEgressAdmission,
@@ -70,6 +73,14 @@ import {
 } from '../../shared/runtime-environment.js';
 import { z } from 'zod';
 import {
+  ALARM_FAILURE_BACKOFF_MS,
+  SANDBOX_ALARM_OBLIGATIONS,
+  nextAlarmAfterFailure,
+  pruneExpiredBackoff,
+  type AlarmCandidate,
+  type SandboxAlarmObligation,
+} from '../alarm-failure-backoff.js';
+import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
   readWorkspaceSnapshotRaw,
@@ -78,6 +89,7 @@ import {
   workspaceSnapshotIdentitySchema,
   workspaceSnapshotStatus,
   type WorkspaceSnapshotIdentity,
+  type WorkspaceSnapshotStatus,
   workspaceSnapshotsEnabled,
   selectWorkspaceSnapshotResult,
   snapshotRestorePending,
@@ -102,11 +114,14 @@ import {
 import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+  codeReviewPublicationResultSchema,
   gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
-import { DEFAULT_DO_RETRY_CONFIG, withTimeout } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
+import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.js';
 import {
   clearNativeBillingAdmissionDeadline,
   storedNativeBillingAdmissionDeadlineAt,
@@ -198,10 +213,14 @@ import type { NetworkSecretResolution } from '../../network-secrets/contract.js'
 import { parseControlPlaneCredential } from '../../shared/control-plane-credential.js';
 import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
+  grantGitSigning,
   hasRuntimeCredentialProxy,
   prepareCredentialGrant,
+  refreshScmCapability,
   resolveSessionCredential,
+  sessionCredentialGrantSchema,
   sessionCredentialsPayloadFromGrant,
+  unanimousWorkspaceGitSigning,
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
 import {
@@ -219,6 +238,7 @@ import { logger } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import {
   diagnosticCause,
+  logAlarmSchedule,
   logControlDiagnostic,
   type ControlDiagnosticFields,
 } from '../../sandbox-control/diagnostics.js';
@@ -326,6 +346,7 @@ import {
   controlPlanePrepareInputSchema,
   controlPlaneRouteSpecSchema,
   controlPlaneSessionCredentialsPayloadSchema,
+  type ControlPlaneGitSigning,
   controlPlaneSessionRefPayloadSchema,
   controlPlaneReleasePayloadSchema,
   controlPlaneTerminalInputSchema,
@@ -377,7 +398,6 @@ import {
   type ControlPlanePrepareInputWithSelection,
   type ControlPlaneSandboxSelection,
 } from '../session/sandbox-selection.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider, type Env } from '../../types.js';
 import { sandboxSessionPeerNamespace } from '../peer-bindings.js';
 import {
@@ -418,6 +438,7 @@ import {
   onRouteProgress,
   onRouteReady,
   onWrapperConnected,
+  pendingRouteDeadlineAt,
   readRoute,
   routeRetryAllowed,
   routeView,
@@ -554,6 +575,7 @@ import {
   type ProviderHelloDecision,
 } from './provider-lifecycle.js';
 import { providerFailureReason } from '../../sandbox-control/provider-failure.js';
+import { RuntimeReleaseStorageError } from '../../sandbox-control/runtime-release-loader.js';
 import { NativeStartupProbeTimeoutError } from '../../sandbox-control/cloudflare-containers-provider.js';
 import {
   egressRequestSupported,
@@ -634,6 +656,7 @@ const wrapperSocketAttachmentSchema = z.object({
   startCommands: z.literal(true).optional(),
   transferGrants: z.literal(true).optional(),
   previewTunnel: z.literal(true).optional(),
+  supportsGitSigning: z.literal(true).optional(),
   workspaceConfiguration: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),
@@ -913,6 +936,33 @@ export type ControlRuntimeCredentialProxyFenceScope = ControlRuntimeCredentialPr
   scopeViewUnavailable?: RuntimeProxyScopeViewUnavailableReason;
 };
 
+/** Why `/api/git-sign` refused to authorize one attempt. Never contains payload data. */
+export type GitCommitSigningDenialReason =
+  | 'provider_unsupported'
+  | 'runtime_binding_changed'
+  | 'origin_unverified'
+  | 'wrapper_unsupported'
+  | 'session_not_live'
+  | 'workspace_mixed'
+  | 'signing_grant_unavailable'
+  | 'quota_exceeded';
+
+/** The capability one admitted signing attempt uses, plus its logging context. */
+export type GitCommitSigningAuthorization =
+  | {
+      type: 'authorized';
+      capability: string;
+      outboundContainerId: string;
+      sandboxId: string;
+      provider: AgentSandboxProvider;
+    }
+  | {
+      type: 'denied';
+      reason: GitCommitSigningDenialReason;
+      sandboxId: string;
+      provider: AgentSandboxProvider;
+    };
+
 /** The adopted-handle state a scope is already serving, if any. */
 type CanonicalHandleState = CanonicalHandleMint & {
   /** The requesting member can be served this handle, by holding or by binding it. */
@@ -964,6 +1014,9 @@ function stateToRow(state: AllocationState): typeof allocationTable.$inferInsert
     create_deadline_at: state.createDeadlineAt,
     first_connect_deadline_at: state.firstConnectDeadlineAt,
     create_attempt: state.createAttempt,
+    create_storage_retry_until: state.createStorageRetry?.until ?? null,
+    create_storage_retry_count: state.createStorageRetry?.retries ?? 0,
+    create_storage_retry_paused: state.createStorageRetry?.paused ?? false,
     stop_attempt: state.stopAttempt,
     stop_pending: state.stopPending,
     stop_at: state.stopAt,
@@ -983,6 +1036,14 @@ function rowToState(row: AllocationRow): AllocationState {
     createDeadlineAt: row.create_deadline_at,
     firstConnectDeadlineAt: row.first_connect_deadline_at,
     createAttempt: row.create_attempt,
+    createStorageRetry:
+      row.create_storage_retry_until === null
+        ? null
+        : {
+            until: row.create_storage_retry_until,
+            retries: row.create_storage_retry_count,
+            paused: row.create_storage_retry_paused,
+          },
     stopAttempt: row.stop_attempt,
     stopPending: row.stop_pending,
     stopAt: row.stop_at,
@@ -1108,7 +1169,25 @@ type RouteRenewal =
   | { kind: 'failed' };
 
 export class SandboxControlV2 extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    markRetryable(
+      this.prototype.getSnapshotValidatorStatus,
+      this.prototype.getAllocationState,
+      this.prototype.getProviderRuntime,
+      this.prototype.getWorkspaceSnapshotRecovery,
+      this.prototype.getWrapperId,
+      this.prototype.listWorkspaceArtifacts,
+      this.prototype.getWorkspaceArtifact,
+      this.prototype.previewTarget,
+      this.prototype.getAcceptedHandleIssuerLocator
+    );
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   readonly sandboxId: string;
+  /** Retry instants for obligations that failed and have not succeeded since. */
+  private readonly alarmBackoffUntil = new Map<SandboxAlarmObligation, number>();
   private readonly db: ReturnType<typeof drizzle>;
   private readonly initialized: Promise<void>;
   private readonly workspaceArtifacts: WorkspaceArtifactIndex;
@@ -1176,10 +1255,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * `ownerId:sessionId` name through the shared binding accessor; tests inject a
    * fake.
    */
-  sessionPeerFor: (ownerId: string, sessionId: string) => ControlPlaneSessionPeer | null = (
-    ownerId,
-    sessionId
-  ) => this.resolveSessionPeer(ownerId, sessionId);
+  sessionPeerFor: (
+    ownerId: string,
+    sessionId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ) => ControlPlaneSessionPeer | null = (ownerId, sessionId, options) =>
+    this.resolveSessionPeer(ownerId, sessionId, options);
   /**
    * Issues the workspace MCP credential through the workspace authority. The
    * default resolves the workspace Durable Object; tests inject a fake.
@@ -1215,6 +1296,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     waitUntil: work => this.ctx.waitUntil(work),
     diagnostic: loss =>
       logger.withFields({ sandboxId: this.sandboxId, ...loss }).warn('Sandbox notification loss'),
+    retry: sample =>
+      logger
+        .withFields({
+          sandboxId: this.sandboxId,
+          event: 'sandbox_notification_retry',
+          ...sample,
+        })
+        .warn('Sandbox notification retry'),
   });
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -2945,6 +3034,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
     originProof?: string;
     purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
+    // A receipt records the fence decision, never the handle, the origin proof or the grant.
+    // `sessionId` travels only once the request's identity fields are validated: an invalid
+    // request's raw input is never published, not even as an opaque id.
+    const startedAt = Date.now();
+    const receipt = async (
+      outcome: 'allowed' | 'denied' | 'error',
+      decision: 'fence_returned' | 'fence_denied' | 'invalid_request' | 'fence_error',
+      sessionId?: string
+    ): Promise<void> => {
+      await logRuntimeProxyReceipt({
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome,
+        caller: input.purpose === 'presence-runner' ? 'presence-runner' : 'session-control-plane',
+        decision,
+        ...(sessionId === undefined ? {} : { sessionId }),
+        sandboxId: this.sandboxId,
+        startedAt,
+      });
+    };
     await this.initialized;
     if (
       typeof input.ownerId !== 'string' ||
@@ -2952,60 +3060,217 @@ export class SandboxControlV2 extends DurableObject<Env> {
       typeof input.kiloSessionId !== 'string' ||
       typeof input.directory !== 'string'
     ) {
+      await receipt('denied', 'invalid_request');
       return null;
     }
-    return this.enqueue(async () => {
+    try {
+      const fence = await this.enqueue<ControlRuntimeCredentialProxyFenceScope | null>(async () => {
+        const state = await this.readAllocation();
+        const currentFence = this.runtimeProxyFenceFor(state);
+        if (currentFence === null) return null;
+        const origin = await this.admitRuntimeProxyOrigin(currentFence.allocationId, input);
+        if (origin === null) {
+          return null;
+        }
+        const fence = { ...currentFence, ...origin };
+        const owner = await this.requireOwner();
+        if (owner === null || owner !== input.ownerId) return null;
+        const route = await readRoute(this.db, input.sessionId);
+        if (route?.state === 'failed') return null;
+        const grant = route?.grant ?? null;
+        const provisioned =
+          grant !== null &&
+          grant.userId === input.ownerId &&
+          grant.directory === input.directory &&
+          grant.expiresAt > Date.now() &&
+          grant.members.some(
+            member =>
+              member.sessionId === input.sessionId && member.kiloSessionId === input.kiloSessionId
+          );
+        if (!provisioned || route === null) return null;
+        if (
+          route.spec.kiloSessionId !== input.kiloSessionId ||
+          route.spec.directory !== input.directory
+        ) {
+          return null;
+        }
+        if (typeof input.handle !== 'string' || input.handle.length === 0) return fence;
+        const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
+        if (match === undefined) return fence;
+        // `provisioned` already checked the route grant's directory and the caller's
+        // membership; tying it to the accepted entry makes the canonical view grant
+        // the caller's own grant, so a handle accepted under another scope cannot
+        // attach that scope's view.
+        if (scopeGrantId(grant) !== match.scopeGrantId) {
+          return {
+            ...fence,
+            scopeViewUnavailable: 'scope_mismatch',
+          };
+        }
+        const scopeGrant = readScopeGrant(this.db, match.scopeGrantId);
+        if (scopeGrant === null) {
+          return {
+            ...fence,
+            scopeViewUnavailable: 'missing_canonical_grant',
+          };
+        }
+        return { ...fence, scopeView: readScopeGrantView(this.db, scopeGrant) };
+      });
+      // Only an allowed fence has passed ownership and route verification, so only it may name
+      // the session; a denial or error must not correlate to an unverified request.
+      if (fence === null) await receipt('denied', 'fence_denied');
+      else await receipt('allowed', 'fence_returned', input.sessionId);
+      return fence;
+    } catch (error) {
+      await receipt('error', 'fence_error');
+      throw error;
+    }
+  }
+
+  /**
+   * Authorizes one personal commit-signing attempt for a routed session. The
+   * caller is the Worker facade behind the strict origin gate: the request must
+   * prove it left this allocation's egress, the wrapper must have negotiated
+   * signing, every live route must agree on one personal identity, and the
+   * sandbox must still have attempts left for the current UTC day.
+   */
+  async authorizeGitCommitSigning(input: {
+    sessionId: string;
+    fence: ControlRuntimeCredentialProxyFence;
+    originProof?: string;
+  }): Promise<GitCommitSigningAuthorization> {
+    await this.initialized;
+    return this.enqueue<GitCommitSigningAuthorization>(async () => {
+      const provider = this.currentProvider();
+      const deny = (reason: GitCommitSigningDenialReason): GitCommitSigningAuthorization => {
+        logger
+          .withFields({
+            logTag: 'cloud_agent_git_commit_sign_denied',
+            reason,
+            sessionId: input.sessionId,
+            sandboxId: this.sandboxId,
+            provider,
+          })
+          .warn('Personal commit signing denied');
+        return { type: 'denied', reason, sandboxId: this.sandboxId, provider };
+      };
       const state = await this.readAllocation();
-      const currentFence = this.runtimeProxyFenceFor(state);
-      if (currentFence === null) return null;
-      const origin = await this.admitRuntimeProxyOrigin(currentFence.allocationId, input);
-      if (origin === null) {
-        return null;
+      const fence = this.runtimeProxyFenceFor(state);
+      if (fence === null || !sameRuntimeProxyControlBinding(input.fence, fence)) {
+        return deny('runtime_binding_changed');
       }
-      const fence = { ...currentFence, ...origin };
-      const owner = await this.requireOwner();
-      if (owner === null || owner !== input.ownerId) return null;
+      // The strict gate: no rollout allowlist, no local-facade bypass and no
+      // unmarked-allocation fallback. An unsupported provider fails closed.
+      if (!PROVIDER_DESCRIPTORS[provider].addsRuntimeProxyOriginProof) {
+        return deny('provider_unsupported');
+      }
+      const origin = await runtimeProxyOriginStatus({
+        storage: this.ctx.storage.kv,
+        env: this.env,
+        ctx: this.ctx,
+        owner: { userId: (await this.requireOwner()) ?? undefined },
+        provider,
+        allocationId: fence.allocationId,
+        outboundId: this.outboundContainerIdFor(),
+        presented: typeof input.originProof === 'string' ? input.originProof : undefined,
+      });
+      if (origin !== 'verified') return deny('origin_unverified');
+      const socket = this.boundWrapperSocket(state);
+      if (socket === null || !this.wrapperSupportsGitSigning(socket)) {
+        return deny('wrapper_unsupported');
+      }
       const route = await readRoute(this.db, input.sessionId);
-      if (route?.state === 'failed') return null;
-      const grant = route?.grant ?? null;
-      const provisioned =
-        grant !== null &&
-        grant.userId === input.ownerId &&
-        grant.directory === input.directory &&
-        grant.expiresAt > Date.now() &&
-        grant.members.some(
-          member =>
-            member.sessionId === input.sessionId && member.kiloSessionId === input.kiloSessionId
-        );
-      if (!provisioned || route === null) return null;
       if (
-        route.spec.kiloSessionId !== input.kiloSessionId ||
-        route.spec.directory !== input.directory
+        route === null ||
+        route.state === 'failed' ||
+        route.grant === null ||
+        !hasRuntimeCredentialProxy(route.grant)
+      ) {
+        return deny('session_not_live');
+      }
+      // A route lease outlives the three-hour SCM capability cache. The git
+      // credential proxy refreshes a stale capability on demand, so signing
+      // refreshes it here instead of failing until the route is renewed.
+      const refreshedGrant = await this.refreshedScmCapabilityForSigning(route.grant);
+      if (refreshedGrant === null) return deny('signing_grant_unavailable');
+      const grants = (await listRoutes(this.db))
+        .filter(candidate => candidate.state !== 'failed' && candidate.grant !== null)
+        .map(candidate => candidate.grant as SessionCredentialGrant);
+      if (unanimousWorkspaceGitSigning(grants) === null) return deny('workspace_mixed');
+      const capability = refreshedGrant.scm?.capability;
+      const outboundContainerId = refreshedGrant.outboundContainerId;
+      if (
+        refreshedGrant.scm?.purpose !== 'github' ||
+        capability === undefined ||
+        outboundContainerId === undefined ||
+        capability.outboundContainerId !== outboundContainerId ||
+        capability.expiresAt <= Date.now()
+      ) {
+        return deny('signing_grant_unavailable');
+      }
+      // One durable record beside the allocation; the check and increment run
+      // in this serial queue, so concurrent attempts cannot overrun the cap.
+      if (!admitGitSigningAttempt(this.ctx.storage.kv, Date.now())) return deny('quota_exceeded');
+      return {
+        type: 'authorized',
+        capability: capability.credential,
+        outboundContainerId,
+        sandboxId: this.sandboxId,
+        provider,
+      };
+    });
+  }
+
+  /**
+   * The route's grant with a current SCM capability. A capability is reused only
+   * while it is current for this container; otherwise it is reissued and written
+   * back to the scope grant, exactly as the git credential proxy path does. The
+   * personal signing identity must not change: a refreshed capability that seals
+   * a new key version is refused, so a rotated key cannot sign under the old
+   * grant's authorization.
+   */
+  private async refreshedScmCapabilityForSigning(
+    grant: SessionCredentialGrant
+  ): Promise<SessionCredentialGrant | null> {
+    const outboundContainerId = grant.outboundContainerId;
+    const repository = grant.repository;
+    if (outboundContainerId === undefined || repository === undefined || repository.type === 'git')
+      return grant;
+    const capability = grant.scm?.capability;
+    if (
+      capability !== undefined &&
+      capability.outboundContainerId === outboundContainerId &&
+      capability.expiresAt > Date.now()
+    ) {
+      return grant;
+    }
+    const originalSigning = grantGitSigning(grant);
+    if (originalSigning === null) return null;
+    try {
+      const scm = await refreshScmCapability(
+        this.env,
+        grant,
+        repository,
+        outboundContainerId,
+        Date.now(),
+        grant.scm
+      );
+      const refreshed = sessionCredentialGrantSchema.safeParse({ ...grant, scm });
+      if (!refreshed.success) return null;
+      const refreshedSigning = grantGitSigning(refreshed.data);
+      if (
+        refreshedSigning === null ||
+        refreshedSigning.publicKey !== originalSigning.publicKey ||
+        refreshedSigning.email !== originalSigning.email ||
+        refreshedSigning.signingKeyVersion !== originalSigning.signingKeyVersion
       ) {
         return null;
       }
-      if (typeof input.handle !== 'string' || input.handle.length === 0) return fence;
-      const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
-      if (match === undefined) return fence;
-      // `provisioned` already checked the route grant's directory and the caller's
-      // membership; tying it to the accepted entry makes the canonical view grant
-      // the caller's own grant, so a handle accepted under another scope cannot
-      // attach that scope's view.
-      if (scopeGrantId(grant) !== match.scopeGrantId) {
-        return {
-          ...fence,
-          scopeViewUnavailable: 'scope_mismatch',
-        };
-      }
-      const scopeGrant = readScopeGrant(this.db, match.scopeGrantId);
-      if (scopeGrant === null) {
-        return {
-          ...fence,
-          scopeViewUnavailable: 'missing_canonical_grant',
-        };
-      }
-      return { ...fence, scopeView: readScopeGrantView(this.db, scopeGrant) };
-    });
+      writeScopeGrant(this.db, refreshed.data);
+      return refreshed.data;
+    } catch {
+      return null;
+    }
   }
 
   /** Binds a verified runtime credential proxy handle to the route's grant. */
@@ -3463,87 +3728,176 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
-    await this.reconcileProviderLaunch();
-    await this.enqueue(async () => {
-      this.expireUnboundSockets(Date.now());
-      this.redispatchPendingWorkspaceStops();
-      let state = await this.readAllocation();
-      const deadline = await providerDeadline(this.provider, state);
-      if (deadline !== undefined && Date.now() >= deadline.at) {
-        await this.applyEvent({
-          type: 'provider-failed',
-          at: Date.now(),
-          reason: deadline.reason,
-        });
-        state = await this.readAllocation();
-      }
-      const admissionDeadline =
-        state.kind === 'creating' && providerSupports(this.currentProvider(), 'meteredBilling')
-          ? await storedNativeBillingAdmissionDeadlineAt(
-              this.ctx.storage,
-              await listRoutes(this.db),
-              state.allocationId
-            )
-          : undefined;
-      if (
-        admissionDeadline !== undefined &&
-        Date.now() >= admissionDeadline &&
-        state.allocationId !== null
-      ) {
-        await this.failCreationRoutesNow(state.allocationId, false, 'billing_unavailable');
-        state = await this.readAllocation();
-      }
-      await failExpiredRoutes(this.routeContext(state));
-      await this.renewDueRouteGrants(state);
-      if (
-        state.kind === 'stopped' &&
-        !this.createInFlight &&
-        (await routeRetryAllowed(this.routeContext(state)))
-      ) {
-        await this.applyEvent({
-          type: 'ensure',
-          at: Date.now(),
-          allocationId: crypto.randomUUID(),
-        });
-        state = await this.readAllocation();
-      }
-      if (state.kind === 'creating' && this.createInFlight) {
-        // N2: the in-flight attempt owns the create deadline and dispatches its
-        // own result, so the tick waits. The alarm keeps the attempt's backstop.
-        await this.armAlarm(state);
-        return;
-      }
-      if (
-        state.kind === 'starting' &&
-        state.firstConnectDeadlineAt !== null &&
-        Date.now() >= state.firstConnectDeadlineAt &&
-        (await this.failPendingWorkspaceRestore(state, 'transient'))
-      )
-        return;
-      await this.applyEvent({
-        type: 'tick',
-        at: Date.now(),
-        nextAllocationId: crypto.randomUUID(),
-        retryAllowed: await this.retryAllowed(),
-      });
-      const current = await this.readAllocation();
-      this.launchReadyRuntimeRefresh(current);
-      await this.armAlarm(current);
-    });
-    this.ctx.waitUntil(this.sweepWorkspaceArtifactOrphans());
-    this.ctx.waitUntil(this.captureIdleWorkspaceSnapshot());
-    if (this.retainedWorkspaceDeletion()) {
-      this.ctx.waitUntil(
-        this.reconcileRetainedWorkspaceDeletion()
-          .catch(error => {
-            logControlDiagnostic('retained_workspace_deletion_failed', {
-              sandboxId: this.sandboxId,
-              error: error instanceof Error ? error.name : 'unknown',
-            });
-          })
-          .finally(() => this.enqueue(async () => this.armAlarm(await this.readAllocation())))
+    try {
+      await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch, () =>
+        this.reconcileProviderLaunch()
       );
+      await this.enqueue(async () => {
+        try {
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets, async () =>
+            this.expireUnboundSockets(Date.now())
+          );
+          await this.runAlarmObligation(
+            SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops,
+            async () => this.redispatchPendingWorkspaceStops()
+          );
+          let state = await this.readAllocation();
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.providerDeadline, async () => {
+            const deadline = await providerDeadline(this.provider, state);
+            if (deadline !== undefined && Date.now() >= deadline.at) {
+              await this.applyEvent({
+                type: 'provider-failed',
+                at: Date.now(),
+                reason: deadline.reason,
+              });
+              state = await this.readAllocation();
+            }
+          });
+          await this.runAlarmObligation(
+            SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline,
+            async () => {
+              const admissionDeadline =
+                state.kind === 'creating' &&
+                providerSupports(this.currentProvider(), 'meteredBilling')
+                  ? await storedNativeBillingAdmissionDeadlineAt(
+                      this.ctx.storage,
+                      await listRoutes(this.db),
+                      state.allocationId
+                    )
+                  : undefined;
+              if (
+                admissionDeadline !== undefined &&
+                Date.now() >= admissionDeadline &&
+                state.allocationId !== null
+              ) {
+                await this.failCreationRoutesNow(state.allocationId, false, 'billing_unavailable');
+                state = await this.readAllocation();
+              }
+            }
+          );
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expiredRoutes, async () =>
+            failExpiredRoutes(this.routeContext(state))
+          );
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants, async () =>
+            this.renewDueRouteGrants(state)
+          );
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.routeRetry, async () => {
+            if (
+              state.kind === 'stopped' &&
+              !this.createInFlight &&
+              (await routeRetryAllowed(this.routeContext(state)))
+            ) {
+              await this.applyEvent({
+                type: 'ensure',
+                at: Date.now(),
+                allocationId: crypto.randomUUID(),
+              });
+              state = await this.readAllocation();
+            }
+          });
+          if (state.kind === 'creating' && this.createInFlight) {
+            // N2: the in-flight attempt owns the create deadline and dispatches
+            // its own result, so the tick waits. The alarm keeps its backstop.
+            return;
+          }
+          let restoreFailed = false;
+          let restoreCheckFailed = false;
+          const restoreRetryAt = this.alarmBackoffUntil.get(
+            SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline
+          );
+          if (restoreRetryAt !== undefined && Date.now() < restoreRetryAt) {
+            // The previous restore check failed and is still waiting to retry.
+            restoreCheckFailed = true;
+          } else {
+            try {
+              if (
+                state.kind === 'starting' &&
+                state.firstConnectDeadlineAt !== null &&
+                Date.now() >= state.firstConnectDeadlineAt
+              )
+                restoreFailed = await this.failPendingWorkspaceRestore(state, 'transient');
+              this.alarmBackoffUntil.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
+            } catch (error) {
+              restoreCheckFailed = true;
+              this.alarmBackoffUntil.set(
+                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+                Date.now() + ALARM_FAILURE_BACKOFF_MS
+              );
+              this.logAlarmObligationFailure(
+                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+                error
+              );
+            }
+          }
+          // A failed restore check must not let the generic tick stop the allocation.
+          if (restoreFailed || restoreCheckFailed) return;
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.allocationTick, async () => {
+            await this.applyEvent({
+              type: 'tick',
+              at: Date.now(),
+              nextAllocationId: crypto.randomUUID(),
+              retryAllowed: await this.retryAllowed(),
+            });
+          });
+          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh, async () => {
+            this.launchReadyRuntimeRefresh(await this.readAllocation());
+          });
+        } finally {
+          await this.armAlarm(await this.readAllocation());
+        }
+      });
+    } finally {
+      this.ctx.waitUntil(
+        this.sweepWorkspaceArtifactOrphans().catch(error =>
+          this.logAlarmObligationFailure(SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep, error)
+        )
+      );
+      this.ctx.waitUntil(
+        this.captureIdleWorkspaceSnapshot().catch(error =>
+          this.logAlarmObligationFailure(SANDBOX_ALARM_OBLIGATIONS.workspaceSnapshotCapture, error)
+        )
+      );
+      if (this.retainedWorkspaceDeletion()) {
+        this.ctx.waitUntil(
+          this.reconcileRetainedWorkspaceDeletion()
+            .catch(error => {
+              logControlDiagnostic('retained_workspace_deletion_failed', {
+                sandboxId: this.sandboxId,
+                error: error instanceof Error ? error.name : 'unknown',
+              });
+            })
+            .finally(() => this.enqueue(async () => this.armAlarm(await this.readAllocation())))
+        );
+      }
     }
+  }
+
+  /** One obligation failing must not leave the remaining work unscheduled. */
+  private async runAlarmObligation(
+    obligation: SandboxAlarmObligation,
+    task: () => Promise<unknown> | void
+  ): Promise<void> {
+    const retryAt = this.alarmBackoffUntil.get(obligation);
+    if (retryAt !== undefined && Date.now() < retryAt) return;
+    try {
+      await task();
+      this.alarmBackoffUntil.delete(obligation);
+    } catch (error) {
+      this.alarmBackoffUntil.set(obligation, Date.now() + ALARM_FAILURE_BACKOFF_MS);
+      this.logAlarmObligationFailure(obligation, error);
+    }
+  }
+
+  private logAlarmObligationFailure(obligation: SandboxAlarmObligation, error: unknown): void {
+    logControlDiagnostic(
+      'sandbox_alarm_obligation_failed',
+      {
+        sandboxId: this.sandboxId,
+        obligation,
+        error: error instanceof Error ? error.name : 'unknown',
+      },
+      'error'
+    );
   }
 
   private async initializeStorage(): Promise<void> {
@@ -3658,7 +4012,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const at = await this.alarmInstant(state);
     if (at === null) return;
     const existing = await this.ctx.storage.getAlarm();
-    if (existing === null || at < existing) await this.ctx.storage.setAlarm(at);
+    if (existing === null || at < existing) {
+      await this.ctx.storage.setAlarm(at);
+      logAlarmSchedule({
+        entrypoint: 'SandboxControl',
+        objectName: this.sandboxId,
+        source: 'cold_start',
+        alarmAt: at,
+        replacedAt: existing,
+      });
+    }
   }
 
   private currentProvider(): AgentSandboxProvider {
@@ -4708,7 +5071,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // re-issue still sends the frame even when the handle string did not change.
     // The canonical handoff runs separately in `runDeliver` maintenance.
     const payload = controlPlaneSessionCredentialsPayloadSchema.parse({
-      ...sessionCredentialsPayloadFromGrant(issued.grant, route.sessionId),
+      ...sessionCredentialsPayloadFromGrant(
+        issued.grant,
+        route.sessionId,
+        this.gitSigningFor(socket, await this.workspaceGitSigning())
+      ),
       ...(cloudAgentMcp ? { cloudAgentMcp } : {}),
     });
     if (this.trySendFrame(socket, { type: 'session.credentials', ...payload })) {
@@ -4943,6 +5310,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (grant.kilo.runtimeProxy === undefined) return;
     const socket = this.boundWrapperSocket(state);
     if (socket === null) return;
+    const gitSigning = this.gitSigningFor(socket, await this.workspaceGitSigning());
     const scopeKey = scopeGrantId(grant);
     for (const route of await listRoutes(this.db)) {
       if (route.state !== 'ready' && route.state !== 'preparing') continue;
@@ -4954,7 +5322,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (lastSent !== null && constantTimeEqual(lastSent, digest)) continue;
       const sent = this.trySendFrame(socket, {
         type: 'session.credentials',
-        ...sessionCredentialsPayloadFromGrant(grant, route.sessionId),
+        ...sessionCredentialsPayloadFromGrant(grant, route.sessionId, gitSigning),
       });
       if (sent && route.state === 'ready') {
         await markLastSentHandle(this.ctx.storage, route.sessionId, digest);
@@ -5011,7 +5379,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (
       this.trySendFrame(socket, {
         type: 'session.credentials',
-        ...sessionCredentialsPayloadFromGrant(grant, sessionId),
+        ...sessionCredentialsPayloadFromGrant(
+          grant,
+          sessionId,
+          this.gitSigningFor(socket, await this.workspaceGitSigning())
+        ),
       })
     ) {
       await markLastSentHandle(this.ctx.storage, sessionId, digest);
@@ -5367,10 +5739,47 @@ export class SandboxControlV2 extends DurableObject<Env> {
           .warn('GitLab review publication recovery warning');
       }
     }
+    const events = frame.events.filter(event => {
+      if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
+      this.logReviewPublicationResult(frame.sessionId, event.properties);
+      return false;
+    });
+    if (events.length === 0) return;
     this.notifications.enqueue(frame.sessionId, {
       kind: 'events',
-      payload: { events: frame.events },
+      payload: { events },
     });
+  }
+
+  /**
+   * Logs one GitHub code-review publication decision. The wrapper's event is
+   * telemetry only: it is dropped before forwarding, so a review session never
+   * shows it, and its strict schema keeps free text and identifiers out. A
+   * rejected payload logs its own stable event, never the payload or reason.
+   */
+  private logReviewPublicationResult(sessionId: string, properties: Record<string, unknown>): void {
+    const result = codeReviewPublicationResultSchema.safeParse(properties);
+    if (!result.success) {
+      logger
+        .withFields({
+          event: 'code_review_github_publication_result_invalid',
+          sessionId,
+        })
+        .warn('GitHub review publication result rejected');
+      return;
+    }
+    const fields = {
+      event: 'code_review_github_publication_result',
+      sessionId,
+      signal: result.data.signal,
+      recovery: result.data.recovery,
+      ...(result.data.errorCode === undefined ? {} : { errorCode: result.data.errorCode }),
+    };
+    if (result.data.signal === 'verified') {
+      logger.withFields(fields).info('GitHub review publication verified');
+    } else {
+      logger.withFields(fields).warn('GitHub review publication not verified');
+    }
   }
 
   private fenceWorkspaceSnapshot(reason = 'mutation', sessionId?: string): void {
@@ -5457,6 +5866,41 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private wrapperInstallsSkillsSh(socket: WebSocket): boolean {
     return this.readAttachment(socket)?.installsSkillsSh === true;
+  }
+
+  /** Whether the bound wrapper builds the personal commit-signing Git environment. */
+  private wrapperSupportsGitSigning(socket: WebSocket): boolean {
+    return this.readAttachment(socket)?.supportsGitSigning === true;
+  }
+
+  /**
+   * The workspace's signing identity, or null. Every live route must hold a
+   * grant whose managed roots agree on one personal identity: the runtime, HOME
+   * and Git configuration are shared, so a partial or mixed workspace signs
+   * nothing. The facade URL is the same value the shim posts to.
+   */
+  private async workspaceGitSigning(): Promise<ControlPlaneGitSigning | null> {
+    const signUrl = gitCommitSigningFacadeUrl(this.env.WORKER_URL);
+    if (signUrl === null) return null;
+    const grants = (await listRoutes(this.db))
+      .filter(route => route.state !== 'failed' && route.grant !== null)
+      .map(route => route.grant as SessionCredentialGrant);
+    const signing = unanimousWorkspaceGitSigning(grants);
+    return signing === null
+      ? null
+      : { publicKey: signing.publicKey, email: signing.email, signUrl };
+  }
+
+  /**
+   * The signing projection for one frame: only a wrapper that advertised the
+   * capability receives it, so an older strict-schema wrapper never sees a
+   * field it would reject.
+   */
+  private gitSigningFor(
+    socket: WebSocket,
+    signing: ControlPlaneGitSigning | null
+  ): ControlPlaneGitSigning | undefined {
+    return signing !== null && this.wrapperSupportsGitSigning(socket) ? signing : undefined;
   }
 
   private wrapperAcceptsWorkspaceConfiguration(socket: WebSocket): boolean {
@@ -5596,10 +6040,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private prepareCredentials(
     grant: SessionCredentialGrant,
-    sessionId: string
+    sessionId: string,
+    signing: ControlPlaneGitSigning | undefined
   ): ControlPlaneSessionCredentialsPayload {
     return controlPlaneSessionCredentialsPayloadSchema.parse(
-      sessionCredentialsPayloadFromGrant(grant, sessionId)
+      sessionCredentialsPayloadFromGrant(grant, sessionId, signing)
     );
   }
 
@@ -5764,13 +6209,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         )
           return true;
         const socket = this.boundWrapperSocket(current);
-        return (
-          socket !== null &&
-          this.trySendFrame(socket, {
-            type: 'session.credentials',
-            ...sessionCredentialsPayloadFromGrant(latest.grant, route.sessionId),
-          })
-        );
+        if (socket === null) return false;
+        const gitSigning = this.gitSigningFor(socket, await this.workspaceGitSigning());
+        return this.trySendFrame(socket, {
+          type: 'session.credentials',
+          ...sessionCredentialsPayloadFromGrant(latest.grant, route.sessionId, gitSigning),
+        });
       });
       if (!sent) nextRetry.push(retryRoute);
     }
@@ -5995,7 +6439,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
 
     const credentials = controlPlaneSessionCredentialsPayloadSchema.parse({
-      ...this.prepareCredentials(sendRoute.grant, sessionId),
+      ...this.prepareCredentials(
+        sendRoute.grant,
+        sessionId,
+        this.gitSigningFor(socket, await this.workspaceGitSigning())
+      ),
       ...(cloudAgentMcp ? { cloudAgentMcp } : {}),
     });
     const sent = this.trySendFrame(socket, { ...frame, credentials });
@@ -6302,7 +6750,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const current = await readRoute(this.db, route.sessionId);
     if (socket === null || current?.state !== 'ready' || current.grant === null) return;
     const payload = controlPlaneSessionCredentialsPayloadSchema.parse({
-      ...sessionCredentialsPayloadFromGrant(current.grant, route.sessionId),
+      ...sessionCredentialsPayloadFromGrant(
+        current.grant,
+        route.sessionId,
+        this.gitSigningFor(socket, await this.workspaceGitSigning())
+      ),
       cloudAgentMcp: grant,
     });
     if (this.trySendFrame(socket, { type: 'session.credentials', ...payload })) {
@@ -6454,51 +6906,46 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (ownerId === null) throw new Error('Notification owner unavailable');
     const peer = this.sessionPeerFor(ownerId, sessionId);
     if (peer === null) throw new Error('Notification peer unavailable');
-    if (notification.kind === 'events') {
-      notification = {
-        ...notification,
-        payload: {
-          ...notification.payload,
-          delivery: { id: crypto.randomUUID(), expiresAt: deadlineAt },
-        },
-      };
-    }
-    await withDORetry(
-      () => this.sessionPeerFor(ownerId, sessionId) ?? peer,
-      target => {
-        switch (notification.kind) {
-          case 'events':
-            return target.onEvents(notification.payload);
-          case 'route':
-            return target.onRoute(notification.payload);
-          case 'outcome':
-            return target.onOutcome(notification.payload);
-          case 'workspace_stopped':
-            return target.onWorkspaceStopped(notification.payload);
-          case 'worktree_changes':
-            return target.onWorktreeChangesReady(notification.payload).then(subscribed => {
-              // A deleted or moved session leaves; a later read subscribes it again.
-              if (subscribed === false) {
-                this.ctx.storage.kv.delete(
-                  worktreeSubscriberKey(notification.payload.worktreeId, sessionId)
-                );
-              }
-            });
-          case 'workspace_artifacts':
-            return target.onWorkspaceArtifactsChanged(notification.payload);
-        }
-      },
-      `notification.${notification.kind}`,
-      {
-        ...DEFAULT_DO_RETRY_CONFIG,
-        scope: { deadlineAt, signal },
+    // A transcript batch carries the delivery identity its dispatcher pinned on
+    // the first send, so a retry is deduplicated by the Session DO receipt.
+    await withCallScope({ deadlineAt, signal }, () => {
+      const target =
+        this.sessionPeerFor(ownerId, sessionId, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }) ?? peer;
+      switch (notification.kind) {
+        case 'events':
+          return target.onEvents(notification.payload);
+        case 'route':
+          return target.onRoute(notification.payload);
+        case 'outcome':
+          return target.onOutcome(notification.payload);
+        case 'workspace_stopped':
+          return target.onWorkspaceStopped(notification.payload);
+        case 'worktree_changes':
+          return target.onWorktreeChangesReady(notification.payload).then(subscribed => {
+            // A deleted or moved session leaves; a later read subscribes it again.
+            if (subscribed === false) {
+              this.ctx.storage.kv.delete(
+                worktreeSubscriberKey(notification.payload.worktreeId, sessionId)
+              );
+            }
+          });
+        case 'workspace_artifacts':
+          return target.onWorkspaceArtifactsChanged(notification.payload);
       }
-    );
+    });
   }
 
-  private resolveSessionPeer(ownerId: string, sessionId: string): ControlPlaneSessionPeer | null {
+  private resolveSessionPeer(
+    ownerId: string,
+    sessionId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ): ControlPlaneSessionPeer | null {
     const namespace = sandboxSessionPeerNamespace<ControlPlaneSessionPeer>(this.env);
-    return namespace === undefined ? null : namespace.getByName(sessionDoName(ownerId, sessionId));
+    return namespace === undefined
+      ? null
+      : namespace.getByName(sessionDoName(ownerId, sessionId), options);
   }
 
   /**
@@ -6946,12 +7393,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 this.currentProvider() === 'cloudflare-containers'
               ? 'launch_deadline'
               : undefined;
+        // Only a positively identified transient storage read failure reaches
+        // the bounded storage ladder, and only before any provider work: a
+        // release read during a snapshot relaunch already spent a create and a
+        // launch, so it keeps the ordinary create budget.
+        const transientStorage =
+          error instanceof RuntimeReleaseStorageError && error.transient && createdRef === null;
         logControlDiagnostic(
           'create_failed',
           {
             allocationName: this.providerPin?.allocationName ?? this.sandboxId,
             stage: createdRef === null ? 'create' : 'launch',
+            step: error instanceof RuntimeReleaseStorageError ? error.step : undefined,
+            attempt: state.createAttempt,
+            storageRetries: state.createStorageRetry?.retries,
             launchFailure,
+            transientStorage,
             permanentReason:
               error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',
             errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
@@ -7000,7 +7457,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           error instanceof ProviderCreationError && error.code === 'meter_unavailable'
             ? billingAdmissionDeadlineAt
             : undefined,
-          launchFailure
+          launchFailure,
+          transientStorage
         );
       } finally {
         logSnapshotCreateFailure?.(willRetrySnapshotCreate);
@@ -8017,17 +8475,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async dispatchCreateFailed(
     allocationId: string,
     retryDeadlineAt?: number,
-    launchFailure?: Extract<AllocationEvent, { type: 'create-failed' }>['launchFailure']
+    launchFailure?: Extract<AllocationEvent, { type: 'create-failed' }>['launchFailure'],
+    transientStorage = false
   ): Promise<boolean> {
     const nextAllocationId = crypto.randomUUID();
+    // A storage retry must not outlive the attempt the routes still have time
+    // in, so its pause is capped at that deadline.
+    const routeDeadlineAt = transientStorage ? await pendingRouteDeadlineAt(this.db) : null;
     const event = {
       type: 'create-failed' as const,
       at: Date.now(),
       allocationId,
       nextAllocationId,
       retryAllowed: await this.retryAllowed(),
-      retryDeadlineAt,
+      retryDeadlineAt: retryDeadlineAt ?? routeDeadlineAt ?? undefined,
       launchFailure,
+      transientStorage,
     };
     const next = await this.enqueue(() => this.applyEvent(event));
     return next.kind === 'creating' && next.allocationId === nextAllocationId;
@@ -8148,8 +8611,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async runLease(): Promise<void> {
     const state = await this.readAllocation();
     if (state.kind !== 'connected' || state.providerRef === null) return;
+    const provider = this.provider;
+    const ref = state.providerRef;
+    const leaseMs = this.sandboxTimers().providerLeaseMs;
+    // The connected wrapper proves the sandbox alive. A provider that cannot
+    // apply the renewal on this object instance reports it instead of failing;
+    // providers without that path renew strictly.
+    const renewal = provider.renewConnectedLease
+      ? provider.renewConnectedLease(ref, leaseMs)
+      : provider.ensureLeaseAtLeast(ref, leaseMs);
     await withTimeout(
-      this.provider.ensureLeaseAtLeast(state.providerRef, this.sandboxTimers().providerLeaseMs),
+      renewal,
       this.sandboxTimers().providerStopAttemptMs,
       'Sandbox lease renewal timed out'
     ).catch(error => {
@@ -8355,6 +8827,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.worktreeGit ? { worktreeGit: true } : {}),
       ...(frame.transferGrants ? { transferGrants: true } : {}),
       ...(frame.previewTunnel ? { previewTunnel: true } : {}),
+      ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
@@ -8591,9 +9064,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         );
         return;
       case 'session.ready':
-        if (frame.workspace !== undefined) {
+        if (frame.workspace !== undefined || frame.reviewCheckout !== undefined) {
           logger
-            .withFields({ sessionId: frame.sessionId, workspace: frame.workspace })
+            .withFields({
+              sessionId: frame.sessionId,
+              ...(frame.workspace === undefined ? {} : { workspace: frame.workspace }),
+              ...(frame.reviewCheckout ?? {}),
+            })
             .info('Control-plane workspace ready');
         }
         // Reconcile credentials for an adopted route that missed a fanout before
@@ -8608,7 +9085,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             await readRoute(this.db, frame.sessionId)
           );
         }
-        await onRouteReady(ctx, frame.sessionId, current);
+        await onRouteReady(ctx, frame.sessionId, current, frame.reviewCheckout);
         return;
       case 'workspace.capture':
         // Legacy template capture cannot create private session checkpoints.
@@ -8627,6 +9104,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             step: frame.step ?? 'unknown',
             reason: frame.reason,
             ...(frame.subtype === undefined ? {} : { subtype: frame.subtype }),
+            ...(frame.reviewCheckout ?? {}),
           })
           .warn('Control-plane prepare failed');
         if (frame.reason === 'workspace_setup_failed' && frame.step === 'restore') {
@@ -8675,12 +9153,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
               frame.subtype === 'commit_read_timeout'
                 ? 'commit_read_timeout'
                 : 'workspace_snapshot_start_failed',
-              current
+              current,
+              frame.reviewCheckout
             );
             return;
           }
         }
-        await onRouteFailed(ctx, frame.sessionId, frame.reason, frame.subtype, current);
+        await onRouteFailed(
+          ctx,
+          frame.sessionId,
+          frame.reason,
+          frame.subtype,
+          current,
+          frame.reviewCheckout,
+          frame.remoteBranchRefCount
+        );
         return;
       case 'session.events':
         this.forwardEvents(frame, current);
@@ -8723,27 +9210,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 directory: route.spec.directory,
                 capability: eligible,
               };
-              const result = await withDORetry(
-                () => {
-                  const peer = this.sessionPeerFor(owner, frame.sessionId);
-                  if (!peer) throw new Error('Session unavailable');
-                  return peer;
-                },
-                async peer => {
-                  if (!peer.changeWakeup) {
-                    logControlDiagnostic('cloud_wakeup_rejected', {
-                      sessionId: frame.sessionId,
-                      reason: 'unsupported_session_peer',
-                    });
-                    return {
-                      ok: false,
-                      error: 'The session does not support Cloud wakeups.',
-                    } as const;
-                  }
-                  return peer.changeWakeup(frame.command, scope);
-                },
-                'sandbox.wakeup'
-              );
+              const sessionPeer = this.sessionPeerFor(owner, frame.sessionId);
+              if (!sessionPeer) throw new Error('Session unavailable');
+              if (!sessionPeer.changeWakeup) {
+                logControlDiagnostic('cloud_wakeup_rejected', {
+                  sessionId: frame.sessionId,
+                  reason: 'unsupported_session_peer',
+                });
+                reply({ ok: false, error: 'The session does not support Cloud wakeups.' });
+                return;
+              }
+              const result = await sessionPeer.changeWakeup(frame.command, scope);
               if (result.ok && result.wakeup.state === 'pending') {
                 await this.enqueue(async () => {
                   this.wakeupPolicy().add(frame.sessionId, orgId, result.wakeup);
@@ -9149,7 +9626,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private broadcastStatusSnapshots(state: AllocationState): void {
-    for (const socket of this.ctx.getWebSockets('sandbox-status')) {
+    const sockets = this.ctx.getWebSockets('sandbox-status');
+    if (sockets.length === 0) return;
+    // The allocation projection is identical for every socket; only the
+    // per-workspace snapshot fields differ.
+    const snapshot = this.statusSnapshot(state);
+    const workspaceStatuses = new Map<string, WorkspaceSnapshotStatus>();
+    for (const socket of sockets) {
       const attachment: unknown = socket.deserializeAttachment();
       if (
         typeof attachment === 'object' &&
@@ -9157,17 +9640,41 @@ export class SandboxControlV2 extends DurableObject<Env> {
         'sessionId' in attachment &&
         typeof attachment.sessionId === 'string'
       ) {
-        const identity = workspaceSnapshotIdentitySchema.safeParse(
+        const parsed = workspaceSnapshotIdentitySchema.safeParse(
           'identity' in attachment ? attachment.identity : null
         );
-        this.sendStatusSnapshot(
-          socket,
-          attachment.sessionId,
-          state,
-          identity.success ? identity.data : null
-        );
+        const identity = parsed.success ? parsed.data : null;
+        const key =
+          identity === null
+            ? ''
+            : [
+                identity.sandboxId,
+                identity.userId,
+                identity.workspaceId,
+                identity.directory,
+                identity.orgId ?? '',
+              ].join('\0');
+        let workspaceStatus = workspaceStatuses.get(key);
+        if (workspaceStatus === undefined) {
+          workspaceStatus = workspaceSnapshotStatus(this.db, identity);
+          workspaceStatuses.set(key, workspaceStatus);
+        }
+        this.sendStatusSnapshotData(socket, attachment.sessionId, snapshot, workspaceStatus);
       }
     }
+  }
+
+  private statusSnapshot(state: AllocationState): SandboxStatusSnapshot {
+    return projectAllocationStatusSnapshot({
+      allocation: {
+        ...state,
+        provider: this.currentProvider(),
+        configuration: this.providerPin?.configuration ?? null,
+      },
+      observedAt: Date.now(),
+      inactivityTimeoutMs: this.sandboxIdleTimeoutMs(state),
+      runtimeIdentity: readRuntimeIdentity(this.ctx.storage.kv, state.allocationId),
+    });
   }
 
   private sendStatusSnapshot(
@@ -9176,19 +9683,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
     state: AllocationState,
     identity: WorkspaceSnapshotIdentity | null
   ): void {
-    const snapshot = {
-      ...projectAllocationStatusSnapshot({
-        allocation: {
-          ...state,
-          provider: this.currentProvider(),
-          configuration: this.providerPin?.configuration ?? null,
-        },
-        observedAt: Date.now(),
-        inactivityTimeoutMs: this.sandboxIdleTimeoutMs(state),
-        runtimeIdentity: readRuntimeIdentity(this.ctx.storage.kv, state.allocationId),
-      }),
-      ...workspaceSnapshotStatus(this.db, identity),
-    };
+    this.sendStatusSnapshotData(
+      socket,
+      sessionId,
+      this.statusSnapshot(state),
+      workspaceSnapshotStatus(this.db, identity)
+    );
+  }
+
+  private sendStatusSnapshotData(
+    socket: WebSocket,
+    sessionId: string,
+    snapshot: SandboxStatusSnapshot,
+    workspaceStatus: WorkspaceSnapshotStatus
+  ): void {
+    const payload = { ...snapshot, ...workspaceStatus };
     try {
       socket.send(
         JSON.stringify({
@@ -9196,8 +9705,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           executionId: '',
           sessionId,
           streamEventType: 'cloud.sandbox.status',
-          timestamp: new Date(snapshot.observedAt).toISOString(),
-          data: snapshot,
+          timestamp: new Date(payload.observedAt).toISOString(),
+          data: payload,
         })
       );
     } catch {
@@ -9289,10 +9798,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async scheduleWorkspaceArtifactOrphanSweep(): Promise<void> {
-    const at = this.nextWorkspaceArtifactOrphanSweepAt();
-    if (at === null) return;
+    // An upload must not push an earlier pending sweep alarm later.
+    const sweepAt = this.nextWorkspaceArtifactOrphanSweepAt();
     const existing = await this.ctx.storage.getAlarm();
-    if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
+    if (sweepAt !== null && existing !== null && existing <= sweepAt) return;
+    await this.armAlarm(await this.readAllocation());
   }
 
   private async clearWorkspaceArtifactsForDeletion(): Promise<void> {
@@ -9336,7 +9846,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * The earliest instant the allocation owns, or null when it owns none. One
    * owner computes it, so every writer arms from the same candidates.
    */
-  private async alarmInstant(state: AllocationState): Promise<number | null> {
+  private async alarmCandidates(
+    state: AllocationState
+  ): Promise<AlarmCandidate<SandboxAlarmObligation>[]> {
     // The one alarm is the earliest of the allocation timers and the route
     // preparation deadlines, so a hung wrapper's route cannot outlive its
     // preparation attempt.
@@ -9416,34 +9928,92 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ? Math.max(readyRetry.at, Date.now() + READY_RUNTIME_RETRY_MS)
           : readyRetry.at
         : null;
-    const candidates = [
-      deadline?.at ?? null,
-      admissionAt ?? null,
-      allocationAt,
-      routeAt,
-      renewalAt,
-      readyRetryAt,
-      retryAt,
-      snapshotAt,
-      this.retainedWorkspaceDeletion()?.retryAt ?? null,
-      this.earliestHelloDeadlineAt(),
-      this.earliestPendingWorkspaceStopAt(),
-      this.nextWorkspaceArtifactOrphanSweepAt(),
-    ].filter((at): at is number => at !== null);
-    return candidates.length === 0 ? null : Math.min(...candidates);
+    return [
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.providerDeadline],
+        at: deadline?.at ?? null,
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline],
+        at: admissionAt ?? null,
+      },
+      {
+        // The create, first-connect and tick deadlines all live on the
+        // allocation; any failed handler for one must back off this instant.
+        obligations: [
+          SANDBOX_ALARM_OBLIGATIONS.allocationTick,
+          SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+          SANDBOX_ALARM_OBLIGATIONS.providerDeadline,
+        ],
+        at: allocationAt,
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.expiredRoutes],
+        at: routeAt,
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants],
+        at: renewalAt,
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh],
+        at: readyRetryAt,
+      },
+      { obligations: [SANDBOX_ALARM_OBLIGATIONS.routeRetry], at: retryAt },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceSnapshotCapture],
+        at: snapshotAt,
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
+        at: this.retainedWorkspaceDeletion()?.retryAt ?? null,
+      },
+      {
+        // `expireUnboundSockets` consumes the wrapper hello deadlines.
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets],
+        at: this.earliestHelloDeadlineAt(),
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops],
+        at: this.earliestPendingWorkspaceStopAt(),
+      },
+      {
+        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep],
+        at: this.nextWorkspaceArtifactOrphanSweepAt(),
+      },
+    ];
+  }
+
+  private async alarmInstant(state: AllocationState): Promise<number | null> {
+    return nextAlarmAfterFailure(await this.alarmCandidates(state), this.alarmBackoffUntil);
   }
 
   private async armAlarm(state: AllocationState): Promise<void> {
-    const at = await this.alarmInstant(state);
+    const now = Date.now();
+    pruneExpiredBackoff(this.alarmBackoffUntil, now);
+    const at = nextAlarmAfterFailure(
+      await this.alarmCandidates(state),
+      this.alarmBackoffUntil,
+      now
+    );
     // Each write replaces the pending alarm, and a replacement that lands while
-    // that alarm is due cancels its delivery. Write only when the instant
-    // changes; `getAlarm` is null inside the handler, so its re-arm still runs.
+    // that alarm is due cancels its delivery. Keep an instant that is due or
+    // earlier than the computed one, and advance only to an earlier urgent
+    // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
     const existing = await this.ctx.storage.getAlarm();
     if (at === null) {
       if (existing !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (existing !== at) await this.ctx.storage.setAlarm(at);
+    if (existing !== null && (existing <= at || existing <= Date.now())) return;
+    await this.ctx.storage.setAlarm(at);
+    logAlarmSchedule({
+      entrypoint: 'SandboxControl',
+      objectName: this.sandboxId,
+      source: 'arm',
+      alarmAt: at,
+      replacedAt: existing,
+    });
   }
 
   private sandboxTimers(): SandboxTimers {

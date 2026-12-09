@@ -184,7 +184,7 @@ describe('manager login', () => {
     await refresher.refreshAll();
     await refresher.refreshAll();
     expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads).toHaveLength(6);
+    expect(manager.reads).toHaveLength(4);
   });
 
   it('logs in again when the token has less than a minute left', async () => {
@@ -197,12 +197,12 @@ describe('manager login', () => {
 });
 
 describe('manager reads', () => {
-  it('reads /workloads, /shared and /ci recursively with references and imports off', async () => {
+  it('reads /workloads and /shared recursively with references and imports off', async () => {
     const manager = installManager({ secrets: MANAGER });
     await getRefresherStub(env, config).refreshAll();
 
-    // Staging serves GitHub policies, so the refresher reads /ci as well.
-    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/ci', '/shared', '/workloads']);
+    // Staging serves no GitHub policy, so the refresher does not read /ci.
+    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/shared', '/workloads']);
     for (const read of manager.reads) {
       expect(read.url.searchParams.get('projectId')).toBe('test-project-id');
       expect(read.url.searchParams.get('environment')).toBe('staging');
@@ -286,9 +286,8 @@ describe('manager reads', () => {
     await refresher.refreshAll();
     await refresher.refreshAll();
 
-    const revalidations = manager.reads.slice(3);
+    const revalidations = manager.reads.slice(2);
     expect(revalidations.map(read => read.ifNoneMatch).sort()).toEqual([
-      '"ci-1"',
       '"shared-1"',
       '"workloads-1"',
     ]);
@@ -324,15 +323,16 @@ describe('manager reads', () => {
     ).catch(() => undefined);
 
     const restarted = getRefresherStub(env, config);
-    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'retry_soon' });
+    // A fill id at or below the stored claim is superseded: it never starts the manager work again.
+    expect(await restarted.buildBundleV2(request)).toEqual({ status: 'unavailable' });
     expect(manager.loginBodies).toHaveLength(1);
-    expect(manager.reads).toHaveLength(3);
+    expect(manager.reads).toHaveLength(2);
 
     expect(await restarted.buildBundleV2({ ...request, fillId: 2 })).toMatchObject({
       status: 'built',
       bundle: { generation: expect.any(Number) },
     });
-    expect(manager.reads).toHaveLength(6);
+    expect(manager.reads).toHaveLength(4);
   });
 
   it('keeps the captured generation when a refresh commits during snapshot decryption', async () => {
@@ -371,9 +371,9 @@ describe('manager reads', () => {
     });
   });
 
-  it.each(['newer push', 'missing v2 method'] as const)(
-    'preserves a committed replica after a lost v2 push reply (%s)',
-    async afterLostReply => {
+  it.each(['lost reply', 'missing v2 method'] as const)(
+    'pushes once and keeps the committed replica after a %s',
+    async failure => {
       const manager = installManager({ secrets: MANAGER });
       const attempts: Array<{
         stub: DurableObjectStub<BundleDO>;
@@ -393,22 +393,11 @@ describe('manager reads', () => {
                   return async (bundle: VersionedWorkloadBundle) => {
                     const attempt: (typeof attempts)[number] = { stub, bundle };
                     attempts.push(attempt);
-                    const index = attempts.length;
-                    if (index === 2) {
-                      if (afterLostReply === 'missing v2 method') {
-                        throw new TypeError('The RPC receiver does not implement "putBundleV2".');
-                      }
-                      manager.setSecrets([
-                        ...MANAGER.filter(entry => entry.name !== 'O11Y_CF_AE_API_TOKEN'),
-                        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated', {
-                          version: 2,
-                        }),
-                      ]);
-                      await refresher.refreshAll();
+                    if (failure === 'missing v2 method') {
+                      throw new TypeError('The RPC receiver does not implement "putBundleV2".');
                     }
                     const result = await stub.putBundleV2(bundle);
                     attempt.status = result.status;
-                    if (index !== 1) return result;
                     (result as Partial<Disposable>)[Symbol.dispose]?.();
                     throw Object.assign(new Error('replica reply lost'), { retryable: true });
                   };
@@ -421,25 +410,27 @@ describe('manager reads', () => {
         await refresher.refreshAll();
       });
 
-      expect(attempts[0]?.stub).not.toBe(attempts[1]?.stub);
-      expect(attempts[1]?.bundle).toEqual(attempts[0]?.bundle);
-      const newest = afterLostReply === 'newer push';
-      expect(attempts.map(attempt => attempt.status)).toStrictEqual(
-        newest ? ['stored', 'superseded', 'stored'] : ['stored', undefined]
-      );
-      if (newest) {
-        expect(attempts[2]?.bundle.generation).toBeGreaterThan(attempts[1]?.bundle.generation ?? 0);
-      }
+      // One application attempt: the runtime owns retrying, so a failed reply is not replayed.
+      expect(attempts).toHaveLength(1);
       const bundle = getBundleStub(env, config, 'o11y');
-      expect(
-        await runInDurableObject(bundle, (_instance, state) =>
-          state.storage.kv.get('bundle-generation')
-        )
-      ).toBe(attempts[newest ? 2 : 0]?.bundle.generation);
+      const generation = await runInDurableObject(bundle, (_instance, state) =>
+        state.storage.kv.get('bundle-generation')
+      );
+      if (failure === 'lost reply') {
+        expect(attempts[0]?.status).toBe('stored');
+        expect(generation).toBe(attempts[0]?.bundle.generation);
+      } else {
+        expect(attempts[0]?.status).toBeUndefined();
+        expect(generation).toBeUndefined();
+      }
+
+      // The refresher's committed snapshot still serves the workload.
       expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
-        value: newest ? 'rotated' : 'ae-token',
-        version: newest ? 2 : 1,
+        value: 'ae-token',
+        version: 1,
       });
+      expect(manager.loginBodies).toHaveLength(1);
+      expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
     }
   );
 
@@ -573,12 +564,10 @@ describe('manager reads', () => {
     await restarted.refreshAll();
     const committed = await snapshot();
     expect(committed.generation).toBeGreaterThan(before.generation ?? 0);
-    expect(committed.schedule).toMatchObject({ failures: 0, ci_failed_at: null });
+    expect(committed.schedule).toMatchObject({ failures: 0 });
     expect(committed.folders.map(({ folder, etag }) => ({ folder, etag }))).toEqual([
-      { folder: '/ci', etag: '"ci-2"' },
       { folder: '/shared', etag: '"shared-2"' },
       { folder: '/workloads', etag: '"workloads-2"' },
-      { folder: 'ci-shared', etag: null },
     ]);
     expect(committed.refusals).toEqual([
       { path: '/shared', secret: 'O11Y_SLACK_WEBHOOK_TICKET' },
@@ -763,7 +752,7 @@ describe('manager reads', () => {
       expect(reply.missing).toContain(name);
 
       await base.refreshAll();
-      expect(manager.reads.slice(priorReads)).toHaveLength(3);
+      expect(manager.reads.slice(priorReads)).toHaveLength(2);
       expect(
         manager.reads
           .slice(priorReads)

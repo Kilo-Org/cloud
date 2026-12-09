@@ -27,16 +27,20 @@ import {
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { creditsBlockedResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
+import { modelNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import {
-  creditsBlockedResponse,
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
-  getOrganizationProviderPrivacy,
-  INVALID_TOKEN_CODE,
-  modelNotAllowedResponse,
-  wrapInSafeNextResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
-import type * as LlmProxyHelpers from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import type * as CreditsBlockedResponses from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
+import type * as ModelRoutingResponses from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import type * as UpstreamResponseHeaders from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import type * as RequestHeaders from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import type * as ProviderPrivacy from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import type * as UpstreamRequest from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type * as UpstreamUrlPolicy from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
 import {
@@ -143,15 +147,35 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
   ),
   isFreeModelRateLimited: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
-  ...jest.requireActual<typeof LlmProxyHelpers>(
-    '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'
+jest.mock('@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses', () => ({
+  ...jest.requireActual<typeof CreditsBlockedResponses>(
+    '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses'
   ),
   creditsBlockedResponse: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/request-headers', () => ({
+  ...jest.requireActual<typeof RequestHeaders>(
+    '@kilocode/web-shared/lib/ai-gateway/request-headers'
+  ),
   extractFraudAndProjectHeaders: jest.fn(),
   extractHeaderAndLimitLength: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/provider-privacy', () => ({
+  ...jest.requireActual<typeof ProviderPrivacy>(
+    '@kilocode/web-shared/lib/ai-gateway/provider-privacy'
+  ),
   getOrganizationProviderPrivacy: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/model-routing-responses', () => ({
+  ...jest.requireActual<typeof ModelRoutingResponses>(
+    '@kilocode/web-shared/lib/ai-gateway/model-routing-responses'
+  ),
   modelNotAllowedResponse: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/upstream-response-headers', () => ({
+  ...jest.requireActual<typeof UpstreamResponseHeaders>(
+    '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers'
+  ),
   wrapInSafeNextResponse: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter', () => ({
@@ -221,6 +245,7 @@ const user = {
   id: 'oauth/test-user',
   google_user_email: 'test@example.com',
   microdollars_used: 123,
+  byok_kilo_credits_fallback: false,
 } as User;
 const questions = {
   billing: noul('Is this about billing?'),
@@ -1935,6 +1960,75 @@ describe('handleSystemOneRequest', () => {
         organizationId: 'org-123',
         allowedProviders: eligibleProviderRoutes,
         openRouterDisabled: false,
+        kiloCreditsFallback: false,
+      });
+    });
+
+    describe('the Kilo-credits fallback setting', () => {
+      const routeCall = () => jest.mocked(resolveEmbeddingOrDecisionRoute).mock.calls[0]?.[0];
+
+      it.each([
+        { value: true, expected: true },
+        { value: false, expected: false },
+        { value: undefined, expected: false },
+      ])('is read from the organization settings: $value', async ({ value, expected }) => {
+        setAuth('org-123');
+        jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({
+          balance: 1_000_000,
+          settings: value === undefined ? {} : { byok_kilo_credits_fallback: value },
+        });
+
+        await handleSystemOneRequest(makeRequest());
+
+        expect(routeCall()?.kiloCreditsFallback).toBe(expected);
+      });
+
+      it.each([true, false])('is read from the user for a personal request: %s', async value => {
+        jest.mocked(getUserFromAuth).mockResolvedValue({
+          user: { ...user, byok_kilo_credits_fallback: value },
+          authFailedResponse: null,
+          organizationId: undefined,
+          botId: 'bot-123',
+          tokenSource: 'api-key',
+        });
+
+        await handleSystemOneRequest(makeRequest());
+
+        expect(routeCall()?.kiloCreditsFallback).toBe(value);
+      });
+
+      it('refuses a request readably when a BYOK key cannot serve and falling back is off', async () => {
+        setAuth('org-123');
+        jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({
+          kind: 'byok-kilo-credits-fallback-refused',
+          reasons: [
+            { route: 'byok-key', provider_id: 'openrouter', reason: 'unusable-credential' },
+          ],
+        });
+
+        const response = await handleSystemOneRequest(makeRequest());
+
+        expect(response.status).toBe(400);
+        const body = await response.json();
+        expect(body).toMatchObject({ error_type: 'byok_error' });
+        expect(body.message).toContain(
+          'The BYOK key for openrouter could not authenticate with its provider.'
+        );
+        expect(body.message).toContain('/organizations/org-123/byok');
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(deferredUsageCallbacks()).toHaveLength(0);
+      });
+
+      it('answers an unreadable key as temporarily unavailable', async () => {
+        jest.mocked(resolveEmbeddingOrDecisionRoute).mockResolvedValue({ kind: 'unreadable' });
+
+        const response = await handleSystemOneRequest(makeRequest());
+
+        expect(response.status).toBe(503);
+        const body = await response.json();
+        expect(body).toMatchObject({ error_type: 'temporarily_unavailable' });
+        expect(body.message).toContain('Falling back to Kilo credits is off');
+        expect(mockedFetch).not.toHaveBeenCalled();
       });
     });
 

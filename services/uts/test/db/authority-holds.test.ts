@@ -11,6 +11,10 @@ import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { StatementFeedEntriesSchema } from '../../src/revocation/entries';
 import { type SubjectStore, type SyncRow, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -25,8 +29,24 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   pat = await db.connect('uts_pat_a');
-  subjects = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
-  importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  subjects = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: authorityFixture.sso,
+    }
+  );
+  importer = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: authorityFixture.sso,
+    }
+  );
 });
 afterAll(() => db.drop());
 
@@ -146,8 +166,19 @@ it('keeps sign-in, PAT lookup and import closed until exact ordered effects and 
         subject: fixture.verified_identities[0].provider_subject,
         email: fixture.primary_email,
         connectionId: null,
+        workosOrganizationId: null,
       },
-      'oauth'
+      'oauth',
+      undefined,
+      {
+        checkedAccountId: subject,
+        checkedDomain: fixture.primary_email
+          .slice(fixture.primary_email.lastIndexOf('@') + 1)
+          .toLowerCase(),
+        required: false,
+      },
+      null,
+      null
     )
   ).toEqual({ outcome: 'account_blocked' });
   await expect(
@@ -308,131 +339,6 @@ it('keeps an email-only import closed when the applied batch removes its last cr
     [subject]
   );
   expect(recovered.rows).toEqual([{ status: 'blocked', credential_recovery_required: true }]);
-});
-
-it('fences an absent-account import without pretending an absent membership was applied', async () => {
-  const request = snapshot();
-  const subject = request.app_user_id;
-  const membership = {
-    kind: 'membership',
-    body: {
-      operation_id: randomUUID(),
-      subject,
-      actor,
-      source_version: 9,
-      app_organization_id: randomUUID(),
-      role: 'member',
-    },
-  } as const;
-  const batch = {
-    intent_id: randomUUID(),
-    subject,
-    predecessor_version: 8,
-    mutation_digest,
-    effects: [membership],
-  };
-  expect(await prepare(batch)).toEqual({ outcome: 'refused', error: 'membership_not_ready' });
-  const deletion = {
-    kind: 'revoke',
-    body: {
-      operation_id: randomUUID(),
-      subject,
-      actor,
-      source_version: 9,
-      reason: 'account_deleted',
-    },
-  } as const;
-  const held = await heldReference({ ...batch, intent_id: randomUUID(), effects: [deletion] });
-  await expect(
-    importer.importAccount({ ...caller, rpId: 'localhost', request })
-  ).rejects.toMatchObject({ sqlState: '40001' });
-  expect(
-    await subjects.applyOperation({
-      ...caller,
-      operation: 'revoke',
-      operationId: deletion.body.operation_id,
-      reason: deletion.body.reason,
-      sourceVersion: 9,
-      subject,
-      actor,
-    })
-  ).toMatchObject({ outcome: 'no_subject' });
-  expect(await act('commit', held)).toMatchObject({ outcome: 'committed', applied_count: 1 });
-  expect(await importer.importAccount({ ...caller, rpId: 'localhost', request })).toEqual({
-    outcome: 'refused',
-    error: 'deleted',
-  });
-});
-
-it('does not commit a stale membership removal or change the newer access', async () => {
-  const { subject, hash } = await subjectFixture();
-  const org = randomUUID();
-  const membership = {
-    kind: 'membership',
-    body: {
-      operation_id: randomUUID(),
-      subject,
-      actor,
-      source_version: 9,
-      app_organization_id: org,
-      role: null,
-    },
-  } as const;
-  const batch = {
-    intent_id: randomUUID(),
-    subject,
-    predecessor_version: 8,
-    mutation_digest,
-    effects: [membership],
-  };
-  await owner.query(
-    "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 10)",
-    [org, subject]
-  );
-  expect(await prepare(batch)).toEqual({ outcome: 'refused', error: 'version_conflict' });
-  expect(await workingPat(hash)).toBe(true);
-  const current = (orgId: string) =>
-    owner.query(
-      'SELECT status, event_version FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
-      [orgId, subject]
-    );
-  expect((await current(org)).rows).toEqual([{ status: 'active', event_version: 10n }]);
-
-  const racingOrg = randomUUID();
-  await owner.query(
-    "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 8)",
-    [racingOrg, subject]
-  );
-  const ref = await heldReference({
-    ...batch,
-    effects: [
-      {
-        ...membership,
-        body: { ...membership.body, app_organization_id: racingOrg },
-      },
-    ],
-  });
-  await owner.query(
-    'UPDATE uts.org_memberships SET event_version = 10 WHERE org_id = $1 AND account_id = $2',
-    [racingOrg, subject]
-  );
-  await expect(
-    subjects.syncMembership({
-      ...caller,
-      subject,
-      actor,
-      orgId: racingOrg,
-      role: null,
-      operationId: membership.body.operation_id,
-      sourceVersion: membership.body.source_version,
-    })
-  ).rejects.toMatchObject({ sqlState: '40001' });
-  expect(await act('commit', ref)).toEqual({ outcome: 'refused', error: 'effects_pending' });
-  expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 0 });
-  expect((await current(racingOrg)).rows).toEqual([{ status: 'active', event_version: 10n }]);
-  expect(await workingPat(hash)).toBe(false);
-  expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted', applied_count: 0 });
-  expect(await workingPat(hash)).toBe(true);
 });
 
 it('applies a held mailbox move after the address lock it waits on is released', async () => {

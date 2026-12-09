@@ -3679,7 +3679,8 @@
       "alreadyMember": "Mtu huyu tayari ni mwanachama wa shirika hili.",
       "seatsFull": "Nafasi zote zinatumika ({{used}}/{{total}}). Muombe mmiliki wa shirika aongeze nafasi kabla ya kualika wanachama zaidi.",
       "seatsFullCanInviteBilling": "Nafasi zote zinatumika ({{used}}/{{total}}). Bado unaweza kualika wasimamizi wa bili, ambao hawatumii nafasi.",
-      "noSeatsAvailable": "Nafasi zote zinatumika. Muombe mmiliki wa shirika aongeze nafasi kabla ya kualika wanachama zaidi."
+      "noSeatsAvailable": "Nafasi zote zinatumika. Muombe mmiliki wa shirika aongeze nafasi kabla ya kualika wanachama zaidi.",
+      "oneTimeLinkNote": "Shiriki au nakili kiungo hiki cha mwaliko kabla ya kufunga."
     },
     "invoices": {
       "downloadA11y": "Pakua ankara {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Imeshindikana kuthibitisha kifaa hiki. Jaribu tena.",
     "couldNotOpenBrowser": "Imeshindikana kufungua kivinjari. Tafadhali jaribu tena.",
     "signInTimedOut": "Muda wa kusubiri kuingia umeisha. Tafadhali jaribu tena.",
-    "tooManySignInAttempts": "Majaribio ya kuingia ni mengi mno. Tafadhali subiri kisha ujaribu tena."
+    "tooManySignInAttempts": "Majaribio ya kuingia ni mengi mno. Tafadhali subiri kisha ujaribu tena.",
+    "emailLinkSent": "Tumekutumia kiungo cha kuingia kwenye barua pepe yako. Kifungue ili uingie, au tumia '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Misimbo ya kuingia haipatikani kwa muda kwa barua pepe hii. Tumia kiungo cha kuingia kilicho kwenye kikasha chako au '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

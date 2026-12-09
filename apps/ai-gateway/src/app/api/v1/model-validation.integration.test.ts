@@ -61,7 +61,7 @@ import { RUNTIME_PROXY_ATTESTATION_HEADER } from '@kilocode/worker-utils/runtime
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { auto_routing_custom_routers } from '@kilocode/db/schema';
 
-// `withDORetry` logs a failed RPC through the logger itself, not `withFields`.
+// cloud-agent-next modules log through their own logger; stub it to keep test output quiet.
 jest.mock('../../../../../../services/cloud-agent-next/src/logger', () => ({
   logger: {
     withFields: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }),

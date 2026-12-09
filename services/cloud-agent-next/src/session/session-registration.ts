@@ -19,15 +19,20 @@ import { byocVercelOwnerFields } from '../byoc/vercel-owner.js';
  */
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { TRPCError } from '@trpc/server';
-import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+  UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, operation_ledgers } from '@kilocode/db/schema';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure, type SecretReadFailure } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  getSandboxAllocation,
+  getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   sandboxAllocationSchema,
   type SandboxAllocation,
@@ -38,6 +43,7 @@ import {
   getSandboxSelectionCapabilities,
   isRetiredSandboxAllocation,
   isSandboxAllocationAvailable,
+  resolveVercelSelectionReadiness,
   RETIRED_SANDBOX_ALLOCATION_MESSAGE,
 } from '../sandbox-selection.js';
 import { assertOrganizationMembership } from '../router/handlers/organization-membership.js';
@@ -96,7 +102,8 @@ import {
   ByocCredentialMissingError,
 } from '../byoc/vercel-credential-resolver.js';
 import { logger } from '../logger.js';
-import { withDORetry } from '../utils/do-retry.js';
+import { withCallScope } from '@kilocode/worker-utils';
+import { readSessionMetadata as readSessionStubMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
 import type { ControlPlaneSessionRegisterResult } from '../control-plane/session/session-do.js';
 import type { RegistrationRejectionReason } from '../control-plane/session/registration-rejection.js';
@@ -109,7 +116,11 @@ import {
 import { createWithInitialAdmissionReplay } from './initial-admission-rpc.js';
 import type { GroupedRegisterSessionInput } from './session-registration-metadata.js';
 import { getPgDb } from '../db/pg.js';
-import { generateSessionId, isControlSession } from '../session-identity.js';
+import {
+  generateSessionId,
+  isControlSession,
+  isTrustedCodeReviewAllocationOrigin,
+} from '../session-identity.js';
 import { getWorktreeWorkspacePath } from '../workspace.js';
 import {
   cloudflareSandboxSmallNativeReplacement,
@@ -165,9 +176,12 @@ import { throwAdmissionError } from './queue-message.js';
 import {
   allocationCapabilityFor,
   assertEnvironmentSupportsSandbox,
+  isTrustedCodeReviewAllocationRequest,
   requestedSandboxAllocation,
   requestNeedsEgressPolicy,
   withSavedSandboxAllocation,
+  withTrustedCodeReviewAllocationFallback,
+  withoutSandboxAllocation,
 } from './sandbox-allocation-resolution.js';
 import type { SessionCreateRequest, SessionRepositoryRequest } from './session-requests.js';
 import { egressAllowlistSchema, egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
@@ -197,9 +211,24 @@ export function automationRepositoryIdentity(
     : { platform: 'bitbucket', identity: repository.repositoryUuid, cloneUrl: url.href };
 }
 
+/**
+ * Whether this caller may combine a sandbox allocation with the code-review
+ * origin. The trusted signals are the code-review Worker's service token and
+ * its bot work grant; everything else keeps the rejection.
+ */
+function trustedCodeReviewAllocation(ctx: SessionRegistrationContext): boolean {
+  return isTrustedCodeReviewAllocationOrigin({
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+  });
+}
+
 function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
-  options?: { billingOrigin?: string }
+  options?: { billingOrigin?: string },
+  trustedCodeReview?: boolean
 ): void {
   if (!egressPolicySchema.safeParse(input.runtime ?? {}).success) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid egress policy' });
@@ -215,12 +244,20 @@ function assertSupportedSandboxAllocation(
   // cloudflare-single is the compatibility alias for the native containers
   // default. The other retired allocations are rejected rather than silently
   // remapped; a saved legacy value is skipped before reaching this check.
-  if (isRetiredSandboxAllocation(allocation)) {
+  // A retired key from a public request keeps its specific refusal. A trusted
+  // code-review choice is a saved value: it reaches the logged fallback, which
+  // drops it to the default before registration.
+  const trustedReviewChoice =
+    trustedCodeReview === true &&
+    (options?.billingOrigin === 'code-review' ||
+      input.options?.createdOnPlatform === 'code-review');
+  if (isRetiredSandboxAllocation(allocation) && !trustedReviewChoice) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
   if (
-    options?.billingOrigin === 'code-review' ||
-    input.options?.createdOnPlatform === 'code-review'
+    (options?.billingOrigin === 'code-review' ||
+      input.options?.createdOnPlatform === 'code-review') &&
+    trustedCodeReview !== true
   ) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -273,6 +310,8 @@ export type SessionRegistrationContext = {
   utsPrepareBearer?: string;
   botWorkGrant?: BotWorkGrant;
   botId?: string;
+  /** The STS workload that admitted the internal call, when one did. */
+  internalServiceWorkload?: string;
 };
 
 export type SessionRegistrationResult = {
@@ -429,7 +468,7 @@ const SESSION_CREATE_LEDGER_LEASE_SECONDS = 120;
  * conflicting with `creation_in_progress`.
  *
  * 900 seconds is 7.5x the 120-second create lease and far longer than any
- * Durable Object RPC (or its `withDORetry` budget) can survive, so a merely slow
+ * Durable Object RPC (or its retry budget) can survive, so a merely slow
  * or in-flight create is never abandoned. One call site, one value: do not make
  * it configurable.
  */
@@ -826,11 +865,13 @@ export function isEligibleFirstWorktreeSession(
     return false;
   }
   // A continuation first session is a clone-only create placed in the
-  // workspace worktree. The marker is server-only: only the continuation
-  // handler sets it, so mobile and web clone creates stay standalone.
+  // workspace worktree. Only the hosted continuation handler and the
+  // internal browser prepare path set the marker.
   if (input.options?.workspaceContinuation === true) {
     return (
-      input.options.clientProvenance === 'agent-manager' &&
+      (input.options.clientProvenance === 'agent-manager' ||
+        (input.options.clientProvenance === 'browser' &&
+          input.parentCloudAgentSessionId === undefined)) &&
       input.options.createdOnPlatform === 'cloud-agent-web' &&
       input.initialTurn === undefined &&
       input.clone !== undefined
@@ -911,18 +952,11 @@ async function recordParentChildSession(
   const parentSessionId = input.parentCloudAgentSessionId;
   if (parentSessionId === undefined) return;
   try {
-    await withDORetry(
-      () => getWorkspaceStub(ctx.env, ctx.userId, parentSessionId),
-      stub =>
-        stub.recordChild({
-          cloudAgentSessionId: child.cloudAgentSessionId,
-          ...(child.initialMessageId === undefined
-            ? {}
-            : { initialMessageId: child.initialMessageId }),
-          ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-        }),
-      'recordChild'
-    );
+    await getWorkspaceStub(ctx.env, ctx.userId, parentSessionId).recordChild({
+      cloudAgentSessionId: child.cloudAgentSessionId,
+      ...(child.initialMessageId === undefined ? {} : { initialMessageId: child.initialMessageId }),
+      ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+    });
   } catch (error) {
     logger
       .withFields({
@@ -949,6 +983,60 @@ function recordedChildWorktreeId(
   return parsed.success ? parsed.data : undefined;
 }
 
+/**
+ * The runtime-authorization signing secret could not be read. The read is classified and
+ * the caller owns the answer: only a retained split preparation may invite a retry.
+ */
+class RuntimeAuthorizationSecretUnavailableError extends Error {
+  constructor(readonly secretFailure: SecretReadFailure) {
+    super(SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE);
+    this.name = 'RuntimeAuthorizationSecretUnavailableError';
+  }
+}
+
+/**
+ * Reads the secret that seals the runtime authorization. A failure is always classified:
+ * the bundle's typed reason, `empty` for an empty value, or `unclassified` otherwise, so
+ * the caller's log always names a bounded reason.
+ */
+async function readRuntimeAuthorizationSecret(
+  ctx: SessionRegistrationContext
+): Promise<{ type: 'read'; secret: string } | { type: 'failed'; failure: SecretReadFailure }> {
+  try {
+    const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx);
+    return secret === ''
+      ? { type: 'failed', failure: { reason: 'empty', retryable: false } }
+      : { type: 'read', secret };
+  } catch (error) {
+    return {
+      type: 'failed',
+      failure: secretReadFailure(error) ?? { reason: 'unclassified', retryable: false },
+    };
+  }
+}
+
+/**
+ * The answer for a failed runtime-authorization secret read. A retryable read answers
+ * SERVICE_UNAVAILABLE only where the caller allowed it; every other caller keeps the base
+ * internal error.
+ */
+function runtimeAuthorizationSecretError(
+  secretFailure: SecretReadFailure,
+  allowRetry: boolean
+): TRPCError {
+  return new TRPCError({
+    code: allowRetry && secretFailure.retryable ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_SERVER_ERROR',
+    message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+  });
+}
+
+function rethrowRuntimeAuthorizationSecret(error: unknown, allowRetry: boolean): never {
+  if (error instanceof RuntimeAuthorizationSecretUnavailableError) {
+    throw runtimeAuthorizationSecretError(error.secretFailure, allowRetry);
+  }
+  throw error;
+}
+
 async function issueSessionRuntimeAuthorization(
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
@@ -964,24 +1052,25 @@ async function issueSessionRuntimeAuthorization(
   }
   if (ctx.cloudAgentAuthority) {
     const authority = ctx.cloudAgentAuthority;
-    const runtimeAuthorization = await withDORetry(
-      () => getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId),
-      stub =>
-        stub.authorizeChild({
-          authority,
-          childSessionId: cloudAgentSessionId,
-          stackOnWorktreeId: input.parentWorktreeId,
-        }),
-      'authorizeChild'
-    ).catch((error: unknown) => {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message:
-          error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
-            ? CLOUD_AGENT_STACK_TARGET_DENIED
-            : 'Cloud Agent parent authorization unavailable',
+    const runtimeAuthorization = await getWorkspaceStub(
+      ctx.env,
+      ctx.userId,
+      authority.parentSessionId
+    )
+      .authorizeChild({
+        authority,
+        childSessionId: cloudAgentSessionId,
+        stackOnWorktreeId: input.parentWorktreeId,
+      })
+      .catch((error: unknown) => {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message:
+            error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
+              ? CLOUD_AGENT_STACK_TARGET_DENIED
+              : 'Cloud Agent parent authorization unavailable',
+        });
       });
-    });
     await assertKiloModelAvailable({
       env: ctx.env,
       ctx: ctx.executionCtx,
@@ -998,13 +1087,18 @@ async function issueSessionRuntimeAuthorization(
   }
   let runtimeAuthorization: NewSessionAllocation['runtimeAuthorization'];
   if (isPolicyBearingAuthToken(ctx.authToken)) {
-    const nextAuthSecret = await readCloudAgentNextSecret(
-      ctx.env,
-      'NEXTAUTH_SECRET',
-      ctx.executionCtx
-    ).catch(() => null);
-    if (!nextAuthSecret)
-      throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
+    const secretRead = await readRuntimeAuthorizationSecret(ctx);
+    if (secretRead.type === 'failed') {
+      logger
+        .withFields({
+          logTag: 'session_runtime_authorization_secret_unavailable',
+          secretReason: secretRead.failure.reason,
+          retryable: secretRead.failure.retryable,
+        })
+        .error('Runtime authorization signing secret could not be read');
+      throw new RuntimeAuthorizationSecretUnavailableError(secretRead.failure);
+    }
+    const nextAuthSecret = secretRead.secret;
     const created = await createRuntimeAuthorization({
       token: ctx.authToken,
       secret: nextAuthSecret,
@@ -1073,6 +1167,10 @@ async function filterUnavailableBuiltinAgentModels(
         filtered[slug] = override;
         return;
       }
+      const modelId = dispatchedKilocodeModelId(model) ?? model;
+      const procedure = ctx.botWorkGrant
+        ? 'builtin_agent_model_bot_grant'
+        : 'builtin_agent_model_validation';
       let validation = availability.get(model);
       if (!validation) {
         const grant = ctx.botWorkGrant;
@@ -1083,7 +1181,7 @@ async function filterUnavailableBuiltinAgentModels(
               binding: grant.binding,
               sessionId,
               phase: 'prepare',
-              modelId: dispatchedKilocodeModelId(model) ?? model,
+              modelId,
               ...('scope' in grant.binding
                 ? { repository: automationRepositoryIdentity(input.repository) }
                 : {}),
@@ -1100,7 +1198,7 @@ async function filterUnavailableBuiltinAgentModels(
                 : ctx.authToken,
               originalOrganizationId: organizationId,
               createdOnPlatform: input.options?.createdOnPlatform,
-              procedure: 'builtin_agent_model_validation',
+              procedure,
             });
         validation = check.then(
           () => true,
@@ -1110,6 +1208,8 @@ async function filterUnavailableBuiltinAgentModels(
                 userId: ctx.userId,
                 orgId: organizationId,
                 slug,
+                model: modelId,
+                procedure,
                 errorClass: error instanceof Error ? error.name : typeof error,
                 ...(error instanceof TRPCError ? { errorCode: error.code } : {}),
               })
@@ -1238,10 +1338,9 @@ async function allocateNewSession(
       initialMessageId: initialTurn.messageId,
       intentFingerprint,
     };
-    const result = await withDORetry(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-      async stub => await stub.reserveBotRuntime(reservation, grant.token),
-      'reserveBotRuntime'
+    const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).reserveBotRuntime(
+      reservation,
+      grant.token
     );
     if (result.kind === 'denied') throw botGrantDenied();
     if (result.kind === 'unavailable') throw botDependencyUnavailable();
@@ -1771,8 +1870,15 @@ function buildSessionRegistrationCommand(
             : {}),
         }
       : undefined,
-    // Server-only continuation marker, set only by the continuation handler.
-    continuation: input.options?.workspaceContinuation === true ? true : undefined,
+    // A hosted continuation's pushed branch is the source of truth, so the
+    // wrapper skips ingest file restoration. A browser continuation clones a
+    // read-only session, whose file state exists only in the cloned snapshot,
+    // so it must restore.
+    continuation:
+      input.options?.workspaceContinuation === true &&
+      input.options.clientProvenance === 'agent-manager'
+        ? true
+        : undefined,
     ...(allocation.initialTurn
       ? {
           message: {
@@ -1873,17 +1979,15 @@ async function registerSplitSessionWithReplay(
     }
     const deadlineAt = Date.now() + SPLIT_REGISTRATION_RETRY_BUDGET_MS;
     try {
-      const replay = await withDORetry(
-        getStub,
-        async stub => {
-          await new Promise(resolve => setTimeout(resolve, 25 + Math.random() * 75));
-          signal?.throwIfAborted();
-          if (Date.now() >= deadlineAt)
-            throw new Error('Split registration replay deadline exceeded');
-          return register(stub);
-        },
-        'registerSessionFromMetadata replay',
-        { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0, scope: { deadlineAt, signal } }
+      const replay = await withCallScope(
+        { deadlineAt, ...(signal === undefined ? {} : { signal }) },
+        async scopeSignal => {
+          const waited = Promise.withResolvers<void>();
+          setTimeout(waited.resolve, 25 + Math.random() * 75);
+          await waited.promise;
+          scopeSignal.throwIfAborted();
+          return register(getStub());
+        }
       );
       if (replay.success) return replay;
     } catch (replayError) {
@@ -1896,7 +2000,12 @@ async function registerSplitSessionWithReplay(
 
 type ControlPlaneRegisterOutcome =
   | { success: true }
-  | { success: false; error: string; rejectionReason?: RegistrationRejectionReason };
+  | {
+      success: false;
+      error: string;
+      rejectionReason?: RegistrationRejectionReason;
+      secretFailure?: SecretReadFailure;
+    };
 
 /**
  * Registers a control-plane session without an initial turn through the V2
@@ -1966,9 +2075,26 @@ export async function registerNewSession(
   ctx: SessionRegistrationContext,
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
-  assertSupportedSandboxAllocation(rawInput, options);
-  const input = rawInput;
-  const allocation = await allocateNewSession(input, ctx, options);
+  assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
+  const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
+    env: ctx.env,
+    userId: ctx.userId,
+    repositoryType: rawInput.repository.type,
+    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+  });
+  let allocation: NewSessionAllocation;
+  try {
+    allocation = await allocateNewSession(input, ctx, options);
+  } catch (error) {
+    // A failed signing-secret read is the one allocate failure this caller may invite a
+    // retry for: nothing is staged before that read.
+    rethrowRuntimeAuthorizationSecret(error, true);
+  }
   let registerResult: ControlPlaneRegisterOutcome;
   try {
     registerResult = await registerControlPlaneSession(
@@ -1976,7 +2102,7 @@ export async function registerNewSession(
       ctx,
       allocation,
       ctx.botWorkGrant !== undefined
-        ? (getStub, register) => withDORetry(getStub, register, 'registerSessionFromMetadata')
+        ? (getStub, register) => register(getStub())
         : (getStub, register) => registerSplitSessionWithReplay(getStub, register, options?.signal),
       ctx.botWorkGrant ? ownershipRequestForCreate(input, ctx, allocation) : undefined
     );
@@ -2001,9 +2127,21 @@ export async function registerNewSession(
         ctx.env
       )
     );
-    // A bot retry uses the same ownership row as any concurrent prepare.
+    // A bot retry uses the same ownership row as any concurrent prepare, so nothing was
+    // staged for cleanup. Every other split prepare rolled back a staged ownership row.
     if (!ctx.botWorkGrant) await allocation.rollbackCliSession();
-    logger.withFields({ error: registerResult.error }).error('Failed to register session in DO');
+    logger
+      .withFields({
+        error: registerResult.error,
+        rejectionReason: registerResult.rejectionReason ?? 'unknown',
+        ...(registerResult.secretFailure === undefined
+          ? {}
+          : {
+              secretReason: registerResult.secretFailure.reason,
+              retryable: registerResult.secretFailure.retryable,
+            }),
+      })
+      .error('Failed to register session in DO');
     throw registrationRejectedError(registerResult);
   }
 
@@ -2181,7 +2319,8 @@ async function allocateSessionForCreate(
       await ledger.onFailure(error.stage, error.stage);
       throw error.cause;
     }
-    throw error;
+    // Grouped start and keyed creation may not invite a retry for the signing-secret read.
+    rethrowRuntimeAuthorizationSecret(error, false);
   }
 }
 
@@ -2198,7 +2337,9 @@ async function registerAllocatedSession(
   options: { billingOrigin?: string } | undefined,
   allocation: NewSessionAllocation,
   ledger: SessionCreationLedgerHooks | undefined
-): Promise<{ cloudAgentSessionId: string; kiloSessionId: string }> {
+): Promise<
+  Pick<LedgerSessionCreateResult, 'cloudAgentSessionId' | 'kiloSessionId' | 'worktreeId'>
+> {
   const command = buildSessionRegistrationCommand(input, ctx, allocation, options);
   let registerResult: ControlPlaneRegisterOutcome;
   try {
@@ -2206,7 +2347,7 @@ async function registerAllocatedSession(
       command,
       ctx,
       allocation,
-      (getStub, register) => withDORetry(getStub, register, 'registerSessionFromMetadata')
+      (getStub, register) => register(getStub())
     );
   } catch (error) {
     await recordPostSetupFailure(() =>
@@ -2260,6 +2401,7 @@ async function registerAllocatedSession(
   const result = {
     cloudAgentSessionId: allocation.cloudAgentSessionId,
     kiloSessionId: allocation.kiloSessionId,
+    ...(allocation.worktreeId === undefined ? {} : { worktreeId: allocation.worktreeId }),
   };
   if (ledger) {
     await ledger.onSuccess(result);
@@ -2277,9 +2419,20 @@ export async function startNewSession(
   options?: { billingOrigin?: string },
   ledger?: SessionCreationLedgerHooks
 ): Promise<StartedSessionResult> {
-  assertSupportedSandboxAllocation(rawInput, options);
+  assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
   // A ledger create has resolved the saved allocation already; this is a no-op then.
-  const input = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
+  const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
+  const input = await withTrustedCodeReviewAllocationFallback(resolved, {
+    env: ctx.env,
+    userId: ctx.userId,
+    repositoryType: resolved.repository.type,
+    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+  });
   const allocation = await allocateSessionForCreate(input, ctx, options, ledger);
   return registerAndAdmitInitialTurn(input, ctx, options, allocation, ledger);
 }
@@ -2298,6 +2451,12 @@ export const SESSION_CREATE_FINALIZATION_VERSION_KEY = 'finalizationVersion';
  * again.
  */
 export const SESSION_CREATE_SAVED_ALLOCATION_KEY = 'savedSandboxAllocation';
+/**
+ * The allocation a trusted code-review create asked for but could not use when
+ * it was first admitted. A same-key retry drops the same key, so its intent
+ * stays comparable instead of conflicting with the recorded create.
+ */
+export const SESSION_CREATE_DROPPED_ALLOCATION_KEY = 'droppedSandboxAllocation';
 
 function savedAllocationArgs(
   ctx: SessionRegistrationContext,
@@ -2546,6 +2705,9 @@ export async function sessionCreateIntentFingerprint(
                 ? input.options.clientProvenance
                 : undefined,
             shallow: input.options.shallow === true ? true : undefined,
+            ...(input.options.clientProvenance === 'browser' && input.options.workspaceContinuation
+              ? { workspaceContinuation: true }
+              : {}),
           }
         : undefined,
       profile: profileCreateIntent(input.profile),
@@ -2561,6 +2723,39 @@ function isExplicitSandboxAllocationChoice(
   allocation: SandboxAllocation | undefined
 ): allocation is SandboxAllocation {
   return allocation === 'cloudflare-single' || isSelectableSandboxAllocation(allocation);
+}
+
+/** One operation-ledger row for this session create, or `undefined` when none exists. */
+async function findOperationLedgerRow(
+  db: WorkerDb,
+  userId: string,
+  operationKey: string
+): Promise<OperationLedgerRow | undefined> {
+  const [row] = await db
+    .select()
+    .from(operation_ledgers)
+    .where(
+      and(
+        eq(operation_ledgers.kilo_user_id, userId),
+        eq(operation_ledgers.domain, 'session'),
+        eq(operation_ledgers.operation_key, operationKey)
+      )
+    )
+    .limit(1);
+  return row;
+}
+
+/**
+ * The allocation an admitted code-review create dropped, when this request
+ * names exactly that key. The retry then resolves to the same default sandbox.
+ */
+function recordedDroppedAllocation(
+  input: SessionRegistrationInput,
+  row: OperationLedgerRow
+): SandboxAllocation | undefined {
+  const dropped = row.canonical_result?.[SESSION_CREATE_DROPPED_ALLOCATION_KEY];
+  const allocation = input.runtime?.sandboxAllocation;
+  return typeof dropped === 'string' && dropped === allocation ? allocation : undefined;
 }
 
 /**
@@ -2642,45 +2837,80 @@ export async function createSessionWithLedger(
   ctx: SessionRegistrationContext,
   options: SessionLedgerCreateOptions
 ): Promise<LedgerSessionCreateResult> {
-  assertSupportedSandboxAllocation(rawInput, { billingOrigin: options.billingOrigin });
+  assertSupportedSandboxAllocation(
+    rawInput,
+    { billingOrigin: options.billingOrigin },
+    trustedCodeReviewAllocation(ctx)
+  );
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
-  const input = options.resolveSavedAllocationBeforeAdmission
+  let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;
+  const trustedReviewAllocation = isTrustedCodeReviewAllocationRequest(input, {
+    ...(options.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+  });
   const allocation = input.runtime?.sandboxAllocation;
+  let droppedAllocationNow: SandboxAllocation | undefined;
   if (allocation !== undefined) {
     const owner = { userId: ctx.userId, orgId: input.options?.kilocodeOrganizationId };
     const capability = allocationCapabilityFor(input, options.billingOrigin);
-    const available = isSandboxAllocationAvailable(
-      await getSandboxSelectionCapabilities(ctx.env, owner, {
-        repositoryType: input.repository.type,
-        ...(capability ? { capability } : {}),
-        ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-      }),
-      allocation
-    );
+    // Admission must judge a review allocation exactly as the settings picker
+    // does: a Vercel runtime that lacks the publishing tools is unavailable, so
+    // the trusted review drops it here instead of failing after admission.
+    const readiness =
+      capability === 'review' && getSandboxAllocationProvider(allocation) === 'vercel'
+        ? await resolveVercelSelectionReadiness(ctx.env, owner, capability, ctx.executionCtx)
+        : {};
+    const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
+      repositoryType: input.repository.type,
+      ...(capability ? { capability } : {}),
+      ...readiness,
+      ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+    });
+    const available = isSandboxAllocationAvailable(capabilities, allocation);
+    const existing =
+      trustedReviewAllocation || !available
+        ? await findOperationLedgerRow(db, ctx.userId, options.operationKey)
+        : undefined;
+    const live = existing !== undefined && new Date(existing.expires_at).getTime() > Date.now();
+    // A recorded drop pins the intent even if the entitlement returns later: the
+    // first attempt ran on the default, so the same-key retry must too.
+    if (live && recordedDroppedAllocation(input, existing) !== undefined) {
+      input = withoutSandboxAllocation(input);
+    }
     if (!available) {
-      const [existing] = await db
-        .select()
-        .from(operation_ledgers)
-        .where(
-          and(
-            eq(operation_ledgers.kilo_user_id, ctx.userId),
-            eq(operation_ledgers.domain, 'session'),
-            eq(operation_ledgers.operation_key, options.operationKey)
-          )
-        )
-        .limit(1);
-      if (!existing || new Date(existing.expires_at).getTime() <= Date.now()) {
-        await assertSandboxAllocationAvailable(
-          ctx.env,
-          owner,
-          allocation,
-          input.repository.type,
-          capability,
-          ctx.executionCtx
-        );
+      if (!live) {
+        if (trustedReviewAllocation) {
+          // The review must still run when a saved choice lapses. One record
+          // names the owner and the reason; the sandbox defaults to the
+          // dedicated review container.
+          logger
+            .withFields({
+              orgId: input.options?.kilocodeOrganizationId ?? '(personal)',
+              sandboxAllocation: allocation,
+              reason:
+                capabilities.options.find(
+                  option => getSandboxAllocation(option.allocation) === allocation
+                )?.unavailableReason ?? 'Sandbox allocation is unavailable',
+            })
+            .warn('Code review compute allocation is unavailable; using the default');
+          droppedAllocationNow = allocation;
+          input = withoutSandboxAllocation(input);
+        } else {
+          await assertSandboxAllocationAvailable(
+            ctx.env,
+            owner,
+            allocation,
+            input.repository.type,
+            capability,
+            ctx.executionCtx
+          );
+        }
       } else {
         assertSessionOperationIdentity(existing, {
           userId: ctx.userId,
@@ -2740,6 +2970,9 @@ export async function createSessionWithLedger(
       ...(savedSandboxAllocation !== undefined
         ? { [SESSION_CREATE_SAVED_ALLOCATION_KEY]: savedSandboxAllocation }
         : {}),
+      ...(droppedAllocationNow === undefined
+        ? {}
+        : { [SESSION_CREATE_DROPPED_ALLOCATION_KEY]: droppedAllocationNow }),
     },
   });
   // A row admitted in another organization scope belongs to a different
@@ -3159,12 +3392,17 @@ async function resumeAllocatedSession(
   hooks: SessionCreationLedgerHooks
 ): Promise<LedgerSessionCreateResult> {
   if (ctx.utsPrepareBearer === undefined) {
-    allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(
-      input,
-      ctx,
-      allocation.cloudAgentSessionId,
-      allocation.initialTurn
-    );
+    try {
+      allocation.runtimeAuthorization = await issueSessionRuntimeAuthorization(
+        input,
+        ctx,
+        allocation.cloudAgentSessionId,
+        allocation.initialTurn
+      );
+    } catch (error) {
+      // A keyed resume may not invite a retry for the signing-secret read.
+      rethrowRuntimeAuthorizationSecret(error, false);
+    }
   }
   allocation.builtinAgents = await filterUnavailableBuiltinAgentModels(
     input.profile?.resolved?.builtinAgents,
@@ -3205,11 +3443,7 @@ async function readSessionMetadata(
 ): Promise<SessionMetadata | null> {
   let metadata: SessionMetadata | null;
   try {
-    metadata = await withDORetry<SessionStub, SessionMetadata | null>(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
-      s => s.getMetadata(),
-      'getMetadata'
-    );
+    metadata = await readSessionStubMetadata(getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
   } catch {
     throw creationInProgressError();
   }
@@ -3460,11 +3694,11 @@ async function confirmInitialMessageAdmitted(args: {
 
   let messageResult: MessageResultRPCResponse;
   try {
-    messageResult = await withDORetry<SessionStub, MessageResultRPCResponse>(
-      () => getSandboxSessionStub(ctx.env, ctx.userId, ids.cloudAgentSessionId),
-      stub => stub.getMessageResult(initialMessageId),
-      'getMessageResult'
-    );
+    messageResult = await getSandboxSessionStub(
+      ctx.env,
+      ctx.userId,
+      ids.cloudAgentSessionId
+    ).getMessageResult(initialMessageId);
   } catch {
     throw creationInProgressError();
   }

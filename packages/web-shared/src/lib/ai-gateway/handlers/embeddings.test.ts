@@ -9,6 +9,7 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getEmbeddingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import {
   createUserOpenRouterProvider,
   OPENROUTER,
@@ -24,7 +25,7 @@ import {
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getCachedVercelInferenceProviderIdsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
-import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
   emitApiMetricsForResponse,
   emitGatewayApiMetrics,
@@ -42,11 +43,11 @@ import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gatew
 import { logMicrodollarUsageAndReportToBouncer } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import type * as LlmProxyHelpers from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import type * as UsageAccounting from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
-const actualLlmProxyHelpers = jest.requireActual<typeof LlmProxyHelpers>(
-  '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'
+const actualUsageAccounting = jest.requireActual<typeof UsageAccounting>(
+  '@kilocode/web-shared/lib/ai-gateway/usage-accounting'
 );
 
 jest.mock('@sentry/nextjs', () => ({
@@ -85,8 +86,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
   getKiloEmbeddingModelCatalogFromDatabase: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/usage-accounting'),
   countAndStoreEmbeddingUsage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
@@ -134,6 +135,7 @@ const user = {
   id: 'user-123',
   google_user_email: 'test@example.com',
   microdollars_used: 0,
+  byok_kilo_credits_fallback: false,
 } as User;
 const allowedModelDecision = {
   policy: {
@@ -215,7 +217,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     mockedGetKiloEmbeddingModelCatalogFromDatabase.mockResolvedValue(null);
     jest
       .mocked(countAndStoreEmbeddingUsage)
-      .mockImplementation(actualLlmProxyHelpers.countAndStoreEmbeddingUsage);
+      .mockImplementation(actualUsageAccounting.countAndStoreEmbeddingUsage);
     jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
     mockedFetch.mockResolvedValue(
       new Response(JSON.stringify({ object: 'list', data: [] }), {
@@ -524,6 +526,115 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
   });
 
+  describe('the Kilo-credits fallback setting', () => {
+    const refusal: NonChatKiloCreditsFallbackRefused = {
+      kind: 'byok-kilo-credits-fallback-refused',
+      reasons: [{ route: 'byok-key', provider_id: 'openrouter', reason: 'unusable-credential' }],
+    };
+
+    function providerOptions() {
+      return mockedGetEmbeddingProvider.mock.calls[0]?.[3];
+    }
+
+    it.each([
+      {
+        label: 'the organization turned it on',
+        settings: { byok_kilo_credits_fallback: true },
+        expected: true,
+      },
+      {
+        label: 'the organization turned it off',
+        settings: { byok_kilo_credits_fallback: false },
+        expected: false,
+      },
+      {
+        label: 'the organization never changed it',
+        settings: { data_collection: 'allow' },
+        expected: false,
+      },
+    ] as const)('is read from the organization when $label', async ({ settings, expected }) => {
+      setUserAuth(settings);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      await handleEmbeddingsRequest(makeRequest());
+
+      expect(providerOptions()).toMatchObject({ kiloCreditsFallback: expected });
+    });
+
+    it.each([true, false])('is read from the user for a personal request: %s', async value => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { ...user, byok_kilo_credits_fallback: value },
+        authFailedResponse: null,
+        organizationId: undefined,
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      await handleEmbeddingsRequest(makeRequest());
+
+      expect(providerOptions()).toMatchObject({ kiloCreditsFallback: value });
+    });
+
+    it('refuses an organization request readably when off, before any upstream call', async () => {
+      setUserAuth({});
+      mockedGetEmbeddingProvider.mockResolvedValue(refusal);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(400);
+      const body = await response.json();
+      expect(body).toMatchObject({ error_type: ProxyErrorType.byok_error });
+      expect(body.message).toContain(
+        'The BYOK key for openrouter could not authenticate with its provider.'
+      );
+      expect(body.message).toContain('Falling back to Kilo credits is off for this organization');
+      expect(body.message).toContain('/organizations/org-123/byok');
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(countAndStoreEmbeddingUsage).not.toHaveBeenCalled();
+    });
+
+    it('refuses a personal request readably when off', async () => {
+      mockedGetEmbeddingProvider.mockResolvedValue(refusal);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(400);
+      const body = await response.json();
+      expect(body.message).toContain('Falling back to Kilo credits is off; you can turn it on');
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('answers an unreadable key as temporarily unavailable, naming the setting', async () => {
+      mockedGetEmbeddingProvider.mockResolvedValue({ kind: 'unreadable' });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      const body = await response.json();
+      expect(body).toMatchObject({ error_type: ProxyErrorType.temporarily_unavailable });
+      expect(body.message).toContain('Falling back to Kilo credits is off');
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it('serves on Kilo’s route when the provider falls back', async () => {
+      setUserAuth({ byok_kilo_credits_fallback: true });
+      mockedGetEmbeddingProvider.mockResolvedValue({
+        provider: OPENROUTER,
+        userByok: null,
+        isFree: false,
+      });
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+
+      expect(response.status).toBe(200);
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('never forwards a custom LLM id to an embeddings upstream', async () => {
     await insertCustomLlmForTest('acme/embedding-custom-model');
     try {
@@ -723,7 +834,11 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect.any(String),
       expect.anything(),
       expect.any(String),
-      { allowedProviders: eligibleProviderRoutes, openRouterDisabled: false }
+      {
+        allowedProviders: eligibleProviderRoutes,
+        openRouterDisabled: false,
+        kiloCreditsFallback: false,
+      }
     );
   });
 
@@ -905,6 +1020,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(mockedGetEmbeddingProvider).toHaveBeenCalledWith(model, expect.anything(), 'org-123', {
         allowedProviders: undefined,
         openRouterDisabled: false,
+        kiloCreditsFallback: false,
       });
       expect(getUpstreamBody().providerOptions).toBeUndefined();
       expect(
@@ -928,7 +1044,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
           model,
           expect.anything(),
           'org-123',
-          { allowedProviders: undefined, openRouterDisabled: true }
+          { allowedProviders: undefined, openRouterDisabled: true, kiloCreditsFallback: false }
         );
       }
     );
@@ -1393,7 +1509,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       try {
         const response = await handleEmbeddingsRequest(makeRequest());
 
-        expect(timeoutSpy).toHaveBeenCalledWith(600_000);
+        expect(timeoutSpy).toHaveBeenCalledWith(1_600_000);
         expect(response.status).toBe(503);
         await expect(response.json()).resolves.toMatchObject({
           error_type: ProxyErrorType.upstream_disconnect,

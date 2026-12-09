@@ -1,7 +1,7 @@
-import { requestFirstPartyClient } from '../../oauth/clients';
+import { requestClient } from '../../oauth/clients';
 import { oauthError } from '../../oauth/errors';
 import type { Params } from '../../oauth/params';
-import { firstPartyProof, replayedDpopProof } from '../../oauth/proof';
+import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from '../../oauth/proof';
 import {
   type DeviceCodeGrant,
   type TokenDeps,
@@ -13,14 +13,18 @@ import {
   tokenSelection,
 } from '../../oauth/token-endpoint';
 import type { MintClient } from '../../scopes/policy';
+import type { ThirdPartyClients } from '../../third-party/clients';
 import {
+  base64url,
   firstPartyRefreshToken,
   grantIdOfCode,
   isRandomCredential,
   randomCredential,
   sha256,
 } from '../../token/credentials';
-import type { SignInAccess } from '../store';
+import { requestNetwork } from '../network';
+import type { DeviceExchangeInput, SignInAccess } from '../store';
+import { resolveDeviceClient } from './authorization';
 
 /** RFC 8628 section 3.5: the answers of a poll before the user decided. */
 const PENDING_ERRORS = {
@@ -31,62 +35,112 @@ const PENDING_ERRORS = {
 } as const;
 
 /**
- * POST /token with `urn:ietf:params:oauth:grant-type:device_code` (RFC 8628 section 3.4) for a
- * first-party client that may use the device grant. Like a first-party code exchange (design 5.4):
- * the request carries a DPoP proof, one statement consumes the approved code, records the proof's
- * `jti` under the new grant (its id comes from the device code) and creates the device session and
- * the DPoP-bound refresh grant with their audit row, and the tokens are signed in one call to the
- * grant's signer object. A retry after a failed signing gets the same grant with a new refresh
- * token while the device code's 10 minutes last.
+ * Separates the device refresh secret derivation from every other derivation and hash. The secret
+ * is SHA-256 over this label, the device code and the DPoP key, so every exchange of one device
+ * code by the key it was approved for returns the same refresh credential: overlapping polls that
+ * both see the approved code answer the one credential the grant holds, instead of the later
+ * answer overwriting the earlier one. The device code and the key thumbprint are the only inputs,
+ * and the store keeps only the SHA-256 of the result. A retry with another key is refused before
+ * this derivation (the grant's recorded key decides).
+ */
+const DEVICE_REFRESH_SECRET_LABEL = 'kilo-uts-first-party-device-refresh:';
+
+async function firstPartyDeviceRefreshToken(
+  grantId: string,
+  deviceCode: string,
+  jkt: Uint8Array
+): Promise<string> {
+  const secret = base64url(
+    await sha256(`${DEVICE_REFRESH_SECRET_LABEL}${deviceCode}:${base64url(jkt)}`)
+  );
+  return firstPartyRefreshToken(grantId, secret);
+}
+
+/**
+ * RFC 8628 token exchange. First-party clients bind the grant to their DPoP key, which can retry
+ * the exchange during the device code lifetime. Third-party clients redeem once for a bearer
+ * credential in the consent family; a repeated redemption revokes that family.
  */
 export function deviceCodeGrant(
   tokenDeps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion'>,
-  signIn: SignInAccess
+  signIn: SignInAccess,
+  thirdPartyClients?: ThirdPartyClients
 ): DeviceCodeGrant {
   return async (request: Request, params: Params): Promise<Response> => {
-    const client = requestFirstPartyClient(params);
-    if (client instanceof Response) return client;
-    if (!client.deviceGrant) {
+    const identity = requestClient(params);
+    if (identity instanceof Response) return identity;
+    if (identity.kind === 'first_party' && !identity.client.deviceGrant) {
       return oauthError('unauthorized_client', 400, 'this client does not use the device grant');
+    }
+    if (identity.kind === 'third_party' && thirdPartyClients === undefined) {
+      return oauthError(
+        'unauthorized_client',
+        400,
+        'this endpoint serves first-party clients only'
+      );
     }
     const deviceCode = required(params, 'device_code');
     if (deviceCode instanceof Response) return deviceCode;
-    const mintClient: MintClient = { kind: 'first_party', clientId: client.clientId };
+    const clientId = identity.kind === 'first_party' ? identity.client.clientId : identity.clientId;
+    const mintClient: MintClient = { kind: identity.kind, clientId };
     const selection = tokenSelection(params, tokenDeps, mintClient);
     if (selection instanceof Response) return selection;
-    const device = deviceContext(request, params, client);
-    if (device instanceof Response) return device;
-    if (!isRandomCredential(deviceCode)) return grantError('invalid_grant');
-    const proof = await firstPartyProof(request, tokenEndpointUrl(tokenDeps.config));
-    if (proof instanceof Response) return proof;
-
-    const grantId = await grantIdOfCode(deviceCode);
-    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    let firstParty: DeviceExchangeInput['firstParty'];
+    let refreshToken: string;
+    if (identity.kind === 'first_party') {
+      const device = deviceContext(request, params, identity.client);
+      if (device instanceof Response) return device;
+      if (!isRandomCredential(deviceCode)) return grantError('invalid_grant');
+      const proof = await firstPartyProof(request, tokenEndpointUrl(tokenDeps.config));
+      if (proof instanceof Response) return proof;
+      const grantId = await grantIdOfCode(deviceCode);
+      firstParty = { clientClass: identity.client.clientClass, device, proof, grantId };
+      refreshToken = await firstPartyDeviceRefreshToken(grantId, deviceCode, proof.jkt);
+    } else {
+      const refused = refuseThirdPartyProof(request);
+      if (refused !== null) return refused;
+      if (!isRandomCredential(deviceCode)) return grantError('invalid_grant');
+      const client = await resolveDeviceClient(
+        thirdPartyClients,
+        clientId,
+        requestNetwork(request).clientIp
+      );
+      if (client instanceof Response) return client;
+      refreshToken = randomCredential();
+    }
     const result = await signIn(async store =>
       store.exchangeDeviceCode({
         environment: tokenDeps.config.environment,
         deviceCodeHash: await sha256(deviceCode),
-        clientId: client.clientId,
-        clientClass: client.clientClass,
-        proof,
-        grantId,
+        clientId,
+        ...(firstParty !== undefined && { firstParty }),
         refreshTokenHash: await sha256(refreshToken),
-        device,
         ...selection,
       })
     );
     if (result.outcome !== 'issued') await tokenDeps.publish(result.feedEntries);
     switch (result.outcome) {
-      case 'issued':
-        // `uts.exchange_device_code` binds no organization, so the subject holds no role to check.
-        return await completeMint(
+      case 'issued': {
+        const response = await completeMint(
           tokenDeps,
           mintClient,
-          grantId,
-          { ...result, orgRole: null },
+          result.grantId,
+          result,
           { token: refreshToken, expiresAt: result.refreshExpiresAt },
           'device_code'
         );
+        // The third-party code is consumed and its family created before signing. Answering a
+        // retryable failure would look like a code reuse on the retry and revoke that family, so
+        // tell the client to start the device sign-in again instead.
+        if (firstParty === undefined && response.status >= 500) {
+          return oauthError(
+            'invalid_grant',
+            400,
+            'the device sign-in was approved but its tokens could not be issued; start again'
+          );
+        }
+        return response;
+      }
       case 'authorization_pending':
       case 'slow_down':
       case 'access_denied':

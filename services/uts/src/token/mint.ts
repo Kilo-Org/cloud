@@ -8,7 +8,6 @@ import {
   audienceOfScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { withDORetry } from '@kilocode/worker-utils';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
@@ -63,6 +62,7 @@ export function accessTokenClaims(
             grant_rev: minted.grantRevision,
           }
         : {}),
+      ...(minted.decisionBinding === undefined ? {} : { decision_binding: minted.decisionBinding }),
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
       env: config.environment,
@@ -89,11 +89,7 @@ export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
     const signer = await signerForGrant(grantId);
     let result: SignManyResult;
     try {
-      result = await withDORetry(
-        () => getSignerStub(env, config, signer),
-        async (stub): Promise<SignManyResult> => await stub.signMany(claims),
-        'uts.signer.sign_many'
-      );
+      result = await getSignerStub(env, config, signer).signMany(claims);
     } catch (error) {
       console.error(
         JSON.stringify({ event: 'uts.mint.sign_failed', signer, error: String(error) })

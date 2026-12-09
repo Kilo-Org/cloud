@@ -51,8 +51,7 @@ type FillFailure = { status: 'no_policy' } | { status: 'unavailable' };
 
 export type VersionedFillResult =
   | { status: 'built'; bundle: VersionedWorkloadBundle }
-  | FillFailure
-  | { status: 'retry_soon' };
+  | FillFailure;
 
 export const BuildBundleRequestSchema = z.strictObject({
   workload: WorkloadNameSchema,

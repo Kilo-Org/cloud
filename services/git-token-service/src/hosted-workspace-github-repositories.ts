@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { GitHubTokenGenerationError, type GitHubTokenService } from './github-token-service.js';
+import type { GitHubEgressRoutes } from './github-egress.js';
 import type {
   HostedWorkspaceInstallation,
   InstallationLookupService,
@@ -83,7 +84,8 @@ export class HostedWorkspaceGitHubRepositories {
     private readonly tokens: Pick<
       GitHubTokenService,
       'getToken' | 'getFreshTokenForRepositorySelection'
-    >
+    >,
+    private readonly egress: GitHubEgressRoutes
   ) {}
 
   async list(
@@ -100,7 +102,11 @@ export class HostedWorkspaceGitHubRepositories {
         installation.githubAppType,
         AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
       );
-      const { repositories, hasNextPage } = await this.readPage(token, page.data);
+      const { repositories, hasNextPage } = await this.readPage(
+        token,
+        page.data,
+        installation.installationId
+      );
       const primary =
         findPrimary(repositories, scope.data.primaryRepo) ??
         (await this.readPrimary(installation, scope.data.primaryRepo));
@@ -154,7 +160,11 @@ export class HostedWorkspaceGitHubRepositories {
         { repositoryIds: otherIds },
         AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
       );
-      const { repositories, hasNextPage } = await this.readPage(token, 1);
+      const { repositories, hasNextPage } = await this.readPage(
+        token,
+        1,
+        installation.installationId
+      );
       const additional: RepositoryIdentity[] = [];
       for (const id of ids.data) {
         const repo =
@@ -216,17 +226,23 @@ export class HostedWorkspaceGitHubRepositories {
       { repositoryNames: [repoName] },
       AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
     );
-    const { repositories, hasNextPage } = await this.readPage(token, 1);
+    const { repositories, hasNextPage } = await this.readPage(
+      token,
+      1,
+      installation.installationId
+    );
     const primary = findPrimary(repositories, primaryRepo);
     if (!primary && hasNextPage) throw new Error('Incomplete scoped GitHub primary inventory');
     return primary;
   }
 
-  private async readPage(token: string, page: number) {
+  private async readPage(token: string, page: number, installationId: string) {
     const url = new URL('https://api.github.com/installation/repositories');
     url.searchParams.set('per_page', String(PAGE_SIZE));
     url.searchParams.set('page', String(page));
-    const response = await fetch(url, {
+    const signal = AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS);
+    const githubFetch = await this.egress.forInstallation(installationId, { signal });
+    const response = await (githubFetch ?? fetch)(url, {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',
@@ -234,7 +250,7 @@ export class HostedWorkspaceGitHubRepositories {
       },
       cache: 'no-store',
       redirect: 'manual',
-      signal: AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS),
+      signal,
     });
     if (!response.ok || !response.body) {
       await response.body?.cancel();

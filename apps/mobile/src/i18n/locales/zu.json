@@ -3679,7 +3679,8 @@
       "alreadyMember": "Lo muntu usevele eyilungu lale nhlangano.",
       "seatsFull": "Zonke izihlalo ziyasetshenziswa ({{used}}/{{total}}). Cela umnikazi wenhlangano ukuthi engeze izihlalo ngaphambi kokumema amanye amalungu.",
       "seatsFullCanInviteBilling": "Zonke izihlalo ziyasetshenziswa ({{used}}/{{total}}). Usengakwazi ukumema abaphathi bezokukhokha, abangasebenzisi isihlalo.",
-      "noSeatsAvailable": "Zonke izihlalo ziyasetshenziswa. Cela umnikazi wenhlangano ukuthi engeze izihlalo ngaphambi kokumema amanye amalungu."
+      "noSeatsAvailable": "Zonke izihlalo ziyasetshenziswa. Cela umnikazi wenhlangano ukuthi engeze izihlalo ngaphambi kokumema amanye amalungu.",
+      "oneTimeLinkNote": "Yabelana ngalesi sixhumanisi sesimemo noma usikopishe ngaphambi kokuthi uvale."
     },
     "invoices": {
       "downloadA11y": "Landa i-invoyisi {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Le divayisi ayikwazanga ukuqinisekiswa. Zama futhi.",
     "couldNotOpenBrowser": "Asikwazanga ukuvula isiphequluli. Sicela uzame futhi.",
     "signInTimedOut": "Ukungena kuphelelwe yisikhathi. Sicela uzame futhi.",
-    "tooManySignInAttempts": "Imizamo eminingi kakhulu yokungena. Sicela ulinde bese uzama futhi."
+    "tooManySignInAttempts": "Imizamo eminingi kakhulu yokungena. Sicela ulinde bese uzama futhi.",
+    "emailLinkSent": "Sithumele isixhumanisi sokungena ku-imeyili yakho. Sivule ukuze ungene, noma usebenzise '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Amakhodi okungena awatholakali okwesikhashana kule imeyili. Sebenzisa isixhumanisi sokungena esikubhokisini lakho lokungenayo noma '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

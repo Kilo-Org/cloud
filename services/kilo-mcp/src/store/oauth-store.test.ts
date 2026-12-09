@@ -9,6 +9,7 @@ import {
 import { getOAuthApi, type OAuthProviderOptions } from '@cloudflare/workers-oauth-provider';
 import backfillPreviousRefreshTokenSql from '../../drizzle/0013_backfill_previous_refresh_token.sql';
 import { TOKEN_REQUEST_MAX_BYTES, hashRefreshToken } from '../oauth/refresh-reuse';
+import { totpCode } from '../otp/totp';
 
 // `cloudflare:workers` does not exist under plain node vitest; the DO under
 // test only extends its DurableObject base, so a stub base class is enough.
@@ -80,6 +81,7 @@ function alarmTimeMs(time: number | Date | string): number {
 function createFakeDoState(db: DatabaseSync, recorder?: FakeDoStateRecorder) {
   const kv = new Map<string, unknown>();
   let ready: Promise<unknown> = Promise.resolve();
+  let alarm: number | null = null;
   return {
     waitUntil: (_promise: Promise<unknown>) => {},
     /** Resolves once the constructor's migration finished; lets a test drop a table safely. */
@@ -106,12 +108,13 @@ function createFakeDoState(db: DatabaseSync, recorder?: FakeDoStateRecorder) {
       put: async (key: string, value: unknown) => {
         kv.set(key, value);
       },
-      getAlarm: async () => {
-        const scheduled = recorder?.alarms.at(-1);
-        return scheduled ?? null;
-      },
+      getAlarm: async () => alarm,
       setAlarm: async (time: number | Date | string) => {
-        recorder?.alarms.push(alarmTimeMs(time));
+        alarm = alarmTimeMs(time);
+        recorder?.alarms.push(alarm);
+      },
+      deleteAlarm: async () => {
+        alarm = null;
       },
     },
     blockConcurrencyWhile: <T>(callback: () => Promise<T>): Promise<T> => {
@@ -801,10 +804,8 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
 
       await cappedStore.alarm();
       expect(countPending()).toBe(0);
-      expect(recorder.alarms).toHaveLength(2);
-      const periodic = recorder.alarms[1];
-      expect(periodic).toBeGreaterThan(Date.now() + 5 * 60 * 60 * 1000);
-      expect(periodic).toBeLessThan(Date.now() + 7 * 60 * 60 * 1000);
+      expect(recorder.alarms).toHaveLength(1);
+      await expect(cappedState.storage.getAlarm()).resolves.toBeNull();
     });
 
     it('deletes expired history and protected-request rows on its own run', async () => {
@@ -836,7 +837,7 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       expect(tablesDb.prepare('SELECT count(*) AS n FROM mcp_protected_requests').get()?.n).toBe(0);
     });
 
-    it('sets an alarm on each run', async () => {
+    it('arms only while rows will expire, and keeps retrying after a failed run', async () => {
       const alarmDb = new DatabaseSync(':memory:');
       const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
       const alarmState = createFakeDoState(alarmDb, recorder);
@@ -845,10 +846,8 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       recorder.alarms.length = 0;
 
       await alarmStore.alarm();
-      expect(recorder.alarms).toHaveLength(1);
-      const periodic = recorder.alarms[0];
-      expect(periodic).toBeGreaterThan(Date.now() + 5 * 60 * 60 * 1000);
-      expect(periodic).toBeLessThan(Date.now() + 7 * 60 * 60 * 1000);
+      expect(recorder.alarms).toHaveLength(0);
+      await expect(alarmState.storage.getAlarm()).resolves.toBeNull();
 
       alarmDb.exec('DROP TABLE oauth_pending_authorizations');
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -861,11 +860,58 @@ describe('KiloMcpOAuthStore (real drizzle durable-sqlite over node:sqlite)', () 
       } finally {
         warn.mockRestore();
       }
-      expect(recorder.alarms).toHaveLength(3);
-      const early = recorder.alarms[2];
-      expect(early).toBeGreaterThan(Date.now() + 4 * 60 * 1000);
-      expect(early).toBeLessThan(Date.now() + 6 * 60 * 1000);
+      expect(recorder.alarms).toHaveLength(2);
+      for (const early of recorder.alarms) {
+        expect(early).toBeGreaterThan(Date.now() + 4 * 60 * 1000);
+        expect(early).toBeLessThan(Date.now() + 6 * 60 * 1000);
+      }
     });
+
+    it('arms for the earliest stored expiry instead of a fixed interval', async () => {
+      const expiryDb = new DatabaseSync(':memory:');
+      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
+      const expiryState = createFakeDoState(expiryDb, recorder);
+      const expiryStore = new KiloMcpOAuthStore(expiryState as never, {} as never);
+      await expiryState.whenReady();
+
+      await expiryStore.createPendingAuthorization(
+        pendingInput({ id: 'pa-late', deviceAuthCode: 'PAIR-LATE' })
+      );
+      await expiryStore.createPendingAuthorization(
+        pendingInput({
+          id: 'pa-soon',
+          deviceAuthCode: 'PAIR-SOON',
+          expiresAt: '2026-09-09T12:01:00.000Z',
+        })
+      );
+
+      expect(recorder.alarms.at(-1)).toBe(Date.parse('2026-09-09T12:01:00.000Z'));
+    });
+
+    it('arms for the earliest stored row when the object is recreated', async () => {
+      const recreateDb = new DatabaseSync(':memory:');
+      const first = createStore(recreateDb);
+      await first.rememberRefreshToken('recreate-row', { userId: 'u', grantId: 'g' }, LATER, null);
+
+      const recorder: FakeDoStateRecorder = { statements: [], alarms: [] };
+      const recreatedState = createFakeDoState(recreateDb, recorder);
+      new KiloMcpOAuthStore(recreatedState as never, {} as never);
+      await recreatedState.whenReady();
+
+      expect(recorder.alarms).toEqual([Date.parse(LATER)]);
+    });
+  });
+
+  it('indexes the expiry columns the alarm schedules from', () => {
+    const indexNames = (table: string) =>
+      (db.prepare(`PRAGMA index_list(${table})`).all() as Array<{ name: string }>).map(
+        row => row.name
+      );
+
+    expect(indexNames('oauth_refresh_token_history')).toContain(
+      'idx_oauth_refresh_token_history_expires_at'
+    );
+    expect(indexNames('mcp_protected_requests')).toContain('idx_mcp_protected_requests_expires_at');
   });
 });
 
@@ -1469,5 +1515,97 @@ describe('production token routing (real provider + DO SQLite)', () => {
         h.db.close();
       }
     });
+  });
+});
+
+describe('native retry safety (marked RPCs under a lost acknowledgement)', () => {
+  const WRITE_STATEMENT =
+    /\b(insert|update|delete|create|drop|alter|pragma|begin|commit|rollback)\b/i;
+
+  let db: DatabaseSync;
+  let recorder: FakeDoStateRecorder;
+  let store: InstanceType<typeof KiloMcpOAuthStore>;
+
+  /** Every table the migrations created, discovered so a new one is covered too. */
+  const snapshot = () => {
+    const names = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      )
+      .all() as Array<{ name: string }>;
+    return names.map(({ name }) => ({
+      table: name,
+      rows: db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all(),
+    }));
+  };
+
+  const authRequest = {
+    responseType: 'code',
+    clientId: 'c-retry',
+    redirectUri: 'https://a.test/cb',
+    scope: ['mcp'],
+    state: 'st-retry',
+    codeChallenge: 'challenge-value-000000000000000000000000000000',
+    codeChallengeMethod: 'S256',
+    resource: 'https://mcp.test/mcp',
+  };
+
+  beforeEach(async () => {
+    db = new DatabaseSync(':memory:');
+    recorder = { statements: [], alarms: [] };
+    const state = createFakeDoState(db, recorder);
+    store = new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('answers repeated marked reads identically and writes nothing', async () => {
+    await store.createPendingAuthorization({
+      id: 'pa-retry',
+      authRequest,
+      deviceAuthCode: 'PAIR-RETRY',
+      userCode: 'SHOW-RETRY',
+      flowToken: 'flow-retry',
+      createdAt: NOW,
+      expiresAt: LATER,
+    });
+    const hash = await hashRefreshToken('u:g:retry');
+    await store.rememberRefreshToken(hash, { userId: 'u', grantId: 'g' }, LATER, null);
+    const { secret } = await store.ensureAuthenticator('admin-retry', NOW);
+    expect(
+      await store.confirmAuthenticator('admin-retry', await totpCode(secret, Date.parse(NOW)), NOW)
+    ).toBe(true);
+    const request = await store.createProtectedRequest({
+      sessionId: 'session-retry',
+      kiloUserId: 'admin-retry',
+      clientId: 'client-retry',
+      path: 'organizations.admin.list',
+      kind: 'admin',
+      inputJson: '{"limit":10}',
+      nowIso: NOW,
+    });
+
+    const before = snapshot();
+    recorder.statements.length = 0;
+    recorder.alarms.length = 0;
+
+    const readAll = async () => ({
+      pending: await store.getPendingAuthorization('pa-retry'),
+      refresh: await store.getRefreshToken(hash, NOW),
+      peek: await store.peekProtectedRequest(request.id, 'session-retry', NOW),
+    });
+    const first = await readAll();
+    expect(first.pending).toMatchObject({ id: 'pa-retry', status: 'pending' });
+    expect(first.refresh).toEqual({ userId: 'u', grantId: 'g', current: true, previous: false });
+    expect(first.peek).toEqual({ status: 'pending' });
+
+    // A duplicate delivery issues the same SELECTs and returns the same rows.
+    expect(await readAll()).toEqual(first);
+    expect(snapshot()).toEqual(before);
+    expect(recorder.alarms).toEqual([]);
+    expect(recorder.statements.some(s => WRITE_STATEMENT.test(s.query))).toBe(false);
   });
 });

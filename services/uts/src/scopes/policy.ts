@@ -2,6 +2,7 @@ import {
   THIRD_PARTY_CLIENTS,
   type UtsOrgRole,
   type UtsScopeEntry,
+  isPersonalRuntimeControlScope,
   utsScopeEntry,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
@@ -46,13 +47,21 @@ export function clientScopeRefusal(
 }
 
 /**
- * Whether any of `scopes` needs a passkey step-up (`stepUp`, design 5.3). A web BFF session mints
- * such a scope only through `POST /account/browser-sessions/token`, which checks the session's
- * passkey; `/authorize`, the code exchange and the legacy bridge refuse it for `kilo-web`
- * (`uts.scopes_need_step_up` mirrors this in the identity store).
+ * Whether any of `scopes` is minted only from a live browser session (design 5.3): a scope behind
+ * a passkey step-up, a staff-only scope such as the credential-recovery clear, or a personal
+ * runtime control. A web BFF session mints such a scope only through
+ * `POST /account/browser-sessions/token`; `/authorize`, the `kilo-web` code exchange and the
+ * legacy bridge refuse it before any code is stored, consumed or a handle rotated.
  */
-export function needsStepUp(scopes: readonly string[], registry: ScopeRegistry): boolean {
-  return scopes.some(scope => registry(scope)?.stepUp === true);
+export function needsPerSessionMint(scopes: readonly string[], registry: ScopeRegistry): boolean {
+  return scopes.some(scope => {
+    const entry = registry(scope);
+    return (
+      isPersonalRuntimeControlScope(scope) ||
+      entry?.stepUp === true ||
+      entry?.subjects.kind === 'staff'
+    );
+  });
 }
 
 /**
@@ -90,15 +99,16 @@ export function credentialScopeCheck(scope: string, orgId: string | null): Crede
 export function orgScopeRefusal(
   scopes: readonly string[],
   orgId: string | null,
-  orgRole: UtsOrgRole | null,
+  orgRole: UtsOrgRole | null | undefined,
   registry: ScopeRegistry
 ): string | null {
   for (const scope of scopes) {
     const entry = registry(scope);
     if (entry === null) return scope;
-    if (entry.requiresOrgClaim && orgId === null) return scope;
+    if (orgId === null ? entry.requiresOrgClaim : entry.forbidsOrgClaim === true) return scope;
     const { subjects } = entry;
     if (
+      orgRole !== undefined &&
       subjects.kind === 'org_member' &&
       subjects.roles !== 'any' &&
       (orgRole === null || !subjects.roles.includes(orgRole))

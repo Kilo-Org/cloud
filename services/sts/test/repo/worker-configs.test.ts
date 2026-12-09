@@ -96,7 +96,7 @@ describe('repository Worker configs', () => {
     expect(paths).toContain('services/sts/wrangler.jsonc');
     expect(paths).toContain('services/o11y/wrangler.jsonc');
     expect(paths).toContain('services/sts/wrangler.test.jsonc');
-    // cloud-agent-e2e.yml deploys this one to the account.
+    // The manual e2e deploy script deploys this one to the account.
     expect(paths).toContain('services/cloud-agent-next/test/e2e/wrangler.fake-llm.jsonc');
     expect(paths.filter(path => path.includes('node_modules/'))).toEqual([]);
   });
@@ -776,7 +776,7 @@ describe('worker config rules', () => {
     const relay = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
       name: 'audit-relay',
       ...NO_TRACES,
-      triggers: { crons: ['0 * * * *'] },
+      triggers: { crons: ['0 * * * *', '10 * * * *'] },
       durable_objects: ownObjects,
       queues: relayQueues('kilo-audit'),
       r2_buckets: archive('kilo-audit-archive', 'eu'),
@@ -784,7 +784,7 @@ describe('worker config rules', () => {
       env: {
         staging: {
           name: 'audit-relay-staging',
-          triggers: { crons: ['0 * * * *'] },
+          triggers: { crons: ['0 * * * *', '10 * * * *'] },
           durable_objects: ownObjects,
           queues: relayQueues('kilo-audit-staging'),
           r2_buckets: archive('kilo-audit-archive-staging', 'eu'),

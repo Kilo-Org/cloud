@@ -4,12 +4,22 @@ import { open } from 'node:fs/promises';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import type { IdentityTokenSource } from '@kilocode/service-token-client';
 
+/**
+ * Whether this process may present the loopback workload identity: a development run, or a local
+ * run that opted in with `STS_LOCAL_IDENTITY_ENABLED=true`. A production-mode local build
+ * (`next build` and `next start` set `NODE_ENV=production`) needs the opt-in to serve the same
+ * local stack, for example to exercise the server Sentry pipeline that `next dev` never starts.
+ * The opt-in is never enough on its own: the issuer must be the loopback one `sts-local` serves,
+ * and a Vercel function never presents it.
+ */
+function localIdentityEnabled(): boolean {
+  return (
+    process.env.NODE_ENV === 'development' || process.env.STS_LOCAL_IDENTITY_ENABLED === 'true'
+  );
+}
+
 export function localStsIdentity(issuer: string): IdentityTokenSource | null {
-  if (
-    issuer !== LOCAL_STS_ISSUER ||
-    process.env.NODE_ENV !== 'development' ||
-    process.env.VERCEL === '1'
-  ) {
+  if (issuer !== LOCAL_STS_ISSUER || process.env.VERCEL === '1' || !localIdentityEnabled()) {
     return null;
   }
   return async () => {

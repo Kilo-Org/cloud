@@ -1,7 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import pLimit from 'p-limit';
-import { withDORetry } from '@kilocode/worker-utils';
 import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
@@ -157,11 +156,9 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
     const PAGE_SIZE = 100;
     let cursor: ConversationCursor | null = null;
     while (true) {
-      const page = await withDORetry(
-        () => this.env.MEMBERSHIP_DO.get(this.env.MEMBERSHIP_DO.idFromName(botId)),
-        stub => stub.listConversations({ sandboxId, limit: PAGE_SIZE, cursor }),
-        'MembershipDO.listConversations'
-      );
+      const page = await this.env.MEMBERSHIP_DO.get(
+        this.env.MEMBERSHIP_DO.idFromName(botId)
+      ).listConversations({ sandboxId, limit: PAGE_SIZE, cursor });
       for (const c of page.conversations) {
         allConversationIds.push(c.conversationId);
       }
@@ -177,13 +174,14 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
     const results = await Promise.allSettled(
       allConversationIds.map(conversationId =>
         limit(async () => {
-          // Not wrapped in withDORetry: destroyAndReturnMembers mutates then
-          // returns the member list, so a retry after a successful first call
-          // would observe an empty DO and skip the human MembershipDO cleanup
-          // below. On transport failure we let Promise.allSettled record this
-          // conversation as failed so the caller can retry the whole sandbox
-          // sweep (which is itself idempotent — already-destroyed DOs just
-          // report no members and the final bot-membership sweep still runs).
+          // Deliberately not marked retryable: destroyAndReturnMembers mutates
+          // then returns the member list, so a retry after a successful first
+          // call would observe an empty DO and skip the human MembershipDO
+          // cleanup below. On transport failure we let Promise.allSettled
+          // record this conversation as failed so the caller can retry the
+          // whole sandbox sweep (which is itself idempotent — already-destroyed
+          // DOs just report no members and the final bot-membership sweep still
+          // runs).
           const stub = this.env.CONVERSATION_DO.get(
             this.env.CONVERSATION_DO.idFromName(conversationId)
           );
@@ -192,11 +190,9 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
           if (destroyed) {
             await Promise.all(
               destroyed.members.map(member =>
-                withDORetry(
-                  () => this.env.MEMBERSHIP_DO.get(this.env.MEMBERSHIP_DO.idFromName(member.id)),
-                  stub => stub.removeConversation(conversationId),
-                  'MembershipDO.removeConversation'
-                )
+                this.env.MEMBERSHIP_DO.get(
+                  this.env.MEMBERSHIP_DO.idFromName(member.id)
+                ).removeConversation(conversationId)
               )
             );
           }
@@ -219,11 +215,9 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
     await botMembership.removeConversationsBySandbox(sandboxId);
 
     // Wipe persisted bot + conversation status for this sandbox.
-    await withDORetry(
-      () => this.env.SANDBOX_STATUS_DO.get(this.env.SANDBOX_STATUS_DO.idFromName(sandboxId)),
-      stub => stub.destroy(),
-      'SandboxStatusDO.destroy'
-    );
+    await this.env.SANDBOX_STATUS_DO.get(
+      this.env.SANDBOX_STATUS_DO.idFromName(sandboxId)
+    ).destroy();
 
     return {
       ok: failedConversations.length === 0,

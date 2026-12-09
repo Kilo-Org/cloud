@@ -2,14 +2,7 @@ import { and, eq, gt, gte, notExists, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
-import {
-  accounts,
-  browserSessions,
-  dpopProofs,
-  orgMemberships,
-  orgSsoPolicies,
-  revocations,
-} from '../db/schema';
+import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -70,20 +63,65 @@ export function subjectNotRevoked(db: UtsDb, subject: SQLWrapper, issued: SQLWra
   );
 }
 
-export async function readSessionAuthority(db: UtsDb, subject: string, orgId: string | null) {
-  const [row] = await db
+export type BrowserSessionState = {
+  session: typeof browserSessions.$inferSelect;
+  /** The session row and its device revocation fence are current, whatever the account says. */
+  sessionLive: boolean;
+  accountActive: boolean;
+  /** A prepared hold that saved an active account masks the account as blocked. */
+  accountHeld: boolean;
+};
+
+/**
+ * One statement's view of a browser session and its account. Every value comes from one SQL
+ * snapshot, so a caller never reads a live session and then a blocked account from a hold that
+ * committed in between: the hold's own answer is `temporarily_unavailable`, while a session that
+ * ended, expired or was revoked stays `invalid_session` even during a hold.
+ */
+export async function webSessionState(
+  db: UtsDb,
+  handleHash: Uint8Array
+): Promise<BrowserSessionState | undefined> {
+  const sessionLive = and(
+    eq(browserSessions.status, 'active'),
+    gt(browserSessions.idleExpiresAt, sql`now()`),
+    gt(browserSessions.expiresAt, sql`now()`),
+    subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
+  );
+  const [state] = await db
     .select({
-      status: accounts.status,
-      membership: orgMemberships.status,
-      role: orgMemberships.role,
-      enforcement: orgSsoPolicies.enforcement,
+      session: browserSessions,
+      sessionLive: sql<boolean>`${sessionLive}`,
+      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
+        SELECT 1 FROM uts.authority_holds AS h
+        WHERE h.subject = ${accounts.id}
+          AND h.state = 'prepared'
+          AND h.saved_status = 'active'
+      ))`,
     })
-    .from(accounts)
-    .leftJoin(
-      orgMemberships,
-      and(eq(orgMemberships.accountId, accounts.id), sql`${orgMemberships.orgId} = ${orgId}::uuid`)
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, orgMemberships.orgId))
-    .where(eq(accounts.id, subject));
-  return row;
+    .from(browserSessions)
+    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
+    .where(eq(browserSessions.handleHash, byteaParameter(handleHash)));
+  return state;
+}
+
+export type WebSessionRead =
+  | { outcome: 'active'; session: typeof browserSessions.$inferSelect }
+  /** A prepared authority hold masks the account: the same handle works once it clears. */
+  | { outcome: 'temporarily_unavailable' }
+  | { outcome: 'invalid_session' };
+
+/**
+ * The one classification every browser-session handle operation makes: a session that ended,
+ * expired or was revoked is `invalid_session` first, so a hold can never revive it; a live
+ * session on an active account is `active`; a live session whose active account a prepared hold
+ * masks is the retryable `temporarily_unavailable`.
+ */
+export async function readWebSession(db: UtsDb, handleHash: Uint8Array): Promise<WebSessionRead> {
+  const state = await webSessionState(db, handleHash);
+  if (state === undefined || !state.sessionLive) return { outcome: 'invalid_session' };
+  if (state.accountActive) return { outcome: 'active', session: state.session };
+  if (state.accountHeld) return { outcome: 'temporarily_unavailable' };
+  return { outcome: 'invalid_session' };
 }

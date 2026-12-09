@@ -212,6 +212,41 @@ describe('playIntegrityDecoder', () => {
     expect(await decode(playIntegrityToken())).toEqual(outcome);
   });
 
+  it('answers a body read that fails after the status as retryable, and a malformed body as an invalid token', async () => {
+    const { key } = await serviceAccount();
+    let mode: 'aborted' | 'malformed' = 'aborted';
+    const fetcher: typeof fetch = async input => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url === endpoints.tokenUri) {
+        return Response.json({ access_token: 'stand-in', expires_in: 3599 });
+      }
+      if (mode === 'aborted') {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new DOMException('the call timed out', 'AbortError'));
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('not JSON', { status: 200 });
+    };
+    const decode = playIntegrityDecoder({
+      key,
+      packageName: PACKAGE,
+      endpoints,
+      fetcher,
+      now: Date.now,
+    });
+    expect(await decode(playIntegrityToken())).toEqual({
+      status: 'unavailable',
+      reason: 'upstream',
+    });
+    mode = 'malformed';
+    expect(await decode(playIntegrityToken())).toEqual({ status: 'invalid_token' });
+  });
+
   it('drops an access token Google refuses, so the next decode gets a new one', async () => {
     const { key } = await serviceAccount();
     const refused = standIn(401);

@@ -10,7 +10,8 @@ import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 
 export async function readSessionDO<
-  Method extends keyof typeof SESSION_READ_UNAVAILABLE_MESSAGES,
+  // The message map also names procedure reads, so a DO read is a key of both.
+  Method extends keyof typeof SESSION_READ_UNAVAILABLE_MESSAGES & keyof SessionStub,
   T,
 >(
   env: SessionStubEnv,

@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import {
@@ -10,12 +10,14 @@ import {
   webauthnChallenges,
 } from '../../db/schema';
 import {
+  type SsoDecision,
   accountSignInDenied,
+  authorityUnavailable,
   bytes,
   col,
   lockAccount,
   openBrowserSession,
-  ssoRequired,
+  ssoDomain,
 } from '../identity-settlement';
 import type {
   AssertionInput,
@@ -48,6 +50,9 @@ export async function liveBrowserSession(tx: UtsDb, tokenHash: Uint8Array | null
       amr: b.amr,
       email: accounts.primaryEmail,
       importedAt: accounts.importedAt,
+      ssoConnectionId: b.ssoConnectionId,
+      ssoOrganizationId: b.ssoOrganizationId,
+      selectedSsoActivation: b.selectedSsoActivation,
       recent: sql<boolean>`${b.authTime} > now() - interval '10 minutes' and ${b.authTime} <= now()`,
     })
     .from(b)
@@ -146,7 +151,14 @@ export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise
     .filter(key => key.rpId === input.rpId)
     .map(({ credentialId, transports }) => ({ credentialId, transports }));
   if (input.ceremony === 'step_up') {
-    if (passkeys.length === 0) return { outcome: 'no_passkey' };
+    if (passkeys.length === 0) {
+      return {
+        outcome: 'no_passkey',
+        recent: live.recent,
+        sso: live.ssoConnectionId !== null,
+        email: live.email,
+      };
+    }
     await insertChallenge(tx, input, live.accountId, live.id, null);
     return { outcome: 'created', registration: null, passkeys };
   }
@@ -223,7 +235,11 @@ async function usePasskey(tx: UtsDb, input: PasskeyUse, rpId: string, account?: 
   return updated?.accountId;
 }
 
-export async function completeSignIn(tx: UtsDb, input: SignInInput): Promise<SignInResult> {
+export async function completeSignIn(
+  tx: UtsDb,
+  input: SignInInput,
+  sso: SsoDecision
+): Promise<SignInResult> {
   const [challenge] = await tx
     .update(c)
     .set({ status: 'consumed', consumedAt: now })
@@ -237,12 +253,16 @@ export async function completeSignIn(tx: UtsDb, input: SignInInput): Promise<Sig
     .from(accounts)
     .where(eq(accounts.id, accountId));
   if (account?.status !== 'active') return { outcome: 'account_inactive' };
-  if (await ssoRequired(tx, account.email)) {
+  // The policy was read before the account's lock. Its mailbox is the gate, so the current
+  // domain must still be the one that was checked; a change is a retry, never an admission.
+  if (sso.checkedAccountId !== accountId || ssoDomain(account.email) !== sso.checkedDomain)
+    throw authorityUnavailable();
+  if (sso.required) {
     await accountSignInDenied(tx, input.environment, accountId, 'sso_required', {
       method: 'passkey',
       passkeyId: input.passkeyId,
     });
-    return { outcome: 'sso_required' };
+    return { outcome: 'sso_required', email: account.email };
   }
   const session = await openBrowserSession(tx, input, accountId, 'passkey', {
     passkeyId: input.passkeyId,
@@ -256,6 +276,11 @@ export async function completeSignIn(tx: UtsDb, input: SignInInput): Promise<Sig
 export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<StepUpResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  // The page was rendered for one session. If another tab replaced the cookie, the ceremony
+  // must not stamp the new session's handle, and nothing of this challenge is consumed.
+  if (input.expectedSessionId !== undefined && live.id !== input.expectedSessionId) {
+    return { outcome: 'session_mismatch' };
+  }
   const [challenge] = await tx
     .update(c)
     .set({ status: 'consumed', consumedAt: now })
@@ -271,6 +296,28 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     returning ${s.id}, ${s.expiresAt}
   `);
   const stepUpId = rows[0].id;
+  // Fold the completed ceremony into the session's BFF handle, exactly as the secret-CRUD
+  // confirmation does: the mint's freshness check then sees the passkey proof this ceremony
+  // just made, even when the session signed in another way (`sso`) first. A UTS-only session
+  // has no handle columns, and `browser_sessions_handle_shape` allows either none or all.
+  const updated = await tx
+    .update(browserSessions)
+    .set({
+      handleAuthTime: sql`now()`,
+      handleAmr: sql`case when coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) @> ARRAY['passkey']::uts.auth_method[]
+        then ${browserSessions.handleAmr}
+        else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
+    })
+    .where(
+      and(
+        eq(browserSessions.id, live.id),
+        isNotNull(browserSessions.handleHash),
+        eq(browserSessions.status, 'active'),
+        gt(browserSessions.expiresAt, sql`now()`),
+        gt(browserSessions.idleExpiresAt, sql`now()`)
+      )
+    )
+    .returning({ id: browserSessions.id });
   await writeSignInAudit(
     tx,
     input.environment,
@@ -282,7 +329,12 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
     live.accountId,
     { stepUpId, purpose: 'gate', passkeyId: input.passkeyId, sessionId: live.id }
   );
-  return { outcome: 'completed', stepUpId, expiresAt: new Date(rows[0].expires_at) };
+  return {
+    outcome: 'completed',
+    stepUpId,
+    expiresAt: new Date(rows[0].expires_at),
+    handleUpdated: updated.length === 1,
+  };
 }
 
 export async function recordPasskeyFailure(

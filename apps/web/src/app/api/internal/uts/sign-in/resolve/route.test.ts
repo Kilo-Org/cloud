@@ -6,6 +6,7 @@ import {
   organization_membership_removals,
   organizations,
   organization_memberships,
+  organization_sso_domains,
   user_auth_provider,
   user_deletion_requests,
   uts_account_import_outbox,
@@ -302,9 +303,8 @@ async function seedWorkosSignup(domainSuffix = 'example.test') {
   const id = randomUUID();
   const domain = `${id}.${domainSuffix}`;
   organizationIds.push(id);
-  await db
-    .insert(organizations)
-    .values({ id, name: 'SSO Fixture', sso_domain: domain, require_seats: false });
+  await db.insert(organizations).values({ id, name: 'SSO Fixture', require_seats: false });
+  await db.insert(organization_sso_domains).values({ organization_id: id, domain });
   const input = {
     provider: 'workos' as const,
     subject: randomUUID(),
@@ -711,6 +711,30 @@ it('retries while a session-end effect still defers the copy', async () => {
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+it('ignores a dead non-membership effect instead of retrying the sign-in forever', async () => {
+  const input = await seedWorkosSignup();
+  const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
+  const [effect] = await db
+    .insert(uts_web_authority_outbox)
+    .values({
+      operation_id: randomUUID(),
+      stream: 'user',
+      subject: id,
+      source_version: 999_999,
+      kind: 'revoke',
+      body: { actor: 'system:fixture', reason: 'access_block' },
+    })
+    .returning({ operation_id: uts_web_authority_outbox.operation_id });
+  // A live effect still holds the account back.
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  await db
+    .update(uts_web_authority_outbox)
+    .set({ dead_reason: 'invalid_event' })
+    .where(eq(uts_web_authority_outbox.operation_id, effect.operation_id));
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(mockSend).toHaveBeenCalled();
+});
+
 it('refuses when the domain stops requiring SSO before the settlement writes', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
@@ -893,9 +917,8 @@ it('links nothing when the domain no longer requires SSO', async () => {
   const google = randomUUID();
   const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }]);
   await db
-    .update(organizations)
-    .set({ sso_domain: null })
-    .where(eq(organizations.id, input.appOrganizationId));
+    .delete(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, input.appOrganizationId));
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   expect(await methodsOf(id)).toEqual([{ provider: 'google', subject: google }]);
   expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();

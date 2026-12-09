@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { failureResponse } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
+import { ssoDomain } from '../identity-settlement';
 import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
@@ -45,6 +46,12 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
 /** The browser's timeout for a ceremony; the challenge lives 5 minutes. */
 const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
 const RP_NAME = 'Kilo';
+/**
+ * The device approval's step-up opt-in. A header, never a body field, so a page served by the new
+ * script still passes the previous Worker's strict request schema during a gradual rollout or a
+ * rollback; `Headers.get` matches the name case-insensitively.
+ */
+const STEP_UP_CONTEXT = 'x-uts-step-up-context';
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -84,12 +91,19 @@ const PasskeyNameSchema = z
 const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), autofill: z.boolean().optional() }),
   z.strictObject({ ceremony: z.literal('registration') }),
-  z.strictObject({ ceremony: z.literal('step_up') }),
+  z.strictObject({
+    ceremony: z.literal('step_up'),
+    expectedSessionId: z.uuid().optional(),
+  }),
 ]);
 
 const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), response: AuthenticationResponseSchema }),
-  z.strictObject({ ceremony: z.literal('step_up'), response: AuthenticationResponseSchema }),
+  z.strictObject({
+    ceremony: z.literal('step_up'),
+    response: AuthenticationResponseSchema,
+    expectedSessionId: z.uuid().optional(),
+  }),
   z.strictObject({
     ceremony: z.literal('registration'),
     response: RegistrationResponseSchema,
@@ -107,10 +121,10 @@ type Refusal =
   | 'gate_required'
   | 'already_registered'
   | 'limit_reached'
-  | 'no_passkey'
   | 'account_inactive'
   | 'account_managed_by_web'
-  | 'sso_required';
+  | 'sso_required'
+  | 'session_mismatch';
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
   no_session: 401,
@@ -121,11 +135,12 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
   gate_required: 403,
   already_registered: 409,
   limit_reached: 409,
-  no_passkey: 409,
   account_inactive: 403,
   account_managed_by_web: 409,
   // The account's address is in a domain whose org requires SSO (design 5.2).
   sso_required: 403,
+  // Another tab replaced the issuer cookie after this page rendered for one session.
+  session_mismatch: 403,
 };
 
 function refused(reason: Refusal): Response {
@@ -169,6 +184,15 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const challenge = await newChallenge();
 
   try {
+    // The page named the session it was rendered for: the cookie must still be that session
+    // before any challenge is issued.
+    if (body.ceremony === 'step_up' && body.expectedSessionId !== undefined) {
+      if (sessionTokenHash === null) return refused('no_session');
+      const session = await deps.signIn(store => store.readSession(sessionTokenHash));
+      if (session === null || session.sessionId !== body.expectedSessionId) {
+        return refused('session_mismatch');
+      }
+    }
     const created = await deps.signIn(async store =>
       store.createChallenge({
         ceremony,
@@ -179,6 +203,30 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
           ceremony === 'registration' ? crypto.getRandomValues(new Uint8Array(32)) : null,
       })
     );
+    // A step-up for an account without a passkey names what the device page can offer: only a
+    // live read tells whether its address's domain can still start SSO, and that read runs only
+    // here, for the device page's own step-up, when a user actually reaches the recovery. The
+    // consent and passkey step-up pages ignore `sso`, so they never pay for it. Every other
+    // refusal stays reason-only, and the address itself never leaves the Worker.
+    if (created.outcome === 'no_passkey') {
+      let ssoStartable = false;
+      const ssoStartAvailable = deps.methods.ssoStartAvailable;
+      if (
+        request.headers.get(STEP_UP_CONTEXT) === 'device' &&
+        !created.recent &&
+        created.sso &&
+        deps.methods.settings.sso.status === 'on' &&
+        ssoStartAvailable !== undefined &&
+        created.email !== null
+      ) {
+        try {
+          ssoStartable = await ssoStartAvailable(ssoDomain(created.email));
+        } catch {
+          ssoStartable = false;
+        }
+      }
+      return jsonResponse({ error: 'no_passkey', recent: created.recent, sso: ssoStartable }, 409);
+    }
     if (created.outcome !== 'created') return refused(created.outcome);
     if (ceremony === 'registration') {
       if (created.registration === null) throw new Error('a registration challenge without a user');
@@ -230,6 +278,11 @@ async function verifySignIn(
     if (result.outcome === 'temporarily_unavailable') {
       return jsonResponse({ error: 'temporarily_unavailable' }, 503);
     }
+    // The assertion verified, so the page may name the address its organization requires; every
+    // refusal before that point answers with its reason alone.
+    if (result.outcome === 'sso_required') {
+      return jsonResponse({ error: 'sso_required', email: result.email }, 403);
+    }
     if (result.outcome !== 'signed_in') return refused(result.outcome);
     const response = jsonResponse({ outcome: 'signed_in' }, 200, {
       'Set-Cookie': sessionCookie(sessionToken),
@@ -240,6 +293,13 @@ async function verifySignIn(
 
   const sessionTokenHash = await sessionHashOf(request);
   if (sessionTokenHash === null) return refused('no_session');
+  // The cookie may have been replaced by another tab since the options were issued.
+  if (body.expectedSessionId !== undefined) {
+    const session = await store.readSession(sessionTokenHash);
+    if (session === null || session.sessionId !== body.expectedSessionId) {
+      return refused('session_mismatch');
+    }
+  }
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return refused('unknown_challenge');
   const local = await store.readAssertion({
@@ -267,12 +327,17 @@ async function verifySignIn(
     backedUp: result.backedUp,
     environment: deps.config.environment,
     sessionTokenHash,
+    expectedSessionId: body.expectedSessionId,
   });
   if (stepUp.outcome !== 'completed') {
     return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);
   }
   return jsonResponse(
-    { outcome: 'step_up_completed', expires_at: stepUp.expiresAt.toISOString() },
+    {
+      outcome: 'step_up_completed',
+      expires_at: stepUp.expiresAt.toISOString(),
+      handle_updated: stepUp.handleUpdated,
+    },
     200
   );
 }

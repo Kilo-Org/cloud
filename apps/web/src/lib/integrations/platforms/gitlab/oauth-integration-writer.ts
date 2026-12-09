@@ -10,7 +10,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { GITLAB_FORGE_GRANT_METADATA_KEY } from '@kilocode/worker-utils/gitlab-credential';
+import { retireGitLabForgeGrantMetadata } from './forge-grant';
 import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
@@ -24,8 +24,10 @@ import {
 import {
   gitlabProjectTokensUnsettledMessage,
   listProjectIdsWithStoredTokens,
+  PROJECT_TOKEN_SETTLEMENT_BUDGET_MS,
   readStoredInstanceUrl,
   retireProjectCredentialsForReplacedAccount,
+  settleUnrevokedProjectTokenHandlesForInstance,
   storedInstanceUrlChanges,
 } from './project-token-handles';
 import { buildGitLabPlatformRepositoryId, isDefaultGitLabInstanceUrl } from './instance-url';
@@ -145,8 +147,20 @@ export async function storeGitLabOAuthIntegration(
       input.providerBaseUrl
     );
     if (instanceChangeRequested) {
+      const retained = await settleUnrevokedProjectTokenHandlesForInstance({
+        integrationId: existing.id,
+        instanceUrl: input.providerBaseUrl,
+        userToken: input.accessToken,
+        signal: AbortSignal.timeout(PROJECT_TOKEN_SETTLEMENT_BUDGET_MS),
+      });
+      if (retained.blockingProjectIds.length > 0) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: gitlabProjectTokensUnsettledMessage(retained.blockingProjectIds),
+        });
+      }
       await ensureStoredProjectTokensSettledBeforeInstanceChange(
-        existing,
+        { ...existing, metadata: retained.metadata },
         gitLabCredentialActor(input.owner, input.authorizedByUserId)
       );
     }
@@ -198,6 +212,7 @@ export async function storeGitLabOAuthIntegration(
         }
       }
 
+      const retirement = retireGitLabForgeGrantMetadata(currentMetadata);
       await mutateGitLabMetadataInTransaction(tx, integrationId, {
         set: {
           webhook_secret: changedInstance
@@ -210,13 +225,14 @@ export async function storeGitLabOAuthIntegration(
           ...(input.oauthClientId && input.oauthClientSecret
             ? { client_id: input.oauthClientId }
             : {}),
+          ...(retirement.set ?? {}),
         },
         delete: [
           'access_token',
           'refresh_token',
           'token_expires_at',
           'client_secret',
-          GITLAB_FORGE_GRANT_METADATA_KEY,
+          ...retirement.delete,
           ...(isDefaultGitLabInstanceUrl(input.providerBaseUrl) ? ['gitlab_instance_url'] : []),
           ...(input.oauthClientId && input.oauthClientSecret ? [] : ['client_id']),
           ...(changedInstance ? ['configured_webhooks', 'project_tokens'] : []),

@@ -137,9 +137,9 @@ type StoredKey = BYOKResult & {
 };
 
 /** Narrows a transcription result that the test expects to be readable. */
-function readable<Route extends object>(result: Route | { kind: 'unreadable' }): Route {
+function readable<Result extends object>(result: Result): Exclude<Result, { kind: string }> {
   if ('kind' in result) throw new Error('Expected a readable route');
-  return result;
+  return result as Exclude<Result, { kind: string }>;
 }
 
 /** Stores the owner's keys for the next `getProvider` call and returns its decrypt mock. */
@@ -261,7 +261,12 @@ describe('getProvider local fake deterministic routing', () => {
 
   test('routes transcription requests to FAKE_LLM_URL only when enabled', async () => {
     storeKeys();
-    const input = { requestedModel: 'fake-transcribe', user, organizationId: undefined };
+    const input = {
+      requestedModel: 'fake-transcribe',
+      user,
+      organizationId: undefined,
+      kiloCreditsFallback: false,
+    };
     expect(await getTranscriptionProvider(input)).toEqual({ provider: OPENROUTER, userByok: null });
 
     const env = replaceEnv({ NODE_ENV: 'development', FAKE_LLM_URL: 'http://localhost:8811' });
@@ -276,7 +281,12 @@ describe('getProvider local fake deterministic routing', () => {
   });
 
   test('routes transcription requests to the owner OpenRouter key, otherwise to OpenRouter', async () => {
-    const input = { requestedModel: 'openai/whisper-1', user, organizationId: undefined };
+    const input = {
+      requestedModel: 'openai/whisper-1',
+      user,
+      organizationId: undefined,
+      kiloCreditsFallback: false,
+    };
     const openRouterKey: BYOKResult = {
       decryptedAPIKey: 'user-openrouter-key',
       providerId: 'openrouter',
@@ -286,6 +296,11 @@ describe('getProvider local fake deterministic routing', () => {
     expect(await getTranscriptionProvider(input)).toEqual({ provider: OPENROUTER, userByok: null });
 
     storeKeys({ ...openRouterKey, isEnabled: false });
+    expect(await getTranscriptionProvider({ ...input, kiloCreditsFallback: true })).toEqual({
+      provider: OPENROUTER,
+      userByok: null,
+    });
+    // A key the owner turned off does not count as BYOK, so the setting does not matter.
     expect(await getTranscriptionProvider(input)).toEqual({ provider: OPENROUTER, userByok: null });
 
     const decrypt = storeKeys(openRouterKey);
@@ -308,6 +323,7 @@ describe('getProvider local fake deterministic routing', () => {
         requestedModel: 'fake-transcribe',
         user,
         organizationId: undefined,
+        kiloCreditsFallback: false,
       })
     );
 
@@ -670,16 +686,35 @@ describe('getProvider gateway BYOK routing', () => {
     expect(result.userByok).toEqual([openRouterKey]);
   });
 
-  test('uses Kilo routing when Vercel cannot serve a request that only has a Vercel key', async () => {
+  test('uses Kilo routing when Vercel cannot serve a request that only has a Vercel key, if falling back is allowed', async () => {
     jest.mocked(canRouteToVercel).mockResolvedValue(false);
     jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
     storeKeys(vercelKey);
 
-    expect(await onlyRoute(await getProvider(getProviderInput(providerInput(model))))).toEqual({
+    expect(
+      await onlyRoute(
+        await getProvider(
+          getProviderInput({ ...providerInput(model), byokKiloCreditsFallback: true })
+        )
+      )
+    ).toEqual({
       provider: OPENROUTER,
       userByok: null,
       isFree: false,
       bypassAccessCheck: false,
+    });
+  });
+
+  test('refuses a request that only has a Vercel key Vercel cannot serve, unless falling back is allowed', async () => {
+    jest.mocked(canRouteToVercel).mockResolvedValue(false);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+    storeKeys(vercelKey);
+
+    expect(await getProvider(getProviderInput(providerInput(model)))).toEqual({
+      kind: 'byok-kilo-credits-fallback-refused',
+      reasons: [
+        { route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'provider-settings' },
+      ],
     });
   });
 
@@ -964,7 +999,7 @@ describe('getProvider direct BYOK routing', () => {
     );
     errorSpy.mockRestore();
 
-    expect(result).toEqual({ kind: 'byok-key-unreadable' });
+    expect(result).toEqual({ kind: 'byok-key-unreadable', providerModelId: true });
     expect(decisions).toHaveLength(1);
     expect(decisions[0].steps).toContainEqual({
       step: 'direct-byok-model',
@@ -1091,7 +1126,7 @@ describe('getProvider direct BYOK routing', () => {
       expect(getByokCredentials).not.toHaveBeenCalled();
     });
 
-    test('does not use a disabled key', async () => {
+    test('does not use a disabled key, and takes Kilo’s route when falling back is allowed', async () => {
       useSyntheticModel();
       const decrypt = storeKeys({
         decryptedAPIKey: 'synthetic-key',
@@ -1099,12 +1134,33 @@ describe('getProvider direct BYOK routing', () => {
         isEnabled: false,
       });
 
-      const result = await getProvider(getProviderInput(providerInput(SYNTHETIC_MODEL)));
+      const result = await getProvider(
+        getProviderInput({ ...providerInput(SYNTHETIC_MODEL), byokKiloCreditsFallback: true })
+      );
 
       expect(result).not.toMatchObject({ kind: 'direct-byok-catalog-only' });
       expect(decrypt).not.toHaveBeenCalled();
       const route = await firstRoute(result);
       expect(route.userByok).toBeNull();
+    });
+
+    test('takes Kilo’s route for a disabled key whatever the fallback setting', async () => {
+      useSyntheticModel();
+      const decrypt = storeKeys({
+        decryptedAPIKey: 'synthetic-key',
+        providerId: 'synthetic',
+        isEnabled: false,
+      });
+
+      for (const byokKiloCreditsFallback of [false, true]) {
+        const result = await getProvider(
+          getProviderInput({ ...providerInput(SYNTHETIC_MODEL), byokKiloCreditsFallback })
+        );
+
+        expect(result.kind).toBe('provider');
+        expect((await firstRoute(result)).userByok).toBeNull();
+      }
+      expect(decrypt).not.toHaveBeenCalled();
     });
 
     test('gives an anonymous caller no key, and reads no stored keys', async () => {

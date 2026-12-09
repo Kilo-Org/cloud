@@ -35,10 +35,11 @@ export type PolicySnapshotEntry = {
   scopes?: string[];
   /**
    * One `<grant>:<maxTtlSeconds>:<defaultTtlSeconds>:<maxActive>` per lease grant, and one
-   * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>`
-   * with each group's id, scope and name sorted by id, then the sorted zone ids, the sorted
+   * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
+   * with each group's id, scope and name sorted by id, then the sorted zone ids, then the sorted
    * `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
-   * grant sets it. Every field that changes what the policy grants or reviews moves the hash.
+   * grant sets it and `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
+   * `scriptTags`. Every field that changes what the policy grants or reviews moves the hash.
    * Absent when the policy has none, so the snapshot and its hash stay what a reader without
    * leases expects (a rollback to it then parses the stored snapshot).
    */
@@ -47,7 +48,13 @@ export type PolicySnapshotEntry = {
 
 function dynamicKey(entry: DynamicGrant): string {
   if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
-    return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}`;
+    const defaultTimeout =
+      entry.defaultStatementTimeoutMs === undefined
+        ? ''
+        : `:defaultTimeout${entry.defaultStatementTimeoutMs}`;
+    const maxTimeout =
+      entry.maxStatementTimeoutMs === undefined ? '' : `:maxTimeout${entry.maxStatementTimeoutMs}`;
+    return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}${defaultTimeout}${maxTimeout}`;
   }
   if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
     const repositories = [...entry.repositories].sort().join('+');
@@ -68,7 +75,13 @@ function dynamicKey(entry: DynamicGrant): string {
   const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
   const scripts = JSON.stringify([...entry.intendedScripts].sort());
   const routes = JSON.stringify([...entry.intendedRoutes].sort());
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}`;
+  const tags =
+    entry.scriptTags === undefined
+      ? ''
+      : `:tags:${JSON.stringify(
+          Object.entries(entry.scriptTags).sort(([left], [right]) => left.localeCompare(right))
+        )}`;
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}`;
 }
 
 /**

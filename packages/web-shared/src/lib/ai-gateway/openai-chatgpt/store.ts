@@ -344,11 +344,18 @@ export type OpenAiChatGptStoredConnectionUnreadable = {
 export type OpenAiChatGptStoredConnectionDisabled = { kind: 'disabled' };
 
 /**
+ * The owner's enabled row exists, but it has no payload or its payload does not parse, such as
+ * one written by an older shape. It cannot serve until the owner reconnects.
+ */
+export type OpenAiChatGptStoredConnectionInvalid = { kind: 'invalid' };
+
+/**
  * The owner's connection for routing, read from the replica like
  * `getOpenAiChatGptStoredConnection`. A missing row reads as null. A disabled row reads as
  * `disabled` without being decrypted, so routing can tell a turned-off connection from none.
  * A payload the KMS service did not open is returned as `unreadable` instead of thrown: routing
- * must then fail the request rather than serve it on another billing path.
+ * must then fail the request rather than serve it on another billing path. An enabled row without a
+ * usable payload is `invalid`, so routing never mistakes it for no connection.
  */
 export async function readOpenAiChatGptStoredConnection(
   owner: OpenAiChatGptOwner
@@ -356,6 +363,7 @@ export async function readOpenAiChatGptStoredConnection(
   | OpenAiChatGptStoredConnection
   | OpenAiChatGptStoredConnectionUnreadable
   | OpenAiChatGptStoredConnectionDisabled
+  | OpenAiChatGptStoredConnectionInvalid
   | null
 > {
   const row = await readOpenAiChatGptConnectionRow(readDb, owner);
@@ -365,7 +373,7 @@ export async function readOpenAiChatGptStoredConnection(
   if (read.kind === 'unreadable') {
     return { kind: 'unreadable', causeName: causeNameOf(read.cause), createdBy: row.created_by };
   }
-  return storedConnectionOf(row, read.connection);
+  return storedConnectionOf(row, read.connection) ?? { kind: 'invalid' };
 }
 
 /**

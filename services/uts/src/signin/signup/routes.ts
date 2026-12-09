@@ -4,12 +4,14 @@ import {
   UtsOAuthProviderSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { classifyFailure } from '../../oauth/errors';
 import { randomCredential, sha256 } from '../../token/credentials';
 import { continuedReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
 import { TURNSTILE_CREATE_ACTION, TURNSTILE_RESPONSE_FIELD } from '../email/turnstile';
 import {
   type SignInMethods,
+  completedReturnPath,
   cookieHeaderBinder,
   rateLimitedPage,
   readForm,
@@ -244,7 +246,8 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
       const checked = await check(
         form.get(TURNSTILE_RESPONSE_FIELD),
         network.clientIp,
-        TURNSTILE_CREATE_ACTION
+        TURNSTILE_CREATE_ACTION,
+        await clientGeoContext(request, { hashKey: methods.clientGeoHashKey })
       );
       if (checked === 'refused') {
         return cardPage(pending, methods, {
@@ -469,8 +472,12 @@ async function settledRedirect(
         ? await openReturnPath(methods.emailHashKey, stored)
         : continuedReturnPath(stored);
     const method = pending.provider === 'email' ? 'email' : pending.provider;
+    // The account exists and is signed in, so the create card's sign-in hint is spent: the
+    // redirect drops it. Every failure page above keeps its way back hinted.
     return withCleared(
-      signedInRedirect(sessionToken, destination.returnTo, method, [...destination.cookies])
+      signedInRedirect(sessionToken, completedReturnPath(destination.returnTo), method, [
+        ...destination.cookies,
+      ])
     );
   }
   const storedBack = safeReturnTo(pending.returnTo, origin);

@@ -117,6 +117,49 @@ describe('authorizeMobile and the optional widget signer', () => {
     expect(requestedScopes()).not.toContain(KILO_API_HOME_WIDGET_SCOPE);
   });
 
+  it('asks the browser page to start Google when the Google tile is tapped', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'provider', provider: 'google' });
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.get('provider')).toBe('google');
+    expect(url.searchParams.has('sso')).toBe(false);
+    expect(url.searchParams.has('domain')).toBe(false);
+  });
+
+  it('passes the SSO recovery hint and its domain to the browser page', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'sso', domain: 'example.com' });
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.get('sso')).toBe('true');
+    expect(url.searchParams.get('domain')).toBe('example.com');
+    expect(url.searchParams.has('provider')).toBe(false);
+  });
+
+  it('passes the SSO hint without a domain when the address names none', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal(), { kind: 'sso' });
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.get('sso')).toBe('true');
+    expect(url.searchParams.has('domain')).toBe(false);
+  });
+
+  it('adds no sign-in hint when the caller names none', async () => {
+    mocks.supported.mockResolvedValue(false);
+
+    await authorizeMobile(signal());
+
+    const url = new URL(mocks.authorize.mock.calls.at(-1)?.[0] ?? 'about:blank');
+    expect(url.searchParams.has('provider')).toBe(false);
+    expect(url.searchParams.has('sso')).toBe(false);
+    expect(url.searchParams.has('domain')).toBe(false);
+  });
+
   it('discards the signing key and grant of a session the caller never persisted', async () => {
     mocks.supported.mockResolvedValue(true);
     mocks.createKey.mockResolvedValue({

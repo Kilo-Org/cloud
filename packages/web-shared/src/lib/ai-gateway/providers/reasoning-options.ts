@@ -44,14 +44,12 @@ export function getFallbackReasoningOptions(model: string): ReasoningOption[] | 
   if (isLongCatModel(model) || model.includes('laguna') || model.includes('ling-')) {
     return REASONING_TOGGLE;
   }
-  if (model.includes('mercury')) {
-    return effortOptions('none', 'low', 'medium', 'high');
-  }
   if (isMinimaxModel(model) || model.includes('mimo') || isMistralModel(model)) {
     return REASONING_TOGGLE;
   }
   if (isMuseModel(model)) {
-    return effortOptions('none', 'minimal', 'low', 'medium', 'high', 'xhigh');
+    // Muse reasoning is mandatory: https://dev.meta.ai/docs/reasoning
+    return effortOptions('minimal', 'low', 'medium', 'high', 'xhigh');
   }
   if (model.includes('nemotron')) {
     return effortOptions('none', 'medium', 'high');

@@ -4,6 +4,7 @@ import {
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   AuthorizationServerMetadataSchema,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
@@ -426,6 +427,29 @@ describe('token endpoint: refresh_token', () => {
     expect((await verifiedClaims(body.access_token, 'gateway')).claims.sid).toBe(grant.grantId);
   });
 
+  it('answers a retryable 503 while a prepared hold masks the account', async () => {
+    const grant = await firstParty();
+    const grants = fakeGrants({
+      refreshFirstParty: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          refresh_token: grant.token,
+          client_id: 'kilo-cli',
+          scope: 'gateway:models.read',
+        },
+        { DPoP: await dpopProof(grant.key) }
+      ),
+      oauthDeps(grants.access)
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
+  });
+
   it('signs a token for a role-limited organization scope only for an allowed role in the org', async () => {
     const request = async (orgId: string | null, orgRole: UtsOrgRole | null) => {
       const grant = await firstParty();
@@ -467,6 +491,34 @@ describe('token endpoint: refresh_token', () => {
       const body = TokenResponseSchema.parse(await signed.json());
       expect((await verifiedClaims(body.access_token, 'ai-attribution')).claims.org).toBe(org);
     }
+  });
+
+  it('never signs the personal mobile diff for an organization-bound refresh', async () => {
+    const scope = 'session-ingest:sessions.diff';
+    const org = crypto.randomUUID();
+    const grant = await firstParty();
+    const grants = fakeGrants({
+      refreshFirstParty: async () => ({
+        outcome: 'issued',
+        ...minted({ scopes: [scope], orgId: org, orgRole: 'owner' }),
+      }),
+    });
+    const sign = vi.fn(async () => ({ status: 'unavailable' as const }));
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          refresh_token: grant.token,
+          client_id: 'kilo-mobile',
+          scope,
+        },
+        { DPoP: await dpopProof(grant.key) }
+      ),
+      oauthDeps(grants.access, { sign })
+    );
+    expect(await errorOf(response)).toBe('invalid_grant');
+    expect(sign).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1189,6 +1241,27 @@ describe('authorization endpoint', () => {
     expect(redirectOf(broken).searchParams.get('error')).toBe('server_error');
   });
 
+  it('does not store a mobile diff code if the approval selects an organization', async () => {
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: 'owner' }) });
+    const response = await call(
+      authorizeUrl({
+        ...base,
+        client_id: 'kilo-mobile',
+        redirect_uri: 'com.kilocode.kiloapp:/oauth/callback',
+        scope: 'session-ingest:sessions.diff',
+      }),
+      oauthDeps(grants.access, {
+        handoff: async (request, pending) => {
+          const decision = await approve(request, pending);
+          if (decision.status !== 'approved') return decision;
+          return { ...decision, approval: { ...decision.approval, orgId: crypto.randomUUID() } };
+        },
+      })
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
+  });
+
   it('refuses an organization scope without an organization or with a role outside its roles', async () => {
     const issuedAs = (orgRole: UtsOrgRole | null) => async () =>
       ({ outcome: 'issued', orgRole }) as const;
@@ -1269,6 +1342,112 @@ describe('authorization endpoint', () => {
     expect(grants.calls).toEqual([]);
   });
 
+  it('issues a personal mobile grant for the organization scopes without an organization', async () => {
+    // A mobile sign-in names no organization: the organization write is a personal grant, and
+    // creation acts before any organization exists. The Web receiver re-reads the target
+    // organization and the caller's live membership before it writes.
+    const scopes = ['kilo-api:organizations.create', 'kilo-api:organizations.write'];
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const response = await call(
+      authorizeUrl({
+        ...base,
+        client_id: KILO_MOBILE_CLIENT_ID,
+        redirect_uri: 'com.kilocode.kiloapp:/oauth/callback',
+        scope: scopes.join(' '),
+      }),
+      oauthDeps(grants.access, { handoff: approve })
+    );
+    const { searchParams } = redirectOf(response);
+    expect(searchParams.get('error')).toBeNull();
+    expect(searchParams.get('code')).not.toBeNull();
+    expect(grants.calls).toEqual([
+      { method: 'issueCode', input: expect.objectContaining({ scopes, orgId: null }) },
+    ]);
+  });
+
+  const mobileAuthorize = (params: Record<string, string | string[]>) =>
+    authorizeUrl({
+      ...base,
+      client_id: KILO_MOBILE_CLIENT_ID,
+      redirect_uri: 'com.kilocode.kiloapp:/oauth/callback',
+      scope: 'kilo-api:profile.read',
+      ...params,
+    });
+  /** Runs the request only to read what the hand-off was given. */
+  const pendingOf = async (
+    request: Request,
+    overrides: Parameters<typeof oauthDeps>[1] = {}
+  ): Promise<PendingAuthorization | undefined> => {
+    let pending: PendingAuthorization | undefined;
+    await call(
+      request,
+      oauthDeps(fakeGrants().access, {
+        ...overrides,
+        handoff: async (_request, next) => {
+          pending = next;
+          return { status: 'denied' };
+        },
+      })
+    );
+    return pending;
+  };
+
+  it('carries a mobile provider hint to the hand-off so the sign-in starts that provider', async () => {
+    const pending = await pendingOf(mobileAuthorize({ provider: 'google' }));
+    expect(pending?.signInHint).toEqual({ kind: 'provider', provider: 'google' });
+  });
+
+  it('drops a malformed, repeated or unknown mobile provider hint', async () => {
+    const providers: (string | string[])[] = ['evil', ['google', 'google']];
+    for (const provider of providers) {
+      const pending = await pendingOf(mobileAuthorize({ provider }));
+      expect(pending).toBeDefined();
+      expect(pending?.signInHint).toBeUndefined();
+    }
+  });
+
+  it('carries the mobile SSO hint like the web BFF, and never a connection', async () => {
+    const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
+    const pending = await pendingOf(
+      mobileAuthorize({ sso: 'true', domain: 'example.com', connection_id: CONNECTION })
+    );
+    expect(pending?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
+    expect(pending?.ssoConnectionId).toBeUndefined();
+  });
+
+  it('prefers the mobile SSO hint over a provider hint in the same request', async () => {
+    const pending = await pendingOf(
+      mobileAuthorize({ sso: 'true', domain: 'example.com', provider: 'google' })
+    );
+    expect(pending?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
+  });
+
+  it('does not start a provider for a third-party client that names one', async () => {
+    const pending = await pendingOf(
+      authorizeUrl({
+        ...base,
+        client_id: THIRD_PARTY,
+        redirect_uri: 'https://client.example.com/callback',
+        dpop_jkt: '',
+        provider: 'google',
+      }),
+      {
+        clients: async clientId => ({
+          kind: 'client',
+          client: {
+            clientId,
+            name: 'Example',
+            redirectUris: ['https://client.example.com/callback'],
+            authorizationCode: true,
+            deviceGrant: false,
+          },
+        }),
+      }
+    );
+    expect(pending).toBeDefined();
+    expect(pending?.signInHint).toBeUndefined();
+  });
+
   it('carries the WorkOS connection hint to the hand-off only for the web BFF', async () => {
     const CONNECTION = 'conn_01E4ZCR3C56J083X43JQXF3JK5';
     let publicPending: PendingAuthorization | undefined;
@@ -1313,7 +1492,13 @@ describe('authorization endpoint', () => {
   /** A third-party client whose metadata names one redirect URI. */
   const knownClient: ThirdPartyClients = async clientId => ({
     kind: 'client',
-    client: { clientId, name: 'Example', redirectUris: ['https://client.example.com/callback'] },
+    client: {
+      clientId,
+      name: 'Example',
+      redirectUris: ['https://client.example.com/callback'],
+      authorizationCode: true,
+      deviceGrant: false,
+    },
   });
 
   it('authorizes a third-party client from its metadata with the consent the hand-off names', async () => {
@@ -1344,7 +1529,7 @@ describe('authorization endpoint', () => {
       }),
       oauthDeps(fakeGrants().access, {
         handoff: approve,
-        clients: async () => ({ kind: 'unavailable' }),
+        clients: async () => ({ kind: 'unavailable', retryAfterSeconds: 60 }),
       })
     );
     expect(lookupFailure.status).toBe(503);
@@ -1432,7 +1617,13 @@ describe('authorization endpoint', () => {
         oauthDeps(fakeGrants().access, {
           clients: async clientId => ({
             kind: 'client',
-            client: { clientId, name: 'Example', redirectUris: [uri] },
+            client: {
+              clientId,
+              name: 'Example',
+              redirectUris: [uri],
+              authorizationCode: true,
+              deviceGrant: false,
+            },
           }),
         })
       );
@@ -1451,7 +1642,13 @@ describe('authorization endpoint', () => {
       oauthDeps(fakeGrants().access, {
         clients: async clientId => ({
           kind: 'client',
-          client: { clientId, name: 'Example', redirectUris: [uri] },
+          client: {
+            clientId,
+            name: 'Example',
+            redirectUris: [uri],
+            authorizationCode: true,
+            deviceGrant: false,
+          },
         }),
         handoff: async () => ({ status: 'denied' }),
       })
@@ -1713,6 +1910,19 @@ describe('introspection endpoint', () => {
     expect(await inactive(randomCredential())).toEqual({ active: false });
     expect(await inactive(randomCredential(), 'kilo-cli')).toEqual({ active: false });
     expect(none.calls).toHaveLength(1);
+  });
+
+  it('answers 503 instead of inactive while a prepared hold masks the account', async () => {
+    const grants = fakeGrants({
+      introspect: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const response = await call(
+      formRequest('/introspect', { token: randomCredential(), client_id: THIRD_PARTY }),
+      oauthDeps(grants.access)
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
   });
 
   it('refuses a request without a known client and answers 503 for a store failure', async () => {

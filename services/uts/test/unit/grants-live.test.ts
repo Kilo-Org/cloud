@@ -57,7 +57,10 @@ const PAIRS: GrantPair[] = [
 
 describe('POST /internal/grants/live', () => {
   it('answers the live subset for notifications and the web app', async () => {
-    const read = vi.fn(async (pairs: readonly GrantPair[]) => [pairs[0]]);
+    const read = vi.fn(async (pairs: readonly GrantPair[]) => ({
+      live: [pairs[0]!],
+      held: [],
+    }));
     for (const workload of ['notifications', 'web']) {
       const response = await call(post({ pairs: PAIRS }, workload), {
         serviceTokens: tokens,
@@ -69,8 +72,49 @@ describe('POST /internal/grants/live', () => {
     expect(read).toHaveBeenCalledWith(PAIRS);
   });
 
+  it('separates held grants for a caller that asks, and keeps them live for the web app', async () => {
+    const read = vi.fn(async (pairs: readonly GrantPair[]) => ({
+      live: [pairs[0]!],
+      held: [pairs[1]!],
+    }));
+    const asked = await call(post({ pairs: PAIRS, held: true }), {
+      serviceTokens: tokens,
+      read,
+    });
+    expect(asked.status).toBe(200);
+    expect(await asked.json()).toEqual({ live: [PAIRS[0]], held: [PAIRS[1]] });
+    expect(read).toHaveBeenLastCalledWith(PAIRS);
+    // The web app did not ask, and a hold clears on its own: a masked grant stays live for it so
+    // registration ownership never changes hands during the hold.
+    const web = await call(post({ pairs: PAIRS }, 'web'), { serviceTokens: tokens, read });
+    expect(web.status).toBe(200);
+    expect(await web.json()).toEqual({ live: [PAIRS[0], PAIRS[1]] });
+  });
+
+  it('answers a retryable 503 rather than a held grant to an earlier notifications caller', async () => {
+    const heldRead = vi.fn(async (pairs: readonly GrantPair[]) => ({
+      live: [pairs[0]!],
+      held: [pairs[1]!],
+    }));
+    // An earlier notifications release sends no `held` and delivers every pair in `live`, so a
+    // masked grant handed to it would push content during a prepared hold. The batch is retried
+    // instead, and nothing is retired.
+    const held = await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read: heldRead });
+    expect(held.status).toBe(503);
+    expect(held.headers.get('Retry-After')).toBe('2');
+    expect(await held.json()).toEqual({ error: 'temporarily_unavailable' });
+    // No masked grant in the batch: the same caller answers the live subset, as before.
+    const plainRead = vi.fn(async (pairs: readonly GrantPair[]) => ({
+      live: [pairs[0]!],
+      held: [],
+    }));
+    const plain = await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read: plainRead });
+    expect(plain.status).toBe(200);
+    expect(await plain.json()).toEqual({ live: [PAIRS[0]] });
+  });
+
   it('refuses another workload, another scope and no credential before any read', async () => {
-    const read = vi.fn(async () => []);
+    const read = vi.fn(async () => ({ live: [], held: [] }));
     expect(
       (await call(post({ pairs: PAIRS }, 'cloud-agent'), { serviceTokens: tokens, read })).status
     ).toBe(403);
@@ -89,7 +133,7 @@ describe('POST /internal/grants/live', () => {
   });
 
   it('refuses an empty, oversized, malformed or listing request', async () => {
-    const read = vi.fn(async () => []);
+    const read = vi.fn(async () => ({ live: [], held: [] }));
     const many = Array.from({ length: 201 }, () => ({ user_id: 'user-a', sid: SID }));
     for (const body of [
       { pairs: [] },
@@ -98,6 +142,7 @@ describe('POST /internal/grants/live', () => {
       { pairs: [{ user_id: 'user-a' }] },
       { user_id: 'user-a' },
       { pairs: PAIRS, extra: true },
+      { pairs: PAIRS, held: 'yes' },
     ]) {
       expect((await call(post(body), { serviceTokens: tokens, read })).status).toBe(400);
     }

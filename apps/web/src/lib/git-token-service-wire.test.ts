@@ -17,7 +17,10 @@ import {
   FIXTURE_REVOKED_SUBJECT,
   type UtsFixture,
 } from '../../../../packages/worker-uts-auth/src/testing';
-import { fetchBitbucketRepositoriesFromTokenService } from './integrations/platforms/bitbucket/token-service-client';
+import {
+  deleteBitbucketWorkspaceWebhooksFromTokenService,
+  fetchBitbucketRepositoriesFromTokenService,
+} from './integrations/platforms/bitbucket/token-service-client';
 import { disconnectStoredGitHubUserAuthorization } from './integrations/platforms/github/user-authorization-client';
 import {
   __resetGitHubUserAccessTokenClientForTests,
@@ -33,6 +36,14 @@ const mockGitHub = jest.fn();
 const mockGitLab = jest.fn();
 const mockList = jest.fn();
 const mockWorkspace = jest.fn();
+const mockWebResolveBitbucketGrant = jest.fn();
+const mockLiveCodeReviewGrant = jest.fn();
+const mockUnenrolledCodeReviewAllowed = jest.fn();
+const mockDeleteWorkspaceWebhooks = jest.fn();
+jest.mock('./integrations/platforms/bitbucket/code-review-grant', () => ({
+  ...jest.requireActual('./integrations/platforms/bitbucket/code-review-grant'),
+  resolveBitbucketCodeReviewGrant: (...args: unknown[]) => mockWebResolveBitbucketGrant(...args),
+}));
 const mockPullRequest = jest.fn();
 const mockProviderFetch = jest.fn();
 let mockDestination = 'http://127.0.0.1:8802';
@@ -53,6 +64,9 @@ let mockServingEnvironment: string | null = null;
 const mockDeployment = jest.fn();
 const mockStsFrom = jest.fn();
 const mockBoundGrant = jest.fn();
+let mockGitHubGrantResolution:
+  | { kind: string; grantId?: string; authorizationId?: string }
+  | undefined;
 jest.mock('./internal-api-auth', () => ({
   webStsDeployment: (...args: unknown[]) => mockDeployment(...args),
 }));
@@ -68,7 +82,11 @@ jest.mock('./integrations/platforms/gitlab/forge-grant', () => ({
 }));
 jest.mock('./integrations/platforms/github/forge-grant', () => ({
   ...jest.requireActual('./integrations/platforms/github/forge-grant'),
-  boundGitHubForgeGrant: (...args: unknown[]) => mockBoundGrant(...args),
+  resolveGitHubForgeGrant: async (...args: unknown[]) => {
+    if (mockGitHubGrantResolution !== undefined) return mockGitHubGrantResolution;
+    const grantId = await mockBoundGrant(...args);
+    return typeof grantId === 'string' ? { kind: 'bound', grantId } : { kind: 'not_connected' };
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockBrowserAuthority(...args),
@@ -87,6 +105,12 @@ jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
       mockReadSecret(...args),
 }));
 jest.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {} }), { virtual: true });
+// The receiver answers the live organization SSO policy from the real database; this wire test
+// fixes its answer and supplies the binding the receiver checks. SSO itself has its own tests.
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
+  admitsInteractiveOrganizationCredential: jest.fn(async () => true),
+}));
 jest.mock('./integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({}));
 jest.mock('../../../../services/git-token-service/src/github-user-authorization-service', () => ({
   GitHubUserAuthorizationService: class {
@@ -119,7 +143,7 @@ jest.mock('../../../../services/git-token-service/src/bitbucket-code-review-serv
         fetch: typeof fetch;
         authorizationService: { getAuthorization: jest.Mock; invalidateAuthorization: jest.Mock };
       }
-    ) => { getPullRequest: jest.Mock };
+    ) => { getPullRequest: jest.Mock; deleteWorkspaceWebhooks: jest.Mock };
   }>('../../../../services/git-token-service/src/bitbucket-code-review-service');
   return {
     ...actual,
@@ -134,12 +158,19 @@ jest.mock('../../../../services/git-token-service/src/bitbucket-code-review-serv
         });
       }
       override getPullRequest = mockPullRequest;
+      override deleteWorkspaceWebhooks = mockDeleteWorkspaceWebhooks;
     },
   };
 });
+jest.mock('../../../../services/git-token-service/src/bitbucket-code-review-grant', () => ({
+  isLiveBitbucketCodeReviewGrant: (...args: unknown[]) => mockLiveCodeReviewGrant(...args),
+  isUnenrolledBitbucketCodeReviewAllowed: (...args: unknown[]) =>
+    mockUnenrolledCodeReviewAllowed(...args),
+}));
 
 type FixtureEnv = {
   NEXTAUTH_SECRET: { get: () => Promise<string> };
+  HYPERDRIVE: { connectionString: string };
   GIT_TOKEN_DEV_SECRET_BINDINGS?: string;
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
@@ -192,6 +223,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
   const env: FixtureEnv = {
     // The raw dev profile reads the legacy secret binding; production reads only STS.
     WORKER_ENV: 'development',
+    HYPERDRIVE: { connectionString: 'postgres://fixture' },
     GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
     NEXTAUTH_SECRET: { get: nextAuthGet },
     INTERNAL_CREDENTIAL_ACCEPT: mode,
@@ -277,6 +309,7 @@ afterEach(async () => {
   jest.restoreAllMocks();
   resetInternalAuthObservation();
   mockDestination = origin;
+  mockGitHubGrantResolution = undefined;
   jest.clearAllMocks();
   process.env = savedEnv;
   await __resetGitHubUserAccessTokenClientForTests();
@@ -999,4 +1032,118 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   });
   expect(sent.at(-1)?.status).toBe(401);
   expect(mockGitHub).toHaveBeenCalledTimes(2);
+});
+
+it('releases the GitHub credential to the unenrolled fallback and refuses enrollment', async () => {
+  process.env[senderFlag] = 'sts';
+  const { sent } = await fixture('legacy-and-sts');
+  mockDestination = origin;
+  const credential = {
+    connected: true,
+    token: 'fixture-github-credential',
+    expiresAtEpochMs: Date.now() + 3_600_000,
+    githubLogin: 'fixture-login',
+    authorizationId: expected.authorizationId,
+    credentialVersion: expected.credentialVersion,
+  };
+  mockGitHubGrantResolution = {
+    kind: 'unenrolled',
+    authorizationId: expected.authorizationId,
+  };
+  mockGitHub.mockResolvedValueOnce(credential);
+
+  await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
+    status: 'connected',
+    credential,
+  });
+  expect(sent.at(-1)?.path).toBe('/internal/unenrolled/github-user-authorizations/token');
+  // The receiver dispatched the STS arm: no grant binding and an Ed25519 assertion, not a UTS
+  // token.
+  expect(mockGitHub).toHaveBeenLastCalledWith(userId, { op: 'fetch' });
+  const proof = sent.at(-1)?.headers.get(GIT_TOKEN_USER_ASSERTION_HEADER);
+  if (!proof) throw new Error('Missing Git user proof');
+  expect(decodeJwt(proof)).toMatchObject({ sub: userId });
+  expect(decodeJwt(proof).sid).toBeUndefined();
+
+  // A concurrent enrollment closes the receiver arm; Web maps the refusal and never retries legacy.
+  mockGitHub.mockResolvedValueOnce('grant_not_bound');
+  await expect(getGitHubUserAccessToken(userId, { op: 'fetch' })).resolves.toEqual({
+    status: 'disconnected',
+    reason: 'revoked',
+  });
+  expect(sent.at(-1)?.status).toBe(403);
+});
+
+it('sends the unenrolled GitLab read on the prefixed fallback route', async () => {
+  process.env[senderFlag] = 'sts';
+  const { sent } = await fixture('legacy-and-sts');
+  mockDestination = origin;
+  const actor = { userId, organizationId };
+  const project = {
+    credential: 'project-exact' as const,
+    integrationId: workspace.integrationId,
+    projectId: '17',
+  };
+
+  mockGitLabForgeBearer.mockResolvedValueOnce({ kind: 'unenrolled' });
+  mockGitLab.mockResolvedValueOnce({
+    status: 'available',
+    token: 'glpat-fixture',
+    instanceUrl: 'https://gitlab.example.test',
+    glabIsOAuth2: false,
+  });
+  await expect(fetchGitLabCredential(actor, project)).resolves.toMatchObject({
+    status: 'available',
+    token: 'glpat-fixture',
+  });
+  const call = mockGitLab.mock.calls.at(-1);
+  if (!call) throw new Error('Missing GitLab broker call');
+  expect(call[4]).toBeUndefined();
+  expect(call[5]).toEqual({ includeIdentity: true, unenrolledFallback: true });
+  expect(sent.at(-1)?.path).toBe('/internal/unenrolled/gitlab/credentials');
+
+  // A concurrent enrollment at the receiver refuses the claimed fallback.
+  mockGitLabForgeBearer.mockResolvedValueOnce({ kind: 'unenrolled' });
+  mockGitLab.mockResolvedValueOnce({ status: 'reconnect_required' });
+  await expect(fetchGitLabCredential(actor, project)).resolves.toEqual({
+    status: 'reconnect_required',
+  });
+});
+
+it('deletes the code-review webhook under the unenrolled fallback and refuses enrollment', async () => {
+  process.env[senderFlag] = 'sts';
+  const { sent } = await fixture('legacy-and-sts');
+  mockDestination = origin;
+  mockWebResolveBitbucketGrant.mockResolvedValue({ kind: 'unenrolled' });
+  const params = {
+    managerUserId: userId,
+    organizationId,
+    workspace,
+    callbackUrl: `https://app.example.test/api/webhooks/bitbucket/${workspace.integrationId}`,
+  };
+
+  mockUnenrolledCodeReviewAllowed.mockResolvedValueOnce(true);
+  mockDeleteWorkspaceWebhooks.mockResolvedValueOnce({ success: true });
+  await expect(deleteBitbucketWorkspaceWebhooksFromTokenService(params)).resolves.toEqual({
+    success: true,
+  });
+  expect(sent.at(-1)?.path).toBe('/internal/unenrolled/bitbucket/code-review/webhooks/delete');
+  // The webhook cleanup is not repository-scoped, so the fallback check omits the repository.
+  const resolverInput = mockWebResolveBitbucketGrant.mock.calls.at(-1)?.[0];
+  expect(resolverInput).toMatchObject({ organizationId, workspace });
+  expect(resolverInput).not.toHaveProperty('repository');
+  expect(mockUnenrolledCodeReviewAllowed).toHaveBeenLastCalledWith(expect.anything(), {
+    organizationId,
+    integrationId: workspace.integrationId,
+    workspaceUuid: workspace.workspaceUuid,
+    workspaceSlug: workspace.workspaceSlug,
+  });
+
+  // A concurrent enrollment at the receiver is a final refusal, never a legacy retry.
+  mockUnenrolledCodeReviewAllowed.mockResolvedValueOnce(false);
+  await expect(deleteBitbucketWorkspaceWebhooksFromTokenService(params)).resolves.toEqual({
+    success: false,
+    reason: 'authorization_required',
+  });
+  expect(mockDeleteWorkspaceWebhooks).toHaveBeenCalledTimes(1);
 });

@@ -39,7 +39,7 @@ export const adminAutoFreeConfigRouter = createTRPCRouter({
       if (ineligibleModelIds.length > 0) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: `Not eligible for kilo-auto/free (must be a free model that uses the default AI SDK provider, or a public custom LLM that serves Chat Completions): ${ineligibleModelIds.join(', ')}`,
+          message: `Not eligible for kilo-auto/free (must be a free model, or a public custom LLM that serves Chat Completions): ${ineligibleModelIds.join(', ')}`,
         });
       }
 

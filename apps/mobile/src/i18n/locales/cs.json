@@ -3815,7 +3815,8 @@
       "alreadyMember": "Tato osoba je již členem této organizace.",
       "seatsFull": "Všechna místa jsou obsazena ({{used}}/{{total}}). Než pozvete další členy, požádejte vlastníka organizace o přidání míst.",
       "seatsFullCanInviteBilling": "Všechna místa jsou obsazena ({{used}}/{{total}}). Stále však můžete pozvat správce fakturace, kteří žádné místo nezabírají.",
-      "noSeatsAvailable": "Všechna místa jsou obsazena. Než pozvete další členy, požádejte vlastníka organizace o přidání míst."
+      "noSeatsAvailable": "Všechna místa jsou obsazena. Než pozvete další členy, požádejte vlastníka organizace o přidání míst.",
+      "oneTimeLinkNote": "Sdílejte nebo zkopírujte tento odkaz na pozvánku před zavřením."
     },
     "invoices": {
       "downloadA11y": "Stáhnout fakturu {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4033,7 +4034,9 @@
     "retryableAdmission": "Toto zařízení se nepodařilo ověřit. Zkus to znovu.",
     "couldNotOpenBrowser": "Prohlížeč se nepodařilo otevřít. Zkus to znovu.",
     "signInTimedOut": "Vypršel časový limit pro přihlášení. Zkus to znovu.",
-    "tooManySignInAttempts": "Proběhlo příliš mnoho pokusů o přihlášení. Chvíli počkej a zkus to znovu."
+    "tooManySignInAttempts": "Proběhlo příliš mnoho pokusů o přihlášení. Chvíli počkej a zkus to znovu.",
+    "emailLinkSent": "Poslali jsme ti přihlašovací odkaz na e-mail. Otevři ho a přihlas se, nebo použij „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Přihlašovací kódy jsou pro tento e-mail dočasně nedostupné. Použij přihlašovací odkaz ve své schránce nebo „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {

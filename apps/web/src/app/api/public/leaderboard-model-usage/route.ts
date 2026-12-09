@@ -24,9 +24,9 @@ select
     to_char(mu.usage_date, 'YYYY-MM-DD') as usage_date
     , ${sql.raw(LEADERBOARD_MODEL_SQL)} as "model"
     , case
-        when mu.mode ilike '%code%' then 'code'
+        when mu.mode ilike '%code%' or mu.mode ilike 'build' then 'code'
         when mu.mode ilike '%review%' then 'review'
-        when mu.mode ilike '%plan%' then 'plan'
+        when mu.mode ilike '%plan%' or mu.mode ilike 'architect' then 'plan'
         when mu.mode ilike '%ask%' then 'ask'
         when mu.mode ilike '%debug%' then 'debug'
         else null

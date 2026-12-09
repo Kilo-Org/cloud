@@ -13,7 +13,7 @@ import {
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { handleAccountCheckRequest, replicaAccountCheck } from '../../src/account/check';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, type WaitUntil } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { importContinuityFor } from '../../src/subjects/import-continuity';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
@@ -21,6 +21,10 @@ import { handleInternalRequest } from '../../src/subjects/routes';
 import type { SubjectDeps } from '../../src/subjects/operations';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let database: TestDatabase;
 beforeAll(async () => {
@@ -34,7 +38,7 @@ afterAll(async () => {
 it('imports exact Web subjects, refuses collisions and rechecks live provider pairs before SQL', async () => {
   const owner = await database.connectAsOwner();
   const identityStore = new IdentityStore(await database.connect('uts_import'));
-  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const context: WaitUntil = { waitUntil() {} };
   const kid = 'local-import-test';
   const key = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
   const publicJwk = { ...(await exportJWK(key.publicKey)), kid, alg: 'EdDSA', use: 'sig' };
@@ -93,7 +97,12 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
   const subjects: SubjectDeps = {
     environment: config.environment,
     rpId: config.relyingParty.rpId,
-    subjects: work => work(identityStoreSubjects(identityStore, continuity)),
+    subjects: work =>
+      work(
+        identityStoreSubjects(identityStore, continuity, undefined, false, {
+          sso: authorityFixture.sso,
+        })
+      ),
     publish: async () => {
       throw new Error('An account import must not publish revocations');
     },

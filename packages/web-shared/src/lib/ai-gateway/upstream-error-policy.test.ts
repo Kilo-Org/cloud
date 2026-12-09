@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
-import { captureProxyError } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { captureProxyError } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-capture';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/proxy-error-capture'),
   captureProxyError: jest.fn(async () => {}),
 }));
 

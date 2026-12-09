@@ -20,6 +20,7 @@ import {
 import {
   createRoutingDecisionRecorder,
   type ByokCandidateSkipReason,
+  type ByokUnservableReason,
   type PartnerSkipReason,
   type ProviderRoutingDecision,
   type RoutingDecisionRecorder,
@@ -105,6 +106,7 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   resolveEmbeddingOrDecisionRoute,
   resolveTranscriptionRoute,
+  type NonChatKiloCreditsFallbackRefused,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import {
   getPartnerSession,
@@ -142,6 +144,11 @@ export type ProviderRoute = {
   directByokPolicyTarget?: DirectByokPolicyTarget;
   /** Called when the route's upstream answers with a failure the client did not cause by leaving. */
   onUpstreamFailure?: () => void;
+  /**
+   * Kilo's own route, failed over to after every BYOK route of the request failed upstream,
+   * because the owner's setting allows falling back to Kilo credits.
+   */
+  kiloCreditsFallback?: true;
 };
 
 /** Resolves a route. A BYOK key is decrypted only when its route is resolved. */
@@ -155,8 +162,10 @@ export type GetProviderProviderResult = {
   /**
    * The routes that can serve the request, in order. The first takes it; a later route is tried
    * only when the upstream of every route before it failed. Only the owner's BYOK keys follow a
-   * BYOK key, never the ChatGPT connection or Kilo's route, so a failing key never makes another
-   * payer, or Kilo, pay. Kilo's own route follows a partner route, which Kilo also pays for.
+   * BYOK key, never another payer's route. When the owner's setting allows falling back to Kilo
+   * credits, the owner's serving keys also follow a ChatGPT or Claude billing route, and Kilo's own
+   * route comes last (`ProviderRoute.kiloCreditsFallback`). Kilo's own route follows a partner
+   * route, which Kilo also pays for.
    */
   routes: readonly [ResolveProviderRoute, ...ResolveFailoverProviderRoute[]];
 };
@@ -189,9 +198,10 @@ export type GetProviderResult =
   | { kind: 'chatgpt-connection-unreadable' }
   /**
    * The KMS service opened none of the caller's BYOK keys that would serve the request, such as
-   * during an outage. BYOK requests are never billed to Kilo, so the request fails.
+   * during an outage, and the owner's setting does not allow Kilo credits instead. `providerModelId`:
+   * the request named a provider's own model id, which no other route serves whatever the setting.
    */
-  | { kind: 'byok-key-unreadable' }
+  | { kind: 'byok-key-unreadable'; providerModelId?: true }
   /**
    * The owner's Claude billing connection cannot bill. Serving the request any
    * other way would spend a different payer's allowance without telling them.
@@ -211,7 +221,46 @@ export type GetProviderResult =
    */
   | { kind: 'custom-llm-credential-unreadable' }
   | DirectByokCatalogOnlyResult
-  | DirectByokUnsupportedApiKindResult;
+  | DirectByokUnsupportedApiKindResult
+  /**
+   * A BYOK route the owner configured for the request could not serve it, and the owner's setting
+   * does not allow falling back to Kilo credits. `reasons` lists each route and why, in the order
+   * routing found them.
+   */
+  | { kind: 'byok-kilo-credits-fallback-refused'; reasons: ByokUnservableReason[] };
+
+/**
+ * Tracks the BYOK routes that could not serve a request, and applies the owner's Kilo-credits
+ * fallback setting to them (see `kilo-credits-fallback.ts`).
+ */
+function createKiloCreditsFallback(enabled: boolean, decision: RoutingDecisionRecorder) {
+  const reasons: ByokUnservableReason[] = [];
+  const record = (outcome: 'fell-back' | 'refused') =>
+    decision.step({ step: 'kilo-credits-fallback', outcome, reasons: [...reasons] });
+  return {
+    enabled,
+    note(reason: ByokUnservableReason) {
+      reasons.push(reason);
+    },
+    /** Records that the setting refused the fallback, and returns the result that explains it. */
+    refuse<T extends GetProviderResult>(result: T): T {
+      record('refused');
+      return result;
+    },
+    /**
+     * Applied when routing reaches Kilo's route: null when the request may take it, or the
+     * refusal when a configured BYOK route could not serve and the setting is off.
+     */
+    atKiloRoute(): GetProviderResult | null {
+      if (reasons.length === 0) return null;
+      if (enabled) {
+        record('fell-back');
+        return null;
+      }
+      return this.refuse({ kind: 'byok-kilo-credits-fallback-refused', reasons: [...reasons] });
+    },
+  };
+}
 
 /**
  * No key serves the catalog id over the request's API, but a catalog-mode direct BYOK key serves it
@@ -297,7 +346,7 @@ async function resolveDirectByokModel(
       step: 'direct-byok-model',
       outcome: 'skipped',
       provider_id: providerId,
-      reason: 'no-key',
+      reason: key ? 'disabled' : 'no-key',
     });
     return null;
   }
@@ -318,13 +367,15 @@ async function resolveDirectByokModel(
   }
   const decryption = await storedKeys.decrypt(providerId);
   if (decryption.kind === 'unreadable') {
+    // The id names its provider, so no other route serves it and the Kilo-credits fallback does
+    // not apply: Kilo's gateways do not list a provider's own model ids or a private provider's.
     decision.step({
       step: 'direct-byok-model',
       outcome: 'rejected',
       provider_id: providerId,
       reason: 'unreadable-credential',
     });
-    return { kind: 'byok-key-unreadable' };
+    return { kind: 'byok-key-unreadable', providerModelId: true };
   }
   let route: ProviderRoute;
   try {
@@ -628,7 +679,7 @@ export type GetProviderInput = {
    * request's own `provider`. Decides whether the Vercel AI Gateway key serves and which gateway
    * Kilo's route uses. Direct BYOK and custom LLM routes do not use it. */
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>;
-  /** Kilo's own provider exclusions for the model (see `getIgnoredProviders`).
+  /** Kilo's own provider exclusions for the model (see `getByokOnlyProviders`).
    * They apply to routes Kilo pays for, never to a user's own gateway key. */
   kiloIgnoredProviders?: string[];
   /** The organization's gateway settings disable OpenRouter; see `VercelRoutingInput`. */
@@ -655,6 +706,16 @@ export type GetProviderInput = {
    * keys are read here, at most once.
    */
   loadStoredByokKeys?: () => Promise<StoredByokKeys>;
+  /**
+   * The owner's "fall back to Kilo credits when BYOK cannot serve" setting
+   * (`resolveByokKiloCreditsFallback`). Ignored for anonymous callers, who have no BYOK.
+   */
+  byokKiloCreditsFallback: boolean;
+  /**
+   * The request named an auto model, which picked `requestedModel`. Its caller left the choice of
+   * model to Kilo and pays Kilo credits for that choice anyway, so falling back is always allowed.
+   */
+  autoModel?: boolean;
 };
 
 /** The model a request is served and billed as, and that model's free class. */
@@ -666,6 +727,12 @@ export async function getProvider(input: GetProviderInput): Promise<GetProviderR
     requested_model: input.requestedModel,
     api_kind: input.request.kind,
     owner_type: isAnonymousContext(user) ? 'anonymous' : organizationId ? 'organization' : 'user',
+    ...(isAnonymousContext(user)
+      ? {}
+      : {
+          byok_kilo_credits_fallback: input.autoModel === true || input.byokKiloCreditsFallback,
+          byok_kilo_credits_fallback_source: input.autoModel ? 'auto-model' : 'setting',
+        }),
   });
   // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
   const servedModel = await resolveOpenRouterModelAlias(input.requestedModel);
@@ -782,6 +849,10 @@ async function selectProvider(
     // own route, whose organization policy still applies.
     return kiloRouteFor(input, requestedModel, isFree);
   }
+  const fallback = createKiloCreditsFallback(
+    !isAnonymousContext(user) && (input.autoModel === true || input.byokKiloCreditsFallback),
+    decision
+  );
   if (model.kind === 'direct-byok-model') {
     const result = await resolveDirectByokModel(
       model.provider,
@@ -795,33 +866,78 @@ async function selectProvider(
     decision.step({ step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' });
   }
 
+  let kiloGateway: Promise<'vercel' | 'openrouter'> | undefined;
+  /** The gateway of Kilo's own route for the request. */
+  const kiloGatewayOf = () =>
+    (kiloGateway ??= shouldRouteToVercel(
+      {
+        requestedModel,
+        boundedSpending: input.boundedSpending ?? false,
+        openRouterDisabled: input.openRouterDisabled ?? false,
+      },
+      async () =>
+        withIgnoredProviders(
+          await input.getRoutingProviderConfig(),
+          input.kiloIgnoredProviders ?? []
+        )
+    ).then(routesToVercel => (routesToVercel ? 'vercel' : 'openrouter')));
+  /** Kilo's own gateway route for the request, paid with Kilo credits. */
+  const kiloGatewayRoute = async (): Promise<ProviderRoute> => {
+    return {
+      provider: (await kiloGatewayOf()) === 'vercel' ? VERCEL_AI_GATEWAY : OPENROUTER,
+      userByok: null,
+      isFree,
+      bypassAccessCheck: false,
+    };
+  };
+
+  /**
+   * The routes of a request a BYOK route takes. With the owner's fallback setting on, Kilo's own
+   * route follows them, for when every BYOK route fails upstream.
+   */
+  const withKiloCreditsFallback = (
+    routes: readonly [ResolveProviderRoute, ...ResolveFailoverProviderRoute[]]
+  ): GetProviderProviderResult => ({
+    kind: 'provider',
+    routes: fallback.enabled
+      ? [...routes, async () => ({ ...(await kiloGatewayRoute()), kiloCreditsFallback: true })]
+      : routes,
+  });
+
   const claudeBilling = await checkClaudeBilling({
     request,
     requestedModel,
     userId: isAnonymousContext(user) ? null : user.id,
     organizationId,
   });
-  if (claudeBilling?.kind === 'reconnect') {
-    decision.step({ step: 'claude-billing', outcome: 'rejected', reason: 'reconnect' });
-    return { kind: 'claude-billing-reconnect', message: claudeBilling.message };
+  if (claudeBilling?.kind === 'reconnect' || claudeBilling?.kind === 'unavailable') {
+    decision.step({ step: 'claude-billing', outcome: 'rejected', reason: claudeBilling.kind });
+    fallback.note({ route: 'claude-billing', reason: claudeBilling.kind });
+    // The link stays unusable until its owner acts, so the request continues only with the setting on.
+    if (!fallback.enabled) {
+      return fallback.refuse(
+        claudeBilling.kind === 'reconnect'
+          ? { kind: 'claude-billing-reconnect', message: claudeBilling.message }
+          : {
+              kind: 'claude-billing-unavailable',
+              message: claudeBilling.message,
+              retryable: claudeBilling.retryable,
+            }
+      );
+    }
   }
-  if (claudeBilling?.kind === 'unavailable') {
-    decision.step({ step: 'claude-billing', outcome: 'rejected', reason: 'unavailable' });
-    return {
-      kind: 'claude-billing-unavailable',
-      message: claudeBilling.message,
-      retryable: claudeBilling.retryable,
-    };
-  }
-  if (claudeBilling) {
+  let claudeRoute: ProviderRoute | undefined;
+  if (claudeBilling?.kind === 'provider') {
     decision.step({ step: 'claude-billing', outcome: 'selected' });
-    return servedBy({
+    claudeRoute = {
       provider: claudeBilling.provider,
       userByok: null,
       isFree,
       bypassAccessCheck: false,
       skipBalanceCheck: true,
-    });
+    };
+    // Without the fallback, nothing follows the link, so the owner's keys need not be planned.
+    if (!fallback.enabled) return servedBy(claudeRoute);
   }
 
   const planInputs = {
@@ -872,15 +988,34 @@ async function selectProvider(
     });
 
   /**
+   * The routes after a delegated route (Claude billing, ChatGPT) at `planIndex` that fails upstream:
+   * with the fallback on, the owner's serving keys, so Kilo credits are spent only when none of them
+   * serves either. With it off, nothing follows a delegated route, as before the setting existed.
+   */
+  const delegatedRouteFailover = (
+    route: ProviderRoute,
+    planIndex: number
+  ): GetProviderProviderResult =>
+    withKiloCreditsFallback([
+      async () => route,
+      ...(fallback.enabled
+        ? failoverStepsAfter(planIndex).map(step => () => resolveKey(step))
+        : []),
+    ]);
+
+  if (claudeRoute) return delegatedRouteFailover(claudeRoute, -1);
+
+  /**
    * Serves the request with the key of `step`. Like a failover route, a key whose route cannot be
    * resolved, such as one the KMS service does not open or whose upstream authentication fails,
    * yields to the owner's next serving key. When none resolves, the first failure fails the
-   * request, never another payer's route.
+   * request, never another payer's route, unless the owner's setting allows falling back to Kilo
+   * credits: then the result is null and the request takes Kilo's route.
    */
   const takeKey = async (
     step: KeyPlanStep,
     planIndex: number
-  ): Promise<GetProviderProviderResult | { kind: 'byok-key-unreadable' }> => {
+  ): Promise<GetProviderProviderResult | { kind: 'byok-key-unreadable' } | null> => {
     const candidates = [step, ...failoverStepsAfter(planIndex)];
     const failures: ({ kind: 'unreadable' } | { kind: 'error'; error: unknown })[] = [];
     for (const [index, candidate] of candidates.entries()) {
@@ -896,6 +1031,11 @@ async function selectProvider(
           errorType: error instanceof Error ? error.name : 'unknown',
         });
         decision.markByokCandidate(candidate, 'skipped', 'unusable-credential');
+        fallback.note({
+          route: 'byok-key',
+          provider_id: providerId,
+          reason: 'unusable-credential',
+        });
         continue;
       }
       if (!route) {
@@ -904,6 +1044,11 @@ async function selectProvider(
           providerId,
         });
         decision.markByokCandidate(candidate, 'skipped', 'unreadable-credential');
+        fallback.note({
+          route: 'byok-key',
+          provider_id: providerId,
+          reason: 'unreadable-credential',
+        });
         continue;
       }
       const served = route;
@@ -915,23 +1060,23 @@ async function selectProvider(
         route: candidate.route,
         provider_id: providerId,
       });
-      return {
-        kind: 'provider',
-        routes: [
-          async () => served,
-          ...candidates.slice(index + 1).map(failoverStep => () => resolveKey(failoverStep)),
-        ],
-      };
+      return withKiloCreditsFallback([
+        async () => served,
+        ...candidates.slice(index + 1).map(failoverStep => () => resolveKey(failoverStep)),
+      ]);
     }
+    if (fallback.enabled) return null;
     const [firstFailure] = failures;
     if (firstFailure.kind === 'error') throw firstFailure.error;
     decision.step({ step: 'byok-key', outcome: 'rejected', reason: 'unreadable-credential' });
-    return { kind: 'byok-key-unreadable' };
+    return fallback.refuse({ kind: 'byok-key-unreadable' });
   };
 
-  // A connection whose credential is terminally dead must fail readably instead of resolving to
-  // another billing path.
-  const checkChatGpt = async (): Promise<GetProviderResult | null> => {
+  /**
+   * A connection whose credential is terminally dead or unreadable fails readably instead of
+   * resolving to another billing path, unless the owner's setting allows Kilo credits.
+   */
+  const checkChatGpt = async (planIndex: number): Promise<GetProviderResult | null> => {
     const openAiChatGptByok = await checkOpenAiChatGptByok({
       request,
       requestedModel,
@@ -939,32 +1084,45 @@ async function selectProvider(
       organizationId,
       botId,
     });
-    if (openAiChatGptByok?.kind === 'reconnect') {
-      decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' });
-      return { kind: 'chatgpt-reconnect', message: openAiChatGptByok.message };
-    }
-    if (openAiChatGptByok?.kind === 'unreadable') {
-      decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'unreadable-credential' });
-      return { kind: 'chatgpt-connection-unreadable' };
-    }
-    if (openAiChatGptByok?.kind === 'disabled') {
-      decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'disabled' });
-      return null;
-    }
     if (!openAiChatGptByok) {
       decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'unavailable' });
       return null;
     }
-    decision.step({ step: 'chatgpt', outcome: 'selected' });
-    logSelection(OPENAI_CHATGPT_PROVIDER_ID);
-    const { provider, userByok, bypassAccessCheck, skipBalanceCheck } = openAiChatGptByok;
-    return servedBy({
-      provider,
-      userByok,
-      bypassAccessCheck,
-      skipBalanceCheck,
-      isFree,
-    });
+    switch (openAiChatGptByok.kind) {
+      case 'reconnect': {
+        decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' });
+        fallback.note({ route: 'chatgpt', reason: 'reconnect' });
+        if (fallback.enabled) return null;
+        return fallback.refuse({ kind: 'chatgpt-reconnect', message: openAiChatGptByok.message });
+      }
+      case 'unreadable': {
+        decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'unreadable-credential' });
+        fallback.note({ route: 'chatgpt', reason: 'unreadable-credential' });
+        if (fallback.enabled) return null;
+        return fallback.refuse({ kind: 'chatgpt-connection-unreadable' });
+      }
+      case 'unservable': {
+        // A later key may still serve; only reaching Kilo's route applies the setting. A connection
+        // the owner turned off does not count as configured.
+        const { reason } = openAiChatGptByok;
+        decision.step({ step: 'chatgpt', outcome: 'skipped', reason });
+        if (reason !== 'disabled') fallback.note({ route: 'chatgpt', reason });
+        return null;
+      }
+      case 'provider': {
+        decision.step({ step: 'chatgpt', outcome: 'selected' });
+        logSelection(OPENAI_CHATGPT_PROVIDER_ID);
+        const { provider, userByok, bypassAccessCheck, skipBalanceCheck } = openAiChatGptByok;
+        const chatGptRoute: ProviderRoute = {
+          provider,
+          userByok,
+          bypassAccessCheck,
+          skipBalanceCheck,
+          isFree,
+        };
+        return delegatedRouteFailover(chatGptRoute, planIndex);
+      }
+    }
   };
 
   const recordNoKeyServed = () =>
@@ -974,19 +1132,58 @@ async function selectProvider(
       reason: keySteps.length === 0 ? 'no-candidates' : 'none-served',
     });
 
+  /** Kilo's own route, which the owner's setting may refuse when a BYOK route could not serve. */
+  const takeKiloRoute = async (): Promise<GetProviderResult> => {
+    recordNoKeyServed();
+    const refusal = fallback.atKiloRoute();
+    if (refusal) return refusal;
+    const { kiloIgnoredProviders = [], boundedSpending = false } = input;
+    const kiloRoute = await kiloGatewayRoute();
+    const kiloStep = {
+      step: 'kilo',
+      outcome: 'selected',
+      gateway: await kiloGatewayOf(),
+      bounded_spending: boundedSpending,
+      kilo_ignored_providers: kiloIgnoredProviders,
+    } as const;
+    // A `~` latest alias reaches the partner of the catalog model it currently points at.
+    const partner = await findPartnerCustomLlm(served.id);
+    if (!partner) {
+      decision.step(kiloStep);
+      return servedBy(kiloRoute);
+    }
+    const inferenceProvider = partner.definition.partner.inference_provider;
+    const partnerRoute = await resolvePartnerRoute(partner, input, isFree);
+    if (typeof partnerRoute === 'string') {
+      decision.step({
+        step: 'partner',
+        outcome: 'skipped',
+        partner_inference_provider: inferenceProvider,
+        reason: partnerRoute,
+      });
+      decision.step(kiloStep);
+      return servedBy(kiloRoute);
+    }
+    decision.step({ ...kiloStep, partner_inference_provider: inferenceProvider });
+    return { kind: 'provider', routes: [async () => partnerRoute, async () => kiloRoute] };
+  };
+
   for (const [planIndex, step] of plan.entries()) {
     switch (step.route) {
       case 'direct-byok':
       case 'vercel-byok':
       case 'gateway-byok': {
         const reason = reasonToPass(step);
-        if (!reason) return await takeKey(step, planIndex);
+        if (!reason) return (await takeKey(step, planIndex)) ?? (await takeKiloRoute());
         skipped.push({ providerId: step.key.providerId, reason });
         decision.markByokCandidate(step, 'skipped', reason);
+        if (isUnservableKeyReason(reason)) {
+          fallback.note({ route: 'byok-key', provider_id: step.key.providerId, reason });
+        }
         break;
       }
       case 'chatgpt': {
-        const chatGpt = await checkChatGpt();
+        const chatGpt = await checkChatGpt(planIndex);
         if (chatGpt) return chatGpt;
         break;
       }
@@ -995,8 +1192,10 @@ async function selectProvider(
           '[getProvider] Using a BYOK key the request ignores, since no other key serves',
           { requestedModel, providerId: step.step.key.providerId }
         );
-        return await takeKey(step.step, planIndex);
+        return (await takeKey(step.step, planIndex)) ?? (await takeKiloRoute());
       case 'unsupported-api-kind': {
+        // With the setting on, the key's API mismatch is one more reason to take Kilo's route.
+        if (fallback.enabled) break;
         recordNoKeyServed();
         const { providerId } = step.step.key;
         const supportedApiKinds = [
@@ -1009,62 +1208,29 @@ async function selectProvider(
           provider_id: providerId,
           supported_api_kinds: supportedApiKinds,
         });
-        return {
+        return fallback.refuse({
           kind: 'direct-byok-unsupported-api-kind',
           providerId,
           keyLabel: getDirectByokKeyLabel(step.step.provider),
           supportedApiKinds,
-        };
+        });
       }
-      case 'kilo': {
-        recordNoKeyServed();
-        const {
-          kiloIgnoredProviders = [],
-          boundedSpending = false,
-          openRouterDisabled = false,
-        } = input;
-        const routesToVercel = await shouldRouteToVercel(
-          { requestedModel, boundedSpending, openRouterDisabled },
-          async () =>
-            withIgnoredProviders(await input.getRoutingProviderConfig(), kiloIgnoredProviders)
-        );
-        const kiloRoute: ProviderRoute = {
-          provider: routesToVercel ? VERCEL_AI_GATEWAY : OPENROUTER,
-          userByok: null,
-          isFree,
-          bypassAccessCheck: false,
-        };
-        const kiloStep = {
-          step: 'kilo',
-          outcome: 'selected',
-          gateway: routesToVercel ? 'vercel' : 'openrouter',
-          bounded_spending: boundedSpending,
-          kilo_ignored_providers: kiloIgnoredProviders,
-        } as const;
-        // A `~` latest alias reaches the partner of the catalog model it currently points at.
-        const partner = await findPartnerCustomLlm(served.id);
-        if (!partner) {
-          decision.step(kiloStep);
-          return servedBy(kiloRoute);
-        }
-        const inferenceProvider = partner.definition.partner.inference_provider;
-        const partnerRoute = await resolvePartnerRoute(partner, input, isFree);
-        if (typeof partnerRoute === 'string') {
-          decision.step({
-            step: 'partner',
-            outcome: 'skipped',
-            partner_inference_provider: inferenceProvider,
-            reason: partnerRoute,
-          });
-          decision.step(kiloStep);
-          return servedBy(kiloRoute);
-        }
-        decision.step({ ...kiloStep, partner_inference_provider: inferenceProvider });
-        return { kind: 'provider', routes: [async () => partnerRoute, async () => kiloRoute] };
-      }
+      case 'kilo':
+        return await takeKiloRoute();
     }
   }
   throw new Error('A route plan always ends with the Kilo step');
+}
+
+/**
+ * An enabled key the owner configured for the model that cannot serve it, which makes the request
+ * a BYOK request. A disabled key, a key outside catalog mode, and one whose gateway does not offer
+ * the model do not.
+ */
+function isUnservableKeyReason(
+  reason: ByokCandidateSkipReason
+): reason is Extract<ByokUnservableReason, { route: 'byok-key' }>['reason'] {
+  return reason === 'provider-settings' || reason === 'unsupported-api-kind';
 }
 
 /**
@@ -1105,6 +1271,13 @@ export const ByokRoutePreviewStepSchema = z.discriminatedUnion('route', [
     route: z.literal('kilo'),
     outcome: ByokRoutePreviewOutcomeSchema,
     gateway: z.enum(['vercel', 'openrouter']),
+    /**
+     * How the owner's Kilo-credits fallback setting applies. `none`: no BYOK route is configured
+     * for the model, so Kilo's route is the ordinary one. `allowed`: Kilo's route serves only when
+     * the BYOK routes above cannot. `refused`: it never serves when a BYOK route is configured;
+     * the request fails instead.
+     */
+    byokFallback: z.enum(['none', 'allowed', 'refused']),
   }),
 ]);
 
@@ -1129,9 +1302,16 @@ function markUnreachedSteps(steps: ByokRoutePreviewStep[]): ByokRoutePreviewStep
   });
 }
 
+/** The key decisions that make a request for the model a BYOK request; see `isUnservableKeyReason`. */
+function isConfiguredKeyStep(step: KeyPlanStep): boolean {
+  return step.decision === 'serves' || isUnservableKeyReason(step.decision);
+}
+
 async function previewStep(
   step: RoutePlanStep,
-  requestedModel: string
+  requestedModel: string,
+  byokFallback: 'none' | 'allowed' | 'refused',
+  keysConfigured: boolean
 ): Promise<ByokRoutePreviewStep[]> {
   switch (step.route) {
     case 'direct-byok':
@@ -1171,7 +1351,8 @@ async function previewStep(
       return [
         {
           route: 'unsupported-api-kind',
-          outcome: 'used',
+          // With the fallback allowed, Kilo's route takes the request instead of the API error.
+          outcome: byokFallback === 'allowed' ? 'skipped' : 'used',
           providerId: step.step.key.providerId,
           supportedApiKinds: [...getDirectByokModelChatApis(step.step.provider, step.step.model)],
         },
@@ -1180,7 +1361,9 @@ async function previewStep(
       return [
         {
           route: 'kilo',
-          outcome: 'used',
+          // A configured key either serves or fails the request, so Kilo's route never serves.
+          outcome: byokFallback === 'refused' && keysConfigured ? 'skipped' : 'used',
+          byokFallback,
           // The preview explains the unrestricted route, so no request can carry a spend ceiling here.
           gateway: (await shouldRouteToVercel(
             { requestedModel, boundedSpending: false },
@@ -1205,12 +1388,15 @@ export async function previewByokRouting({
   owner,
   requestedModel,
   apiKind,
+  kiloCreditsFallback,
 }: {
   /** The settings page passes the primary, so the preview matches the key list it explains. */
   fromDb: ByokSourceDb;
   owner: ByokOwner;
   requestedModel: string;
   apiKind: GatewayChatApiKind;
+  /** The owner's `resolveByokKiloCreditsFallback` setting. */
+  kiloCreditsFallback: boolean;
 }): Promise<ByokRoutingPreview> {
   const loadKeys = () => getByokKeyStates(fromDb, owner);
   const model = await classifyRequestedModel(requestedModel, loadKeys);
@@ -1228,8 +1414,17 @@ export async function previewByokRouting({
     getRoutingProviderConfig: async () => undefined,
     requestIgnoredProviders: new Set<string>(),
   } satisfies RoutePlanInputs;
+  const plan = await planRoutes(inputs);
+  const keysConfigured = plan.some(step => isKeyPlanStep(step) && isConfiguredKeyStep(step));
+  // A ChatGPT connection is personal and encrypted, so its step only says one may be configured.
+  const byokFallback =
+    !keysConfigured && !plan.some(step => step.route === 'chatgpt')
+      ? 'none'
+      : kiloCreditsFallback
+        ? 'allowed'
+        : 'refused';
   const steps = await Promise.all(
-    (await planRoutes(inputs)).map(step => previewStep(step, requestedModel))
+    plan.map(step => previewStep(step, requestedModel, byokFallback, keysConfigured))
   );
   return { kind: 'routes', steps: markUnreachedSteps(steps.flat()) };
 }
@@ -1242,9 +1437,16 @@ export async function getEmbeddingProvider(
   requestedModel: string,
   user: User | AnonymousUserContext,
   organizationId: string | undefined,
-  options: { allowedProviders?: ReadonlySet<string>; openRouterDisabled?: boolean } = {}
+  options: {
+    allowedProviders?: ReadonlySet<string>;
+    openRouterDisabled?: boolean;
+    /** The owner's `resolveByokKiloCreditsFallback` setting. */
+    kiloCreditsFallback: boolean;
+  }
 ): Promise<
-  { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean } | ByokKeysUnreadable
+  | { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }
+  | ByokKeysUnreadable
+  | NonChatKiloCreditsFallbackRefused
 > {
   const route = await resolveEmbeddingOrDecisionRoute({
     requestedModel,
@@ -1253,6 +1455,7 @@ export async function getEmbeddingProvider(
     organizationId,
     allowedProviders: options.allowedProviders,
     openRouterDisabled: options.openRouterDisabled ?? false,
+    kiloCreditsFallback: options.kiloCreditsFallback,
   });
   if ('kind' in route) return route;
   return { ...route, isFree: await isFreeModel(requestedModel) };
@@ -1263,7 +1466,13 @@ export async function getTranscriptionProvider(input: {
   requestedModel: string;
   user: User | AnonymousUserContext;
   organizationId: string | undefined;
-}): Promise<{ provider: Provider; userByok: BYOKResult[] | null } | ByokKeysUnreadable> {
+  /** The owner's `resolveByokKiloCreditsFallback` setting. */
+  kiloCreditsFallback: boolean;
+}): Promise<
+  | { provider: Provider; userByok: BYOKResult[] | null }
+  | ByokKeysUnreadable
+  | NonChatKiloCreditsFallbackRefused
+> {
   if (isLocalFakeLlmEnabled()) {
     const localFakeProvider = getLocalFakeTranscriptionProvider();
     if (localFakeProvider) {

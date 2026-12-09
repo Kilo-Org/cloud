@@ -4,11 +4,14 @@ import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { extractBearerToken } from '@kilocode/worker-utils';
+import { getWorkerDb } from '@kilocode/db/client';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
@@ -17,6 +20,7 @@ import {
   createUtsUserGate,
   userBearerFamily,
   type UserBearerEnv,
+  type UtsAccessTokenClaims,
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
@@ -380,6 +384,38 @@ function sessionReaderRefusal(refusal: Response, procedure: string | undefined):
   return response;
 }
 
+/** A fixed SSO refusal that no cache may keep: the answer depends on the live policy. */
+function ssoRefusal(status: number, message: string, procedure: string | undefined): Response {
+  const response = buildTrpcErrorResponse(status, message, procedure);
+  response.headers.set('cache-control', 'no-store');
+  return response;
+}
+
+/**
+ * The live organization SSO decision for an interactive user credential: 403 when the policy
+ * refuses it, 503 when the policy cannot be read. Returns null when the credential is not an
+ * interactive user token acting for an organization, or the policy admits it. A workload or
+ * delegated grant carries its own admission and is never sent here.
+ */
+async function organizationSsoRefusal(
+  c: Context<HonoContext>,
+  organizationId: string | null,
+  claims: UtsAccessTokenClaims,
+  procedure: string | undefined
+): Promise<Response | null> {
+  if (organizationId === null || !isInteractiveUserUtsGrant(claims)) return null;
+  let admitted: boolean;
+  try {
+    admitted = await admitsInteractiveOrganizationCredential(
+      getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+      { organizationId, amr: claims.amr }
+    );
+  } catch {
+    return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
+  }
+  return admitted ? null : ssoRefusal(403, 'Session access denied', procedure);
+}
+
 export const authMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
     const authHeader = c.req.header('authorization');
@@ -556,6 +592,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
             procedureName ?? undefined
           );
         }
+        // A browser launch on an organization's session answers to that organization's live
+        // SSO policy before any admission is sealed. A personal launch names no organization.
+        const ssoRefused = await organizationSsoRefusal(
+          c,
+          org,
+          decision.claims,
+          procedureName ?? undefined
+        );
+        if (ssoRefused !== null) return ssoRefused;
         // The verified account, its pepper and the proved organization travel only as this
         // in-process admission. No bearer exists for another procedure to accept, and the handler
         // seals the destination runtime authority from the admission directly.
@@ -627,6 +672,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
               'getPendingInteractions'
             );
           }
+          // An interactive mobile grant answers to the organization's live SSO policy; the
+          // exchanged MCP delegation keeps its grant-based admission.
+          const ssoRefused = await organizationSsoRefusal(
+            c,
+            requestOrg,
+            decision.claims,
+            'getPendingInteractions'
+          );
+          if (ssoRefused !== null) return ssoRefused;
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);
           c.set('utsOrgPendingInteractionsOrganizationId', requestOrg);
@@ -849,6 +903,22 @@ export const authMiddleware = createMiddleware<HonoContext>(
               procedureName ?? undefined
             );
           }
+          // An interactive user token acting for an organization answers to that organization's
+          // live SSO policy. Only the two forwarded `kilo-api` session operations select the
+          // request's organization: every other route acts for the token's own organization, or
+          // for a person and no organization at all, so an extra organization header is not a
+          // tenant and does not reach the policy.
+          const ssoOrganizationId =
+            kiloApiBaseRoute === 'sessions.read' || kiloApiBaseRoute === 'sessions.write'
+              ? (org ?? requestOrg ?? null)
+              : org;
+          const ssoRefused = await organizationSsoRefusal(
+            c,
+            ssoOrganizationId,
+            decision.claims,
+            procedureName ?? undefined
+          );
+          if (ssoRefused !== null) return ssoRefused;
           if (offersRead) {
             if (org === null) {
               return buildTrpcErrorResponse(
@@ -883,10 +953,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
             // Kilo credential, and code that verifies one must not receive it.
             c.set('userId', userId);
             c.set('utsSessionReaderUserId', userId);
-            const authorizedOrganization =
-              kiloApiBaseRoute === 'sessions.prepare'
-                ? (org ?? undefined)
-                : (org ?? requestOrg ?? undefined);
+            // The handler acts only for the exact organization the SSO decision answered for;
+            // no other header or claim may become its tenant.
+            const authorizedOrganization = ssoOrganizationId ?? undefined;
             if (authorizedOrganization !== undefined) {
               c.set('utsSessionReaderOrganizationId', authorizedOrganization);
             }

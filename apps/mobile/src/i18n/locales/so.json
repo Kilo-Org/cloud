@@ -3679,7 +3679,8 @@
       "alreadyMember": "Qofkani horeyba waa xubin ka mid ah ururkan.",
       "seatsFull": "Dhammaan kuraasta waa la wada isticmaalayaa ({{used}}/{{total}}). Ka codso milkiilaha ururka inuu kuraas ku daro ka hor intaadan casuumin xubno kale.",
       "seatsFullCanInviteBilling": "Dhammaan kuraasta waa la wada isticmaalayaa ({{used}}/{{total}}). Weli waad casuumi kartaa maareeyayaasha biilasha, kuwaas oo aan qaadan kursi.",
-      "noSeatsAvailable": "Dhammaan kuraasta waa la wada isticmaalayaa. Ka codso milkiilaha ururka inuu kuraas ku daro ka hor intaadan casuumin xubno kale."
+      "noSeatsAvailable": "Dhammaan kuraasta waa la wada isticmaalayaa. Ka codso milkiilaha ururka inuu kuraas ku daro ka hor intaadan casuumin xubno kale.",
+      "oneTimeLinkNote": "Wadaag ama koobi xiriiriyaha casuumaaddan ka hor intaadan xirin."
     },
     "invoices": {
       "downloadA11y": "Soo deji qaansheegta {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Lama xaqiijin karin qalabkan. Isku day mar kale.",
     "couldNotOpenBrowser": "Biraawsarka lama furi karin. Fadlan mar kale isku day.",
     "signInTimedOut": "Waqtigii loo qabtay soo gelitaanka wuu dhammaaday. Fadlan mar kale isku day.",
-    "tooManySignInAttempts": "Isku dayo soo gelitaan oo aad u badan. Fadlan sug oo mar kale isku day."
+    "tooManySignInAttempts": "Isku dayo soo gelitaan oo aad u badan. Fadlan sug oo mar kale isku day.",
+    "emailLinkSent": "Waxaan link soo gelitaan ugu dirnay iimaylkaaga. Fur si aad uga soo gasho, ama isticmaal '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Koodhadhka soo gelitaan hadda lama heli karo iimaylkan. Isticmaal linkiga soo gelitaanka ee sanduuqaaga iimaylka ama '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

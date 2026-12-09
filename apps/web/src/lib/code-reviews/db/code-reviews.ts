@@ -1,10 +1,3 @@
-/**
- * Code Reviews - Database Operations
- *
- * Database operations for cloud agent code reviews.
- * Follows Drizzle ORM patterns used throughout the codebase.
- */
-
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_configs,
@@ -36,7 +29,7 @@ import {
   getTableColumns,
   type SQL,
 } from 'drizzle-orm';
-import { captureException } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import type {
   CodeReviewThreadResolutionBinding,
   ReviewGuidelineImport,
@@ -266,6 +259,8 @@ export type CancelledReviewRow = {
   latestActiveAttemptId: string | null;
   checkRunId: number | null;
   headSha: string;
+  headRef: string;
+  prNumber: number;
   platform: CodeReviewPlatform;
   platformProjectId: number | null;
   platformIntegrationId: string | null;
@@ -383,10 +378,6 @@ export async function admitCodeReviewLedgerRow(params: {
   }
 }
 
-/**
- * Creates a new code review record
- * Returns the created review ID
- */
 export async function createCodeReview(params: CreateReviewParams): Promise<string> {
   try {
     CreateReviewParamsSchema.parse(params);
@@ -671,10 +662,6 @@ export async function createVerifiedGitLabWebhookReview(
   return result;
 }
 
-/**
- * Gets a code review by ID
- * Returns null if not found
- */
 export async function getCodeReviewById(reviewId: string): Promise<CloudAgentCodeReview | null> {
   try {
     // Do NOT select the heavy `council_result` or `repository_review_instructions_imports`
@@ -1751,7 +1738,6 @@ function buildCodeReviewStatusUpdateData(
   if (updates.totalTokensOut !== undefined) updateData.total_tokens_out = updates.totalTokensOut;
   if (updates.totalCostMusd !== undefined) updateData.total_cost_musd = updates.totalCostMusd;
 
-  // Auto-set timestamps based on status
   if (status === 'running' && !updates.startedAt) {
     updateData.started_at = new Date().toISOString();
   }
@@ -1778,6 +1764,39 @@ export async function updateCodeReviewStatus(
     captureException(error, {
       tags: { operation: 'updateCodeReviewStatus' },
       extra: { reviewId, status, updates },
+    });
+    throw error;
+  }
+}
+
+/**
+ * Records the commit whose GitLab `kilo/code-review` status GitLab confirmed
+ * `running`, and the attempt that posted it. A repeated running callback skips
+ * its post only while the commit matches the review's current head and the
+ * attempt is the one handling the callback, so a delayed write from an attempt
+ * a retry replaced cannot skip the retry's post. A failed or timed-out post
+ * leaves the previous value (or null), so the next callback retries instead of
+ * leaving the merge request on a stale status.
+ */
+export async function recordGitLabRunningStatus(params: {
+  codeReviewId: string;
+  attemptId: string;
+  sha: string;
+}): Promise<void> {
+  try {
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({
+        gitlab_running_status_sha: params.sha,
+        gitlab_running_status_attempt_id: params.attemptId,
+      })
+      .where(eq(cloud_agent_code_reviews.id, params.codeReviewId));
+  } catch (error) {
+    // The raw Drizzle error and its bound parameters carry the review ID and
+    // commit. Keep one stable event with neither.
+    captureMessage('Code review GitLab running status confirmation failed', {
+      level: 'error',
+      tags: { operation: 'recordGitLabRunningStatus' },
     });
     throw error;
   }
@@ -2104,17 +2123,14 @@ export async function listCodeReviews(params: ListReviewsParams): Promise<CodeRe
   try {
     const { owner, limit = 50, offset = 0, status, repoFullName, platform } = params;
 
-    // Build WHERE conditions
     const conditions = [];
 
-    // Owner condition
     if (owner.type === 'org') {
       conditions.push(eq(cloud_agent_code_reviews.owned_by_organization_id, owner.id));
     } else {
       conditions.push(eq(cloud_agent_code_reviews.owned_by_user_id, owner.id));
     }
 
-    // Optional filters
     if (status) {
       conditions.push(eq(cloud_agent_code_reviews.status, status));
     }
@@ -2172,17 +2188,14 @@ export async function countCodeReviews(params: {
   try {
     const { owner, status, repoFullName, platform } = params;
 
-    // Build WHERE conditions
     const conditions = [];
 
-    // Owner condition
     if (owner.type === 'org') {
       conditions.push(eq(cloud_agent_code_reviews.owned_by_organization_id, owner.id));
     } else {
       conditions.push(eq(cloud_agent_code_reviews.owned_by_user_id, owner.id));
     }
 
-    // Optional filters
     if (status) {
       conditions.push(eq(cloud_agent_code_reviews.status, status));
     }
@@ -2445,6 +2458,8 @@ export async function resetCodeReviewForRetry(
         error_message: null,
         terminal_reason: null,
         check_run_id: null,
+        gitlab_running_status_sha: null,
+        gitlab_running_status_attempt_id: null,
         started_at: null,
         completed_at: null,
         // Clear the prior attempt's council outcome so a retry doesn't show stale
@@ -2628,6 +2643,8 @@ type CancelledReviewDatabaseRow = {
   latest_active_attempt_id: string | null;
   check_run_id: string | null;
   head_sha: string;
+  head_ref: string;
+  pr_number: number;
   platform: CodeReviewPlatform;
   platform_project_id: number | null;
   platform_integration_id: string | null;
@@ -2642,6 +2659,8 @@ function mapCancelledReviewRow(row: CancelledReviewDatabaseRow): CancelledReview
     latestActiveAttemptId: row.latest_active_attempt_id,
     checkRunId: row.check_run_id === null ? null : Number(row.check_run_id),
     headSha: row.head_sha,
+    headRef: row.head_ref,
+    prNumber: row.pr_number,
     platform: row.platform,
     platformProjectId: row.platform_project_id,
     platformIntegrationId: row.platform_integration_id,
@@ -2686,6 +2705,8 @@ async function cancelCodeReviewsWithDatabase(
         ) AS latest_active_attempt_id,
         check_run_id,
         head_sha,
+        head_ref,
+        pr_number,
         platform,
         platform_project_id,
         platform_integration_id,
@@ -2722,6 +2743,8 @@ async function cancelCodeReviewsWithDatabase(
       targets.latest_active_attempt_id,
       targets.check_run_id,
       targets.head_sha,
+      targets.head_ref,
+      targets.pr_number,
       targets.platform,
       targets.platform_project_id,
       targets.platform_integration_id,

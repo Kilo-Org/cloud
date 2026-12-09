@@ -50,7 +50,7 @@ export type AllocationInspection = {
 
 export type SurfaceRequestOptions = {
   surfaceUrl: string;
-  bearerToken?: string;
+  getBearerToken: () => Promise<string>;
   internalApiSecret?: string;
   /**
    * Requires the persisted provider and instance/resources to match before
@@ -65,8 +65,10 @@ async function surfaceHeaders(
   method: string,
   url: string
 ): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { ...workerAccessHeaders(options.surfaceUrl) };
-  if (options.bearerToken !== undefined) headers.Authorization = `Bearer ${options.bearerToken}`;
+  const headers: Record<string, string> = {
+    ...workerAccessHeaders(options.surfaceUrl),
+    Authorization: `Bearer ${await options.getBearerToken()}`,
+  };
   if (usesLocalFixture(url, ['cloud-agent-next-http'])) {
     const scope = localE2eScope(method, new URL(url).pathname);
     if (scope === null) throw new Error('No local E2E scope for this route');
@@ -81,6 +83,29 @@ async function surfaceHeaders(
 
 /** Bound for the token-release cleanup call, which runs after the scenario. */
 const CLOSE_TIMEOUT_MS = 15_000;
+
+/** Settle with `promise`, or reject as soon as `signal` aborts. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  const settled = Promise.withResolvers<T>();
+  if (signal.aborted) {
+    settled.reject(signal.reason);
+    void promise.catch(() => undefined);
+    return settled.promise;
+  }
+  const onAbort = (): void => settled.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  promise.then(
+    value => {
+      signal.removeEventListener('abort', onAbort);
+      settled.resolve(value);
+    },
+    error => {
+      signal.removeEventListener('abort', onAbort);
+      settled.reject(error);
+    }
+  );
+  return settled.promise;
+}
 
 /** A `setTimeout` that settles early when `signal` aborts. */
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -326,13 +351,17 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
         },
         close: async () => {
           // Cleanup runs after the scenario, so it must not inherit the
-          // scenario signal (which may already be aborted); bound it separately.
+          // scenario signal (which may already be aborted); bound it
+          // separately. The deadline starts before the headers resolve, so a
+          // slow control-token refresh cannot extend cleanup past the bound,
+          // and the DELETE gets whatever time remains.
           const url = `${base}/__e2e/callbacks/${encodeURIComponent(minted.token)}`;
+          const deadline = AbortSignal.timeout(CLOSE_TIMEOUT_MS);
           const response = await fetch(url, {
             method: 'DELETE',
-            headers: await surfaceHeaders(options, 'DELETE', url),
+            headers: await abortable(surfaceHeaders(options, 'DELETE', url), deadline),
             redirect: 'manual',
-            signal: AbortSignal.timeout(CLOSE_TIMEOUT_MS),
+            signal: deadline,
           });
           // An expired token is already gone; cleanup is not a scenario step.
           if (!response.ok && response.status !== 404) {
@@ -349,14 +378,12 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
  * over HTTP with a bearer token and no Docker fallback. It provides
  * `sessionSandbox`, `callbacks`, and the deployed-style HTTP auth boundary.
  */
-export function createLocalHttpScenarioEnvironment(options: {
-  surfaceUrl: string;
-  bearerToken?: string;
-  internalApiSecret?: string;
-  /** Read from the Worker `.dev.vars` by the driver, not a second flag. */
-  credentialContainmentEnabled?: boolean;
-  expectedAllocation?: SandboxAllocation;
-}): ScenarioEnvironment {
+export function createLocalHttpScenarioEnvironment(
+  options: SurfaceRequestOptions & {
+    /** Read from the Worker `.dev.vars` by the driver, not a second flag. */
+    credentialContainmentEnabled?: boolean;
+  }
+): ScenarioEnvironment {
   return {
     profile: 'local-http',
     requireControlPlaneSession: true,

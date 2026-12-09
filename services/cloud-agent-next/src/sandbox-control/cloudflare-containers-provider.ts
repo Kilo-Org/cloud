@@ -12,7 +12,6 @@ import type {
   ContainersObservation,
   SandboxContainers,
 } from '../sandbox-containers/SandboxContainers.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   decodeCloudflareProviderRef,
   encodeCloudflareProviderRef,
@@ -83,6 +82,27 @@ export function createCloudflareContainersProviderAdapter(deps: {
     intent?: ProviderAllocationIntent | null
   ): string | null => ref ?? (intent ? encodeIntentProviderRef(intent) : null);
 
+  // One line per lease-unavailable episode, keyed by the allocation that could
+  // not be renewed: the adapter can outlive an allocation, and the renewal runs
+  // every 5 seconds while a wrapper heartbeat is active.
+  let lastLeaseUnavailableRef: string | null = null;
+
+  const logLease = (
+    action: string,
+    fields: { requestedLeaseMs: number; level?: 'info' | 'warn'; allocationId?: string }
+  ): void =>
+    logControlDiagnostic(
+      'native_lease',
+      {
+        provider: 'cloudflare-containers',
+        allocationName: deps.logicalSandboxId,
+        ...(fields.allocationId === undefined ? {} : { allocationId: fields.allocationId }),
+        requestedLeaseMs: fields.requestedLeaseMs,
+        action,
+      },
+      fields.level ?? 'info'
+    );
+
   const decodeOwnedProviderRef = (ref: string | null): CloudflareProviderRef | null => {
     const decoded = decodeCloudflareProviderRef(ref);
     return decoded !== null && decoded.sandboxId === deps.allocationName ? decoded : null;
@@ -103,12 +123,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
     }
     let admission: SandboxBillingAdmissionResult;
     try {
-      admission = await withDORetry(
-        () => deps.getContainer(deps.logicalSandboxId),
-        async (stub): Promise<SandboxBillingAdmissionResult> =>
-          stub.ensureBillingAdmission(input, instance),
-        'ensureSandboxContainersBillingAdmission'
-      );
+      admission = await deps
+        .getContainer(deps.logicalSandboxId)
+        .ensureBillingAdmission(input, instance);
     } catch (error) {
       if (getContainerCapacityFailureReason(error)) throw error;
       admission = {
@@ -240,11 +257,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
       const providerRef = resolveProviderRef(ref, intent);
       if (providerRef === null) return { status: 'unknown' };
       try {
-        const observation = await withDORetry(
-          () => deps.getContainer(deps.logicalSandboxId),
-          stub => stub.observe(providerRef),
-          'observeSandboxContainers'
-        );
+        const observation = await deps.getContainer(deps.logicalSandboxId).observe(providerRef);
         return { status: mapObservation(observation, providerRef, intent), providerRef };
       } catch {
         return { status: 'unknown', providerRef };
@@ -287,25 +300,34 @@ export function createCloudflareContainersProviderAdapter(deps: {
     async ensureLeaseAtLeast(ref, ms) {
       const decoded = decodeCloudflareProviderRef(ref);
       if (decoded === null) {
-        logControlDiagnostic('native_lease', {
-          provider: 'cloudflare-containers',
-          allocationName: deps.logicalSandboxId,
+        logLease('invalid_reference', { requestedLeaseMs: ms });
+        return;
+      }
+      await deps.getContainer(deps.logicalSandboxId).ensureLeaseAtLeast(ref, ms);
+      logLease('activity_timeout_renewal', { requestedLeaseMs: ms });
+    },
+    async renewConnectedLease(ref, ms) {
+      const decoded = decodeCloudflareProviderRef(ref);
+      if (decoded === null) {
+        logLease('invalid_reference', { requestedLeaseMs: ms });
+        return;
+      }
+      const result = await deps.getContainer(deps.logicalSandboxId).renewConnectedLease(ref, ms);
+      // A superseded ref is fenced by the DO itself; it is not this allocation's
+      // lease and needs no line.
+      if (result === 'not_owner') return;
+      if (result === 'not_running') {
+        if (lastLeaseUnavailableRef === ref) return;
+        lastLeaseUnavailableRef = ref;
+        logLease('container_not_running', {
           requestedLeaseMs: ms,
-          action: 'invalid_reference',
+          level: 'warn',
+          allocationId: decoded.instanceId,
         });
         return;
       }
-      await withDORetry(
-        () => deps.getContainer(deps.logicalSandboxId),
-        stub => stub.ensureLeaseAtLeast(ref, ms),
-        'ensureSandboxContainersLease'
-      );
-      logControlDiagnostic('native_lease', {
-        provider: 'cloudflare-containers',
-        allocationName: deps.logicalSandboxId,
-        requestedLeaseMs: ms,
-        action: 'activity_timeout_renewal',
-      });
+      lastLeaseUnavailableRef = null;
+      logLease('activity_timeout_renewal', { requestedLeaseMs: ms });
     },
     async logs(ref) {
       const decoded = decodeCloudflareProviderRef(ref);

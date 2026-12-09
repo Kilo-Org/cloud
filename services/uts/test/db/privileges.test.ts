@@ -21,8 +21,12 @@ const SIGN_IN_RETENTION_TABLES = [
   'account_user_code_failures',
   'network_user_code_failures',
   'network_email_code_failures',
+  'network_email_sign_in_starts',
+  'network_email_start_attestations',
+  'email_start_play_decode_budget',
   'webauthn_challenges',
   'step_ups',
+  'secret_crud_confirmations',
   'device_codes',
   'sign_in_pending_signups',
 ];
@@ -47,6 +51,7 @@ const APP_SELECT_TABLES = [
   'tickets',
   'webauthn_challenges',
   'workflow_grants',
+  'retired_workflow_migrations',
   'session_ingest_runtime_parents',
   'work_sources',
   'sign_in_methods',
@@ -56,6 +61,9 @@ const APP_SELECT_TABLES = [
   'account_user_code_failures',
   'network_user_code_failures',
   'network_email_code_failures',
+  'network_email_sign_in_starts',
+  'network_email_start_attestations',
+  'email_start_play_decode_budget',
   'notice_attempts',
   'known_devices',
   'known_networks',
@@ -64,10 +72,7 @@ const APP_SELECT_TABLES = [
   'third_party_consents',
   'notices',
   'accounts',
-  'sso_connections',
-  'sso_domains',
-  'org_sso_policies',
-  'org_memberships',
+  'secret_crud_confirmations',
 ];
 
 const CLIENT_METADATA_COLUMNS = [
@@ -228,6 +233,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   webauthn_challenges: 'challenge_hash',
   passkey_credentials: 'name',
   step_ups: 'purpose',
+  secret_crud_confirmations: 'nonce',
   sign_in_methods: 'provider',
   sign_in_pending_signups: 'email',
   email_codes: 'email_hash',
@@ -235,15 +241,18 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   account_user_code_failures: 'account_id',
   network_user_code_failures: 'client_network',
   network_email_code_failures: 'client_network',
+  network_email_sign_in_starts: 'client_network',
+  network_email_start_attestations: 'client_network',
+  email_start_play_decode_budget: 'budget_day',
   notice_attempts: 'outcome',
   known_devices: 'device_key',
   known_networks: 'network_key',
   sign_ins: 'new_device',
   notices: 'created_at',
-  org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
   session_ingest_runtime_parents: 'expires_at',
   retired_sandbox_sessions: 'retired_at',
+  retired_workflow_migrations: 'retired_at',
   work_sources: 'target',
   workflow_grants: 'purpose',
 };
@@ -277,27 +286,10 @@ const AUTHORITY_COLUMN_GRANTS = {
       'credential_recovery_required',
     ],
   },
-  sso_connections: {
-    INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
-    UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
-  },
-  sso_domains: { INSERT: ['org_id', 'domain', 'status', 'verified_at'] },
-  org_sso_policies: {
-    INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
-    UPDATE: ['enforcement', 'event_version', 'updated_at'],
-  },
-  org_memberships: {
-    INSERT: ['org_id', 'account_id', 'role', 'status', 'removed_at', 'event_version'],
-    UPDATE: ['account_id', 'role', 'status', 'removed_at', 'event_version', 'updated_at'],
-  },
   org_bot_keys: { UPDATE: ['flagged_at'] },
   subject_tombstones: {
     SELECT: ['id', 'subject', 'operation', 'reason', 'source_version', 'created_at'],
     INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'],
-  },
-  absent_membership_receipts: {
-    SELECT: ['operation_id', 'subject', 'effect_digest'],
-    INSERT: ['operation_id', 'subject', 'effect_digest'],
   },
   authority_holds: {
     SELECT: ['predecessor_version', 'last_version', 'saved_status', 'saved_blocked_at'],
@@ -337,7 +329,6 @@ const AUTHORITY_COLUMN_GRANTS = {
     SELECT: ['operation_id', 'subject', 'effect_digest', 'outcome', 'mailbox_action', 'expires_at'],
     INSERT: ['operation_id', 'subject', 'effect_digest', 'outcome', 'mailbox_action', 'expires_at'],
   },
-  web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
 };
 
 let db: TestDatabase;
@@ -361,7 +352,7 @@ describe('role attributes', () => {
     );
     expect(roles.rows).toEqual(
       [
-        ...['uts_app', 'uts_owner', 'uts_pat', 'uts_reader'].map(rolname => ({
+        ...['uts_app', 'uts_kid_revoker', 'uts_owner', 'uts_pat', 'uts_reader'].map(rolname => ({
           rolname,
           rolcanlogin: false,
           elevated: false,
@@ -486,6 +477,36 @@ describe('role attributes', () => {
     const read = await relay.query<{ id: bigint }>(RELAY_READ, [row.shard, 500]);
     expect(read.rows.map(item => item.id)).not.toContain(row.id);
   }, 25_000);
+
+  it.each(['uts_import', 'uts_kid_revoker_a'] as const)(
+    'end a long %s transaction',
+    async login => {
+      // These logins joined after 0000: the import login in 0032 and the operator pair in 0048.
+      // Each is granted to `uts_owner` like the original six, so the bound must cover them too;
+      // before 0059 a stuck transaction of theirs held the relay's horizon until it timed out.
+      const stuck = await db.connect(login);
+      const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
+      stuck.on('error', resolve);
+      await stuck.query(
+        `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0;
+         SET transaction_timeout = 0`
+      );
+      await stuck.query('BEGIN');
+      await stuck.query('SELECT 1');
+      const { rows } = await stuck.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const pid = rows[0]?.pid;
+      // The limit is measured on the server's clock, so the wait is real time.
+      await sleep(11_500);
+      const owner = await db.connectAsOwner();
+      const ended = await owner.query<{ pid: number; login: string }>(
+        `SELECT pid, login FROM uts.end_long_transactions_after(interval '11 seconds')`
+      );
+      expect(ended.rows).toContainEqual({ pid, login });
+      const error = await terminated;
+      expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('57P01');
+    },
+    25_000
+  );
 
   it.each(['uts_reader_a', 'uts_reader_b'] as const)(
     'start %s in read-only transactions',
@@ -860,6 +881,7 @@ describe('schemas', () => {
     expect(result.rows).toEqual([
       { schema: 'uts', grantee: 'uts_app', privilege: 'USAGE' },
       { schema: 'uts', grantee: 'uts_import', privilege: 'USAGE' },
+      { schema: 'uts', grantee: 'uts_kid_revoker', privilege: 'USAGE' },
       { schema: 'uts', grantee: 'uts_pat', privilege: 'USAGE' },
       { schema: 'uts_read', grantee: 'uts_reader', privilege: 'USAGE' },
     ]);
@@ -944,6 +966,9 @@ describe('relation privileges', () => {
         account_user_code_failures: ['failures', 'window_started_at'],
         network_user_code_failures: ['failures', 'window_started_at'],
         network_email_code_failures: ['failures', 'window_started_at'],
+        network_email_sign_in_starts: ['starts', 'window_started_at'],
+        network_email_start_attestations: ['attempts', 'window_started_at'],
+        email_start_play_decode_budget: ['decodes'],
         email_code_limits: [
           'hour_started_at',
           'sent_in_hour',
@@ -954,8 +979,9 @@ describe('relation privileges', () => {
           'stopped_until',
         ],
         email_codes: ['status', 'attempts', 'consumed_at'],
-        sign_in_methods: ['last_used_at'],
+        sign_in_methods: ['last_used_at', 'workos_connection_id'],
         webauthn_challenges: ['status', 'consumed_at'],
+        secret_crud_confirmations: ['status', 'confirmation_code_hash', 'consumed_at'],
         gate_passes: ['status', 'consumed_at'],
         passkey_credentials: [
           'sign_count',
@@ -996,6 +1022,9 @@ describe('relation privileges', () => {
         account_user_code_failures: ['account_id', 'failures', 'window_started_at'],
         network_user_code_failures: ['client_network', 'failures', 'window_started_at'],
         network_email_code_failures: ['client_network', 'failures', 'window_started_at'],
+        network_email_sign_in_starts: ['client_network', 'starts', 'window_started_at'],
+        network_email_start_attestations: ['client_network', 'attempts', 'window_started_at'],
+        email_start_play_decode_budget: ['budget_day', 'decodes'],
         email_code_limits: ['purpose', 'email_hash', 'hour_started_at', 'day_started_at'],
         email_codes: [
           'purpose',
@@ -1012,12 +1041,12 @@ describe('relation privileges', () => {
           'provider',
           'provider_subject',
           'verified_email',
-          'sso_connection_id',
           'gate_pass_id',
           'last_used_at',
           'added_at',
           'provider_flow_hash',
           'email_code_id',
+          'workos_connection_id',
         ],
         webauthn_challenges: [
           'challenge_hash',
@@ -1048,6 +1077,16 @@ describe('relation privileges', () => {
           'challenge_hash',
           'expires_at',
         ],
+        secret_crud_confirmations: [
+          'account_id',
+          'browser_session_id',
+          'action',
+          'request_id',
+          'nonce',
+          'target',
+          'challenge_hash',
+          'expires_at',
+        ],
         passkey_credentials: [
           'account_id',
           'credential_id',
@@ -1073,9 +1112,12 @@ describe('relation privileges', () => {
           'intent',
           'link_session_id',
           'gate_pass_id',
-          'sso_connection_id',
           'return_to',
           'expires_at',
+          'workos_connection_id',
+          'workos_organization_id',
+          'app_organization_id',
+          'selected_sso_activation',
         ],
         sign_in_pending_signups: [
           'id',
@@ -1267,7 +1309,10 @@ describe('relation privileges', () => {
         'allowed_scopes',
         'org_id',
         'source_bound',
+        'server_migration',
       ].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
+      app('uts.retired_workflow_migrations(grant_id)', 'INSERT'),
+      app('uts.retired_workflow_migrations(account_id)', 'INSERT'),
       ...[
         'grant_id',
         'environment',
@@ -1284,13 +1329,6 @@ describe('relation privileges', () => {
         Object.entries(grants).flatMap(([privilege, columns]) =>
           columns.map(column => app(`uts.${table}(${column})`, privilege))
         )
-      ),
-      app('uts.sso_domains', 'DELETE'),
-      ...['SELECT', 'INSERT'].map(privilege =>
-        app('uts.web_organization_authority_holds', privilege)
-      ),
-      ...['SELECT', 'INSERT', 'DELETE'].map(privilege =>
-        app('uts.web_organization_authority_domains', privilege)
       ),
       app('uts.subject_operations', 'DELETE'),
       app('uts.web_invalidation_floors', 'SELECT'),
@@ -1381,6 +1419,7 @@ describe('relation privileges', () => {
       ...['environment', 'generation'].map(col =>
         app(`uts.runtime_delegation_pepper_generations(${col})`, 'SELECT')
       ),
+      app('uts.runtime_delegation_revoked_keys', 'SELECT'),
       app('uts.runtime_delegation_revoked_keys(kid)', 'SELECT'),
       app('uts.worktree_runtime_grants', 'SELECT'),
       app('uts.worktree_runtime_grants', 'INSERT'),
@@ -1434,6 +1473,7 @@ describe('functions', () => {
     );
     expect(result.rows).toEqual([
       { routine: 'anonymous_writer', grantee: 'uts_app' },
+      { routine: 'clear_credential_recovery', grantee: 'uts_kid_revoker' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
       { routine: 'exempt_code_attestation', grantee: 'uts_app' },
       { routine: 'feed_entries_of_statement', grantee: 'uts_app' },
@@ -1445,6 +1485,7 @@ describe('functions', () => {
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
+      { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
     ]);
   });
 
@@ -1476,15 +1517,13 @@ describe('functions', () => {
       'uts.check_workflow_source_binding()',
       'uts.check_worktree_issue_not_retired()',
       'uts.check_worktree_retirement_binding()',
-      'uts.clear_deleted_absent_membership_receipts()',
+      'uts.clear_credential_recovery(text,text,uuid,bigint,text,text)',
       'uts.clear_deleted_pending_mailbox_move()',
       'uts.deny_bot_runtime_reopening()',
       'uts.deny_live_bot_runtime_delete()',
       'uts.deny_runtime_lock_column_update()',
       'uts.end_long_transactions()',
       'uts.end_long_transactions_after(interval)',
-      'uts.end_removed_member_sandbox_grants()',
-      'uts.end_removed_member_workflow_grants()',
       'uts.end_subject_workflow_grants()',
       'uts.end_workflow_grants_of(text,uuid)',
       'uts.exempt_code_attestation(text,bytea)',
@@ -1492,7 +1531,6 @@ describe('functions', () => {
       'uts.feed_ended_sandbox_grant()',
       'uts.feed_entries_of_statement()',
       'uts.feed_retired_bot_runtime_lease()',
-      'uts.fence_workos_callback_during_organization_hold()',
       'uts.fill_notice_recipient()',
       'uts.flag_bot_keys_of_deleted_account()',
       'uts.guard_account_erasure()',
@@ -1500,7 +1538,6 @@ describe('functions', () => {
       'uts.guard_account_recovery_stop()',
       'uts.guard_account_revocation_progress()',
       'uts.guard_account_status_operation()',
-      'uts.guard_active_sso_connection_owner()',
       'uts.guard_attestation_claim()',
       'uts.guard_audit_watermark()',
       'uts.guard_authority_credential_delete()',
@@ -1520,18 +1557,16 @@ describe('functions', () => {
       'uts.guard_discord_stream_ticket_delete()',
       'uts.guard_discord_stream_ticket_transition()',
       'uts.guard_email_code_progress()',
+      'uts.guard_email_start_attestation_window()',
+      'uts.guard_email_start_play_budget()',
       'uts.guard_expiring_sign_in_row()',
       'uts.guard_hold_progress()',
       'uts.guard_known_sign_in_clock()',
       'uts.guard_mailbox_code_stop()',
       'uts.guard_mailbox_code_windows()',
       'uts.guard_mailbox_reservation_result()',
-      'uts.guard_membership_evidence()',
-      'uts.guard_membership_version()',
       'uts.guard_notice_transition()',
       'uts.guard_operator_key_revocation()',
-      'uts.guard_organization_domain_release()',
-      'uts.guard_organization_hold_lifecycle()',
       'uts.guard_passkey_counter_use()',
       'uts.guard_pending_mailbox_version()',
       'uts.guard_preview_ticket_redemption()',
@@ -1541,13 +1576,13 @@ describe('functions', () => {
       'uts.guard_runtime_attestation()',
       'uts.guard_runtime_handle_expiry()',
       'uts.guard_runtime_handle_rebinding()',
+      'uts.guard_secret_crud_confirmation()',
       'uts.guard_sidebar_end()',
       'uts.guard_sign_in_failure_window()',
       'uts.guard_sign_in_flow_method_proof()',
       'uts.guard_sign_in_pending_signups_consume()',
       'uts.guard_sign_in_retention()',
-      'uts.guard_sso_domain_withdrawal()',
-      'uts.guard_sso_policy_version()',
+      'uts.guard_sign_in_start_window()',
       'uts.guard_third_party_consent_withdrawal()',
       'uts.guard_ticket_retention()',
       'uts.guard_user_code_failure_retention()',
@@ -1565,8 +1600,6 @@ describe('functions', () => {
       'uts.lookup_bot_key(bytea)',
       'uts.lookup_pat(bytea)',
       'uts.maintain_audit_partitions()',
-      'uts.organization_authority_unheld(uuid)',
-      'uts.pin_selected_sso_activation()',
       'uts.protect_blocked_client_metadata()',
       'uts.protect_consumed_authorization_code()',
       'uts.protect_live_oauth_row()',
@@ -1582,7 +1615,7 @@ describe('functions', () => {
       'uts.require_inputs(text,boolean)',
       'uts.require_live_device_code_for_token_rotation()',
       'uts.require_refresh_rotation_tombstone()',
-      'uts.rotate_selected_sso_activation()',
+      'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',
       'uts.tier_b_checks(text,uuid,uuid)',

@@ -4,8 +4,8 @@
 # and gets its settings as user data, which this script writes to /etc/kilo/proxy.env.
 # Any other answer fails the unit, so a proxy never starts as a sandbox.
 set -eu
-marker='#kilo-proxy-env v1'
-keys='KILO_ORIGIN KILO_INSTALLATION_ID KILO_PROXY_ADDRESS KILO_LAUNCH_BUCKET KILO_KMS_KEY_ARN'
+v1_keys='KILO_ORIGIN KILO_INSTALLATION_ID KILO_PROXY_ADDRESS KILO_LAUNCH_BUCKET KILO_KMS_KEY_ARN'
+v2_keys="$v1_keys KILO_EGRESS_ALLOCATION_ID KILO_PROXY_RELEASE_PARAM KILO_STACK_NAME KILO_PROXY_RESOURCE_ID KILO_PUBLIC_SUBNET_ID"
 # Tests point these at a fake IMDS and a temporary file.
 imds=${KILO_ROLE_IMDS:-http://169.254.169.254/latest}
 target=${KILO_ROLE_ENV_FILE:-/etc/kilo/proxy.env}
@@ -50,7 +50,12 @@ while :; do
 	retry "$status"
 done
 
-[ "$(head -n 1 "$work/user-data")" = "$marker" ] || fail 'the user data is not a Kilo proxy env file'
+header=$(head -n 1 "$work/user-data")
+case "$header" in
+'#kilo-proxy-env v1') keys=$v1_keys ;;
+'#kilo-proxy-env v2') keys=$v2_keys ;;
+*) fail 'the user data is not a Kilo proxy env file' ;;
+esac
 tail -n +2 "$work/user-data" >"$work/proxy.env"
 pattern="($(echo "$keys" | tr ' ' '|'))=[A-Za-z0-9._:/-]+"
 ! grep -q -v -x -E "$pattern" "$work/proxy.env" || fail 'the user data has an unknown line'

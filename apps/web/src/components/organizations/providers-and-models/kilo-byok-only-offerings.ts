@@ -1,14 +1,27 @@
-import { isOpenAiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai-model';
+import {
+  byokOnlyProvidersForModel,
+  type ByokOnlyProviderMatch,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 
 /**
- * Model and provider pairs Kilo never routes on its own accounts, although the provider serves the
- * model: only the organization's own key for that provider can serve them. Hardcoded to mirror
- * `getIgnoredProviders` in `packages/web-shared/src/lib/ai-gateway/providers/apply-provider-specific-logic.ts`;
- * see "Providers Kilo does not route to" in `packages/web-shared/AGENTS.md`. The plan-dependent
- * Anthropic rule for Claude is not shown here.
+ * Whether Kilo never routes the model to the provider on its own accounts, although the provider
+ * serves the model: only the organization's own key for that provider can serve it.
  */
-export function isKiloByokOnlyOffering(modelId: string, providerSlug: string): boolean {
-  return providerSlug === 'amazon-bedrock' && isOpenAiModel(modelId);
+export type IsKiloByokOnlyOffering = (modelId: string, providerSlug: string) => boolean;
+
+export const NO_KILO_BYOK_ONLY_OFFERINGS: IsKiloByokOnlyOffering = () => false;
+
+/**
+ * The offerings of the BYOK-only provider rules that apply to the organization, from
+ * `organizations.settings.getKiloByokOnlyProviderRules`; see "Providers Kilo does not route to" in
+ * `packages/web-shared/AGENTS.md`.
+ */
+export function kiloByokOnlyOfferings(
+  rules: readonly ByokOnlyProviderMatch[]
+): IsKiloByokOnlyOffering {
+  if (rules.length === 0) return NO_KILO_BYOK_ONLY_OFFERINGS;
+  return (modelId, providerSlug) =>
+    byokOnlyProvidersForModel(rules, modelId).includes(providerSlug);
 }
 
 export const KILO_BYOK_ONLY_OFFERING_DESCRIPTION =

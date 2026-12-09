@@ -47,6 +47,7 @@ export async function setReviewMemoryEnabled(input: {
     await assertAgentConfigCanBeEnabled({
       owner: input.owner,
       platform: input.platform,
+      agentType: 'code_review',
       enabled: input.enabled,
       executor: tx,
     });

@@ -8,7 +8,12 @@ import {
   verifyRuntimeHandle,
 } from '../../src/local-credentials/runtime-handle-store';
 import { identityStoreSandboxGrants } from '../../src/sandbox/store';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { insertAccount, randomHash, TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -45,7 +50,10 @@ async function grant() {
     iat,
     exp: iat + 3_600,
   } satisfies RuntimeHandleBinding;
-  const issued = await identityStoreSandboxGrants(new IdentityStore(app)).issue({
+  const issued = await identityStoreSandboxGrants(
+    new IdentityStore(app),
+    authorityFixture.ports
+  ).issue({
     accountId,
     orgId: null,
     sessionId: binding.sandboxSessionKey,
@@ -67,13 +75,15 @@ describe('UTS runtime handles', () => {
     previous: Buffer | null = null
   ) {
     const row = await new IdentityStore(app).transaction(tx =>
-      issueRuntimeHandle(tx, 'development', hash, previous, binding)
+      issueRuntimeHandle(tx, 'development', hash, previous, binding, null)
     );
     return { rows: row === null ? [] : [row] };
   }
 
   async function verify(hash: Buffer, expiryOnly = false) {
-    return new IdentityStore(app).drizzle(db => verifyRuntimeHandle(db, hash, expiryOnly));
+    return new IdentityStore(app).drizzle(db =>
+      verifyRuntimeHandle(db, authorityFixture.ports, hash, expiryOnly)
+    );
   }
 
   it('binds the live grant and does not extend the deadline or replay a retired connection', async () => {
@@ -118,7 +128,7 @@ describe('UTS runtime handles', () => {
     expect(await verify(firstHash)).toBeNull();
     expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
 
-    await identityStoreSandboxGrants(new IdentityStore(app)).end({
+    await identityStoreSandboxGrants(new IdentityStore(app), authorityFixture.ports).end({
       environment: 'development',
       sessionId: binding.sandboxSessionKey,
       authorizationId: binding.authorizationId,
@@ -161,6 +171,69 @@ describe('UTS runtime handles', () => {
     expect(await verify(hash, true)).toEqual(issued.rows[0].claims);
     expect((await issue(binding, randomHash(), hash)).rows).toEqual([]);
   });
+
+  it('rejects a handle revoked while the live authority read was in flight', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    const iat = Math.floor(Date.now() / 1000);
+    const sessionId = `agent_${randomUUID()}`;
+    const binding = {
+      sessionId,
+      sandboxSessionKey: `${sessionId}:0`,
+      kiloSessionId: `ses_${randomUUID()}`,
+      grantId: randomUUID(),
+      authorizationId: randomUUID(),
+      allocationId: randomUUID(),
+      fence: {
+        plane: 'control',
+        connectionId: randomUUID(),
+        connectionOrdinal: 1,
+        providerInstanceId: randomUUID(),
+        wrapperInstanceId: randomUUID(),
+      },
+      mode: 'contained',
+      nonce: randomHash().toString('base64url'),
+      iat,
+      exp: iat + 3_600,
+    } satisfies RuntimeHandleBinding;
+    const issuedGrant = await identityStoreSandboxGrants(
+      new IdentityStore(app),
+      authorityFixture.ports
+    ).issue({
+      accountId,
+      orgId,
+      sessionId: binding.sandboxSessionKey,
+      authorizationId: binding.authorizationId,
+      allocationId: binding.allocationId,
+      scopes: ['kilo-api:profile.read'],
+      ttlSeconds: 1800,
+      requestedAt: new Date(),
+    });
+    if (issuedGrant.outcome !== 'issued' && issuedGrant.outcome !== 'existing')
+      throw new Error(`sandbox grant refused: ${issuedGrant.outcome}`);
+    const hash = randomHash();
+    const store = new IdentityStore(app);
+    expect(
+      await store.transaction(tx =>
+        issueRuntimeHandle(tx, 'development', hash, null, binding, null)
+      )
+    ).not.toBeNull();
+    const base = authorityFixture.ports;
+    const ports: AuthorityPorts = {
+      // The revocation lands while the authority read is in flight; the final local check runs
+      // after it, so the handle cannot verify on an answer read before the revocation.
+      orgs: async input => {
+        await owner.query(
+          "UPDATE uts.runtime_handles SET expires_at = now() - interval '1 second' WHERE credential_hash = $1",
+          [hash]
+        );
+        return base.orgs(input);
+      },
+      sso: base.sso,
+    };
+    expect(await store.drizzle(db => verifyRuntimeHandle(db, ports, hash, false))).toBeNull();
+  });
 });
 
 it('refuses direct rebinding to another runtime or a backward fence without invalidating the current handle', async () => {
@@ -168,7 +241,7 @@ it('refuses direct rebinding to another runtime or a backward fence without inva
   const store = new IdentityStore(app);
   const hash = randomHash();
   const issued = await store.transaction(tx =>
-    issueRuntimeHandle(tx, 'development', hash, null, binding)
+    issueRuntimeHandle(tx, 'development', hash, null, binding, null)
   );
   expect(issued?.claims.fence).toEqual(binding.fence);
   for (const [changed, constraint] of [
@@ -190,5 +263,7 @@ it('refuses direct rebinding to another runtime or a backward fence without inva
       )
     ).rejects.toMatchObject({ code: '23514', constraint });
   }
-  expect(await store.drizzle(db => verifyRuntimeHandle(db, hash, false))).toEqual(issued?.claims);
+  expect(
+    await store.drizzle(db => verifyRuntimeHandle(db, authorityFixture.ports, hash, false))
+  ).toEqual(issued?.claims);
 });

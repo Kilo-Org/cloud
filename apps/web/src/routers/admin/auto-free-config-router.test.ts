@@ -129,6 +129,7 @@ describe('adminAutoFreeConfigRouter', () => {
         vercel_model_id_overrides: null,
         latest_alias_targets: null,
         preferred_provider_order: null,
+        byok_only_providers: null,
         custom_pricing: null,
       },
     ]);
@@ -143,18 +144,15 @@ describe('adminAutoFreeConfigRouter', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
-  it.each(['provider/paid-model', 'anthropic/claude-sonnet-4:free', 'kilo-auto/free'])(
-    'rejects ineligible model %s',
-    async model => {
-      const caller = await createSessionCallerForUser(admin.id);
-      await expect(
-        caller.admin.autoFreeConfig.set({
-          config: { models: [config.models[0], { model, weight: 1, reasoning: {} }] },
-        })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining(model) });
-      expect(await db.select().from(ai_gateway_config)).toEqual([]);
-    }
-  );
+  it.each(['provider/paid-model', 'kilo-auto/free'])('rejects ineligible model %s', async model => {
+    const caller = await createSessionCallerForUser(admin.id);
+    await expect(
+      caller.admin.autoFreeConfig.set({
+        config: { models: [config.models[0], { model, weight: 1, reasoning: {} }] },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining(model) });
+    expect(await db.select().from(ai_gateway_config)).toEqual([]);
+  });
   it('accepts a public custom LLM saved moments ago and rejects a private one', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     await getCustomLlmsById();

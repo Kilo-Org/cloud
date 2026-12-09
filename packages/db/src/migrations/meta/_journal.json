@@ -3078,8 +3078,127 @@
     {
       "idx": 439,
       "version": "7",
-      "when": 1796650257704,
-      "tag": "0439_routing_usage_hourly",
+      "when": 1796654447345,
+      "tag": "0439_maintenance_windows_notices",
+      "breakpoints": true
+    },
+    {
+      "idx": 440,
+      "version": "7",
+      "when": 1796658131348,
+      "tag": "0440_byok_only_providers",
+      "breakpoints": true
+    },
+    {
+      "idx": 441,
+      "version": "7",
+      "when": 1796660497333,
+      "tag": "0441_github_review_repository_assignments",
+      "breakpoints": true
+    },
+    {
+      "idx": 442,
+      "version": "7",
+      "when": 1796662129765,
+      "tag": "0442_organizations_directory_adopted_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 443,
+      "version": "7",
+      "when": 1796663133344,
+      "tag": "0443_organization_sso_domains",
+      "breakpoints": true
+    },
+    {
+      "idx": 444,
+      "version": "7",
+      "when": 1796665556630,
+      "tag": "0444_cli_sessions_v2_live_roster_fence_search_path",
+      "breakpoints": true
+    },
+    {
+      "idx": 445,
+      "version": "7",
+      "when": 1796683709163,
+      "tag": "0445_cli_session_ingest_scope_revision",
+      "breakpoints": true
+    },
+    {
+      "idx": 446,
+      "version": "7",
+      "when": 1796692684642,
+      "tag": "0446_wonderful_kylun",
+      "breakpoints": true
+    },
+    {
+      "idx": 447,
+      "version": "7",
+      "when": 1796694898922,
+      "tag": "0447_sharp_dorian_gray",
+      "breakpoints": true
+    },
+    {
+      "idx": 448,
+      "version": "7",
+      "when": 1796720604433,
+      "tag": "0448_true_metal_master",
+      "breakpoints": true
+    },
+    {
+      "idx": 449,
+      "version": "7",
+      "when": 1796745712934,
+      "tag": "0449_custom_llm_data_consents",
+      "breakpoints": true
+    },
+    {
+      "idx": 450,
+      "version": "7",
+      "when": 1796748684814,
+      "tag": "0450_user_github_signing_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 451,
+      "version": "7",
+      "when": 1796748685814,
+      "tag": "0451_purge_uts_org_authority_sync_rows",
+      "breakpoints": true
+    },
+    {
+      "idx": 452,
+      "version": "7",
+      "when": 1796769084220,
+      "tag": "0452_drop_uts_org_authority_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 453,
+      "version": "7",
+      "when": 1796810612838,
+      "tag": "0453_byok_kilo_credits_fallback",
+      "breakpoints": true
+    },
+    {
+      "idx": 454,
+      "version": "7",
+      "when": 1796812182305,
+      "tag": "0454_workspace_read_model",
+      "breakpoints": true
+    },
+    {
+      "idx": 455,
+      "version": "7",
+      "when": 1796815568473,
+      "tag": "0455_webhook_events_v2_nullable_bodies",
+      "breakpoints": true
+    },
+    {
+      "idx": 456,
+      "version": "7",
+      "when": 1796830222596,
+      "tag": "0456_auto_routing_usage_hourly",
       "breakpoints": true
     }
   ]

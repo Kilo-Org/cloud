@@ -10,6 +10,7 @@ import type {
   ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
 import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
+import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import type { MintBinding } from '@kilocode/service-token-client';
 import { CLOUD_AGENT_TERMINAL_REASONS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
@@ -62,6 +63,11 @@ export interface SessionInput {
   gateThreshold?: GateThreshold;
   /** Council runs only: inline sub-agents (one per specialist), forwarded to cloud-agent-next. */
   runtimeAgents?: RuntimeAgentInput[];
+  /**
+   * Organization setting: the Cloud Agent compute allocation this review runs
+   * on. Absent keeps the dedicated Kilo review container.
+   */
+  sandboxAllocation?: SandboxAllocation;
 }
 
 export interface CodeReview {

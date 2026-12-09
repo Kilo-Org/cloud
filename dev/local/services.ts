@@ -166,7 +166,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'container-usage-meter': {
     group: 'cloud-agent',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/container-usage-meter',
   },
   'cloudflare-webhook-agent-ingest': {
@@ -246,7 +246,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   'kiloclaw-docker-tcp': { group: 'kiloclaw', dependsOn: [] },
   notifications: {
     group: 'notifications',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts', 'uts-feed'],
     dir: 'services/notifications',
   },
   kiloclaw: {
@@ -679,6 +679,9 @@ function buildServiceDefs(): ServiceDef[] {
           'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
           'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
           'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
+          'NOTIFICATIONS_SENDER_AUTH=sts',
+          'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
+          'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=web',
           'pnpm',
           'run',

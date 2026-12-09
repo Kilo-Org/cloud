@@ -3,8 +3,10 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
 import {
+  ServiceSenderCredentialError,
   isWebStsWorkload,
   type ServiceSenderAuth,
+  serviceSenderCredentialError,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import {
@@ -70,6 +72,17 @@ function resolveSender(variable: SenderSwitch, url: string): ResolvedSender {
 
 const productionSender: ServiceSenderAuth = { kind: 'sts', environment: 'production' };
 
+/**
+ * The local mints whose dispatch path classifies a failed read as a retryable credential
+ * failure: the procedures whose sender failure the Cloud Agent client answers as retryable.
+ * Every other caller keeps the scope-specific base error it had before the switch.
+ */
+const CLASSIFIED_LOCAL_MINT_PROCEDURES: ReadonlySet<string> = new Set([
+  'sendMessageV2',
+  'prepareSession',
+  'initiateFromKilocodeSessionV2',
+]);
+
 async function legacyHeaders() {
   return { 'x-internal-api-key': await readInternalApiSecret() };
 }
@@ -77,31 +90,50 @@ async function legacyHeaders() {
 async function mint(
   variable: SenderSwitch,
   request: CloudAgentScope,
-  resolved: ResolvedSender
+  resolved: ResolvedSender,
+  procedure?: string
 ): Promise<string> {
-  if (resolved === 'local-sts') {
-    // Dynamic on purpose: a legacy deployment never loads the token client. A development read
-    // mints only from the loopback issuer `STS_URL` names, never from production.
-    const { stsCallerToken } = await import('@kilocode/web-shared/lib/sts-service-tokens');
-    const token = await withinBudget(
-      stsCallerToken('development', request).catch(() => {
-        throw new Error(`No STS service token for ${request.scope}; try again`);
+  // Unlike a failed read, a budget timeout is classified only on the send path; every other
+  // caller keeps the budget error.
+  const retryableTimeout = procedure === 'sendMessageV2';
+  try {
+    if (resolved === 'local-sts') {
+      // Dynamic on purpose: a legacy deployment never loads the token client. A development read
+      // mints only from the loopback issuer `STS_URL` names, never from production.
+      const { stsCallerToken, stsTokenFailure } =
+        await import('@kilocode/web-shared/lib/sts-service-tokens');
+      const token = await withinBudget(
+        stsCallerToken('development', request).catch((error: unknown) => {
+          // Only a dispatch path maps this as a retryable credential failure; every other
+          // caller keeps the scope-specific base error it had before the switch.
+          if (procedure !== undefined && CLASSIFIED_LOCAL_MINT_PROCEDURES.has(procedure)) {
+            throw serviceSenderCredentialError(stsTokenFailure(error));
+          }
+          throw new Error(`No STS service token for ${request.scope}; try again`);
+        }),
+        CONTROL_PLANE_UPSTREAM_BUDGET_MS
+      );
+      return `Bearer ${token}`;
+    }
+    const { Authorization } = await withinBudget(
+      serviceSenderHeaders({
+        sender: productionSender,
+        variable,
+        label: 'Cloud Agent Next sender',
+        request,
+        legacyHeaders,
       }),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
     );
-    return `Bearer ${token}`;
+    return Authorization;
+  } catch (error) {
+    // The mint spent the whole control-plane budget, so there is no credential and the request
+    // was never sent. A send can retry it; every other caller keeps the budget error.
+    if (retryableTimeout && error instanceof ServiceFetchTimeoutError) {
+      throw new ServiceSenderCredentialError({ kind: 'unavailable', reason: 'timeout' });
+    }
+    throw error;
   }
-  const { Authorization } = await withinBudget(
-    serviceSenderHeaders({
-      sender: productionSender,
-      variable,
-      label: 'Cloud Agent Next sender',
-      request,
-      legacyHeaders,
-    }),
-    CONTROL_PLANE_UPSTREAM_BUDGET_MS
-  );
-  return Authorization;
 }
 
 const TRPC_SWITCH = 'CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH';
@@ -131,8 +163,10 @@ export async function cloudAgentTrpcHeaders(
       ? procedure === 'prepareSession'
       : procedure === 'initiateFromKilocodeSessionV2' || procedure === 'sendMessageV2');
   const [actionCredential, bypassCredential] = await Promise.all([
-    action && mint(TRPC_SWITCH, action, resolved),
-    bypass ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved) : undefined,
+    action && mint(TRPC_SWITCH, action, resolved, procedure),
+    bypass
+      ? mint(TRPC_SWITCH, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS, resolved, procedure)
+      : undefined,
   ]);
   return {
     ...(actionCredential && { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: actionCredential }),

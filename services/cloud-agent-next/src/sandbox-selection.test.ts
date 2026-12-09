@@ -7,6 +7,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE,
   VERCEL_RUNTIME_UPGRADE_REASON,
   assertSandboxAllocationAvailable,
   assertVercelRuntimeSupports,
@@ -16,6 +17,7 @@ import {
   vercelRuntimeUpgradeReason,
 } from './sandbox-selection.js';
 import { vercelRuntimeBaseDigest } from './byoc/vercel-runtime-base.js';
+import { logger } from './logger.js';
 import { classifySandboxId, selectSandboxForNewSession } from './sandbox-id.js';
 import { appRouter } from './router.js';
 import { ByocCredentialMissingError } from './byoc/vercel-credential-resolver.js';
@@ -652,6 +654,243 @@ describe('Vercel runtime upgrade gate', () => {
     expect(readiness.vercelUnavailableReason).toBeTruthy();
     expect(readiness.vercelUnavailableReason).not.toBe(VERCEL_RUNTIME_UPGRADE_REASON);
   });
+
+  it('does not log a missing Vercel enrollment as an unexpected review lookup failure', async () => {
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
+      fetchByocVercelEnrollmentMock.mockRejectedValue(new ByocCredentialMissingError(owner.orgId));
+      await expect(resolveVercelSelectionReadiness(byocEnv, owner, 'review')).resolves.toEqual({
+        vercelUnavailableReason: 'Vercel compute setup is not ready',
+      });
+      expect(withFields).not.toHaveBeenCalled();
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('logs a generic review lookup failure once and keeps the default fallback', async () => {
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
+      fetchByocVercelEnrollmentMock.mockRejectedValue(new Error('credential service unavailable'));
+      await expect(resolveVercelSelectionReadiness(byocEnv, owner, 'review')).resolves.toEqual({
+        vercelUnavailableReason: 'Vercel compute setup is not ready',
+      });
+      expect(withFields).toHaveBeenCalledTimes(1);
+      expect(withFields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'vercel_selection_readiness_lookup_failed',
+          orgId: owner.orgId,
+        })
+      );
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('does not log a general offer readiness failure', async () => {
+    const withFields = vi.spyOn(logger, 'withFields');
+    try {
+      fetchByocVercelEnrollmentMock.mockRejectedValue(new Error('credential service unavailable'));
+      await expect(resolveVercelSelectionReadiness(byocEnv, owner)).resolves.toEqual({
+        vercelUnavailableReason: 'Vercel compute setup is not ready',
+      });
+      expect(withFields).not.toHaveBeenCalled();
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('gates a review allocation on the snapshot the review tools need', async () => {
+    enrolledWith(await vercelRuntimeBaseDigest());
+    await expect(
+      assertSandboxAllocationAvailable(byocEnv, owner, 'vercel-small', 'github', 'review')
+    ).resolves.toBeUndefined();
+
+    enrolledWith('downloaded-base-v1:older');
+    await expect(
+      assertSandboxAllocationAvailable(byocEnv, owner, 'vercel-small', 'github', 'review')
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: VERCEL_RUNTIME_UPGRADE_REASON });
+    // A caller that needs no review tools keeps the static launch check.
+    await expect(
+      assertSandboxAllocationAvailable(byocEnv, owner, 'vercel-small', 'github')
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['no stored digest', null],
+    ['an older web response', undefined],
+  ] as const)('gates a review allocation with %s', async (_name, runtimeDigest) => {
+    enrolledWith(runtimeDigest);
+    await expect(
+      assertSandboxAllocationAvailable(byocEnv, owner, 'vercel-small', 'github', 'review')
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: VERCEL_RUNTIME_UPGRADE_REASON });
+  });
+});
+
+describe('review offer eligibility', () => {
+  const orgId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+  const admin = { userId: 'oauth/admin', orgId };
+
+  it('does not grant a review from the administrator personal allowlist entry', async () => {
+    const env = { ...configured, SANDBOX_SELECTION_IDS: admin.userId } as Env;
+
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+    });
+    expect(capabilities).toMatchObject({ enabled: false, options: [] });
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        admin,
+        'cloudflare-containers-standard-3',
+        'github',
+        'review'
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // The same administrator keeps their general Cloud Agent offers.
+    expect((await getSandboxSelectionCapabilities(env, admin)).enabled).toBe(true);
+  });
+
+  it('does not offer Kilo-hosted container sizes for a review', async () => {
+    const env = { ...configured, SANDBOX_SELECTION_IDS: orgId } as Env;
+
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+    });
+
+    for (const allocation of [
+      'cloudflare-containers-standard-3',
+      'cloudflare-containers-standard-4',
+    ] as const) {
+      const option = capabilities.options.find(
+        candidate => getSandboxAllocation(candidate.allocation) === allocation
+      );
+      expect(option?.unavailableReason).toBe(KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE);
+      expect(isSandboxAllocationAvailable(capabilities, allocation)).toBe(false);
+    }
+
+    // The same organization keeps both container sizes for general Cloud Agent work.
+    expect(availableOptions(await getSandboxSelectionCapabilities(env, admin))).toEqual([
+      getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+      getSandboxAllocationRequest('cloudflare-containers-standard-4'),
+    ]);
+  });
+
+  it('keeps the policy refusal when billing fails for an organization with no selection', async () => {
+    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      BYOC_VERCEL_IDS: '',
+      BYOC_AWS_IDS: '',
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
+
+    await expect(
+      getSandboxSelectionCapabilities(env, admin, { capability: 'review' })
+    ).resolves.toMatchObject({ enabled: false, options: [] });
+    await expect(
+      assertSandboxAllocationAvailable(
+        env,
+        admin,
+        'cloudflare-containers-standard-3',
+        'github',
+        'review'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Sandbox selection is not enabled for this owner',
+    });
+    expect(getBillingMode).not.toHaveBeenCalled();
+  });
+
+  it('keeps the hosted-size policy reason for a review when billing fails', async () => {
+    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: orgId,
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
+
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+    });
+
+    for (const allocation of [
+      'cloudflare-containers-standard-3',
+      'cloudflare-containers-standard-4',
+    ] as const) {
+      const option = capabilities.options.find(
+        candidate => getSandboxAllocation(candidate.allocation) === allocation
+      );
+      expect(option?.unavailableReason).toBe(KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE);
+    }
+    expect(getBillingMode).not.toHaveBeenCalled();
+
+    // General Cloud Agent offers keep the billing check.
+    const generalEnv = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
+    await expect(getSandboxSelectionCapabilities(generalEnv, admin)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(getBillingMode).toHaveBeenCalledTimes(4);
+  });
+
+  it('never grants a review to a personal owner', async () => {
+    const env = { ...configured, SANDBOX_SELECTION_IDS: '*' } as Env;
+
+    await expect(
+      getSandboxSelectionCapabilities(env, { userId: 'oauth/personal' }, { capability: 'review' })
+    ).resolves.toMatchObject({ enabled: false, options: [] });
+  });
+
+  it('returns no review offer to a paid personal owner, before any billing lookup', async () => {
+    const getBillingMode = vi.fn().mockResolvedValue('paid');
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      CONTAINER_USAGE_METER: { getBillingMode },
+    } as unknown as Env;
+    const personal = { userId: 'oauth/personal' };
+
+    await expect(
+      getSandboxSelectionCapabilities(env, personal, { capability: 'review' })
+    ).resolves.toMatchObject({ enabled: false, options: [] });
+    expect(getBillingMode).not.toHaveBeenCalled();
+
+    // The same personal account keeps its general paid Cloud Agent offers.
+    const general = await getSandboxSelectionCapabilities(env, personal);
+    expect(general.enabled).toBe(true);
+    expect(isSandboxAllocationAvailable(general, 'cloudflare-containers-standard-3')).toBe(true);
+    expect(getBillingMode).toHaveBeenCalled();
+  });
+
+  it('gates an organization Vercel review on the organization enrollment', async () => {
+    const env = {
+      ...configured,
+      SANDBOX_SELECTION_IDS: '',
+      BYOC_VERCEL_IDS: orgId,
+    } as Env;
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId: orgId,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4af',
+      setupStatus: 'ready',
+      runtimeDigest: await vercelRuntimeBaseDigest(),
+    });
+
+    const readiness = await resolveVercelSelectionReadiness(env, admin, 'review');
+    const capabilities = await getSandboxSelectionCapabilities(env, admin, {
+      capability: 'review',
+      ...readiness,
+    });
+
+    expect(readiness).toEqual({});
+    expect(isSandboxAllocationAvailable(capabilities, 'vercel-small')).toBe(true);
+  });
 });
 
 describe('sandbox selection API', () => {
@@ -785,5 +1024,42 @@ describe('sandbox selection API', () => {
       option => getSandboxAllocation(option.allocation) === 'vercel-small'
     );
     expect(vercel?.unavailableReason).toBeTruthy();
+  });
+
+  it('marks a stale Vercel runtime unavailable for a review offer only', async () => {
+    const env = {
+      ...configured,
+      BYOC_VERCEL_IDS: organizationId,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4af',
+      setupStatus: 'ready',
+      runtimeDigest: 'downloaded-base-v1:older',
+    });
+    const input = {
+      kilocodeOrganizationId: organizationId,
+      repositoryType: 'github' as const,
+    };
+
+    const review = await caller(env).getSandboxSelectionOptions({
+      ...input,
+      capability: 'review',
+    });
+    const reviewVercel = review.options.find(
+      option => getSandboxAllocation(option.allocation) === 'vercel-small'
+    );
+    expect(reviewVercel?.unavailableReason).toBe(VERCEL_RUNTIME_UPGRADE_REASON);
+    expect(isSandboxAllocationAvailable(review, 'vercel-small')).toBe(false);
+    // A Kilo-hosted container size is not a review choice either.
+    expect(isSandboxAllocationAvailable(review, 'cloudflare-containers-standard-3')).toBe(false);
+
+    // The general Cloud Agent offer keeps the static launch check and both choices.
+    const general = await caller(env).getSandboxSelectionOptions({
+      kilocodeOrganizationId: organizationId,
+    });
+    expect(isSandboxAllocationAvailable(general, 'vercel-small')).toBe(true);
+    expect(isSandboxAllocationAvailable(general, 'cloudflare-containers-standard-3')).toBe(true);
   });
 });

@@ -1,12 +1,33 @@
-import { eq, sql } from 'drizzle-orm';
+import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { auditClientId } from '../../audit/write';
-import type { UtsDb } from '../../db/client';
-import { accounts, deviceCodes, deviceSessions, refreshGrants } from '../../db/schema';
+import { subjectNotRevoked } from '../../bff/session-queries';
+import { IdentityStoreError, type UtsDb } from '../../db/client';
+import {
+  accounts,
+  deviceCodes,
+  deviceSessions,
+  refreshGrants,
+  thirdPartyClients,
+  thirdPartyConsents,
+  thirdPartyGrantFamilies,
+} from '../../db/schema';
 import { endGrant } from '../../grants/end';
-import { consumeProof, selectTokenScopes } from '../../grants/refresh-queries';
+import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
+import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
+import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
+import {
+  browserSessionSatisfiesOrgSsoById,
+  selectedOrgSsoFromBrowser,
+  selectedOrgSsoRequirement,
+} from '../../subjects/selected-sso';
+import { declaresDeviceGrant } from '../../third-party/store';
+import { base64url } from '../../token/credentials';
+import { accessTokenLifetimeSeconds } from '../../token/mint';
 import { bytes, col, requireInputs } from '../identity-settlement';
 import type { DeviceExchangeInput, DeviceExchangeResult } from '../store';
 import { writeSignInAudit } from '../store-effects';
@@ -20,32 +41,67 @@ const DeviceAuthoritySchema = z.object({
   amr: z.array(z.string()).min(1),
 });
 
+/**
+ * The shared half of the subject advisory lock a reset takes exclusively, keyed exactly as
+ * `grants/codes.ts` keys it (the private helper there is not exported). Taking it before the
+ * device-code row keeps the two statements in one lock order: a reset that wins never waits on
+ * this statement's row, and this statement never reads a code the reset has committed past.
+ */
+function lockSubjectShared(tx: UtsDb, subject: string) {
+  return tx.execute(
+    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
+  );
+}
+
+async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
+  const { rows } = await tx.execute<{ locked: boolean }>(
+    sql`select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked`
+  );
+  return rows[0]?.locked === true;
+}
+
+/** Whether the subject still stands unrevoked as of `issued`, as `grants/codes.ts` asks it. */
+async function subjectIsUnrevoked(tx: UtsDb, accountId: string, issued: SQL): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: accounts.id })
+    .from(accounts)
+    .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, issued)));
+  return row !== undefined;
+}
+
+/**
+ * The device-exchange statement found an organization the pre-read could not answer for: the
+ * approval committed after it. The caller rolls back, resolves the authority outside the
+ * transaction and retries once, so a missing pre-read is never read as a personal grant.
+ */
+export class DeviceAuthorityPrefetchMissing extends Error {
+  constructor(
+    readonly accountId: string,
+    readonly orgId: string,
+    readonly requireSsoAuthority: boolean
+  ) {
+    super('the device grant authority was not prefetched');
+  }
+}
+
 export async function exchangeDeviceCode(
   tx: UtsDb,
-  input: DeviceExchangeInput
+  input: DeviceExchangeInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<DeviceExchangeResult> {
-  const {
-    environment,
-    deviceCodeHash,
-    clientId,
-    clientClass,
-    proof,
-    grantId,
-    refreshTokenHash,
-    device,
-  } = input;
-  requireInputs(
-    environment,
-    deviceCodeHash,
-    clientId,
-    clientClass,
-    proof.jkt,
-    proof.jti,
-    grantId,
-    refreshTokenHash
-  );
-  const jkt = bytes(proof.jkt);
+  const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
+  requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
   const refresh = bytes(refreshTokenHash);
+  const hash = bytes(deviceCodeHash);
+  // The subject is read unlocked first only to name its advisory lock; the locked select below
+  // re-reads the row and decides. A reset takes the same lock exclusively and sweeps approved
+  // codes, so this order means a reset that wins never blocks on the row this statement holds.
+  const [subject] = await tx
+    .select({ accountId: code.accountId })
+    .from(code)
+    .where(eq(code.deviceCodeHash, hash));
+  if (!subject) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (subject.accountId !== null) await lockSubjectShared(tx, subject.accountId);
   const [stored] = await tx
     .select({
       id: code.id,
@@ -62,42 +118,33 @@ export async function exchangeDeviceCode(
       early: sql<boolean>`${code.lastPolledAt} > now() - make_interval(secs => ${code.pollIntervalSeconds})`,
     })
     .from(code)
-    .where(eq(code.deviceCodeHash, bytes(deviceCodeHash)))
+    .where(eq(code.deviceCodeHash, hash))
     .for('update');
   if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant', feedEntries: [] };
-  const retry = stored.status === 'consumed';
-  if (retry) {
-    if (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt)) {
-      const revoked =
-        stored.grantId === null
-          ? null
-          : await endGrant(tx, 'first_party', stored.grantId, 'reuse_detected');
-      if (revoked !== null) {
-        await writeSignInAudit(
-          tx,
-          environment,
-          'ai.kilo.uts.device_code.reused',
-          6003,
-          99,
-          'denied',
-          'grant revoked',
-          revoked,
-          {
-            clientId: await auditClientId(clientId),
-            deviceCodeId: stored.id,
-            grantId: stored.grantId,
-          }
-        );
-      }
-      return {
-        outcome: 'invalid_grant',
-        feedEntries: revoked === null ? [] : await feedEntriesOfTransaction(tx),
-      };
+  if (subject.accountId === null && stored.accountId !== null) {
+    if (!(await tryLockSubjectShared(tx, stored.accountId))) {
+      throw new IdentityStoreError('retryable', {
+        sqlState: '40001',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
     }
-  } else {
+  }
+  const retry = stored.status === 'consumed';
+  if (!retry) {
     if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
+      // A live poll of a first-party code is a DPoP-bound request like the exchange itself: its
+      // proof is consumed here, after the code matched and before any poll state changes, so a
+      // replayed proof cannot advance the interval or the last-poll time. A third-party poll
+      // carries no DPoP proof, and an unknown or refused code spends nothing.
+      if (firstParty !== undefined) {
+        const jkt = bytes(firstParty.proof.jkt);
+        if (!(await consumeProof(tx, jkt, firstParty.proof.jti)))
+          return { outcome: 'dpop_replay', feedEntries: [] };
+      }
       await tx
         .update(code)
         .set({
@@ -113,11 +160,47 @@ export async function exchangeDeviceCode(
       };
     }
   }
+  if (firstParty === undefined) {
+    return await exchangeThirdPartyDeviceCode(tx, input, stored.id, retry, authority);
+  }
+  const { clientClass, device, grantId, proof } = firstParty;
+  const jkt = bytes(proof.jkt);
+  if (retry && (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt))) {
+    const revoked =
+      stored.grantId === null
+        ? null
+        : await endGrant(tx, 'first_party', stored.grantId, 'reuse_detected');
+    if (revoked !== null) {
+      await writeSignInAudit(
+        tx,
+        environment,
+        'ai.kilo.uts.device_code.reused',
+        6003,
+        99,
+        'denied',
+        'grant revoked',
+        revoked,
+        {
+          clientId: await auditClientId(clientId),
+          deviceCodeId: stored.id,
+          grantId: stored.grantId,
+        }
+      );
+    }
+    return {
+      outcome: 'invalid_grant',
+      feedEntries: revoked === null ? [] : await feedEntriesOfTransaction(tx),
+    };
+  }
 
   if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
+  // The approval must still stand as of its own sign-in: a reset that committed after it refuses
+  // the exchange even where the reset's sweep of approved codes is not visible on this row.
+  if (!(await subjectIsUnrevoked(tx, accountId, sql`${authTime}::timestamptz`)))
+    return { outcome: 'invalid_grant', feedEntries: [] };
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)
@@ -170,7 +253,12 @@ export async function exchangeDeviceCode(
       .where(eq(grant.id, grantId))
       .for('update');
     if (current?.status !== 'active') return { outcome: 'invalid_grant', feedEntries: [] };
-    await tx.update(grant).set({ tokenHash: refresh }).where(eq(grant.id, grantId));
+    // The refresh credential is derived from this code and this DPoP key, so a retry arrives with
+    // the hash the grant already holds and writes nothing. Only a grant written under a different
+    // derivation (a code approved before this rule) updates its stored hash here.
+    if (!current.tokenHash.equals(refresh)) {
+      await tx.update(grant).set({ tokenHash: refresh }).where(eq(grant.id, grantId));
+    }
     refreshExpiresAt = current.expires;
     previous = current.tokenHash;
   }
@@ -207,11 +295,171 @@ export async function exchangeDeviceCode(
   return {
     outcome: 'issued',
     subjectId: accountId,
+    grantId,
+    orgRole: null,
     orgId: null,
     authTime: new Date(authTime),
     amr,
     tokenIds,
     scopes: chosen.scopes,
     refreshExpiresAt: new Date(refreshExpiresAt),
+  };
+}
+
+async function exchangeThirdPartyDeviceCode(
+  tx: UtsDb,
+  input: DeviceExchangeInput,
+  id: string,
+  reused: boolean,
+  authority: OrgAuthorityAnswer | null
+): Promise<DeviceExchangeResult> {
+  const { environment, clientId, refreshTokenHash } = input;
+  if (reused) {
+    const accountId = await endGrant(tx, 'third_party', id, 'reuse_detected');
+    if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+    await writeSignInAudit(
+      tx,
+      environment,
+      'ai.kilo.uts.device_code.reused',
+      6003,
+      99,
+      'denied',
+      'grant revoked',
+      accountId,
+      {
+        clientId: await auditClientId(clientId),
+        deviceCodeId: id,
+        grantId: id,
+      }
+    );
+    return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
+  }
+
+  const familyTable = alias(thirdPartyGrantFamilies, 'family');
+  const [family] = await tx
+    .select({
+      accountId: familyTable.accountId,
+      orgId: familyTable.orgId,
+      scopes: familyTable.scopes,
+      authTime: familyTable.authTime,
+      amr: familyTable.amr,
+      browserSessionId: familyTable.selectedSsoBrowserSessionId,
+      connection: familyTable.selectedSsoConnection,
+      organization: familyTable.selectedSsoOrganization,
+      activation: thirdPartyConsents.selectedSsoActivation,
+    })
+    .from(familyTable)
+    .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, familyTable.clientId))
+    .innerJoin(thirdPartyConsents, eq(thirdPartyConsents.id, familyTable.consentId))
+    .where(
+      and(
+        eq(familyTable.id, id),
+        eq(familyTable.clientId, clientId),
+        eq(familyTable.status, 'active'),
+        gt(familyTable.expiresAt, now),
+        eq(thirdPartyClients.status, 'active'),
+        gt(thirdPartyClients.cacheExpiresAt, now),
+        declaresDeviceGrant,
+        eq(thirdPartyConsents.status, 'active')
+      )
+    )
+    .for('update', { of: familyTable });
+  if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
+  const { accountId, orgId, authTime, amr } = family;
+  // An approval that committed after the pre-read leaves no authority for its organization. The
+  // caller must roll back and resolve it: treating that as a personal grant would skip the
+  // organization's live authority entirely.
+  if (orgId !== null && authority === null) {
+    throw new DeviceAuthorityPrefetchMissing(
+      accountId,
+      orgId,
+      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+    );
+  }
+  if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
+    const proof =
+      family.browserSessionId !== null && orgId !== null
+        ? await selectedOrgSsoFromBrowser(
+            tx,
+            authority,
+            family.browserSessionId,
+            accountId,
+            new Date(authTime).toISOString(),
+            orgId
+          )
+        : null;
+    if (
+      !proof ||
+      proof.connection !== family.connection ||
+      proof.organization !== family.organization ||
+      proof.activation !== family.activation
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+  }
+  if (orgId !== null) {
+    // The authorization-code contract stores the activation on the code; a device family carries
+    // the browser session that approved it instead, so re-check that same session's SSO proof
+    // against the organization's current connection (the join is activation-bound).
+    const requirement = selectedOrgSsoRequirement(authority);
+    if (
+      requirement === 'not_member' ||
+      (requirement === 'required' &&
+        (family.browserSessionId === null ||
+          !(await browserSessionSatisfiesOrgSsoById(
+            tx,
+            authority,
+            family.browserSessionId,
+            accountId
+          ))))
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+  }
+  const { active, role } = await grantAuthority(tx, accountId, authority);
+  if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
+  const chosen = selectTokenScopes(family.scopes, input, role);
+  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
+
+  await tx
+    .update(code)
+    .set({ status: 'consumed', consumedAt: now, grantId: id })
+    .where(eq(code.id, id));
+  const deadline = await createThirdPartyRefresh(tx, id, refreshTokenHash);
+  const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
+  await writeSignInAudit(
+    tx,
+    environment,
+    'ai.kilo.uts.grant.created',
+    3002,
+    1,
+    'success',
+    null,
+    accountId,
+    {
+      grantType: 'device_code',
+      clientId: await auditClientId(clientId),
+      clientKind: 'third_party',
+      grantId: id,
+      deviceCodeId: id,
+      refreshRef: base64url(refreshTokenHash.subarray(0, 6)),
+      tokenRefs: tokenIds,
+      scopes: chosen.scopes,
+      audiences: chosen.audiences,
+      tokenLifetimeSeconds: chosen.scopes.map(scope => String(accessTokenLifetimeSeconds(scope))),
+      org: orgId,
+    }
+  );
+  return {
+    outcome: 'issued',
+    grantId: id,
+    subjectId: accountId,
+    orgId,
+    orgRole: role,
+    authTime: new Date(authTime),
+    amr,
+    tokenIds,
+    scopes: chosen.scopes,
+    refreshExpiresAt: new Date(deadline),
   };
 }

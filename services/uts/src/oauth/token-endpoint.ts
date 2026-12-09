@@ -345,7 +345,7 @@ export async function signMinted(
     return oauthError(
       'invalid_grant',
       400,
-      'the grant names no organization, or another role, for its scopes'
+      'the organization binding or role does not match the granted scopes'
     );
   }
   if (accountOnlyRefusal(minted.scopes, minted.orgId, deps.scopes) !== null) {
@@ -589,7 +589,9 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       })
     );
     if (result.outcome !== 'issued')
-      return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
+      return result.outcome === 'temporarily_unavailable'
+        ? temporarilyUnavailable()
+        : refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
     return await completeMint(deps, client, grantId, result, null, 'refresh_token');
   }
 

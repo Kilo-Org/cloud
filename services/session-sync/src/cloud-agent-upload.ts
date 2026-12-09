@@ -6,13 +6,17 @@ import {
   RUNTIME_PROXY_ORIGIN_HEADER,
   type CloudAgentSyncAuthorizationBinding,
   type CloudAgentRunnerAuthorization,
+  type HostedProducer,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { withTimeout } from '@kilocode/worker-utils';
 import type { Principal } from './protocol';
 import { jsonResponse } from './metrics';
+import { clientGeoHashKey, type SessionSyncSecretsEnv } from './secrets';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
-export type CloudAgentUploadEnv = {
+export type CloudAgentUploadEnv = Partial<SessionSyncSecretsEnv> & {
   CLOUD_AGENT_SYNC_AUTH?: CloudAgentSyncAuthorizationBinding;
 };
 
@@ -70,6 +74,24 @@ function principal(authorization: { userID: string; organizationID?: string }): 
   };
 }
 
+/**
+ * The authenticated runtime allocation. Both fields stay optional so an older binding keeps working
+ * on local idle sessions; a hosted write requires both, because a same-allocation wrapper restart
+ * changes only the epoch.
+ */
+function hostedProducer(authorization: HostedProducer): HostedProducer {
+  return {
+    ...(authorization.allocationID === undefined
+      ? {}
+      : { allocationID: authorization.allocationID }),
+    ...(authorization.producerEpoch === undefined
+      ? {}
+      : { producerEpoch: authorization.producerEpoch }),
+  };
+}
+
+export type CloudAgentUpload = { principal: Principal; hostedProducer: HostedProducer };
+
 export async function exchangeCloudAgentUpload(
   token: string,
   organizationID: string | undefined,
@@ -100,7 +122,7 @@ export async function exchangeCloudAgentUpload(
 export async function authorizeCloudAgentUpload(
   request: Request,
   env: CloudAgentUploadEnv
-): Promise<Principal | Response | undefined> {
+): Promise<CloudAgentUpload | Response | undefined> {
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token || !isCloudAgentSyncHandle(token)) return undefined;
   const url = new URL(request.url);
@@ -112,14 +134,19 @@ export async function authorizeCloudAgentUpload(
     sessionID,
     originProof: request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER) ?? undefined,
   });
-  return authorization instanceof Response ? authorization : principal(authorization);
+  if (authorization instanceof Response) return authorization;
+  return {
+    principal: principal(authorization),
+    hostedProducer: hostedProducer(authorization),
+  };
 }
 
 export async function authorizeCloudAgentPresenceRunner(
   request: Request,
   env: CloudAgentUploadEnv,
   handle: string,
-  role: 'viewer' | 'runner' | 'controller'
+  role: 'viewer' | 'runner' | 'controller',
+  ctx?: SecretsExecutionContext
 ): Promise<
   | {
       principal: Principal;
@@ -128,8 +155,20 @@ export async function authorizeCloudAgentPresenceRunner(
     }
   | Response
 > {
+  // The context is built only when a rejection is logged, and the line is scheduled rather than
+  // awaited: a cold STS bundle must not delay the refusal it describes. A minted ticket costs
+  // nothing at all.
   const reject = (status: number, code: string, reason: string, message: string) => {
-    console.warn({ event: 'cloud_agent_presence_runner_denied', reason, code });
+    const log = (async () => {
+      console.warn({
+        event: 'cloud_agent_presence_runner_denied',
+        reason,
+        code,
+        ...(await clientGeoContext(request, { hashKey: await clientGeoHashKey(env, ctx) })),
+      });
+    })();
+    if (ctx !== undefined) ctx.waitUntil(log);
+    else void log;
     return failure(status, code, message);
   };
   const invalid = (reason: string) =>

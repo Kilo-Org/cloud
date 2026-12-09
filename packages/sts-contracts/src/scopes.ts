@@ -452,6 +452,11 @@ export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
   scope: 'session-ingest:session-rename.notify',
 } as const;
 
+export const STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:workspace-updates.notify',
+} as const;
+
 export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
   audience: 'session-ingest',
   scope: 'session-ingest:security-analysis.result.read',
@@ -508,6 +513,27 @@ export const STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL = {
 export const STS_SESSION_SYNC_INTERNAL_CALL = {
   audience: 'session-sync',
   scope: 'session-sync:internal.call',
+} as const;
+
+/**
+ * The Cloud Agent control plane owns the hosted session lifecycle in Session Sync: it precreates a
+ * session before a sandbox exists, moves the producer lease on sandbox replacement, updates hosted
+ * metadata, and brokers deletion (`/internal/sessions/:id/*`). Only `cloud-agent-next` may send it:
+ * the web app has no hosted lifecycle authority of its own.
+ */
+export const STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE = {
+  audience: 'session-sync',
+  scope: 'session-sync:hosted-lifecycle.write',
+} as const;
+
+/**
+ * The web app and the Cloud Agent control plane read one user's compact session summary index
+ * (`/internal/users/:userID/sessions/*`) instead of fanning out to per-session objects. Only those
+ * two workloads may send it.
+ */
+export const STS_SESSION_SYNC_SUMMARIES_READ = {
+  audience: 'session-sync',
+  scope: 'session-sync:summaries.read',
 } as const;
 
 /**
@@ -810,6 +836,31 @@ export const STS_WEB_MODELS_HEALTH_READ = {
 
 export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
 
+/** The `web-health-check` Worker probes the web app's uptime endpoint (`GET /api/up`). */
+export const STS_WEB_UPTIME_READ = { audience: 'web', scope: 'web:uptime.read' } as const;
+
+/** The `web-health-check` Worker probes the code review health endpoint (`GET /api/code-reviews/up`). */
+export const STS_WEB_CODE_REVIEWS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:code-reviews-health.read',
+} as const;
+
+/** The `web-health-check` Worker probes the Cloud Agent dispatch health endpoint. */
+export const STS_WEB_DISPATCH_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:dispatch-health.read',
+} as const;
+
+/**
+ * The three web health endpoints state their own verdict in this header beside the HTTP status
+ * they have always answered with, so a reader never mistakes a status some earlier layer produced
+ * (a refused credential, a key-set fault) or a response that completed without a verdict for the
+ * endpoint's answer.
+ */
+export const WEB_HEALTH_OUTCOME_HEADER = 'x-kilo-health-outcome';
+
+export type WebHealthOutcome = 'healthy' | 'unhealthy' | 'indeterminate';
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',
@@ -850,6 +901,27 @@ export const STS_UTS_ACCOUNTS_READ = {
 export const STS_UTS_GRANTS_LIVE_READ = {
   audience: 'uts',
   scope: 'uts:grants.live.read',
+} as const;
+
+/**
+ * The web admin console removes one UTS signing key
+ * (`POST /internal/keys/revoke-kid`, design 5.7) after a passkey step-up. Only the production
+ * `web` workload is granted it; UTS checks the workload, the scope and the environment again.
+ */
+export const STS_UTS_KEYS_REVOKE_KID = {
+  audience: 'uts',
+  scope: 'uts:keys.revoke-kid',
+} as const;
+
+/**
+ * The web admin console lifts one account's credential-recovery quarantine
+ * (`POST /internal/recovery/clear`, 0051) after the admin console's target-bound passkey step-up.
+ * Only the production `web` workload is granted it; UTS checks the workload, the scope and the
+ * environment again.
+ */
+export const STS_UTS_RECOVERY_CLEAR = {
+  audience: 'uts',
+  scope: 'uts:recovery.clear',
 } as const;
 
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
@@ -927,7 +999,8 @@ export const STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ = {
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
  * reserved denied probe. The UTS scopes are those UTS and its feed accept from a service: the web
  * app reads the revocation feed and ends or revokes a subject's sessions and credentials;
- * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange; `uts:accounts.import` and
+ * `uts:token-exchange` authenticates kilo-mcp's RFC 8693 exchange and the web app's exchange of a
+ * user's installation-bound bot work grant; `uts:accounts.import` and
  * `uts:accounts.read` are the web app's one-account import and its existence read (D151). The
  * service-only scopes of phase 4 are the Secure Proxy forward (`STS_SECURE_PROXY_FORWARD`), the
  * usage publish to Usage Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app
@@ -978,10 +1051,15 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_BOT_LINK_VALIDATE.scope,
       'web:uts-sign-in.resolve',
       'web:uts-sign-in.create',
+      'web:uts-sso.resolve',
+      'web:uts-orgs.list',
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
       STS_WEB_MODELS_HEALTH_READ.scope,
+      STS_WEB_UPTIME_READ.scope,
+      STS_WEB_CODE_REVIEWS_HEALTH_READ.scope,
+      STS_WEB_DISPATCH_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
       STS_WEB_PAGES_AUTH_EXCHANGE.scope,
@@ -1004,6 +1082,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:bot-token.mint',
       'uts:ci-bot-account.provision',
       'uts:workflow-token.mint',
+      'uts:workflow-grant.migrate-git-forge',
+      STS_UTS_KEYS_REVOKE_KID.scope,
+      STS_UTS_RECOVERY_CLEAR.scope,
       'uts:work-grant.revoke',
       'uts:work-grant.derive',
       'uts:work-grant.runtime',
@@ -1108,13 +1189,20 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+      STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY.scope,
       STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
     ],
   },
   'model-eval-ingest': {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],
   },
-  'session-sync': { scopes: [STS_SESSION_SYNC_INTERNAL_CALL.scope] },
+  'session-sync': {
+    scopes: [
+      STS_SESSION_SYNC_INTERNAL_CALL.scope,
+      STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
+      STS_SESSION_SYNC_SUMMARIES_READ.scope,
+    ],
+  },
   notifications: {
     scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope],
   },
@@ -1159,6 +1247,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD.scope,
     ],
   },
+  // STS's own internal secret-CRUD routes (`secret-crud.ts`); only the `web` workload's
+  // production grant may mint it, and STS verifies the token on those routes itself.
+  sts: { scopes: ['sts:secret-crud'] },
 };
 
 /** Whether `scope` is registered under `audience`. Inherited object keys never match. */

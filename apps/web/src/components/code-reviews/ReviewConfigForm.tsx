@@ -44,6 +44,7 @@ import {
   defaultCouncilSelections,
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
+import type { CodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
@@ -75,6 +76,7 @@ import {
 } from './RepositoryOverrideCards';
 import { CodeReviewActionRequiredAlert } from './CodeReviewActionRequiredAlert';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
+import { CodeReviewComputeField } from './CodeReviewComputeField';
 import { parseGuidelineSourceRepositories } from './guideline-source-repositories';
 import { GlobalSkipBranchesEditor } from './BranchExclusions';
 import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
@@ -169,7 +171,6 @@ export function ReviewConfigForm({
     ? `/organizations/${organizationId}/code-reviews/review-md`
     : '/code-reviews/review-md';
 
-  // Fetch current config
   const organizationConfigQuery = useQuery({
     ...trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
       organizationId: organizationId ?? '',
@@ -187,7 +188,6 @@ export function ReviewConfigForm({
     refetch,
   } = organizationId ? organizationConfigQuery : personalConfigQuery;
 
-  // Fetch repositories based on platform (cached by default)
   const {
     data: repositoriesData,
     isLoading: isLoadingRepositories,
@@ -212,7 +212,6 @@ export function ReviewConfigForm({
           })
   );
 
-  // Refresh repositories hook
   const { refresh: refreshRepositories, isRefreshing: isRefreshingRepos } = useRefreshRepositories({
     getRefreshQueryOptions: useCallback(
       () =>
@@ -258,13 +257,11 @@ export function ReviewConfigForm({
     ),
   });
 
-  // Fetch available models
   const { modelOptions, isLoadingModels } = useOrganizationModels(
     organizationId,
     'shared_services'
   );
 
-  // Local state
   const [isEnabled, setIsEnabled] = useState(false);
   const [reviewStyle, setReviewStyle] = useState<'strict' | 'balanced' | 'lenient' | 'roast'>(
     'balanced'
@@ -281,7 +278,6 @@ export function ReviewConfigForm({
   const [gateThreshold, setGateThreshold] = useState<'off' | 'all' | 'warning' | 'critical'>('off');
   const [repositorySelectionMode, setRepositorySelectionMode] = useState<'all' | 'selected'>('all');
   const [selectedRepositoryIds, setSelectedRepositoryIds] = useState<number[]>([]);
-  // Per-repository model overrides keyed by repository id.
   const [repositoryModelOverrides, setRepositoryModelOverrides] = useState<
     Map<number, RepositoryModelOverrideValue>
   >(new Map());
@@ -314,23 +310,24 @@ export function ReviewConfigForm({
   const [skipBotPullRequests, setSkipBotPullRequests] = useState(true);
   // Default off. Only offered on a platform whose adapter can prove thread ownership.
   const [autoResolveFixedThreads, setAutoResolveFixedThreads] = useState(false);
+  // Organization compute choice; null keeps the dedicated Kilo review container.
+  const [sandboxAllocation, setSandboxAllocation] = useState<CodeReviewSandboxAllocation | null>(
+    null
+  );
   // GitLab-specific: auto-configure webhooks
   const [autoConfigureWebhooks, setAutoConfigureWebhooks] = useState(true);
   // Webhook sync result from last save or explicit setup
   const [webhookSyncResult, setWebhookSyncResult] = useState<WebhookSyncSummary | null>(null);
-  // Manual webhook configuration state
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
   const [regeneratedSecret, setRegeneratedSecret] = useState<string | null>(null);
 
-  // Get webhook URL for GitLab
   const webhookUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/api/webhooks/gitlab`
       : '/api/webhooks/gitlab';
 
-  // Available thinking effort variants for the selected model
   const availableVariants = useMemo(
     () => modelOptions.find(model => model.id === selectedModel)?.variants ?? [],
     [modelOptions, selectedModel]
@@ -359,7 +356,6 @@ export function ReviewConfigForm({
   const hasSavedCustomInstructions = savedCustomInstructions.trim().length > 0;
   const hasUnsavedCustomInstructionEdits = customInstructions !== savedCustomInstructions;
 
-  // Reset thinking effort when the model changes and the current selection is invalid
   useEffect(() => {
     if (isLoadingModels) return;
     if (thinkingEffort && !availableVariants.includes(thinkingEffort)) {
@@ -451,7 +447,6 @@ export function ReviewConfigForm({
     }
   };
 
-  // Update local state when config loads
   useEffect(() => {
     if (configData) {
       setIsEnabled(configData.isEnabled);
@@ -517,10 +512,10 @@ export function ReviewConfigForm({
       setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
       setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
       setAutoResolveFixedThreads(configData.autoResolveFixedThreads ?? false);
+      setSandboxAllocation(configData.sandboxAllocation ?? null);
     }
   }, [configData, isGitLab]);
 
-  // Organization mutations
   const orgToggleMutation = useMutation(
     trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
       onSuccess: async data => {
@@ -539,7 +534,6 @@ export function ReviewConfigForm({
   const orgSaveMutation = useMutation(
     trpc.organizations.reviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async data => {
-        // Handle webhook sync result for GitLab
         if (data.webhookSync) {
           setWebhookSyncResult(data.webhookSync);
           const { created, updated, deleted, errors } = data.webhookSync;
@@ -567,7 +561,6 @@ export function ReviewConfigForm({
     })
   );
 
-  // Personal mutations
   const personalToggleMutation = useMutation(
     trpc.personalReviewAgent.toggleReviewAgent.mutationOptions({
       onSuccess: async data => {
@@ -586,7 +579,6 @@ export function ReviewConfigForm({
   const personalSaveMutation = useMutation(
     trpc.personalReviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async data => {
-        // Handle webhook sync result for GitLab
         if (data.webhookSync) {
           setWebhookSyncResult(data.webhookSync);
           const { created, updated, deleted, errors } = data.webhookSync;
@@ -915,6 +907,11 @@ export function ReviewConfigForm({
       ...(guidelineSources !== null ? { reviewGuidelineSourceRepositories: guidelineSources } : {}),
       ...(!isGitLab ? { skipBotPullRequests } : {}),
       ...(supportsAutoResolveFixedThreads(platform) ? { autoResolveFixedThreads } : {}),
+      // Only a changed choice needs validation. Sending an unchanged saved value
+      // would let a retired offer block an unrelated settings save.
+      ...(organizationId && sandboxAllocation !== (configData?.sandboxAllocation ?? null)
+        ? { sandboxAllocation }
+        : {}),
       ...(councilAvailableForOwner
         ? {
             council: councilPayload,
@@ -984,7 +981,11 @@ export function ReviewConfigForm({
       </CardHeader>
       <CardContent>
         <div className="space-y-8">
-          <CodeReviewComputeNotice organizationId={organizationId} />
+          <CodeReviewComputeNotice
+            organizationId={organizationId}
+            repositoryType={platform}
+            allocation={sandboxAllocation}
+          />
           {configData?.actionRequired && (
             <CodeReviewActionRequiredAlert
               actionRequired={configData.actionRequired}
@@ -1013,6 +1014,16 @@ export function ReviewConfigForm({
 
           {/* Configuration Fields */}
           <div className={cn('space-y-8', !isEnabled && 'pointer-events-none opacity-50')}>
+            {/* Organization compute choice. Personal settings never render it. */}
+            {organizationId && (
+              <CodeReviewComputeField
+                organizationId={organizationId}
+                repositoryType={platform}
+                savedAllocation={configData?.sandboxAllocation ?? null}
+                value={sandboxAllocation}
+                onChange={setSandboxAllocation}
+              />
+            )}
             {/* Review scope — which repositories get automatic reviews. Adding or removing
                 a per-repository override below never changes this list. */}
             <section

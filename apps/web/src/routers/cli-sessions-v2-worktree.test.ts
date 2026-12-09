@@ -156,6 +156,7 @@ jest.mock('@/lib/integrations/platforms/github/batch-review-decisions', () => ({
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn(),
+  queueWorkspaceUpdates: jest.fn(),
 }));
 
 jest.mock('next/server', () => ({
@@ -181,6 +182,7 @@ const ownershipRow = {
   profile_id: null,
   cloud_agent_session_scope_id: null,
   cloud_agent_worktree_id: WORKTREE_ID,
+  ingest_scope_revision: null,
   created_on_platform: 'cloud-agent-web',
   git_url: null,
   git_branch: null,

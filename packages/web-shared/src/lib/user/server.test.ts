@@ -55,6 +55,7 @@ import {
   device_sessions,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
@@ -1078,9 +1079,8 @@ describe('getUserFromAuth', () => {
     });
     const organization = await createTestOrganization('API Token SSO Domain Org', user.id, 0);
     await db
-      .update(organizations)
-      .set({ sso_domain: ssoDomain })
-      .where(eq(organizations.id, organization.id));
+      .insert(organization_sso_domains)
+      .values({ organization_id: organization.id, domain: ssoDomain });
 
     const token = signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS });
     mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));

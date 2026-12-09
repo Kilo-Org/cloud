@@ -12,6 +12,7 @@ import {
   assertInviteeAddressIsAvailable,
   inviteUserToOrganization,
   getAcceptInviteUrl,
+  hashOrganizationInviteToken,
   lockOrganizationMembershipMutation,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   ORGANIZATION_MISSING_MESSAGE,
@@ -71,7 +72,8 @@ import {
   resetInviteEmailForResend,
 } from '@kilocode/db/external-side-effect-outbox';
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -879,7 +881,6 @@ export const organizationsMembersRouter = createTRPCRouter({
           },
         },
         async () => {
-          // Get organization details
           const organization = await getOrganizationById(organizationId);
           if (!organization) {
             throw new TRPCError({
@@ -999,7 +1000,6 @@ export const organizationsMembersRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, inviteId } = input;
 
-      // Find the invitation
       const [invitation] = await db
         .select()
         .from(organization_invitations)
@@ -1075,7 +1075,6 @@ export const organizationsMembersRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, inviteId } = input;
 
-      // Find the invitation
       const [invitation] = await db
         .select()
         .from(organization_invitations)
@@ -1124,17 +1123,40 @@ export const organizationsMembersRouter = createTRPCRouter({
         ownerAuthority,
         { inviteRole: invitation.role },
         async () => {
-          // Reset the existing outbox row rather than inserting a second one. The
-          // reset fences on the invitation still being valid, so a concurrent
-          // revoke (or a missing row) matches zero rows — refuse rather than
+          // A resend starts a fresh link: the stored digest changes with the
+          // URL, so the previous link stops working. One transaction rotates
+          // the token and writes the new URL into the existing outbox row,
+          // rather than inserting a second row. The reset fences on the
+          // invitation still being valid and on the row not being mid-send, so
+          // a concurrent revoke or send matches zero rows — refuse rather than
           // report a queued resend that never happened.
-          const reset = await resetInviteEmailForResend(db, inviteId);
-          if (reset === null) {
-            throw new TRPCError({
+          const conflict = () =>
+            new TRPCError({
               code: 'CONFLICT',
               message: 'This invitation can no longer be resent',
             });
-          }
+          await db.transaction(async tx => {
+            const token = randomUUID();
+            const [rotated] = await tx
+              .update(organization_invitations)
+              .set({ token, token_hash: hashOrganizationInviteToken(token) })
+              .where(
+                and(
+                  eq(organization_invitations.id, inviteId),
+                  isNull(organization_invitations.accepted_at),
+                  gt(organization_invitations.expires_at, sql`NOW()`)
+                )
+              )
+              .returning({ id: organization_invitations.id });
+            if (!rotated) throw conflict();
+            // Throw inside the transaction: a null reset must roll back the
+            // rotation so the previous invite link stays valid.
+            if (
+              (await resetInviteEmailForResend(tx, inviteId, getAcceptInviteUrl(token))) === null
+            ) {
+              throw conflict();
+            }
+          });
 
           return successResult({
             updated: inviteId,

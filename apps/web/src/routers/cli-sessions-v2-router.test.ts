@@ -49,6 +49,7 @@ import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
 } from '@/lib/session-ingest-client';
+import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
@@ -57,6 +58,10 @@ import {
 } from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import {
+  SessionIngestCredentialUnavailableError,
+  isExpectedSessionIngestCredentialFailure,
+} from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
@@ -139,6 +144,7 @@ jest.mock('next/server', () => {
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn().mockResolvedValue({ delivered: true }),
+  queueWorkspaceUpdates: jest.fn(),
 }));
 
 jest.mock('@sentry/nextjs', () => {
@@ -931,6 +937,35 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('caps the transcript read at the remaining mobile procedure window', async () => {
+      fetchSessionMessagesPage.mockResolvedValueOnce({
+        kiloSessionId: sessionId,
+        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      });
+      const caller = await createCallerForUser(regularUser.id, {
+        controlPlaneStartedAt: performance.now() - 7_000,
+      });
+
+      await caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 });
+
+      const options = fetchSessionMessagesPage.mock.calls[0]?.[2] as
+        | { budgetMs?: number }
+        | undefined;
+      expect(options?.budgetMs).toBeGreaterThan(0);
+      expect(options?.budgetMs).toBeLessThanOrEqual(1_100);
+    });
+
+    it('maps two exhausted connects to the retryable SERVICE_UNAVAILABLE', async () => {
+      fetchSessionMessagesPage.mockRejectedValueOnce(
+        new ServiceFetchTimeoutError(8_000, 8_000, 'fetch_headers')
+      );
+
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    });
+
     describe.each(['direct', 'prefetch'] as const)('%s transcript read', surface => {
       it.each(['credential', 'fetch_headers', 'response_body'] as const)(
         'recovers from a %s timeout without losing history',
@@ -1624,6 +1659,41 @@ describe('cli-sessions-v2-router', () => {
       });
       // The timeout stays attributable rather than being swallowed.
       expect(rejection.cause).toBe(timeoutError);
+    });
+
+    it('records a retryable worker 503 in one line without a session or input value', async () => {
+      const unavailable = new SessionIngestUnavailableError(7);
+      fetchSessionMessagesPage.mockRejectedValueOnce(unavailable);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const rejection = await caller.cliSessionsV2
+          .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+          .catch(err => err);
+
+        expect(rejection).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Failed to fetch session messages page',
+        });
+        expect(rejection.cause).toBe(unavailable);
+        expect(log).toHaveBeenCalledTimes(1);
+        const line = String(log.mock.calls[0]?.[0]);
+        expect(JSON.parse(line)).toEqual({
+          type: 'session_ingest_unavailable',
+          procedure: 'cliSessionsV2.getSessionMessagesPage',
+          endpoint: 'messagesPage',
+          cause: 'SessionIngestUnavailableError',
+          retryAfterSeconds: 7,
+        });
+        expect(line).not.toContain(sessionId);
+        expect(line).not.toContain(regularUser.id);
+        expect(errorLog).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+        errorLog.mockRestore();
+      }
     });
 
     it('rejects a continuation cursor without a positive limit', async () => {
@@ -5381,6 +5451,38 @@ describe('cli-sessions-v2-router', () => {
         .from(cli_sessions_v2)
         .where(eq(cli_sessions_v2.session_id, sessionId));
       expect(persisted?.title).toBe('still renamed');
+    });
+
+    it('reports a rate-limited credential as its own error instead of the dropped caller answer', async () => {
+      const rateLimited = new SessionIngestCredentialUnavailableError('mint', 'rate_limited', 34);
+      jest.mocked(sessionIngestUserCredential).mockRejectedValueOnce(rateLimited);
+
+      const caller = await createCallerForUser(regularUser.id);
+      const result = await caller.cliSessionsV2.rename({
+        session_id: sessionId,
+        title: 'rate limited rename',
+      });
+
+      expect(result).toEqual({ title: 'rate limited rename' });
+      await flushAfterCallbacks();
+
+      expect(mockedNotifyCliSessionRenamed).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      const [captured, context] = mockedCaptureException.mock.calls[0]!;
+      expect((captured as Error).name).toBe('SessionIngestRenameNotifySkippedError');
+      expect((captured as Error).cause).toBe(rateLimited);
+      expect(context).toEqual({
+        tags: {
+          source: 'cli-sessions-v2-router',
+          endpoint: 'rename-notify',
+          credential_stage: 'mint',
+          credential_reason: 'rate_limited',
+        },
+        extra: { sessionId },
+      });
+      // The server Sentry beforeSend evaluates this value: the report is not the class
+      // it drops for the caller's expected answer.
+      expect(isExpectedSessionIngestCredentialFailure(captured)).toBe(false);
     });
 
     it('does not notify when the session is not found', async () => {

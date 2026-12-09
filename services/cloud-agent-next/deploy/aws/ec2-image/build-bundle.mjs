@@ -9,7 +9,11 @@ import { parseArgs } from 'node:util';
 
 const image = new URL('./', import.meta.url);
 const runtime = new URL('../runtime/', import.meta.url);
-const entry = fileURLToPath(new URL('../../../../sandbox-egress/src/stack-proxy.ts', image));
+const proxyEntry = fileURLToPath(new URL('../../../../sandbox-egress/src/stack-proxy.ts', image));
+const claimEntry = fileURLToPath(new URL('../../../../sandbox-egress/src/proxy-claim.ts', image));
+const updaterEntry = fileURLToPath(
+  new URL('../../../../sandbox-egress/src/proxy-updater.ts', image)
+);
 
 /** Every file of the release layer, installed by `install` on a base image build host. */
 export const BUNDLE_FILES = [
@@ -17,16 +21,24 @@ export const BUNDLE_FILES = [
   'kilo-role',
   'netplan.yaml',
   'pin-resolver',
+  'run-proxy',
+  'release-keys.json',
+  'sysctl-kilo-proxy.conf',
   'timesyncd.conf',
   'kilo-role.service',
   'kilo-proxy.service',
   'kilo-proxy-dns.service',
   'kilo-proxy-resolver.service',
+  'kilo-proxy-claim.service',
+  'kilo-proxy-signal.service',
+  'kilo-proxy-reclaim.service',
+  'kilo-proxy-reclaim.timer',
+  'kilo-proxy-updater.service',
+  'kilo-proxy-updater.timer',
   'kilo-sandbox.service',
 ];
 export const RUNTIME_FILES = ['launch-document.mjs', 'sandbox-launch.mjs'];
-const BUILT_FILES = ['stack-proxy.mjs'];
-
+const BUILT_FILES = ['stack-proxy.mjs', 'proxy-claim.mjs', 'proxy-updater.mjs'];
 async function hash(path) {
   const digest = createHash('sha256');
   for await (const chunk of createReadStream(path)) digest.update(chunk);
@@ -64,7 +76,7 @@ async function runtimeArchives(root, releases) {
 }
 
 /** `runtimeStore` names a directory with the runtime bucket layout and the releases to bake. */
-export async function buildBundle(output, runtimeStore) {
+export async function buildBundle(output, runtimeStore, options = {}) {
   const destination = resolve(output);
   const archives = await runtimeArchives(runtimeStore.root, runtimeStore.releases);
   const temporary = await mkdtemp(join(tmpdir(), 'kilo-ec2-image-'));
@@ -74,15 +86,24 @@ export async function buildBundle(output, runtimeStore) {
       ...BUNDLE_FILES.map(name => copyFile(new URL(name, image), join(temporary, name))),
       ...RUNTIME_FILES.map(name => copyFile(new URL(name, runtime), join(temporary, name))),
     ]);
+    if (options.releaseKeys) {
+      await copyFile(resolve(options.releaseKeys), join(temporary, 'release-keys.json'));
+    }
     await mkdir(join(temporary, 'runtime'));
     await Promise.all(
       [...archives].map(([name, source]) => copyFile(source, join(temporary, name)))
     );
-    execFileSync(
-      'bun',
-      ['build', entry, '--target=node', '--outfile=' + join(temporary, 'stack-proxy.mjs')],
-      { stdio: ['ignore', 'ignore', 'inherit'] }
-    );
+    for (const [source, outName] of [
+      [proxyEntry, 'stack-proxy.mjs'],
+      [claimEntry, 'proxy-claim.mjs'],
+      [updaterEntry, 'proxy-updater.mjs'],
+    ]) {
+      execFileSync(
+        'bun',
+        ['build', source, '--target=node', '--outfile=' + join(temporary, outName)],
+        { stdio: ['ignore', 'ignore', 'inherit'] }
+      );
+    }
     const content = [...BUNDLE_FILES, ...RUNTIME_FILES, ...BUILT_FILES, ...archives.keys()];
     const manifest = await Promise.all(
       content.map(async name => `${await hash(join(temporary, name))}  ${name}`)
@@ -111,13 +132,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         out: { type: 'string' },
         runtime: { type: 'string' },
         release: { type: 'string', multiple: true },
+        'release-keys': { type: 'string' },
       },
     });
     if (!values.out || !values.runtime) throw new Error('Missing arguments');
-    const bundle = await buildBundle(values.out, {
-      root: values.runtime,
-      releases: values.release ?? [],
-    });
+    const bundle = await buildBundle(
+      values.out,
+      {
+        root: values.runtime,
+        releases: values.release ?? [],
+      },
+      { releaseKeys: values['release-keys'] }
+    );
     console.log(JSON.stringify(bundle));
   } catch (error) {
     console.error(

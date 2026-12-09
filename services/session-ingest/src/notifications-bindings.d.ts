@@ -31,6 +31,8 @@ declare global {
     };
     UTS_FEED?: UtsFeedBinding;
     PUSH_SINK_MODE?: string;
+    STS_ISSUER?: string;
+    SECRETS_SOURCE?: string;
     APNS_TEAM_ID?: string;
     APNS_KEY_ID?: string;
     APNS_TOPIC?: string;

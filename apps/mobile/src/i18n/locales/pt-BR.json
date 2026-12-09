@@ -3819,7 +3819,8 @@
       "alreadyMember": "Esta pessoa já é membro desta organização.",
       "seatsFull": "Todos os assentos estão em uso ({{used}}/{{total}}). Peça a um proprietário da organização que adicione assentos antes de convidar mais membros.",
       "seatsFullCanInviteBilling": "Todos os assentos estão em uso ({{used}}/{{total}}). Você ainda pode convidar gerentes de cobrança, que não ocupam um assento.",
-      "noSeatsAvailable": "Todos os assentos estão em uso. Peça a um proprietário da organização que adicione assentos antes de convidar mais membros."
+      "noSeatsAvailable": "Todos os assentos estão em uso. Peça a um proprietário da organização que adicione assentos antes de convidar mais membros.",
+      "oneTimeLinkNote": "Compartilhe ou copie este link de convite antes de fechar."
     },
     "invoices": {
       "downloadA11y": "Baixar fatura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4033,7 +4034,9 @@
     "retryableAdmission": "Não foi possível verificar este dispositivo. Tente novamente.",
     "couldNotOpenBrowser": "Não foi possível abrir o navegador. Tente novamente.",
     "signInTimedOut": "O tempo para fazer login esgotou. Tente novamente.",
-    "tooManySignInAttempts": "Muitas tentativas de login. Aguarde e tente novamente."
+    "tooManySignInAttempts": "Muitas tentativas de login. Aguarde e tente novamente.",
+    "emailLinkSent": "Enviamos um link de login para o seu email. Abra-o para entrar ou use '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Os códigos de login estão temporariamente indisponíveis para este email. Use o link de login na sua caixa de entrada ou '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

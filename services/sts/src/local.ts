@@ -22,6 +22,7 @@ export {
   DenialDO,
   DeployTokenDO,
   GithubAppTokenDO,
+  SecretCrudDO,
   SignerDO,
   TokenKeySetDO,
   TokenSignerDO,

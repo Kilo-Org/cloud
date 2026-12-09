@@ -438,19 +438,27 @@ describe('sandbox preset input boundaries', () => {
     expect(StartSessionInput.parse(baseStartInput).runtime).toBeUndefined();
   });
 
-  it.each(['devcontainer', 'code-review'] as const)(
-    'rejects structured allocation combined with %s routing',
-    routing => {
-      const sandboxAllocation = getSandboxAllocationRequest('vercel-small');
-      expect(
-        PrepareSessionInput.safeParse({
-          ...prepare,
-          sandboxAllocation,
-          ...(routing === 'devcontainer' ? { devcontainer: true } : { createdOnPlatform: routing }),
-        }).success
-      ).toBe(false);
-    }
-  );
+  it('rejects a structured allocation combined with devcontainer routing', () => {
+    expect(
+      PrepareSessionInput.safeParse({
+        ...prepare,
+        sandboxAllocation: getSandboxAllocationRequest('vercel-small'),
+        devcontainer: true,
+      }).success
+    ).toBe(false);
+  });
+
+  it('leaves code-review allocation provenance to the prepare handler', () => {
+    // The schema cannot see the caller, so it admits the combination. The
+    // prepare handler accepts it only from the code-review workload or bot grant.
+    expect(
+      PrepareSessionInput.safeParse({
+        ...prepare,
+        sandboxAllocation: getSandboxAllocationRequest('vercel-small'),
+        createdOnPlatform: 'code-review',
+      }).success
+    ).toBe(true);
+  });
 
   it.each(['cloudflare-single', 'cloudflare-shared', 'vercel-small', 'vercel-large'] as const)(
     'preserves the finite %s preset in both prepare and grouped start',
@@ -470,8 +478,6 @@ describe('sandbox preset input boundaries', () => {
       { sandboxAllocation: 'vercel-large', devcontainer: true },
       { sandboxAllocation: 'vercel-medium' },
       { sandboxAllocation: 'isolated-standard', devcontainer: true },
-      { sandboxAllocation: 'cloudflare-single', createdOnPlatform: 'code-review' },
-      { sandboxAllocation: 'isolated-standard', createdOnPlatform: 'code-review' },
     ]) {
       expect(PrepareSessionInput.safeParse({ ...prepare, ...override }).success).toBe(false);
     }
@@ -515,7 +521,7 @@ describe('legacy live attachment input compatibility', () => {
         createdOnPlatform: 'code-review',
         sandboxAllocation: 'isolated-standard',
       }).success
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('accepts a GitHub integration id only with a legacy GitHub repository', () => {
@@ -796,6 +802,25 @@ describe('prepareSession clone-only variant', () => {
         cloneFromKiloSessionId: validKiloSessionId,
       }).success
     ).toBe(true);
+  });
+
+  it('limits workspace continuation to a full browser clone', () => {
+    const input = {
+      ...baseCloneInput,
+      autoInitiate: undefined,
+      cloneFromKiloSessionId: validKiloSessionId,
+      clientProvenance: 'browser',
+      createdOnPlatform: 'cloud-agent-web',
+      workspaceContinuation: true,
+    };
+    expect(PrepareSessionInput.parse(input)).toMatchObject({ workspaceContinuation: true });
+    expect(PrepareSessionInput.safeParse({ ...input, autoInitiate: true }).success).toBe(false);
+    expect(PrepareSessionInput.safeParse({ ...input, clientProvenance: 'mobile' }).success).toBe(
+      false
+    );
+    expect(
+      PrepareSessionInput.safeParse({ ...input, cloneUpToMessageId: validMessageId }).success
+    ).toBe(false);
   });
 
   it('rejects a clone-only prepare with a prompt', () => {

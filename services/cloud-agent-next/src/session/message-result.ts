@@ -44,3 +44,30 @@ export type MessageResultRPCResponse =
   | { type: 'message-not-found' }
   | { type: 'state-invalid' }
   | { type: 'found'; result: SafeMessageResultResponse };
+
+/** The hosted turn read: the exact or latest turn, or a clear empty-session result. */
+export type TurnResultRPCResponse = MessageResultRPCResponse | { type: 'no-turn' };
+
+export type TurnMessageSelection<T> =
+  | { type: 'selected'; message: T }
+  | { type: 'no-turn' }
+  | { type: 'message-not-found' };
+
+/**
+ * The one turn selection rule for status/result reads: the exact submitted
+ * message when one is named, otherwise the latest durably submitted turn. The
+ * stored message list is the durable admission record and keeps submission
+ * order, so a queued or accepted turn is already a turn; no transcript order,
+ * workspace activity or running execution decides it.
+ */
+export function selectTurnMessage<T extends { messageId: string }>(
+  messages: readonly T[],
+  messageId?: string
+): TurnMessageSelection<T> {
+  if (messageId !== undefined) {
+    const message = messages.find(candidate => candidate.messageId === messageId);
+    return message === undefined ? { type: 'message-not-found' } : { type: 'selected', message };
+  }
+  const latest = messages.at(-1);
+  return latest === undefined ? { type: 'no-turn' } : { type: 'selected', message: latest };
+}

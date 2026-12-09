@@ -41,12 +41,14 @@ import { feedbackRouter } from '@/routers/feedback-router';
 import { cloudAgentNextFeedbackRouter } from '@/routers/cloud-agent-next-feedback-router';
 import { kiloChatRouter } from '@/routers/kilo-chat-router';
 import { appShellRouter } from '@/routers/app-shell-router';
+import { maintenanceRouter } from '@/routers/maintenance-router';
 import { kiloclawRouter } from '@/routers/kiloclaw-router';
 import { modelsRouter } from '@/routers/models-router';
 import { codingPlansRouter } from '@/routers/coding-plans-router';
 import { unifiedSessionsRouter } from '@/routers/unified-sessions-router';
 import { activeSessionsRouter } from '@/routers/active-sessions-router';
 import { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
+import { requestLogsRouter } from '@/routers/request-logs-router';
 import { modelPreferencesRouter } from '@/routers/model-preferences-router';
 import { githubPrReviewRouter } from '@/routers/github-pr-review-router';
 import { providerReviewRouter } from '@/routers/provider-review-router';
@@ -58,6 +60,7 @@ import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import { personalVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { computeBillingRouter } from '@/routers/compute-billing-router';
+import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
 export const rootRouter = createTRPCRouter({
   vercelCompute: personalVercelComputeRouter,
   awsCompute: personalAwsComputeRouter,
@@ -103,12 +106,14 @@ export const rootRouter = createTRPCRouter({
   // Installed native builds reach the hand-off bridge through /api/trpc; the shell tRPC entry
   // exposes the same procedure to its own bundled pages.
   appShell: appShellRouter,
+  maintenance: maintenanceRouter,
   kiloclaw: kiloclawRouter,
   models: modelsRouter,
   codingPlans: codingPlansRouter,
   unifiedSessions: unifiedSessionsRouter,
   activeSessions: activeSessionsRouter,
   usageAnalytics: usageAnalyticsRouter,
+  requestLogs: requestLogsRouter,
   modelPreferences: modelPreferencesRouter,
   githubPrReview: githubPrReviewRouter,
   providerReview: providerReviewRouter,
@@ -119,6 +124,7 @@ export const rootRouter = createTRPCRouter({
   customRouterBenchmarks: customRouterBenchmarksRouter,
   agentBriefing: agentBriefingRouter,
   computeBilling: computeBillingRouter,
+  customLlmDataConsent: customLlmDataConsentRouter,
 });
 // export type definition of API
 export type RootRouter = typeof rootRouter;

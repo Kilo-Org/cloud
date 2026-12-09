@@ -3683,7 +3683,8 @@
       "alreadyMember": "Deze persoon is al lid van deze organisatie.",
       "seatsFull": "Alle plaatsen zijn in gebruik ({{used}}/{{total}}). Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt.",
       "seatsFullCanInviteBilling": "Alle plaatsen zijn in gebruik ({{used}}/{{total}}). Je kunt nog steeds factuurbeheerders uitnodigen, want zij nemen geen plaats in.",
-      "noSeatsAvailable": "Alle plaatsen zijn in gebruik. Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt."
+      "noSeatsAvailable": "Alle plaatsen zijn in gebruik. Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt.",
+      "oneTimeLinkNote": "Deel of kopieer deze uitnodigingslink voordat je sluit."
     },
     "invoices": {
       "downloadA11y": "Factuur {{number}}, {{amount}}, {{date}}, {{status}} downloaden",
@@ -3893,7 +3894,9 @@
     "retryableAdmission": "Dit apparaat kon niet worden geverifieerd. Probeer het opnieuw.",
     "couldNotOpenBrowser": "De browser kon niet worden geopend. Probeer het opnieuw.",
     "signInTimedOut": "Het aanmelden duurde te lang. Probeer het opnieuw.",
-    "tooManySignInAttempts": "Te veel aanmeldpogingen. Wacht even en probeer het opnieuw."
+    "tooManySignInAttempts": "Te veel aanmeldpogingen. Wacht even en probeer het opnieuw.",
+    "emailLinkSent": "We hebben een aanmeldlink naar je e-mail gestuurd. Open deze om je aan te melden, of gebruik '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Aanmeldcodes zijn tijdelijk niet beschikbaar voor dit e-mailadres. Gebruik de aanmeldlink in je inbox of '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {

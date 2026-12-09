@@ -5,6 +5,7 @@ import {
   UTS_CREDENTIAL_SCOPES,
   UTS_EXCHANGE_POLICY,
   UTS_ORG_ROLES,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UtsEnvironmentSchema,
   UtsScopeSchema,
   type UtsFirstPartyClient,
@@ -26,7 +27,8 @@ const PRIVILEGED_MAX_LIFETIME_SECONDS = 300;
  * - a third-party-safe or PAT-eligible scope is neither privileged, nor behind a step-up, nor held
  *   by a staff list; a scope that changes credentials is never PAT-eligible, so a PAT never makes a
  *   PAT;
- * - a privileged scope needs a passkey step-up;
+ * - a privileged scope needs a passkey step-up, at this mint or in the Web action that alone mints
+ *   a staff-only scope behind a live browser session (the credential-recovery clear);
  * - a scope that needs a session is never PAT-eligible, because a PAT names no session;
  * - a scope needs the `org` claim exactly when its subjects are the members of an organization,
  *   and the roles those subjects need are `any` or a non-empty list of distinct membership roles;
@@ -113,7 +115,18 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     if (entry.patEligible && UTS_CREDENTIAL_SCOPES.includes(scope)) {
       problem('changes credentials but is PAT-eligible');
     }
-    if (entry.privileged && !entry.stepUp) problem('is privileged without a step-up');
+    // The one scope whose step-up the Web action binds itself: the credential-recovery clear, a
+    // staff-only scope behind a live browser session, minted only from the Web BFF. Any other
+    // privileged scope needs its own `stepUp`.
+    const webBoundStepUp =
+      scope === UTS_RECOVERY_CLEAR_SCOPE &&
+      entry.subjects.kind === 'staff' &&
+      entry.requiresSession &&
+      entry.allowedClients.length === 1 &&
+      entry.allowedClients[0] === 'kilo-web';
+    if (entry.privileged && !entry.stepUp && !webBoundStepUp) {
+      problem('is privileged without a step-up');
+    }
     if (entry.requiresSession && entry.patEligible) {
       problem('needs a session but is PAT-eligible; a PAT names no session');
     }

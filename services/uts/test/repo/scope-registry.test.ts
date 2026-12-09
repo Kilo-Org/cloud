@@ -23,8 +23,11 @@ import {
   UTS_CREDENTIAL_SCOPES,
   UTS_ENDPOINTS,
   UTS_FIRST_PARTY_CLIENTS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_KEYS_STAFF_LIST,
   UTS_ORG_ROLES,
   UTS_PATS_MANAGE_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UTS_SCOPE_REGISTRY,
   UTS_SECURITY_READ_SCOPE,
   type UtsFirstPartyClient,
@@ -84,17 +87,39 @@ describe('the UTS scope registry', () => {
     expect(scopeRegistryProblems(UTS_SCOPE_REGISTRY)).toEqual([]);
   });
 
+  it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {
+    expect(utsScopeEntry(UTS_KEYS_REVOKE_KID_SCOPE)).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      requiresSession: true,
+    });
+    // The Web repair binds its own target-bound passkey step-up to the account before it mints
+    // this scope, so the UTS mint and the route do not ask for a second ceremony.
+    expect(utsScopeEntry(UTS_RECOVERY_CLEAR_SCOPE)).toMatchObject({
+      stepUp: false,
+      privileged: true,
+      requiresSession: true,
+      subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
+    });
+  });
+
   it('lists the session-bound account API scopes', () => {
-    for (const scope of [UTS_PATS_MANAGE_SCOPE, UTS_BOT_KEYS_MANAGE_SCOPE]) {
-      expect(utsScopeEntry(scope)).toMatchObject({
-        audience: UTS_ACCOUNT_AUDIENCE,
-        allowedClients: ['kilo-cli', 'kilo-web'],
-        patEligible: false,
-        thirdPartySafe: false,
-        requiresSession: true,
-        requiresOrgClaim: false,
-      });
-    }
+    expect(utsScopeEntry(UTS_PATS_MANAGE_SCOPE)).toMatchObject({
+      audience: UTS_ACCOUNT_AUDIENCE,
+      allowedClients: ['kilo-cli', 'kilo-web'],
+      patEligible: false,
+      thirdPartySafe: false,
+      requiresSession: true,
+      requiresOrgClaim: false,
+    });
+    expect(utsScopeEntry(UTS_BOT_KEYS_MANAGE_SCOPE)).toMatchObject({
+      audience: UTS_ACCOUNT_AUDIENCE,
+      allowedClients: ['kilo-web'],
+      patEligible: false,
+      thirdPartySafe: false,
+      requiresSession: true,
+      requiresOrgClaim: true,
+    });
   });
 
   it('allows only inference on a personal access token', () => {
@@ -105,20 +130,39 @@ describe('the UTS scope registry', () => {
     ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
   });
 
-  it('lets the CLI and the web BFF hold the credential-manage scopes, and no other client', () => {
-    for (const scope of [UTS_PATS_MANAGE_SCOPE, UTS_BOT_KEYS_MANAGE_SCOPE]) {
-      for (const client of [
-        { kind: 'first_party', clientId: 'kilo-cli' },
+  it('lets the CLI and the web BFF mint personal access tokens, and no other client', () => {
+    for (const client of [
+      { kind: 'first_party', clientId: 'kilo-cli' },
+      { kind: 'confidential_web', clientId: 'kilo-web' },
+    ] as const) {
+      expect(clientScopeRefusal([UTS_PATS_MANAGE_SCOPE], client, utsScopeEntry)).toBeNull();
+    }
+    for (const client of [
+      { kind: 'first_party', clientId: 'kilo-mobile' },
+      { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+    ] as const) {
+      expect(clientScopeRefusal([UTS_PATS_MANAGE_SCOPE], client, utsScopeEntry)).toBe(
+        UTS_PATS_MANAGE_SCOPE
+      );
+    }
+  });
+
+  it('lets only the web BFF mint organization bot keys', () => {
+    expect(
+      clientScopeRefusal(
+        [UTS_BOT_KEYS_MANAGE_SCOPE],
         { kind: 'confidential_web', clientId: 'kilo-web' },
-      ] as const) {
-        expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBeNull();
-      }
-      for (const client of [
-        { kind: 'first_party', clientId: 'kilo-mobile' },
-        { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
-      ] as const) {
-        expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(scope);
-      }
+        utsScopeEntry
+      )
+    ).toBeNull();
+    for (const client of [
+      { kind: 'first_party', clientId: 'kilo-cli' },
+      { kind: 'first_party', clientId: 'kilo-mobile' },
+      { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+    ] as const) {
+      expect(clientScopeRefusal([UTS_BOT_KEYS_MANAGE_SCOPE], client, utsScopeEntry)).toBe(
+        UTS_BOT_KEYS_MANAGE_SCOPE
+      );
     }
   });
 
@@ -319,6 +363,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.register', ['kilo-cli'], true, 600, false],
     ['session-ingest:live.command', ['kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web', 'kilo-cli'], true, 600, false],
+    ['session-ingest:sessions.diff', ['kilo-mobile'], true, 600, false],
     ['session-ingest:sessions.rename-notify', ['kilo-web'], true, 600, false],
 
     ['session-ingest:sessions.delete-personal', ['kilo-web', 'kilo-cli'], true, 600, false],
@@ -362,6 +407,7 @@ describe('the UTS scope registry', () => {
         privileged: false,
         requiresSession,
         requiresOrgClaim: orgClaim,
+        ...(scope === 'session-ingest:sessions.diff' ? { forbidsOrgClaim: true } : {}),
         ...(scope === 'session-ingest:live.connect' ||
         scope === 'git-token-service:github-user-authorizations.read'
           ? { accountOnly: true }
@@ -374,6 +420,14 @@ describe('the UTS scope registry', () => {
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
   );
+
+  it('refuses organization-bound authorization for the native diff', () => {
+    const scope = 'session-ingest:sessions.diff';
+    const org = '4a091774-1b6e-49c9-9e13-899dffac2452';
+    expect(orgScopeRefusal([scope], org, undefined, utsScopeEntry)).toBe(scope);
+    expect(orgScopeRefusal([scope], org, 'owner', utsScopeEntry)).toBe(scope);
+    expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBeNull();
+  });
 
   it.each(Object.values(BITBUCKET_CODE_REVIEW_SCOPES))(
     'lists %s for the Code Reviewer workflow grant only: org managers, 5 minutes, no session',
@@ -439,7 +493,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:notifications.read', false, false],
     ['kilo-api:organizations.read', false, false],
     ['kilo-api:auto-routing.read', false, false],
-    ['kilo-api:organizations.write', true, true],
+    ['kilo-api:organizations.write', true, false],
     ['kilo-api:permission-policy.read', true, true],
     ['kilo-api:auto-routing.write', true, false],
     ['kilo-api:sessions.write', true, false],
@@ -749,6 +803,7 @@ describe('Wave 1 resource and grant closure', () => {
       'session-ingest:live.connect',
       'session-ingest:live.register',
       'session-ingest:sessions.delete-personal',
+      'session-ingest:sessions.diff',
       'session-ingest:sessions.read',
       'session-ingest:sessions.rename-notify',
       'session-ingest:sessions.share',
@@ -834,6 +889,13 @@ describe('Wave 1 resource and grant closure', () => {
       'session-ingest',
       'session-ingest:sessions.share',
       'kilo-web',
+      'https://ingest.kilosessions.ai',
+      8821,
+    ],
+    [
+      'session-ingest',
+      'session-ingest:sessions.diff',
+      'kilo-mobile',
       'https://ingest.kilosessions.ai',
       8821,
     ],
@@ -1092,6 +1154,43 @@ describe('the registry check', () => {
       'without a step-up',
     ],
     [
+      'a staff scope outside a live browser session without a step-up',
+      'admin:users.read',
+      {
+        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+        privileged: true,
+        patEligible: false,
+        maxLifetimeSeconds: 300,
+      },
+      'without a step-up',
+    ],
+    [
+      'a staff scope under another name behind a live session without a step-up',
+      'admin:users.read',
+      {
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+        privileged: true,
+        patEligible: false,
+        requiresSession: true,
+        maxLifetimeSeconds: 300,
+      },
+      'without a step-up',
+    ],
+    [
+      'the credential-recovery clear minted for a non-Web client without a step-up',
+      UTS_RECOVERY_CLEAR_SCOPE,
+      {
+        allowedClients: ['kilo-cli'],
+        subjects: { kind: 'staff', list: 'kilo-platform-admins' },
+        privileged: true,
+        patEligible: false,
+        requiresSession: true,
+        maxLifetimeSeconds: 300,
+      },
+      'without a step-up',
+    ],
+    [
       'a privileged scope over 5 minutes',
       'admin:users.read',
       { privileged: true, stepUp: true, patEligible: false },
@@ -1200,6 +1299,19 @@ describe('the registry check', () => {
     ['an unregistered client', 'gateway:models.read', { allowedClients: ['kilo-tv'] }, 'kilo-tv'],
   ] as const)('fails %s', (_name, scope, overrides, message) => {
     expect(check(scope, overrides)).toEqual([expect.stringContaining(message)]);
+  });
+
+  it('admits the credential-recovery clear behind its live Web session without a mint step-up', () => {
+    expect(
+      check(UTS_RECOVERY_CLEAR_SCOPE, {
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
+        privileged: true,
+        patEligible: false,
+        requiresSession: true,
+        maxLifetimeSeconds: 300,
+      })
+    ).toEqual([]);
   });
 
   it('fails an exchange scope that is not delegable, or that no scope or two scopes delegate to', () => {

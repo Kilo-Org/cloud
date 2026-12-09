@@ -77,6 +77,8 @@ import {
   readSecurityAutoAnalysisInternalApiSecret,
   readSecurityAutoAnalysisSecret,
 } from './secrets';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { gitHubEgressFetchForOrganization } from './github-egress';
 import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
 import {
@@ -1798,6 +1800,8 @@ type AttemptRepository = {
   apiPath: string;
   /** Immutable repository ID when the finding has one; the PR is then matched by it. */
   repositoryId: number | null;
+  /** Sends the PR reads through the shared egress for an enrolled organization. */
+  githubFetch: GitHubEgressFetch | null;
 };
 
 async function getGitHubRepositoryForAttempt(params: {
@@ -1832,6 +1836,7 @@ async function getGitHubRepositoryForAttempt(params: {
           repoFullName: resolved.fullName,
           apiPath: `repositories/${finding.providerRepositoryId}`,
           repositoryId: Number(finding.providerRepositoryId),
+          githubFetch: gitHubEgressFetchForOrganization(params.env, orgId),
         }
       : null;
   }
@@ -1848,6 +1853,7 @@ async function getGitHubRepositoryForAttempt(params: {
         repoFullName: params.attempt.repo_full_name,
         apiPath: `repos/${params.attempt.repo_full_name}`,
         repositoryId: null,
+        githubFetch: gitHubEgressFetchForOrganization(params.env, orgId),
       }
     : null;
 }
@@ -1871,7 +1877,7 @@ async function verifyPr(params: {
   if (repository.repositoryId === null && parsedUrl.repoFullName !== repository.repoFullName) {
     return null;
   }
-  const response = await fetch(
+  const response = await (repository.githubFetch ?? fetch)(
     `https://api.github.com/${repository.apiPath}/pulls/${parsedUrl.number}`,
     {
       headers: {
@@ -1921,7 +1927,7 @@ async function recoverPrByExpectedBranch(params: {
   if (!repoOwner) return null;
   // A finding with a repository ID also recovers a PR that was already closed or merged.
   const state = repository.repositoryId === null ? 'open' : 'all';
-  const response = await fetch(
+  const response = await (repository.githubFetch ?? fetch)(
     `https://api.github.com/${repository.apiPath}/pulls?state=${state}&head=${encodeURIComponent(`${repoOwner}:${params.attempt.branch_name}`)}`,
     {
       headers: {

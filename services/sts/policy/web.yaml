@@ -55,6 +55,18 @@ scopes:
 # Each request still mints one token for its exact audience and scope.
 # Production also grants uts:grants.live.read (POST /internal/grants/live): the exact (user,
 # sid) liveness read a mobile delivery registration makes before it replaces another account's row.
+# Production also grants uts:workflow-token.mint (POST /internal/workflow-tokens): the shared
+# `git-forge` cutover mints, from the durable grant the user gave in the browser, the live forge
+# reads the integrations need (the GitLab project credential, the GitHub user credential, the
+# Bitbucket workspace token and the three Bitbucket Code Reviewer operations). The mint Worker's
+# own WORKFLOW_TOKEN_POLICIES names exactly those six scopes for the Web workload; other git-forge
+# scopes stay closed until named there.
+# Production also grants uts:workflow-grant.migrate-git-forge
+# (POST /internal/workflow-grants/migrate-git-forge): the flag-gated, checkpointed Web backfill
+# gives every pre-existing forge connection the same `git-forge` grant a fresh connect gets from
+# the browser, with no user action. UTS admits the `web` workload alone in production, mints only
+# the six `git-forge` scopes, and writes the grant's creation audit event in the same transaction.
+# The Web route stays inert until UTS_FORGE_GRANT_BACKFILL is `on`, and staging never grants it.
 # The AI attribution debug page (`apps/web/src/lib/ai-attribution-service.ts`) reads one
 # attribution and deletes one at the AI Attribution Worker, which admits only the `web` workload on
 # those two scopes (`services/ai-attribution/src/util/admin-credential.ts`). Production pins its
@@ -75,6 +87,19 @@ scopes:
 # its environment values. A granted name that comes back `missing` is a configuration error for the
 # reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
 # primary.
+# `GITHUB_APP_PRIVATE_KEY` and `GITHUB_LITE_APP_PRIVATE_KEY` stay granted. `apps/web` still signs
+# GitHub App JWTs locally for the whole KiloConnect integration and the bot, so removing either key
+# would break installation-token minting. The exact readers are
+# `apps/web/src/lib/integrations/platforms/github/app-selector.ts` (`getGitHubAppCredentials`,
+# `getGitHubAppWebhookSecret`; every `adapter.ts` call, the connect callbacks, the link route and the
+# admin installation lookup) and `apps/web/src/lib/bot/github-adapter.ts` (`getGitHubAdapter`, the
+# GitHub bot platform). Two callers are not signing anything and must switch to a credential-free
+# config lookup before the keys can go: `app/api/integrations/github/connection/callback/route.ts:69-76`
+# reads `getGitHubAppCredentials(...).appId` and `app/github/link/route.ts:91-95` reads its
+# `clientId`, but the helper reads the private key unconditionally, so both block the removal
+# without needing it. Removing the keys requires the App-JWT and installation-token mint to move to
+# `git-token-service` first (it already holds both keys), with `apps/web` calling that service for
+# each token; until then `git-token-service` is the only *added* holder, not the replacement.
 # BOT_TOKEN_MINT_SECRET is not granted: a Vercel production deployment answers
 # `410 use_uts_bot_token` on POST /api/internal/bot-token before it reads a credential, so no
 # production Web path reads the shared mint secret; staging, previews and local development keep
@@ -82,6 +107,16 @@ scopes:
 # grant, then restore the Web route and re-enroll `BOT_TOKEN_MINT_SECRET` in
 # `apps/web/src/production-secret-names.ts` so production reads it over STS rather than an
 # environment value.
+
+# Production also holds one read-only GitHub App installation-token grant
+# (`apps/web/src/lib/github/sts-admin-stats-token.ts`): the admin PR counts and contributor
+# champions sync read Kilo-Org pull requests, issue comments and org members, which the Kilo
+# Maintainer installation serves with `pull_requests: read` and `members: read`. It mints at most
+# once per Web instance per hour, and no preview or staging deployment may hold it: only this
+# exact production target grants it.
+#
+# The two GitHub egress audiences and scopes are production grants: installation-token GitHub
+# calls for an organization in GITHUB_EGRESS_ORG_IDS use them; a user-token flow never does.
 environmentGrants:
   custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b:
     audiences:
@@ -135,6 +170,9 @@ environmentGrants:
       - ai-attribution
       - uts-feed
       - git-token-service
+      - github-egress-rest
+      - github-egress-git
+      - sts
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -153,12 +191,14 @@ environmentGrants:
       - session-ingest:account-erasure.delete-leaf
       - session-ingest:active-sessions.read
       - session-ingest:session-rename.notify
+      - session-ingest:workspace-updates.notify
       - security-sync:manual-sync.enqueue
       - security-sync:dismiss-finding.enqueue
       - security-auto-analysis:internal.call
       - model-eval-ingest:internal.call
       - webhook-agent-ingest:internal.call
       - session-sync:internal.call
+      - session-sync:summaries.read
       - notifications:internal.call
       - auto-routing:admin.read
       - auto-routing:admin.write
@@ -181,8 +221,24 @@ environmentGrants:
       - uts:accounts.import
       - uts:accounts.read
       - uts:ci-bot-account.provision
+      # The bot work grants: production Web exchanges a user's installation-bound grant at UTS
+      # (`uts:token-exchange`) for the bot's runtime delegation, and revokes that grant when the
+      # user unlinks the bot (`uts:work-grant.revoke`). UTS admits the `web` actor for the Slack,
+      # GitHub and Discord installation rules alone, so this caller token buys those three bots
+      # and nothing else.
+      - uts:token-exchange
       - uts:work-grant.revoke
       - uts:grants.live.read
+      - uts:workflow-token.mint
+      - uts:workflow-grant.migrate-git-forge
+      # The emergency signing-key removal (`POST /internal/keys/revoke-kid`): a staff action, minted
+      # only after the admin console's passkey step-up, and admitted by UTS for this workload in
+      # production alone.
+      - uts:keys.revoke-kid
+      # The credential-recovery clear (`POST /internal/recovery/clear`, 0051): a staff action that
+      # clears one account's quarantine after a refused authority sync; Web binds its own
+      # target-bound step-up before it mints the operator's token.
+      - uts:recovery.clear
       - uts:browser-sessions.end
       # The D206 Web authority lifecycle writer and its readiness check: one
       # authority sync token for the outbox and holds, plus the subject-operation
@@ -204,6 +260,23 @@ environmentGrants:
       - git-token-service:bitbucket.pull-request.read
       - git-token-service:bitbucket.webhooks.ensure
       - git-token-service:bitbucket.webhooks.delete
+      - github-egress-rest:web
+      - github-egress-git:web
+      # Self-serve secret CRUD (Step 14): `/admin/secrets` calls STS's internal secret-crud
+      # routes with this scope alone; STS verifies the token and the staff actor metadata.
+      - sts:secret-crud
+    dynamic:
+      - grant: github-app-token
+        installation: kilo-maintainer
+        repositories:
+          - Kilo-Org/kilocode
+          - Kilo-Org/cloud
+          - Kilo-Org/kilo-marketplace
+          - Kilo-Org/kilocode-legacy
+        permissions:
+          members: read
+          pull_requests: read
+        maxPerHour: 60
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
@@ -213,6 +286,7 @@ environmentGrants:
       - CLOUD_AGENT_DISPATCH_HEALTH_SECRET
       - CODE_REVIEW_HEALTH_SECRET
       - UPTIME_PROBE_SECRET
+      - ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL
       - AI_GATEWAY_PROVIDER_API_KEY
       - ANACONDA_CLIENT_SECRET
       - APPLE_IAP_PRIVATE_KEY
@@ -240,7 +314,6 @@ environmentGrants:
       - ENKRYPT_API_KEY
       - EXA_API_KEY
       - FACTORY_DATABASE_URL
-      - GITHUB_ADMIN_STATS_TOKEN
       - GITHUB_APP_CLIENT_SECRET
       - GITHUB_APP_PRIVATE_KEY
       - GITHUB_APP_WEBHOOK_SECRET
@@ -267,15 +340,19 @@ environmentGrants:
       - OPENAI_CHATGPT_API_KEY
       - OPENAI_CLIENT_SECRET
       - OPENROUTER_API_KEY
-      - PAGES_DEV_AUTH_SECRET
       - POSTHOG_PERSONAL_API_KEY
       - POSTHOG_QUERY_API_KEY
       - PYLON_API_KEY
       - PYLON_IDENTITY_SECRET
       - QDRANT_API_KEY
+      - R2_ACCESS_KEY_ID
+      - R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID
       - R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY
+      - R2_API_REQUEST_LOG_ACCESS_KEY_ID
       - R2_API_REQUEST_LOG_SECRET_ACCESS_KEY
       - R2_SECRET_ACCESS_KEY
+      - R2_WEBHOOK_EVENTS_ACCESS_KEY_ID
+      - R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY
       - REDIS_URL
       - SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL
       - SLACK_CLIENT_SECRET
@@ -293,8 +370,6 @@ environmentGrants:
       - USER_DELETION_ENCRYPTION_KEY
       - UTS_BROWSER_COHORT_KEY
       - UTS_KILO_WEB_CLIENT_KEY
-      - WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
-      - WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON
       - WORKOS_API_KEY
     aliases:
       CALLBACK_TOKEN_SECRET: CODE_REVIEW_CALLBACK_TOKEN_SECRET

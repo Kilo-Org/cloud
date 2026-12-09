@@ -2287,6 +2287,8 @@ describe('createPreparationManager', () => {
     const harness = createHarness();
     harness.setGit(args => {
       if (args[0] === 'show-ref' && args[3] === 'refs/remotes/origin/feature/one') return result(1);
+      // One dot per advertised branch: the clone has three of them.
+      if (args[0] === 'for-each-ref') return { stdout: '.\n.\n.\n', stderr: '', exitCode: 0 };
       if (args[0] === 'checkout') {
         return result(
           128,
@@ -2303,13 +2305,44 @@ describe('createPreparationManager', () => {
     await harness.manager.prepare(spec);
 
     // The missing ref is named at the choice that needs it; the unmatched
-    // checkout message never becomes the subtype.
+    // checkout message never becomes the subtype. The clone's own ref count
+    // travels with the failure and no ref name is read.
     expect(lastFrame(harness.frames)).toMatchObject({
       type: 'session.failed',
       step: 'checkout',
       subtype: 'git_branch_missing',
+      remoteBranchRefCount: 3,
     });
+    expect(harness.gitCalls).toContainEqual([
+      'for-each-ref',
+      '--format=.',
+      '--exclude=refs/remotes/origin/HEAD',
+      'refs/remotes/origin',
+    ]);
     expect(harness.gitCalls.some(args => args[0] === 'checkout')).toBe(false);
+  });
+
+  it('keeps the missing-branch subtype when the clone ref count cannot be read', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'show-ref' && args[3] === 'refs/remotes/origin/feature/one') return result(1);
+      if (args[0] === 'for-each-ref') return result(128, 'fatal: not a git repository');
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    const frame = lastFrame(harness.frames);
+    expect(frame).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+    });
+    expect(frame).not.toHaveProperty('remoteBranchRefCount');
   });
 
   it('checks out a requested branch the fresh clone advertises', async () => {
@@ -2330,6 +2363,8 @@ describe('createPreparationManager', () => {
     expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
       ['checkout', '--progress', '-B', 'feature/one', 'origin/feature/one'],
     ]);
+    // The ref count belongs to the failure path only.
+    expect(harness.gitCalls.some(args => args[0] === 'for-each-ref')).toBe(false);
     expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
   });
 

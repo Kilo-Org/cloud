@@ -1230,6 +1230,20 @@ describe('SandboxControlV2 routes and forwarding', () => {
           attemptDeadlineAt: 10_000,
         });
         await onRouteFailed(ctx, SESSION, 'workspace_setup_failed', 'git_clone_timeout', true);
+        writeRoute(db, {
+          ...route,
+          attemptId: `${attemptId}-missing-branch`,
+          attemptDeadlineAt: 10_000,
+        });
+        await onRouteFailed(
+          ctx,
+          SESSION,
+          'workspace_setup_failed',
+          'git_branch_missing',
+          true,
+          undefined,
+          4
+        );
       } finally {
         withFields.mockRestore();
         info.mockRestore();
@@ -1266,6 +1280,15 @@ describe('SandboxControlV2 routes and forwarding', () => {
           reason: 'workspace_setup_failed',
           stage: 'wrapper_reported',
           subtype: 'git_clone_timeout',
+        }),
+        expect.objectContaining({
+          diagnosticEvent: 'route_failed',
+          sessionId: SESSION,
+          attemptId: `${attemptId}-missing-branch`,
+          reason: 'workspace_setup_failed',
+          stage: 'wrapper_reported',
+          subtype: 'git_branch_missing',
+          remoteBranchRefCount: 4,
         }),
       ])
     );
@@ -3502,18 +3525,22 @@ describe('SandboxControlV2 routes and forwarding', () => {
       type: 'session.failed',
       sessionId: SESSION,
       reason: 'workspace_setup_failed',
-      step: 'clone',
-      subtype: 'git_clone_timeout',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+      // The wrapper's clone ref count must survive the frame's strict parse.
+      remoteBranchRefCount: 4,
     });
     await waitFor(() =>
       expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
         state: 'failed',
         attemptId,
         reason: 'workspace_setup_failed',
-        subtype: 'git_clone_timeout',
+        subtype: 'git_branch_missing',
       })
     );
-    expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
+    const failedRow = await readRouteRow(stub, SESSION);
+    expect(failedRow?.state).toBe('failed');
+    expect(failedRow?.failure_subtype).toBe('git_branch_missing');
 
     wrapper.send({ type: 'session.ready', sessionId: SESSION });
     await new Promise(resolve => setTimeout(resolve, 50));

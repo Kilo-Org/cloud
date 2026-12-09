@@ -1540,6 +1540,12 @@ const controlPlaneWorkspaceCapturedFrameSchema = z
   })
   .strict();
 
+/**
+ * Upper bound on the remote-tracking branch count a missing requested branch
+ * reports. The count classifies the clone's advertisement; it is not a metric.
+ */
+export const CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX = 100_000;
+
 const controlPlaneSessionFailedFrameSchema = z
   .object({
     type: z.literal('session.failed'),
@@ -1549,6 +1555,19 @@ const controlPlaneSessionFailedFrameSchema = z
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
     /** Present when a fresh synthetic review checkout failed with a checkout timeout. */
     reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
+    /**
+     * How many `refs/remotes/origin/*` branches the fresh clone had, present only
+     * when a requested branch was absent from it. A count separates a deleted or
+     * renamed branch from an incomplete advertisement; no ref names, URLs or
+     * paths travel with it.
+     */
+    remoteBranchRefCount: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX)
+      .optional()
+      .catch(undefined),
   })
   .strict();
 

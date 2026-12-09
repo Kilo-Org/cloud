@@ -8922,7 +8922,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           frame.reason,
           frame.subtype,
           current,
-          frame.reviewCheckout
+          frame.reviewCheckout,
+          frame.remoteBranchRefCount
         );
         return;
       case 'session.events':

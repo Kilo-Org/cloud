@@ -11,6 +11,7 @@ import path from 'node:path';
 import {
   CONTROL_PLANE_COMMAND_FAILURES_MAX,
   CONTROL_PLANE_PREPARATION_DETAIL_MAX_LENGTH,
+  CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX,
   type AttachmentSpec,
   type ControlPlaneCommandFailure,
   type ControlPlanePreparationStep,
@@ -300,6 +301,18 @@ function checkoutBranch(spec: ControlPlaneRouteSpec): string {
 }
 
 /**
+ * Counts the clone's remote-tracking branches from a `for-each-ref --format=.`
+ * run: one dot per ref, so no ref name leaves the command. Undefined when the
+ * command failed or its output was truncated, so a partial list never reads as
+ * "few branches".
+ */
+function countRemoteBranchRefs(result: ExecResult): number | undefined {
+  if (result.exitCode !== 0 || result.stdoutTruncated === true) return undefined;
+  const count = result.stdout.split('\n').filter(line => line !== '').length;
+  return Math.min(count, CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX);
+}
+
+/**
  * A fresh synthetic review checkout fetches the provider's review ref and
  * materializes its whole working tree. Its checkout diagnostics are collected
  * only for this path.
@@ -487,6 +500,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           : undefined;
     // The protocol documents the field on failures as checkout-timeout only.
     const checkoutDiagnostics = subtype === 'git_checkout_timeout' ? reviewCheckout : undefined;
+    // A missing requested branch carries the clone's own ref count; no other
+    // failure inspects the clone.
+    const remoteBranchRefCount =
+      subtype === 'git_branch_missing' && error instanceof WrapperBootstrapError
+        ? error.remoteBranchRefCount
+        : undefined;
     deps.emit({
       type: 'session.failed',
       sessionId,
@@ -498,6 +517,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       step,
       ...(subtype === undefined ? {} : { subtype }),
       ...(checkoutDiagnostics === undefined ? {} : { reviewCheckout: checkoutDiagnostics }),
+      ...(remoteBranchRefCount === undefined ? {} : { remoteBranchRefCount }),
     });
     // Closed native record; the free-text error and git failure stay in the file log.
     deps.onNativeDiagnostic?.('wrapper.lifecycle', {
@@ -811,12 +831,22 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         ]);
         signal.throwIfAborted();
         if (remoteBranch.exitCode === 1) {
-          throw workspaceBootstrapError(
-            'git_branch_missing',
-            'Requested repository branch was not found',
-            undefined,
-            false
-          );
+          // The clone fetched every advertised branch, so its own ref count tells
+          // an absent branch from an incomplete advertisement.
+          const originRefs = await runBranchGit([
+            'for-each-ref',
+            '--format=.',
+            '--exclude=refs/remotes/origin/HEAD',
+            'refs/remotes/origin',
+          ]);
+          const refCount = countRemoteBranchRefs(originRefs);
+          throw new WrapperBootstrapError({
+            code: 'WORKSPACE_SETUP_FAILED',
+            subtype: 'git_branch_missing',
+            message: 'Requested repository branch was not found',
+            ...(refCount === undefined ? {} : { remoteBranchRefCount: refCount }),
+            retryable: false,
+          });
         }
         if (remoteBranch.exitCode !== 0) {
           throw gitOperationError(remoteBranch, 'checkout', redact, gitRoute);

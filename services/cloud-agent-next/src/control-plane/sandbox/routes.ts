@@ -827,7 +827,8 @@ export async function onRouteFailed(
   reason: ControlPlaneFailureReason,
   subtype: ControlPlaneWorkspaceFailureSubtype | undefined,
   current: boolean,
-  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics,
+  remoteBranchRefCount?: number
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
@@ -840,6 +841,7 @@ export async function onRouteFailed(
     stage: 'wrapper_reported',
     subtype,
     ...(reviewCheckout ?? {}),
+    ...(remoteBranchRefCount === undefined ? {} : { remoteBranchRefCount }),
   });
   if (subtype === 'git_ip_allow_list_blocked') {
     logGitHubIpAllowListBlocked(sessionId, route.attemptId, reason, 'wrapper_reported');

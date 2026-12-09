@@ -353,13 +353,16 @@ it('reads a renewal session without advancing its activity', async () => {
   const accountId = await accountWithEmail(address());
   const session = await browserSession(accountId);
   await owner.query(
-    `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '1 hour' WHERE id = $1`,
+    `UPDATE uts.browser_sessions
+     SET last_seen_at = now() - interval '1 hour',
+         idle_expires_at = now() + interval '13 days 23 hours'
+     WHERE id = $1`,
     [session.id]
   );
   const activity = async () =>
     (
-      await owner.query<{ last_seen_at: Date }>(
-        'SELECT last_seen_at FROM uts.browser_sessions WHERE id = $1',
+      await owner.query<{ last_seen_at: Date; idle_expires_at: Date }>(
+        'SELECT last_seen_at, idle_expires_at FROM uts.browser_sessions WHERE id = $1',
         [session.id]
       )
     ).rows;

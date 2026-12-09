@@ -1477,7 +1477,10 @@ the legacy profile restrictions.
   path even when no later recovery decision runs, so an attempt never ends with only its `prompted`
   row. A payload outside the schema logs `code_review_github_publication_result_invalid` with the
   session id only. A review without a trusted GitHub target has no publish tool and reports nothing
-  here; the completion callback's publication event already classifies that review.
+  here; the completion callback's publication event already classifies that review. The publisher
+  server is installed with `codemode: false`: the runtime otherwise exposes an MCP server's tools
+  only through Code Mode, where they are absent from the model's tool list, and the review protocol
+  and this check both name the listed tool.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes

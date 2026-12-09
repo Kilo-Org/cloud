@@ -400,6 +400,72 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       expect(attempts.at(-1)).toMatchObject({ outcome: 'failed', stop_reason: 'no-keys-left' });
     });
 
+    it('fails over from the ChatGPT connection to the owner’s key before Kilo’s route', async () => {
+      answerAfter(100, upstreamJsonFailure(429, { error: { code: 'usage_limit_reached' } }));
+      answerAfter(200, servedAttempt());
+      const chatGpt: ProviderRoute = {
+        provider: { type: 'openai-chatgpt' } as Provider,
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      };
+      const key = route('openrouter-key', 'openrouter', 'openrouter');
+      const failoverRoutes = failoverTo(key, kiloRoute());
+
+      const result = await sendUpstreamAttemptWithByokFailover(input(chatGpt), failoverRoutes);
+
+      expect(result.providerContext).toBe(key);
+      expect(failoverRoutes[0]).toHaveBeenCalledTimes(1);
+      expect(failoverRoutes[1]).not.toHaveBeenCalled();
+      expect(mockedSendUpstreamAttempt).toHaveBeenCalledTimes(2);
+      expect(await failoverAttemptsOf(result)).toEqual([
+        {
+          provider_type: 'openai-chatgpt',
+          byok_provider_ids: [],
+          status: 429,
+          error_code: 'usage_limit_reached',
+          duration_ms: 100,
+          outcome: 'failed-over',
+        },
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: ['openrouter'],
+          status: 200,
+          duration_ms: 200,
+          outcome: 'served',
+        },
+      ]);
+    });
+
+    it('reaches Kilo’s route last when the connection and the owner’s key both fail', async () => {
+      answerAfter(100, upstreamJsonFailure(429, { error: { code: 'usage_limit_reached' } }));
+      answerAfter(100, upstreamJsonFailure(401, { error: { code: 'invalid_api_key' } }));
+      answerAfter(100, servedAttempt());
+      const chatGpt: ProviderRoute = {
+        provider: { type: 'openai-chatgpt' } as Provider,
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      };
+      const kilo = kiloRoute();
+
+      const result = await sendUpstreamAttemptWithByokFailover(
+        input(chatGpt),
+        failoverTo(route('openrouter-key', 'openrouter', 'openrouter'), kilo)
+      );
+
+      expect(result.providerContext).toBe(kilo);
+      const attempts = await failoverAttemptsOf(result);
+      expect(attempts.map(attempt => attempt.byok_provider_ids)).toEqual([[], ['openrouter'], []]);
+      expect(attempts.map(attempt => attempt.kilo_credits_fallback)).toEqual([
+        undefined,
+        undefined,
+        true,
+      ]);
+    });
+
     it('flags a Kilo route that follows a single BYOK route, such as the ChatGPT connection', async () => {
       answerAfter(100, upstreamJsonFailure(429, { error: { code: 'usage_limit_reached' } }));
       answerAfter(100, servedAttempt());

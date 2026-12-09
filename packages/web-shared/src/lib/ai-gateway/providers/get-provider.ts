@@ -162,9 +162,10 @@ export type GetProviderProviderResult = {
   /**
    * The routes that can serve the request, in order. The first takes it; a later route is tried
    * only when the upstream of every route before it failed. Only the owner's BYOK keys follow a
-   * BYOK key, never another payer's route. Kilo's own route follows a BYOK route last only when
-   * the owner's setting allows falling back to Kilo credits (`ProviderRoute.kiloCreditsFallback`).
-   * Kilo's own route follows a partner route, which Kilo also pays for.
+   * BYOK key, never another payer's route. When the owner's setting allows falling back to Kilo
+   * credits, the owner's serving keys also follow a ChatGPT or Claude billing route, and Kilo's own
+   * route comes last (`ProviderRoute.kiloCreditsFallback`). Kilo's own route follows a partner
+   * route, which Kilo also pays for.
    */
   routes: readonly [ResolveProviderRoute, ...ResolveFailoverProviderRoute[]];
 };
@@ -924,16 +925,19 @@ async function selectProvider(
             }
       );
     }
-  } else if (claudeBilling) {
+  }
+  let claudeRoute: ProviderRoute | undefined;
+  if (claudeBilling?.kind === 'provider') {
     decision.step({ step: 'claude-billing', outcome: 'selected' });
-    const claudeRoute: ProviderRoute = {
+    claudeRoute = {
       provider: claudeBilling.provider,
       userByok: null,
       isFree,
       bypassAccessCheck: false,
       skipBalanceCheck: true,
     };
-    return withKiloCreditsFallback([async () => claudeRoute]);
+    // Without the fallback, nothing follows the link, so the owner's keys need not be planned.
+    if (!fallback.enabled) return servedBy(claudeRoute);
   }
 
   const planInputs = {
@@ -982,6 +986,24 @@ async function selectProvider(
       if (step.route === 'ignored-key-fallback') return [step.step];
       return isKeyPlanStep(step) && !reasonToPass(step) ? [step] : [];
     });
+
+  /**
+   * The routes after a delegated route (Claude billing, ChatGPT) at `planIndex` that fails upstream:
+   * with the fallback on, the owner's serving keys, so Kilo credits are spent only when none of them
+   * serves either. With it off, nothing follows a delegated route, as before the setting existed.
+   */
+  const delegatedRouteFailover = (
+    route: ProviderRoute,
+    planIndex: number
+  ): GetProviderProviderResult =>
+    withKiloCreditsFallback([
+      async () => route,
+      ...(fallback.enabled
+        ? failoverStepsAfter(planIndex).map(step => () => resolveKey(step))
+        : []),
+    ]);
+
+  if (claudeRoute) return delegatedRouteFailover(claudeRoute, -1);
 
   /**
    * Serves the request with the key of `step`. Like a failover route, a key whose route cannot be
@@ -1054,7 +1076,7 @@ async function selectProvider(
    * A connection whose credential is terminally dead or unreadable fails readably instead of
    * resolving to another billing path, unless the owner's setting allows Kilo credits.
    */
-  const checkChatGpt = async (): Promise<GetProviderResult | null> => {
+  const checkChatGpt = async (planIndex: number): Promise<GetProviderResult | null> => {
     const openAiChatGptByok = await checkOpenAiChatGptByok({
       request,
       requestedModel,
@@ -1098,7 +1120,7 @@ async function selectProvider(
           skipBalanceCheck,
           isFree,
         };
-        return withKiloCreditsFallback([async () => chatGptRoute]);
+        return delegatedRouteFailover(chatGptRoute, planIndex);
       }
     }
   };
@@ -1161,7 +1183,7 @@ async function selectProvider(
         break;
       }
       case 'chatgpt': {
-        const chatGpt = await checkChatGpt();
+        const chatGpt = await checkChatGpt(planIndex);
         if (chatGpt) return chatGpt;
         break;
       }

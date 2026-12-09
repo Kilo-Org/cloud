@@ -1388,6 +1388,260 @@ describe('a request that names an auto model', () => {
   });
 });
 
+describe('a delegated route with the owner’s keys behind it', () => {
+  const chatGptRoute = {
+    kind: 'provider',
+    provider: { ...OPENROUTER, type: 'openai-chatgpt' },
+    userByok: null,
+    bypassAccessCheck: false,
+    skipBalanceCheck: true,
+  } as const;
+  const claudeRoute = {
+    kind: 'provider',
+    provider: { ...OPENROUTER, type: 'claude-billing' },
+    userByok: null,
+    skipBalanceCheck: true,
+  } as const;
+
+  const fallbackModes = [
+    { label: 'the setting on', fallback: true, autoModel: false },
+    { label: 'an auto model with the setting off', fallback: false, autoModel: true },
+  ];
+
+  describe('ChatGPT', () => {
+    beforeEach(() => {
+      jest.mocked(checkOpenAiChatGptByok).mockResolvedValue(chatGptRoute);
+    });
+
+    test.each(fallbackModes)(
+      'is followed by the owner’s serving key, then Kilo’s route, with $label',
+      async ({ fallback, autoModel }) => {
+        const routed = await run({
+          fallback,
+          autoModel,
+          api: 'responses',
+          keys: [{ providerId: 'openrouter' }],
+        });
+
+        const routes = await resolvedRoutes(routed.result);
+        expect(routes).toHaveLength(3);
+        expect(routes[0]?.provider.type).toBe('openai-chatgpt');
+        expect(routes[0]?.kiloCreditsFallback).toBeUndefined();
+        expect(routes[1]).toMatchObject({
+          provider: { type: 'openrouter', apiKey: 'openrouter-secret' },
+          userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'openrouter-secret' }],
+        });
+        expect(routes[1]?.kiloCreditsFallback).toBeUndefined();
+        expect(routes[2]).toMatchObject({
+          provider: { type: 'vercel' },
+          userByok: null,
+          kiloCreditsFallback: true,
+          bypassAccessCheck: false,
+        });
+        expect(routed.decision.result).toMatchObject({
+          route: 'chatgpt',
+          payer: 'chatgpt-subscription',
+        });
+      }
+    );
+
+    test('has no failover route at all when the setting is off', async () => {
+      const routed = await run({
+        fallback: false,
+        api: 'responses',
+        keys: [{ providerId: 'openrouter' }],
+      });
+
+      const routes = await resolvedRoutes(routed.result);
+      expect(routes).toHaveLength(1);
+      expect(routes[0]?.provider.type).toBe('openai-chatgpt');
+    });
+
+    test('lists the serving keys in plan order, skipping those that cannot serve', async () => {
+      jest
+        .mocked(getModelGatewayUserByokProviders)
+        .mockResolvedValue(['vercel-ai-gateway', 'openrouter']);
+      jest.mocked(canRouteToVercel).mockResolvedValue(false);
+      jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+
+      const routed = await run({
+        fallback: true,
+        api: 'responses',
+        keys: [
+          { providerId: 'vercel-ai-gateway', priority: 0 },
+          { providerId: 'anthropic', priority: 1, isEnabled: false },
+          { providerId: 'moonshotai', priority: 2 },
+          { providerId: 'openrouter', priority: 3 },
+        ],
+      });
+
+      const routes = await resolvedRoutes(routed.result);
+      expect(routes.map(route => route?.userByok?.[0]?.providerId ?? 'kilo')).toEqual([
+        'kilo',
+        'moonshotai',
+        'openrouter',
+        'kilo',
+      ]);
+      expect(routes[0]?.provider.type).toBe('openai-chatgpt');
+      expect(routes[3]?.kiloCreditsFallback).toBe(true);
+      expect(routes[3]?.provider.type).toBe('openrouter');
+    });
+
+    test('is followed by Kilo’s route alone without any key', async () => {
+      const routed = await run({ fallback: true, api: 'responses' });
+
+      const routes = await resolvedRoutes(routed.result);
+      expect(routes).toHaveLength(2);
+      expect(routes[0]?.provider.type).toBe('openai-chatgpt');
+      expect(routes[1]).toMatchObject({ userByok: null, kiloCreditsFallback: true });
+    });
+
+    test('resolves a failover key only when failover reaches it', async () => {
+      const decrypt = jest.fn(async (providerId: UserByokProviderId) => ({
+        kind: 'decrypted' as const,
+        credential: { providerId, decryptedAPIKey: `${providerId}-secret` },
+      }));
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: MODEL,
+          request: request('responses'),
+          user: await insertTestUser(),
+          organizationId: undefined,
+          byokKiloCreditsFallback: true,
+          loadStoredByokKeys: async () => ({
+            ...storedKeys([{ providerId: 'openrouter' }]),
+            decrypt,
+          }),
+        })
+      );
+
+      expectProviderResult(result);
+      await result.routes[0]();
+      expect(decrypt).not.toHaveBeenCalled();
+      await result.routes[1]?.();
+      expect(decrypt.mock.calls).toEqual([['openrouter']]);
+    });
+
+    test('lists an unreadable failover key as a route that cannot serve', async () => {
+      const routed = await run({
+        fallback: true,
+        api: 'responses',
+        keys: [{ providerId: 'openrouter', unreadable: true }],
+      });
+
+      expectProviderResult(routed.result);
+      expect(routed.result.routes).toHaveLength(3);
+      expect(await routed.result.routes[1]?.()).toBeNull();
+      expect((await routed.result.routes[2]?.())?.kiloCreditsFallback).toBe(true);
+    });
+  });
+
+  describe('Claude billing', () => {
+    beforeEach(() => {
+      jest.mocked(checkClaudeBilling).mockResolvedValue(claudeRoute);
+    });
+
+    test.each(fallbackModes)(
+      'is followed by the owner’s serving key, then Kilo’s route, with $label',
+      async ({ fallback, autoModel }) => {
+        const routed = await run({
+          fallback,
+          autoModel,
+          keys: [{ providerId: 'anthropic' }],
+        });
+
+        const routes = await resolvedRoutes(routed.result);
+        expect(routes).toHaveLength(3);
+        expect(routes[0]).toMatchObject({ provider: { type: 'claude-billing' }, userByok: null });
+        expect(routes[0]?.skipBalanceCheck).toBe(true);
+        expect(routes[1]).toMatchObject({
+          provider: { type: 'vercel' },
+          userByok: [{ providerId: 'anthropic', decryptedAPIKey: 'anthropic-secret' }],
+        });
+        expect(routes[1]?.skipBalanceCheck).toBeUndefined();
+        expect(routes[2]).toMatchObject({
+          userByok: null,
+          kiloCreditsFallback: true,
+          bypassAccessCheck: false,
+        });
+        expect(routes[2]?.skipBalanceCheck).toBeUndefined();
+        expect(routed.decision.result).toMatchObject({
+          route: 'claude-billing',
+          payer: 'customer-claude-organization',
+        });
+        expect(routed.decision.byok_candidates.map(candidate => candidate.provider_id)).toEqual([
+          'anthropic',
+        ]);
+      }
+    );
+
+    test('has no failover route, and plans no keys, when the setting is off', async () => {
+      const routed = await run({ fallback: false, keys: [{ providerId: 'anthropic' }] });
+
+      const routes = await resolvedRoutes(routed.result);
+      expect(routes).toHaveLength(1);
+      expect(routes[0]?.provider.type).toBe('claude-billing');
+      expect(routed.decision.byok_candidates).toEqual([]);
+    });
+
+    test.each(fallbackModes)(
+      'is followed by Kilo’s route alone without any key, with $label',
+      async ({ fallback, autoModel }) => {
+        const routed = await run({ fallback, autoModel });
+
+        const routes = await resolvedRoutes(routed.result);
+        expect(routes).toHaveLength(2);
+        expect(routes[0]?.provider.type).toBe('claude-billing');
+        expect(routes[1]).toMatchObject({ userByok: null, kiloCreditsFallback: true });
+      }
+    );
+
+    test('lists the serving keys in plan order, skipping disabled keys', async () => {
+      const routed = await run({
+        fallback: true,
+        keys: [
+          { providerId: 'moonshotai', priority: 0, isEnabled: false },
+          { providerId: 'anthropic', priority: 1 },
+          { providerId: 'openrouter', priority: 2 },
+        ],
+      });
+
+      const routes = await resolvedRoutes(routed.result);
+      expect(routes.map(route => route?.userByok?.[0]?.providerId ?? 'none')).toEqual([
+        'none',
+        'anthropic',
+        'openrouter',
+        'none',
+      ]);
+      expect(routes.at(-1)?.kiloCreditsFallback).toBe(true);
+    });
+
+    test('does not start the owner’s keys before the link fails', async () => {
+      const decrypt = jest.fn(async (providerId: UserByokProviderId) => ({
+        kind: 'decrypted' as const,
+        credential: { providerId, decryptedAPIKey: `${providerId}-secret` },
+      }));
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: MODEL,
+          request: request('chat_completions'),
+          user: await insertTestUser(),
+          organizationId: undefined,
+          byokKiloCreditsFallback: true,
+          loadStoredByokKeys: async () => ({
+            ...storedKeys([{ providerId: 'anthropic' }]),
+            decrypt,
+          }),
+        })
+      );
+
+      expectProviderResult(result);
+      await result.routes[0]();
+      expect(decrypt).not.toHaveBeenCalled();
+    });
+  });
+});
+
 describe('the decision record', () => {
   test.each([false, true])('records the owner’s setting (%s)', async fallback => {
     const { decision } = await run({ fallback });

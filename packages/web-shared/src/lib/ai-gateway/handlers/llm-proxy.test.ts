@@ -12566,6 +12566,74 @@ describe('BYOK failover', () => {
       );
     });
 
+    it.each([429, 500])(
+      'serves a ChatGPT %s with the owner’s key, billed to the key, before Kilo’s route',
+      async status => {
+        setOwner({ userSetting: true });
+        const chatGpt: ProviderRoute = {
+          provider: byokProvider('chatgpt-token', { type: 'openai-chatgpt' }),
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+          skipBalanceCheck: true,
+        };
+        const key = byokRoute('openai', byokProvider('owner-byok-key'));
+        const kiloResolver = jest.fn(async () => kiloFallbackRoute());
+        mockedGetProvider.mockResolvedValue({
+          kind: 'provider',
+          routes: [async () => chatGpt, async () => key, kiloResolver],
+        });
+        mockedUpstreamRequest
+          .mockReset()
+          .mockResolvedValueOnce(upstreamWithStatus(status))
+          .mockResolvedValueOnce(upstreamWithStatus(200));
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+        expect(response.status).toBe(200);
+        expect(sentApiKeys()).toEqual(['chatgpt-token', 'owner-byok-key']);
+        expect(kiloResolver).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          user_byok: true,
+          status_code: 200,
+        });
+      }
+    );
+
+    it('reaches Kilo’s route only after the ChatGPT connection and the owner’s key both fail', async () => {
+      setOwner({ userSetting: true });
+      const chatGpt: ProviderRoute = {
+        provider: byokProvider('chatgpt-token', { type: 'openai-chatgpt' }),
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      };
+      mockedGetProvider.mockResolvedValue({
+        kind: 'provider',
+        routes: [
+          async () => chatGpt,
+          async () => byokRoute('openai', byokProvider('owner-byok-key')),
+          async () => kiloFallbackRoute(),
+        ],
+      });
+      mockedUpstreamRequest
+        .mockReset()
+        .mockResolvedValueOnce(upstreamWithStatus(429))
+        .mockResolvedValueOnce(upstreamWithStatus(401))
+        .mockResolvedValueOnce(upstreamWithStatus(200));
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()));
+
+      expect(response.status).toBe(200);
+      expect(sentApiKeys()).toEqual(['chatgpt-token', 'owner-byok-key', 'kilo-key']);
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        user_byok: false,
+        status_code: 200,
+      });
+    });
+
     it('bills the BYOK key, not Kilo, when the key serves', async () => {
       setOwner({ userSetting: true });
       const primary = byokRoute('openai', byokProvider('primary-byok-key'));

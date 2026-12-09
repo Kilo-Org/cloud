@@ -460,8 +460,6 @@ const ZAI_CODING_CONCURRENCY_LIMIT_CODE = '1302';
 // rate-limit phrases, so this message keeps the words "rate limiting".
 const ZAI_CODING_CONCURRENCY_MESSAGE =
   '[BYOK] The Z.ai Coding Plan concurrency limit has been reached, so Z.ai is rate limiting this account. Wait for another request on the plan to finish before you retry.';
-/** One minute bounds a single wait while staying longer than the runtime's plain backoff. */
-const ZAI_CODING_RETRY_MAX_SECONDS = 60;
 const ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN = 8;
 const ZAI_CODING_RETRY_FALLBACK_SECONDS_MAX = 12;
 
@@ -474,38 +472,33 @@ const zaiCodingErrorSchema = z.object({
     .catch(undefined),
 });
 
-type ZaiCodingRetryAfter = {
-  seconds: number;
-  /** `provider` for a usable upstream hint, `fallback` for the jittered wait. */
-  source: 'provider' | 'fallback';
-};
+/** Whether a client can read a wait from the upstream `Retry-After` or `Retry-After-Ms`. */
+function hasUsableRetryHint(headers: Headers): boolean {
+  const retryAfter = headers.get('retry-after')?.trim();
+  if (retryAfter && (/^\d+$/.test(retryAfter) || !Number.isNaN(Date.parse(retryAfter)))) {
+    return true;
+  }
+  const retryAfterMs = headers.get('retry-after-ms')?.trim();
+  return !!retryAfterMs && /^\d+(\.\d+)?$/.test(retryAfterMs);
+}
+
+function zaiCodingFallbackRetryAfterSeconds(): number {
+  return (
+    ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN +
+    Math.floor(
+      Math.random() *
+        (ZAI_CODING_RETRY_FALLBACK_SECONDS_MAX - ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN + 1)
+    )
+  );
+}
 
 /**
  * Z.ai's Coding Plan refuses a request that exceeds the plan's concurrency with
  * error code 1302. A slot frees when another request on the plan finishes, so a
  * longer wait recovers better than the runtime's short backoff, which keeps the
- * plan saturated. The upstream hint is used when it is a plausible number of
- * seconds; otherwise a jittered fallback spaces the retries out.
+ * plan saturated. A usable upstream retry hint is forwarded by `makeErrorReadable`;
+ * without one, a jittered fallback spaces the retries out.
  */
-function zaiCodingRetryAfter(response: Response): ZaiCodingRetryAfter {
-  const hint = response.headers.get('Retry-After')?.trim();
-  if (hint && /^\d{1,9}$/.test(hint)) {
-    const seconds = Number(hint);
-    if (seconds > 0) {
-      return { seconds: Math.min(seconds, ZAI_CODING_RETRY_MAX_SECONDS), source: 'provider' };
-    }
-  }
-  return {
-    seconds:
-      ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN +
-      Math.floor(
-        Math.random() *
-          (ZAI_CODING_RETRY_FALLBACK_SECONDS_MAX - ZAI_CODING_RETRY_FALLBACK_SECONDS_MIN + 1)
-      ),
-    source: 'fallback',
-  };
-}
-
 async function zaiCodingConcurrencyResponse(
   provider: ProviderType,
   response: Response,
@@ -527,19 +520,33 @@ async function zaiCodingConcurrencyResponse(
   const code = parsed.data.error?.code;
   if (code === undefined || String(code) !== ZAI_CODING_CONCURRENCY_LIMIT_CODE) return undefined;
 
-  const retryAfter = zaiCodingRetryAfter(response);
-  logExceptInTest('[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal', {
-    status: response.status,
-    retryAfterSeconds: retryAfter.seconds,
-    retryAfterSource: retryAfter.source,
-  });
+  let headers: HeadersInit | undefined;
+  if (hasUsableRetryHint(response.headers)) {
+    logExceptInTest('[zaiCodingConcurrencyResponse] answering a coding-plan concurrency refusal', {
+      status: response.status,
+      retryAfter: response.headers.get('retry-after'),
+      retryAfterMs: response.headers.get('retry-after-ms'),
+    });
+  } else {
+    const retryAfterSeconds = zaiCodingFallbackRetryAfterSeconds();
+    warnExceptInTest(
+      '[zaiCodingConcurrencyResponse] no usable upstream retry hint, answering a fallback Retry-After',
+      {
+        status: response.status,
+        retryAfterSeconds,
+        upstreamRetryAfter: response.headers.get('retry-after'),
+        upstreamRetryAfterMs: response.headers.get('retry-after-ms'),
+      }
+    );
+    headers = { 'Retry-After': String(retryAfterSeconds) };
+  }
   return NextResponse.json(
     {
       error: ZAI_CODING_CONCURRENCY_MESSAGE,
       error_type: ProxyErrorType.byok_error,
       message: ZAI_CODING_CONCURRENCY_MESSAGE,
     },
-    { status: response.status, headers: { 'Retry-After': String(retryAfter.seconds) } }
+    { status: response.status, headers }
   );
 }
 
@@ -611,20 +618,38 @@ async function providerNotAllowedResponse(provider: ProviderType, response: Resp
   );
 }
 
-export async function makeErrorReadable({
-  provider,
-  requestedModel,
-  request,
-  response,
-  userByokProviderIds,
-}: {
+type MakeErrorReadableParams = {
   provider: ProviderType;
   requestedModel: string;
   /** Null on the routes that do not send a chat request. */
   request: GatewayRequest | null;
   response: Response;
   userByokProviderIds: UserByokProviderId[] | null;
-}) {
+};
+
+const RETRY_HEADERS = ['retry-after', 'retry-after-ms'];
+
+/**
+ * Replaces an upstream error the caller could not act on with a readable one. The
+ * replacement carries the provider's retry headers unless it names its own wait.
+ */
+export async function makeErrorReadable(params: MakeErrorReadableParams) {
+  const readable = await rewriteUpstreamError(params);
+  if (!readable || RETRY_HEADERS.some(name => readable.headers.has(name))) return readable;
+  for (const name of RETRY_HEADERS) {
+    const value = params.response.headers.get(name);
+    if (value) readable.headers.set(name, value);
+  }
+  return readable;
+}
+
+async function rewriteUpstreamError({
+  provider,
+  requestedModel,
+  request,
+  response,
+  userByokProviderIds,
+}: MakeErrorReadableParams) {
   if (response.status < 400) {
     return undefined;
   }
@@ -1124,10 +1149,16 @@ export function setResolvedModelHeader<T extends Response>(
   return response;
 }
 
+/**
+ * Upstream response headers passed through to the caller; all others are dropped.
+ * `apps/ai-gateway-secure-proxy/src/lib/secure-proxy.ts` keeps a copy of this list.
+ */
+const FORWARDED_UPSTREAM_HEADERS = ['date', 'content-type', 'request-id', ...RETRY_HEADERS];
+
 export function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
 
-  for (const headerKey of ['date', 'content-type', 'request-id']) {
+  for (const headerKey of FORWARDED_UPSTREAM_HEADERS) {
     const value = response.headers.get(headerKey);
     if (value) outputHeaders.set(headerKey, value);
   }

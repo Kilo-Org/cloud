@@ -572,15 +572,16 @@ export function identityStoreThirdParty(
           .limit(201);
         if (rows.length === 0) return null;
         const listings: ConsentListing[] = [];
+        const grantedAtTexts: string[] = [];
         for (const { consent } of rows) {
-          if (consent) listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
+          if (consent) {
+            listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
+            grantedAtTexts.push(consent.grantedAt);
+          }
         }
         const nextCursor =
           listings.length > 200
-            ? {
-                grantedAt: rows[199].consent.grantedAt,
-                consentId: listings[199].consentId,
-              }
+            ? { grantedAt: grantedAtTexts[199], consentId: listings[199].consentId }
             : null;
         return {
           accountId: rows[0].accountId,

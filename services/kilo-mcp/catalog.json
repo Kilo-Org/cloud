@@ -5168,7 +5168,7 @@
   "byok.getKiloCreditsFallback": {
     "path": "byok.getKiloCreditsFallback",
     "kind": "query",
-    "summary": "Read whether requests that the current user's or an organization's BYOK keys, ChatGPT connection or Claude link cannot serve continue on Kilo credits. Returns whether it is enabled and whether the value is the default.",
+    "summary": "Read whether requests that the current user's or an organization's BYOK keys, ChatGPT connection or Claude link cannot serve continue on Kilo credits. Returns whether it is enabled.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -5185,7 +5185,7 @@
       "getkilocreditsfallback",
       "organizationid"
     ],
-    "searchBlob": "byok.getKiloCreditsFallback Read whether requests that the current user's or an organization's BYOK keys, ChatGPT connection or Claude link cannot serve continue on Kilo credits. Returns whether it is enabled and whether the value is the default. byok getkilocreditsfallback organizationid organizationId"
+    "searchBlob": "byok.getKiloCreditsFallback Read whether requests that the current user's or an organization's BYOK keys, ChatGPT connection or Claude link cannot serve continue on Kilo credits. Returns whether it is enabled. byok getkilocreditsfallback organizationid organizationId"
   },
   "byok.list": {
     "path": "byok.list",

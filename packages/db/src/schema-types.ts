@@ -1427,7 +1427,10 @@ export type EnkryptPiiEntity = z.infer<typeof EnkryptPiiEntitySchema>;
  * reports may hold them, but they are not offered: source code and tool output name hosts and URLs
  * all the time, so they would flag nearly every coding-agent request.
  */
-export const ENKRYPT_CONFIGURABLE_PII_ENTITIES = ['pii', 'secrets'] as const satisfies readonly EnkryptPiiEntity[];
+export const ENKRYPT_CONFIGURABLE_PII_ENTITIES = [
+  'pii',
+  'secrets',
+] as const satisfies readonly EnkryptPiiEntity[];
 
 export type EnkryptConfigurablePiiEntity = (typeof ENKRYPT_CONFIGURABLE_PII_ENTITIES)[number];
 

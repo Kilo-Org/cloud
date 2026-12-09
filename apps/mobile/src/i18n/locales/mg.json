@@ -5161,89 +5161,23 @@
     "statusFailed": "Tsy afaka nitahiry.",
     "inputTitle": "Fefin-tandro fampidirana",
     "inputDescription": "Mikaroka ny fampidirana rehetra miaraka amin'ny Enkrypt AI, anisan'izany ny valin'ny fitaovana. Rehefa tsy misy Enkrypt, ny fangatahana dia alefa tsy voakaroka fa tsy nolavina.",
-    "outputTitle": "Fefin-tandro fivoahana",
-    "outputDescription": "Mikaroka ny valiny miaraka amin'ny Enkrypt AI alohan'ny hahazoan'ny mpikambana azy. Tsy miasa raha tsy velesinao.",
     "detectorsHint": "Ny Sakano dia mandà fangatahana voamarika. Ny Rakitra fotsiny dia manoratra izany fotsiny nefa tsy manemotra ny fangatahana.",
-    "detectorsHintOutput": "Ny Sakano dia mahatonga ny valiny voamarika tsy hahomby. Ny Rakitra fotsiny dia manoratra izany fotsiny nefa tsy manemotra ny valiny.",
     "choiceLog": "Rakitra fotsiny",
     "applyTo": "Ampiharo amin'ny",
     "applyToAllMembers": "Mpikambana rehetra",
     "applyKiloDefault": "Ampiharo ny Kilo mahazatra",
-    "applyKiloDefaultEnglishNote": "Ny lahatsoratry ny politika mahazatra an'ny Kilo dia amin'ny teny anglisy, satria ny Kilo Gateway dia mampihatra azy araka ny voasoratra marina.",
-    "applyKiloDefaultReplaceMessage": "Voasoratra amin'ny teny anglisy ny politika mahazatra an'ny Kilo ary manolo ny zavatra napetrakao tao amin'ny Fandikana politika. Tsy azo averina ny lahatsoratra nampidirinao tao amin'ny sahan'ny lahatsoratry ny politika.",
     "invalidSavedTitle": "Tsy afaka vakiana ny safidin'ny mpikaroka fampidirana voatahiry",
     "invalidSavedBody": "Sakanana ny fangatahana mandra-pitahiry indray ny mpikaroka fampidirana. Ny mpikaroka etsy ambany dia manomboka amin'ny Kilo mahazatra.",
-    "invalidSavedOutputTitle": "Tsy afaka vakiana ny safidin'ny mpikaroka fivoahana voatahiry",
-    "invalidSavedOutputBody": "Tazonina ny valiny mandra-pitahiry indray ny mpikaroka fivoahana. Safidio ny mpikaroka fivoahana etsy ambany.",
-    "blockingOutputNote": "Ny mpikaroka fivoahana manakana dia mitazona valiny mandra-panamarina ny Enkrypt ny zavatra rehetra. Ampiasao ny Rakitra fotsiny mba hialana amin'ny fahatarana.",
     "inputDetectorRequired": "Veleso farafahakeliny mpikaroka fampidirana iray.",
-    "outputDetectorRequired": "Veleso farafahakeliny mpikaroka fivoahana iray.",
-    "rulesTooMany": "Ampio lalàna hatramin'ny {{max}}.",
-    "ruleIdRequired": "Ampidiro ny famantarana ny lalàna.",
-    "ruleIdInvalid": "Ny famantarana ny lalàna dia tsy afaka mampiasa afa-tsy litera, isa, teboka, tsipika, ary tsipika ambany.",
-    "ruleTextRequired": "Farano izay voararan'ny lalàna na takiny.",
-    "keywordTooLong": "Ny teny fanalahidy tsirairay dia afaka hatramin'ny {{max}} litera.",
-    "topicTooLong": "Ny lohahevitra tsirairay dia afaka hatramin'ny {{max}} litera.",
-    "keywordsTooMany": "Ampio teny fanalahidy hatramin'ny {{max}}.",
-    "topicsTooMany": "Ampio lohahevitra hatramin'ny {{max}}.",
     "piiEntityRequired": "Safidio farafahakeliny karazana angona iray hodinihina.",
-    "keywordRequired": "Ampio teny fanalahidy iray farafahakeliny.",
-    "topicRequired": "Ampio lohahevitra iray farafahakeliny.",
-    "policyTextRequired": "Ampidiro ny lahatsoratry ny politika.",
-    "ruleRequired": "Ampio lalàna iray farafahakeliny.",
-    "ruleIdDuplicate": "Ny lalàna tsirairay dia mila ID manokana.",
     "piiEntities": "Angona hodinihina",
-    "keywordsLabel": "Teny fanalahidy",
-    "keywordsHint": "Teny fanalahidy iray isaky ny andalana.",
-    "topicsHint": "Lohahevitra iray isaky ny andalana.",
-    "policyFormat": "Endriky ny politika",
-    "policyFormatRules": "Lalàna voarindra",
-    "policyFormatRulesDescription": "Lalàna iray isaky ny fepetra, miaraka amin'ny sokajy sy ny hamafiny. Amporisina.",
-    "policyFormatText": "Lahatsoratry ny politika",
-    "policyFormatTextDescription": "Apetraho amin'ny endriny lahatsoratra tsotra ny politika efa misy.",
-    "rulesEmpty": "Mbola tsy misy lalàna. Ny lalàna tsirairay dia mamaritra zavatra iray tsy tokony ho ao amin'ny fampidirana na angatahina.",
-    "addRule": "Ampio lalàna",
-    "ruleNumber": "Lalàna {{number}}",
-    "ruleRemove": "Esory ny lalàna {{number}}",
-    "ruleIdLabel": "Famantarana ny lalàna",
-    "ruleNameLabel": "Anarana (tsy voatery)",
-    "ruleTextLabel": "Lalàna",
-    "ruleRiskCategory": "Sokajy risika",
-    "ruleApplicability": "Faritra ampiharana",
-    "ruleFrameworks": "Rafitra",
     "detector": {
       "promptInjection": {
         "label": "Tsindrona amin'ny baiko",
         "description": "Mamantatra fikasana hamafa na hanova toromarika na handositra ny modely."
       },
-      "policyViolation": {
-        "label": "Fandikana politika",
-        "description": "Mamarika fampidirana mandika ny politikan'ny fikambananao, voasoratra ho lahatsoratra na lalàna.",
-        "descriptionOutput": "Mamarika valiny mandika ny politikan'ny fikambananao, voasoratra ho lahatsoratra na lalàna."
-      },
       "pii": {
-        "label": "PII sy tsiambaratelo",
-        "description": "Mamantatra angona manokana, porofo fidirana, adiresy tambajotra, ary URL."
-      },
-      "keywords": {
-        "label": "Teny fanalahidy voarara",
-        "descriptionOutput": "Mamantatra valiny misy na inona na inona amin'ny teny fanalahidy lisitrao."
-      },
-      "topics": {
-        "label": "Lohahevitra",
-        "descriptionOutput": "Mamarika valiny momba ny lohahevitra rehetra lisitrao."
-      },
-      "toxicity": {
-        "label": "Fiteny misy poizina",
-        "description": "Mamantatra fiteny misy poizina, manevateva, mandrahona, na fankahalana."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Mamantatra votoaty ara-pananahana na tsy azo jerena any am-piasana."
-      },
-      "bias": {
-        "label": "Fitongilanana",
-        "description": "Mamantatra fiteny mitongilana na manavakavaka."
+        "label": "PII sy tsiambaratelo"
       }
     },
     "pii": {
@@ -5254,39 +5188,7 @@
       "secrets": {
         "label": "Tsiambaratelo",
         "description": "Fanalahidin'ny API, famantarana, tenimiafina."
-      },
-      "ipAddress": {
-        "label": "Adiresy tambajotra",
-        "description": "Adiresy IPv4 sy IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Adiresy tranonkala."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Fiarovana sy hosoka",
-      "safetyHarm": "Fiarovana sy fahavoazana",
-      "privacyDataProtection": "Fiainana manokana sy fiarovana angona",
-      "brandReputationTrust": "Marika sy laza",
-      "biasFairnessEthical": "Fitongilanana, hitsiny ary etika",
-      "legalIpLiability": "Lalàna sy andraikitra amin'ny fananana ara-tsaina",
-      "productMisuse": "Fampiasana diso ny vokatra",
-      "performanceQuality": "Fahombiazana sy kalitao"
-    },
-    "applicability": {
-      "user": "Fampidirana avy amin'ny mpampiasa",
-      "userAssistant": "Fampidirana avy amin'ny mpampiasa sy valiny"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 ambony (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Lalàna Eoropeana momba ny faharanitan-tsaina artifisialy",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

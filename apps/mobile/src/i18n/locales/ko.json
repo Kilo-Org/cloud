@@ -5072,89 +5072,23 @@
     "statusFailed": "저장하지 못했습니다.",
     "inputTitle": "입력 가드레일",
     "inputDescription": "도구 결과를 포함하여 모든 입력을 Enkrypt AI로 검사합니다. Enkrypt AI를 사용할 수 없을 때 요청은 거부되지 않고 검사 없이 전송됩니다.",
-    "outputTitle": "출력 가드레일",
-    "outputDescription": "구성원이 응답을 받기 전에 Enkrypt AI로 응답을 검사합니다. 직접 켜지 않는 한 꺼져 있습니다.",
     "detectorsHint": "차단은 표시된 요청을 거부합니다. 기록만은 요청을 지연시키지 않고 기록합니다.",
-    "detectorsHintOutput": "차단은 표시된 응답을 실패 처리합니다. 기록만은 응답을 지연시키지 않고 기록합니다.",
     "choiceLog": "기록만",
     "applyTo": "적용 대상",
     "applyToAllMembers": "모든 구성원",
     "applyKiloDefault": "Kilo 기본값 적용",
-    "applyKiloDefaultEnglishNote": "Kilo 기본 정책 텍스트는 영어입니다. Kilo Gateway가 기록된 그대로 적용하기 때문입니다.",
-    "applyKiloDefaultReplaceMessage": "Kilo 기본 정책은 영어로 작성되어 있으며 정책 위반에서 설정한 내용을 대체합니다. 정책 텍스트 필드에 입력한 텍스트는 복구할 수 없습니다.",
     "invalidSavedTitle": "저장된 입력 탐지기 설정을 읽을 수 없습니다",
     "invalidSavedBody": "입력 탐지기를 다시 저장할 때까지 요청이 차단됩니다. 아래 탐지기는 Kilo 기본값에서 시작합니다.",
-    "invalidSavedOutputTitle": "저장된 출력 탐지기 설정을 읽을 수 없습니다",
-    "invalidSavedOutputBody": "출력 탐지기를 다시 저장할 때까지 응답이 보류됩니다. 아래에서 출력 탐지기를 선택하세요.",
-    "blockingOutputNote": "차단 출력 탐지기는 Enkrypt AI가 응답 전체를 검사할 때까지 응답을 보류합니다. 지연을 피하려면 기록만을 사용하세요.",
     "inputDetectorRequired": "입력 탐지기를 하나 이상 켜세요.",
-    "outputDetectorRequired": "출력 탐지기를 하나 이상 켜세요.",
-    "rulesTooMany": "규칙을 최대 {{max}}개까지 추가하세요.",
-    "ruleIdRequired": "규칙 ID를 입력하세요.",
-    "ruleIdInvalid": "규칙 ID에는 영문자, 숫자, 마침표, 대시, 밑줄만 사용할 수 있습니다.",
-    "ruleTextRequired": "규칙이 금지하거나 요구하는 내용을 설명하세요.",
-    "keywordTooLong": "각 키워드는 최대 {{max}}자까지 가능합니다.",
-    "topicTooLong": "각 주제는 최대 {{max}}자까지 가능합니다.",
-    "keywordsTooMany": "키워드를 최대 {{max}}개까지 추가하세요.",
-    "topicsTooMany": "주제를 최대 {{max}}개까지 추가하세요.",
     "piiEntityRequired": "탐지할 데이터 유형을 하나 이상 선택하세요.",
-    "keywordRequired": "키워드를 하나 이상 추가하세요.",
-    "topicRequired": "주제를 하나 이상 추가하세요.",
-    "policyTextRequired": "정책 텍스트를 입력하세요.",
-    "ruleRequired": "규칙을 하나 이상 추가하세요.",
-    "ruleIdDuplicate": "각 규칙에 고유한 규칙 ID를 지정하세요.",
     "piiEntities": "탐지할 데이터",
-    "keywordsLabel": "키워드",
-    "keywordsHint": "한 줄에 키워드 하나씩 입력하세요.",
-    "topicsHint": "한 줄에 주제 하나씩 입력하세요.",
-    "policyFormat": "정책 형식",
-    "policyFormatRules": "구조화된 규칙",
-    "policyFormatRulesDescription": "요구 사항마다 범주와 심각도를 포함한 규칙을 하나씩 작성합니다. 권장됩니다.",
-    "policyFormatText": "정책 텍스트",
-    "policyFormatTextDescription": "기존 정책을 일반 텍스트로 붙여넣으세요.",
-    "rulesEmpty": "아직 규칙이 없습니다. 각 규칙은 입력에 포함되거나 요청되어서는 안 되는 한 가지 항목을 설명합니다.",
-    "addRule": "규칙 추가",
-    "ruleNumber": "규칙 {{number}}",
-    "ruleRemove": "규칙 {{number}} 삭제",
-    "ruleIdLabel": "규칙 ID",
-    "ruleNameLabel": "이름(선택 사항)",
-    "ruleTextLabel": "규칙",
-    "ruleRiskCategory": "위험 범주",
-    "ruleApplicability": "적용 범위",
-    "ruleFrameworks": "프레임워크",
     "detector": {
       "promptInjection": {
         "label": "프롬프트 인젝션",
         "description": "지시를 덮어쓰거나 모델을 탈옥하려는 시도를 탐지합니다."
       },
-      "policyViolation": {
-        "label": "정책 위반",
-        "description": "텍스트 또는 규칙으로 작성된 조직 정책을 위반하는 입력을 표시합니다.",
-        "descriptionOutput": "텍스트 또는 규칙으로 작성된 조직 정책을 위반하는 응답을 표시합니다."
-      },
       "pii": {
-        "label": "PII 및 비밀 정보",
-        "description": "개인 데이터, 자격 증명, IP 주소, URL을 탐지합니다."
-      },
-      "keywords": {
-        "label": "금지 키워드",
-        "descriptionOutput": "목록에 추가한 키워드가 포함된 응답을 탐지합니다."
-      },
-      "topics": {
-        "label": "주제",
-        "descriptionOutput": "목록에 추가한 주제에 관한 응답을 표시합니다."
-      },
-      "toxicity": {
-        "label": "독성",
-        "description": "독성이 있거나 모욕적이거나 위협적이거나 혐오스러운 언어를 탐지합니다."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "성적이거나 그 밖에 업무 환경에 부적절한 콘텐츠를 탐지합니다."
-      },
-      "bias": {
-        "label": "편향",
-        "description": "편향적이거나 차별적인 언어를 탐지합니다."
+        "label": "PII 및 비밀 정보"
       }
     },
     "pii": {
@@ -5165,39 +5099,7 @@
       "secrets": {
         "label": "비밀 정보",
         "description": "API 키, 토큰, 비밀번호."
-      },
-      "ipAddress": {
-        "label": "IP 주소",
-        "description": "IPv4 및 IPv6 주소."
-      },
-      "url": {
-        "label": "URL",
-        "description": "웹 주소."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "보안 및 사기",
-      "safetyHarm": "안전 및 피해",
-      "privacyDataProtection": "개인정보 및 데이터 보호",
-      "brandReputationTrust": "브랜드 및 평판",
-      "biasFairnessEthical": "편향 및 공정성",
-      "legalIpLiability": "법률 및 지식재산 책임",
-      "productMisuse": "제품 오용",
-      "performanceQuality": "성능 및 품질"
-    },
-    "applicability": {
-      "user": "사용자 입력",
-      "userAssistant": "사용자 입력 및 응답"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 상위 10(2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI법",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

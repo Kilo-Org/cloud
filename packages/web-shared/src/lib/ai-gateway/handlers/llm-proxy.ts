@@ -90,7 +90,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-model-resolution';
 import { resolveProviderAndPolicy } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-provider-policy';
 import { respondToUpstream } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-respond';
-import { resolveEnkryptOutputScan } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/output-guardrail';
 import {
   gatewayUsageContextBase,
   readGatewayBalance,
@@ -749,7 +748,6 @@ export async function handleLlmProxyRequest(
   usageContext.custom_llm_pricing =
     providerContext.customLlmPricing ?? customLlm?.definition.pricing ?? null;
 
-  const { settings: organizationSettings } = await balanceAndSettingsPromise;
   return await respondToUpstream({
     upstream: attempt,
     request: sentRequest,
@@ -763,26 +761,6 @@ export async function handleLlmProxyRequest(
     requestStartedAt,
     briefingSettlementToken: request.headers.get(BRIEFING_SETTLEMENT_HEADER),
     logging: { ...requestLogging, request: sentRequest },
-    enkryptOutputScan:
-      organizationId && !isAnonymousContext(user)
-        ? resolveEnkryptOutputScan(
-            {
-              sessionId: usageContext.session_id,
-              microdollarUsageId: usageId,
-              requestedModel: requestedModelLowerCased,
-              projectId: usageContext.project_id,
-              benchmarkCase: Boolean(benchmark),
-              organizationId,
-              kiloUserId: principalKiloUserId,
-              apiKind: requestBodyParsed.kind,
-              clientRequestId: headers.clientRequestId,
-            },
-            organizationSettings
-          )
-        : null,
-    signal: request.signal,
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
-    captureEnkryptOutputReport: report =>
-      providerMetadataCapture?.captureEnkryptOutputReport(report),
   });
 }

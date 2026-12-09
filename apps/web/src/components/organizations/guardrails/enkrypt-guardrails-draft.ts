@@ -1,17 +1,12 @@
 import {
-  ENKRYPT_OUTPUT_DETECTOR_IDS,
   EnkryptInputDetectorsUpdateSchema,
-  EnkryptOutputDetectorsUpdateSchema,
   type EnkryptInputDetectors,
-  type EnkryptOutputDetectors,
-  type EnkryptPolicyRule,
 } from '@kilocode/db/schema-types';
 import type * as z from 'zod';
 import {
   createKiloDefaultEnkryptInputDetectors,
   ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
-import { KILO_DEFAULT_POLICY_TEXT } from '@kilocode/app-shared/organizations';
 
 export type EnkryptInputDetectorsDraft = Omit<
   EnkryptInputDetectors,
@@ -23,38 +18,16 @@ export type EnkryptInputDetectorsDraft = Omit<
   topic_detector: { enabled: boolean; topic: string };
 };
 
-export type EnkryptOutputDetectorsDraft = Omit<
-  EnkryptOutputDetectors,
-  'keyword_detector' | 'topic_detector'
-> & {
-  keyword_detector: Omit<EnkryptOutputDetectors['keyword_detector'], 'banned_keywords'> & {
-    banned_keywords: string;
-  };
-  topic_detector: Omit<EnkryptOutputDetectors['topic_detector'], 'topic'> & { topic: string };
-};
-
-export type EnkryptOutputGuardrailConfig = {
-  enabled: boolean;
-  detectors: EnkryptOutputDetectors;
-};
-
-export type EnkryptOutputGuardrailDraft = {
-  enabled: boolean;
-  detectors: EnkryptOutputDetectorsDraft;
-};
-
 export type GuardrailGroup = { id: string; name: string };
 
 export type EnkryptGuardrailsConfig = {
   enabled: boolean;
   group_id: string | null;
   detectors: EnkryptInputDetectors;
-  output: EnkryptOutputGuardrailConfig;
 };
 
-export type EnkryptGuardrailsDraft = Omit<EnkryptGuardrailsConfig, 'detectors' | 'output'> & {
+export type EnkryptGuardrailsDraft = Omit<EnkryptGuardrailsConfig, 'detectors'> & {
   detectors: EnkryptInputDetectorsDraft;
-  output: EnkryptOutputGuardrailDraft;
 };
 
 export type EnkryptGuardrailsIssues = ReadonlyMap<string, string>;
@@ -95,47 +68,11 @@ export function fromDraftDetectors(draft: EnkryptInputDetectorsDraft): EnkryptIn
   };
 }
 
-export function toDraftOutputDetectors(
-  detectors: EnkryptOutputDetectors
-): EnkryptOutputDetectorsDraft {
-  return {
-    ...detectors,
-    keyword_detector: {
-      ...detectors.keyword_detector,
-      banned_keywords: detectors.keyword_detector.banned_keywords.join('\n'),
-    },
-    topic_detector: {
-      ...detectors.topic_detector,
-      topic: detectors.topic_detector.topic.join('\n'),
-    },
-  };
-}
-
-export function fromDraftOutputDetectors(
-  draft: EnkryptOutputDetectorsDraft
-): EnkryptOutputDetectors {
-  return {
-    ...draft,
-    keyword_detector: {
-      ...draft.keyword_detector,
-      banned_keywords: parseLineList(draft.keyword_detector.banned_keywords),
-    },
-    topic_detector: {
-      ...draft.topic_detector,
-      topic: parseLineList(draft.topic_detector.topic),
-    },
-  };
-}
-
 export function toDraft(config: EnkryptGuardrailsConfig): EnkryptGuardrailsDraft {
   return {
     enabled: config.enabled,
     group_id: config.group_id,
     detectors: toDraftDetectors(config.detectors),
-    output: {
-      enabled: config.output.enabled,
-      detectors: toDraftOutputDetectors(config.output.detectors),
-    },
   };
 }
 
@@ -144,48 +81,18 @@ export function fromDraft(draft: EnkryptGuardrailsDraft): EnkryptGuardrailsConfi
     enabled: draft.enabled,
     group_id: draft.group_id,
     detectors: fromDraftDetectors(draft.detectors),
-    output: {
-      enabled: draft.output.enabled,
-      detectors: fromDraftOutputDetectors(draft.output.detectors),
-    },
   };
 }
 
 /**
- * Applies Kilo Default's detector selection and actions and sets Policy violation to log with
- * Kilo's default policy text, keeping keywords, topics, and structured rules.
+ * Applies Kilo Default's selection and actions for the configurable detectors, keeping the settings
+ * of the detectors the page does not show.
  */
 export function applyKiloDefaultPreset(
   detectors: EnkryptInputDetectorsDraft
 ): EnkryptInputDetectorsDraft {
   const preset = toDraftDetectors(createKiloDefaultEnkryptInputDetectors());
-  return {
-    ...preset,
-    keyword_detector: { ...detectors.keyword_detector, enabled: preset.keyword_detector.enabled },
-    topic_detector: { ...detectors.topic_detector, enabled: preset.topic_detector.enabled },
-    policy_violation: {
-      ...detectors.policy_violation,
-      enabled: true,
-      action: 'log',
-      format: 'policy_text',
-      policy_text: KILO_DEFAULT_POLICY_TEXT,
-    },
-  };
-}
-
-export function createPolicyRule(existingRules: EnkryptPolicyRule[]): EnkryptPolicyRule {
-  const usedIds = new Set(existingRules.map(rule => rule.id));
-  let number = existingRules.length + 1;
-  while (usedIds.has(`rule-${number}`)) number++;
-  return {
-    id: `rule-${number}`,
-    display_text: '',
-    text: '',
-    risk_category: 'security_fraud',
-    applicability: 'user',
-    severity: 'high',
-    frameworks: [],
-  };
+  return { ...detectors, injection_attack: preset.injection_attack, pii: preset.pii };
 }
 
 function addSchemaIssues(issues: Map<string, string>, result: z.ZodSafeParseResult<unknown>) {
@@ -197,27 +104,8 @@ function addSchemaIssues(issues: Map<string, string>, result: z.ZodSafeParseResu
 }
 
 /**
- * The output guardrail's issues, keyed like `getEnkryptGuardrailsIssues` but relative to the
- * output guardrail.
- */
-export function getEnkryptOutputGuardrailIssues(
-  output: EnkryptOutputGuardrailDraft
-): EnkryptGuardrailsIssues {
-  const issues = new Map<string, string>();
-  if (output.enabled && !ENKRYPT_OUTPUT_DETECTOR_IDS.some(id => output.detectors[id].enabled)) {
-    issues.set('detectors', 'Turn on at least one output detector.');
-  }
-  addSchemaIssues(
-    issues,
-    EnkryptOutputDetectorsUpdateSchema.safeParse(fromDraftOutputDetectors(output.detectors))
-  );
-  return issues;
-}
-
-/**
  * Issues keyed by the dotted path of the field that caused them; `''` is the whole configuration.
- * Output guardrail paths start with `output.`. Detector settings are validated even while
- * guardrails are off because they are saved either way.
+ * Detector settings are validated even while guardrails are off because they are saved either way.
  */
 export function getEnkryptGuardrailsIssues(draft: EnkryptGuardrailsDraft): EnkryptGuardrailsIssues {
   const issues = new Map<string, string>();
@@ -231,9 +119,6 @@ export function getEnkryptGuardrailsIssues(draft: EnkryptGuardrailsDraft): Enkry
     issues,
     EnkryptInputDetectorsUpdateSchema.safeParse(fromDraftDetectors(draft.detectors))
   );
-  for (const [path, message] of getEnkryptOutputGuardrailIssues(draft.output)) {
-    issues.set(path ? `output.${path}` : 'output', message);
-  }
   return issues;
 }
 

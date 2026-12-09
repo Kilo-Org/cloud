@@ -1,38 +1,26 @@
 'use client';
 
-import { useId, useState, type ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import {
-  ENKRYPT_DETECTOR_LIMITS,
-  ENKRYPT_OUTPUT_DETECTOR_IDS,
-  ENKRYPT_PII_ENTITIES,
+  ENKRYPT_CONFIGURABLE_PII_ENTITIES,
+  type EnkryptConfigurablePiiEntity,
   type EnkryptDetectorId,
-  type EnkryptOutputDetectorId,
   type EnkryptPiiEntity,
 } from '@kilocode/db/schema-types';
 import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import {
   issueAt,
-  parseLineList,
   type EnkryptGuardrailsIssues,
   type EnkryptInputDetectorsDraft,
-  type EnkryptOutputDetectorsDraft,
 } from './enkrypt-guardrails-draft';
-import { EnkryptPolicyRulesEditor } from './EnkryptPolicyRulesEditor';
 import { FieldMessages } from './FieldMessages';
-import { RadioCardGroup } from './RadioCardGroup';
 
 export type UpdateEnkryptDetector = <K extends EnkryptDetectorId>(
   id: K,
   patch: Partial<EnkryptInputDetectorsDraft[K]>
-) => void;
-
-export type UpdateEnkryptOutputDetector = <K extends EnkryptOutputDetectorId>(
-  id: K,
-  patch: Partial<EnkryptOutputDetectorsDraft[K]>
 ) => void;
 
 type DetectorDetails = { label: string; description: string };
@@ -43,8 +31,9 @@ export const DETECTOR_DETAILS: Record<EnkryptDetectorId, DetectorDetails> = {
     description: 'Detects attempts to override instructions or jailbreak the model.',
   },
   pii: {
-    label: 'PII and secrets',
-    description: 'Detects personal data, credentials, IP addresses, and URLs.',
+    label: 'Personal data and credentials',
+    description:
+      'Detects personal data such as names, email addresses and phone numbers, and credentials such as API keys, tokens and passwords, in every input including tool results.',
   },
   keyword_detector: {
     label: 'Banned keywords',
@@ -76,42 +65,13 @@ export const DETECTOR_DETAILS: Record<EnkryptDetectorId, DetectorDetails> = {
   },
 };
 
-const OUTPUT_DETECTOR_DETAILS: Record<EnkryptOutputDetectorId, DetectorDetails> = {
-  ...DETECTOR_DETAILS,
-  keyword_detector: {
-    label: 'Banned keywords',
-    description: 'Detects responses that contain any keyword you list.',
-  },
-  topic_detector: {
-    label: 'Topics',
-    description: 'Flags responses about any topic you list.',
-  },
-  policy_violation: {
-    label: 'Policy violation',
-    description: 'Flags responses that break your organization policy, written as text or rules.',
-  },
-};
-
 export const PII_ENTITY_DETAILS: Record<EnkryptPiiEntity, { label: string; description: string }> =
   {
     pii: { label: 'Personal data', description: 'Names, email addresses, phone numbers.' },
-    secrets: { label: 'Secrets', description: 'API keys, tokens, passwords.' },
+    secrets: { label: 'Credentials and secrets', description: 'API keys, tokens, passwords.' },
     ip_address: { label: 'IP addresses', description: 'IPv4 and IPv6 addresses.' },
     url: { label: 'URLs', description: 'Web addresses.' },
   };
-
-const POLICY_FORMAT_OPTIONS = [
-  {
-    value: 'rules',
-    label: 'Structured rules',
-    description: 'One rule per requirement, with a category and severity. Recommended.',
-  },
-  {
-    value: 'policy_text',
-    label: 'Policy text',
-    description: 'Paste an existing policy as plain text.',
-  },
-] as const;
 
 type DetectorChoice = 'off' | 'log' | 'block';
 
@@ -159,45 +119,6 @@ export function EnkryptDetectorList({
               descriptionId={descriptionId}
               value={detectorChoice(detectors[id])}
               onChange={choice => onUpdate(id, inputChoicePatch(choice))}
-            />
-          )}
-        >
-          <DetectorOptions id={id} detectors={detectors} issues={issues} onUpdate={onUpdate} />
-        </DetectorRow>
-      ))}
-    </DetectorSection>
-  );
-}
-
-/**
- * Every output detector can block or only log. A blocking one makes the gateway hold back each
- * response until it is checked.
- */
-export function EnkryptOutputDetectorList({
-  detectors,
-  issues,
-  onUpdate,
-}: {
-  detectors: EnkryptOutputDetectorsDraft;
-  issues: EnkryptGuardrailsIssues;
-  onUpdate: UpdateEnkryptOutputDetector;
-}) {
-  return (
-    <DetectorSection
-      title="Detectors"
-      description="Block replaces a flagged response with an error. Log only records detections without delaying the response."
-    >
-      {ENKRYPT_OUTPUT_DETECTOR_IDS.map(id => (
-        <DetectorRow
-          key={id}
-          details={OUTPUT_DETECTOR_DETAILS[id]}
-          enabled={detectors[id].enabled}
-          control={(labelId, descriptionId) => (
-            <DetectorChoiceControl
-              labelId={labelId}
-              descriptionId={descriptionId}
-              value={detectorChoice(detectors[id])}
-              onChange={choice => onUpdate(id, choicePatch(choice))}
             />
           )}
         >
@@ -315,26 +236,6 @@ function DetectorChoiceControl({
   );
 }
 
-type DetectorOptionsDraft = Pick<
-  EnkryptInputDetectorsDraft,
-  'pii' | 'keyword_detector' | 'topic_detector' | 'policy_violation'
->;
-
-type UpdateDetectorOptions = {
-  (id: 'pii', patch: Pick<DetectorOptionsDraft['pii'], 'entities'>): void;
-  (
-    id: 'keyword_detector',
-    patch: Pick<DetectorOptionsDraft['keyword_detector'], 'banned_keywords'>
-  ): void;
-  (id: 'topic_detector', patch: Pick<DetectorOptionsDraft['topic_detector'], 'topic'>): void;
-  (
-    id: 'policy_violation',
-    patch: Partial<
-      Pick<DetectorOptionsDraft['policy_violation'], 'format' | 'policy_text' | 'rules'>
-    >
-  ): void;
-};
-
 function DetectorOptions({
   id,
   detectors,
@@ -342,9 +243,9 @@ function DetectorOptions({
   onUpdate,
 }: {
   id: EnkryptDetectorId;
-  detectors: DetectorOptionsDraft;
+  detectors: EnkryptInputDetectorsDraft;
   issues: EnkryptGuardrailsIssues;
-  onUpdate: UpdateDetectorOptions;
+  onUpdate: UpdateEnkryptDetector;
 }) {
   switch (id) {
     case 'pii':
@@ -355,67 +256,20 @@ function DetectorOptions({
             error={issueAt(issues, 'pii.entities')}
             onChange={entities => onUpdate(id, { entities })}
           />
+          <p className="text-muted-foreground text-sm">
+            Enkrypt can flag identifiers in source code, so Block may reject ordinary coding
+            requests. Try Log only first.
+            {detectors.pii.action === 'block' && detectors.pii.entities.includes('secrets') && (
+              <>
+                {' '}
+                Blocking also stops requests that carry credentials, for example a tool result that
+                read a .env file, until that message is reverted.
+              </>
+            )}
+          </p>
         </OptionsPanel>
       );
-    case 'keyword_detector':
-      return (
-        <OptionsPanel>
-          <LineListField
-            label="Keywords"
-            noun="keyword"
-            maxItems={ENKRYPT_DETECTOR_LIMITS.keywords}
-            placeholder={'Project Phoenix\nAcme Corp'}
-            value={detectors.keyword_detector.banned_keywords}
-            error={issueAt(issues, 'keyword_detector.banned_keywords')}
-            onChange={banned_keywords => onUpdate(id, { banned_keywords })}
-          />
-        </OptionsPanel>
-      );
-    case 'topic_detector':
-      return (
-        <OptionsPanel>
-          <LineListField
-            label="Topics"
-            noun="topic"
-            maxItems={ENKRYPT_DETECTOR_LIMITS.topics}
-            placeholder={'weapons\nelections'}
-            value={detectors.topic_detector.topic}
-            error={issueAt(issues, 'topic_detector.topic')}
-            onChange={topic => onUpdate(id, { topic })}
-          />
-        </OptionsPanel>
-      );
-    case 'policy_violation': {
-      const detector = detectors.policy_violation;
-      return (
-        <OptionsPanel>
-          <RadioCardGroup
-            legend="Policy format"
-            options={POLICY_FORMAT_OPTIONS}
-            value={detector.format}
-            onChange={format => onUpdate(id, { format })}
-          />
-          {detector.format === 'rules' ? (
-            <EnkryptPolicyRulesEditor
-              rules={detector.rules}
-              issues={issues}
-              onChange={rules => onUpdate(id, { rules })}
-            />
-          ) : (
-            <PolicyTextField
-              value={detector.policy_text}
-              error={issueAt(issues, 'policy_violation.policy_text')}
-              onChange={policy_text => onUpdate(id, { policy_text })}
-            />
-          )}
-        </OptionsPanel>
-      );
-    }
-    case 'injection_attack':
-    case 'toxicity':
-    case 'nsfw':
-    case 'bias':
-    case 'sponge_attack':
+    default:
       return null;
   }
 }
@@ -434,14 +288,14 @@ function PiiEntitiesField({
   onChange: (entities: EnkryptPiiEntity[]) => void;
 }) {
   const fieldId = useId();
-  const toggleEntity = (entity: EnkryptPiiEntity, checked: boolean) =>
+  const toggleEntity = (entity: EnkryptConfigurablePiiEntity, checked: boolean) =>
     onChange(checked ? [...entities, entity] : entities.filter(selected => selected !== entity));
 
   return (
     <fieldset className="grid gap-3" aria-describedby={error ? `${fieldId}-error` : undefined}>
       <legend className="mb-3 text-sm font-medium">Data to detect</legend>
       <div className="grid gap-3 sm:grid-cols-2">
-        {ENKRYPT_PII_ENTITIES.map(entity => (
+        {ENKRYPT_CONFIGURABLE_PII_ENTITIES.map(entity => (
           <div key={entity} className="flex items-start gap-3">
             <Checkbox
               id={`${fieldId}-${entity}`}
@@ -461,91 +315,5 @@ function PiiEntitiesField({
       </div>
       <FieldMessages errorId={`${fieldId}-error`} error={error} />
     </fieldset>
-  );
-}
-
-function LineListField({
-  label,
-  noun,
-  maxItems,
-  placeholder,
-  value,
-  error,
-  onChange,
-}: {
-  label: string;
-  noun: string;
-  maxItems: number;
-  placeholder: string;
-  value: string;
-  error: string | undefined;
-  onChange: (value: string) => void;
-}) {
-  const fieldId = useId();
-  const [touched, setTouched] = useState(false);
-  const visibleError = touched ? error : undefined;
-  const count = parseLineList(value).length;
-
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={fieldId}>{label}</Label>
-      <Textarea
-        id={fieldId}
-        rows={3}
-        value={value}
-        placeholder={placeholder}
-        aria-invalid={visibleError ? true : undefined}
-        aria-describedby={
-          visibleError ? `${fieldId}-description ${fieldId}-error` : `${fieldId}-description`
-        }
-        onBlur={() => setTouched(true)}
-        onChange={event => onChange(event.target.value)}
-      />
-      <FieldMessages
-        description={`One ${noun} per line. ${count} of ${maxItems} used.`}
-        descriptionId={`${fieldId}-description`}
-        error={visibleError}
-        errorId={`${fieldId}-error`}
-      />
-    </div>
-  );
-}
-
-function PolicyTextField({
-  value,
-  error,
-  onChange,
-}: {
-  value: string;
-  error: string | undefined;
-  onChange: (value: string) => void;
-}) {
-  const fieldId = useId();
-  const [touched, setTouched] = useState(false);
-  const visibleError = touched ? error : undefined;
-
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={fieldId}>Policy text</Label>
-      <Textarea
-        id={fieldId}
-        rows={6}
-        value={value}
-        maxLength={ENKRYPT_DETECTOR_LIMITS.policyTextLength}
-        placeholder="Members must not ask for help with anything illegal or share customer data."
-        aria-invalid={visibleError ? true : undefined}
-        aria-describedby={
-          visibleError ? `${fieldId}-description ${fieldId}-error` : `${fieldId}-description`
-        }
-        onBlur={() => setTouched(true)}
-        onChange={event => onChange(event.target.value)}
-      />
-      <FieldMessages
-        description={`${value.length.toLocaleString('en-US')} of ${ENKRYPT_DETECTOR_LIMITS.policyTextLength.toLocaleString('en-US')} characters.`}
-        descriptionId={`${fieldId}-description`}
-        error={visibleError}
-        errorId={`${fieldId}-error`}
-      />
-    </div>
   );
 }

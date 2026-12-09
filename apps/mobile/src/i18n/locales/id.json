@@ -5077,89 +5077,23 @@
     "statusFailed": "Tidak dapat menyimpan.",
     "inputTitle": "Pagar pengaman masukan",
     "inputDescription": "Memindai setiap masukan dengan Enkrypt AI, termasuk hasil alat. Saat Enkrypt tidak tersedia, permintaan dikirim tanpa dipindai alih-alih ditolak.",
-    "outputTitle": "Pagar pengaman keluaran",
-    "outputDescription": "Memindai respons dengan Enkrypt AI sebelum anggota menerimanya. Nonaktif kecuali Anda mengaktifkannya.",
     "detectorsHint": "Blokir menolak permintaan yang ditandai. Mode Catat saja hanya merekamnya tanpa menunda permintaan.",
-    "detectorsHintOutput": "Blokir menggagalkan respons yang ditandai. Mode Catat saja hanya merekamnya tanpa menunda respons.",
     "choiceLog": "Catat saja",
     "applyTo": "Terapkan ke",
     "applyToAllMembers": "Semua anggota",
     "applyKiloDefault": "Terapkan Bawaan Kilo",
-    "applyKiloDefaultEnglishNote": "Teks kebijakan bawaan Kilo dalam bahasa Inggris, karena Kilo Gateway menerapkannya persis seperti yang tertulis.",
-    "applyKiloDefaultReplaceMessage": "Kebijakan bawaan Kilo ditulis dalam bahasa Inggris dan menggantikan yang Anda atur di Pelanggaran kebijakan. Teks yang Anda masukkan di kolom teks kebijakan tidak dapat dipulihkan.",
     "invalidSavedTitle": "Pengaturan detektor masukan tersimpan tidak dapat dibaca",
     "invalidSavedBody": "Permintaan diblokir hingga detektor masukan disimpan kembali. Detektor di bawah dimulai dari Bawaan Kilo.",
-    "invalidSavedOutputTitle": "Pengaturan detektor keluaran tersimpan tidak dapat dibaca",
-    "invalidSavedOutputBody": "Respons ditahan hingga detektor keluaran disimpan kembali. Pilih detektor keluaran di bawah.",
-    "blockingOutputNote": "Detektor keluaran pemblokir menahan respons hingga Enkrypt selesai memeriksa seluruhnya. Gunakan Catat saja untuk menghindari penundaan.",
     "inputDetectorRequired": "Aktifkan setidaknya satu detektor masukan.",
-    "outputDetectorRequired": "Aktifkan setidaknya satu detektor keluaran.",
-    "rulesTooMany": "Tambahkan hingga {{max}} aturan.",
-    "ruleIdRequired": "Masukkan ID aturan.",
-    "ruleIdInvalid": "ID aturan hanya dapat menggunakan huruf, angka, titik, tanda hubung, dan garis bawah.",
-    "ruleTextRequired": "Jelaskan apa yang dilarang atau diwajibkan oleh aturan.",
-    "keywordTooLong": "Setiap kata kunci dapat berisi hingga {{max}} karakter.",
-    "topicTooLong": "Setiap topik dapat berisi hingga {{max}} karakter.",
-    "keywordsTooMany": "Tambahkan hingga {{max}} kata kunci.",
-    "topicsTooMany": "Tambahkan hingga {{max}} topik.",
     "piiEntityRequired": "Pilih setidaknya satu jenis data untuk dideteksi.",
-    "keywordRequired": "Tambahkan setidaknya satu kata kunci.",
-    "topicRequired": "Tambahkan setidaknya satu topik.",
-    "policyTextRequired": "Masukkan teks kebijakan.",
-    "ruleRequired": "Tambahkan setidaknya satu aturan.",
-    "ruleIdDuplicate": "Setiap aturan memerlukan ID aturannya sendiri.",
     "piiEntities": "Data yang dideteksi",
-    "keywordsLabel": "Kata kunci",
-    "keywordsHint": "Satu kata kunci per baris.",
-    "topicsHint": "Satu topik per baris.",
-    "policyFormat": "Format kebijakan",
-    "policyFormatRules": "Aturan terstruktur",
-    "policyFormatRulesDescription": "Satu aturan per persyaratan, dengan kategori dan tingkat keparahan. Direkomendasikan.",
-    "policyFormatText": "Teks kebijakan",
-    "policyFormatTextDescription": "Tempel kebijakan yang sudah ada sebagai teks biasa.",
-    "rulesEmpty": "Belum ada aturan. Setiap aturan menjelaskan satu hal yang tidak boleh ada dalam masukan atau diminta oleh masukan.",
-    "addRule": "Tambahkan aturan",
-    "ruleNumber": "Aturan {{number}}",
-    "ruleRemove": "Hapus aturan {{number}}",
-    "ruleIdLabel": "ID aturan",
-    "ruleNameLabel": "Nama (opsional)",
-    "ruleTextLabel": "Aturan",
-    "ruleRiskCategory": "Kategori risiko",
-    "ruleApplicability": "Cakupan",
-    "ruleFrameworks": "Kerangka kerja",
     "detector": {
       "promptInjection": {
         "label": "Injeksi perintah",
         "description": "Mendeteksi upaya untuk mengesampingkan instruksi atau membobol model."
       },
-      "policyViolation": {
-        "label": "Pelanggaran kebijakan",
-        "description": "Menandai masukan yang melanggar kebijakan organisasi Anda, yang ditulis sebagai teks atau aturan.",
-        "descriptionOutput": "Menandai respons yang melanggar kebijakan organisasi Anda, yang ditulis sebagai teks atau aturan."
-      },
       "pii": {
-        "label": "PII dan rahasia",
-        "description": "Mendeteksi data pribadi, kredensial, alamat IP, dan URL."
-      },
-      "keywords": {
-        "label": "Kata kunci terlarang",
-        "descriptionOutput": "Mendeteksi respons yang berisi kata kunci apa pun yang Anda cantumkan."
-      },
-      "topics": {
-        "label": "Topik",
-        "descriptionOutput": "Menandai respons tentang topik apa pun yang Anda cantumkan."
-      },
-      "toxicity": {
-        "label": "Toksisitas",
-        "description": "Mendeteksi bahasa yang toksik, menghina, mengancam, atau penuh kebencian."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Mendeteksi konten seksual atau konten yang tidak layak untuk tempat kerja."
-      },
-      "bias": {
-        "label": "Bias",
-        "description": "Mendeteksi bahasa yang bias atau diskriminatif."
+        "label": "PII dan rahasia"
       }
     },
     "pii": {
@@ -5170,39 +5104,7 @@
       "secrets": {
         "label": "Rahasia",
         "description": "Kunci API, token, kata sandi."
-      },
-      "ipAddress": {
-        "label": "Alamat IP",
-        "description": "Alamat IPv4 dan IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Alamat web."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Keamanan dan penipuan",
-      "safetyHarm": "Keselamatan dan bahaya",
-      "privacyDataProtection": "Privasi dan perlindungan data",
-      "brandReputationTrust": "Merek dan reputasi",
-      "biasFairnessEthical": "Bias dan keadilan",
-      "legalIpLiability": "Hukum dan tanggung jawab kekayaan intelektual",
-      "productMisuse": "Penyalahgunaan produk",
-      "performanceQuality": "Kinerja dan kualitas"
-    },
-    "applicability": {
-      "user": "Masukan pengguna",
-      "userAssistant": "Masukan pengguna dan respons"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 Teratas (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Undang-Undang Kecerdasan Artifisial Uni Eropa",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

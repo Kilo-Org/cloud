@@ -1,31 +1,17 @@
 import { NextResponse } from 'next/server';
-import type { EnkryptGuardrailDirection } from '@kilocode/db/schema-types';
 import type { EnkryptGuardrailVerdict } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import type { EnkryptUnavailableReason } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
-const UNAVAILABLE_MESSAGES: Record<
-  EnkryptGuardrailDirection,
-  Record<EnkryptUnavailableReason, string>
-> = {
-  input: {
-    transient:
-      "Your organization's Enkrypt AI guardrail could not check this request, so it was not sent. Please retry.",
-    timeout:
-      "Your organization's Enkrypt AI guardrail did not finish checking this request in time, so it was not sent. Longer conversations take longer to check: compact or prune earlier conversation history, or start a new session, then retry.",
-    failed:
-      "Your organization's Enkrypt AI guardrail could not check this request, so it was not sent. Try again later.",
-  },
-  output: {
-    transient:
-      "Your organization's Enkrypt AI guardrail could not check the model's response, so it was withheld. Please retry.",
-    timeout:
-      "Your organization's Enkrypt AI guardrail did not finish checking the model's response in time, so it was withheld. Longer responses take longer to check: ask for a shorter response, then retry.",
-    failed:
-      "Your organization's Enkrypt AI guardrail could not check the model's response, so it was withheld. Try again later.",
-  },
+const UNAVAILABLE_MESSAGES: Record<EnkryptUnavailableReason, string> = {
+  transient:
+    "Your organization's Enkrypt AI guardrail could not check this request, so it was not sent. Please retry.",
+  timeout:
+    "Your organization's Enkrypt AI guardrail did not finish checking this request in time, so it was not sent. Longer conversations take longer to check: compact or prune earlier conversation history, or start a new session, then retry.",
+  failed:
+    "Your organization's Enkrypt AI guardrail could not check this request, so it was not sent. Try again later.",
 };
 
 type GuardrailError = {
@@ -36,8 +22,8 @@ type GuardrailError = {
   errorType: ProxyErrorType;
 };
 
-/** A verdict that rejects: the request is not sent, or the response is withheld. */
-export type EnkryptRejectingVerdict = Extract<
+/** A verdict that rejects: the request is not sent. */
+type EnkryptRejectingVerdict = Extract<
   EnkryptGuardrailVerdict,
   { action: 'block' | 'unavailable' }
 >;
@@ -55,17 +41,13 @@ const REVERT_GUIDANCE =
  * A block is final, so clients are told not to retry, and an unavailable guardrail is retried
  * automatically only after a transient failure. A blocked request stays in the conversation, so the
  * message points at the client's revert affordance, which is how the user edits it and sends a
- * different one. A blocked response needs no such hint: its reason already says to rephrase the
- * request.
+ * different one.
  */
-function guardrailRejection(
-  verdict: EnkryptRejectingVerdict,
-  guardrail: EnkryptGuardrailDirection
-): GuardrailRejection {
+function guardrailRejection(verdict: EnkryptRejectingVerdict): GuardrailRejection {
   if (verdict.action === 'block') {
     return {
       error: {
-        message: guardrail === 'input' ? `${verdict.message}${REVERT_GUIDANCE}` : verdict.message,
+        message: `${verdict.message}${REVERT_GUIDANCE}`,
         openAiType: 'invalid_request_error',
         openAiCode: ProxyErrorType.guardrail_blocked,
         anthropicType: 'invalid_request_error',
@@ -77,7 +59,7 @@ function guardrailRejection(
   }
   return {
     error: {
-      message: UNAVAILABLE_MESSAGES[guardrail][verdict.reason],
+      message: UNAVAILABLE_MESSAGES[verdict.reason],
       openAiType: 'server_error',
       openAiCode: ProxyErrorType.guardrail_unavailable,
       anthropicType: 'api_error',
@@ -110,30 +92,6 @@ function apiErrorBody(kind: GatewayChatApiKind, error: GuardrailError) {
     },
     error_type: error.errorType,
   };
-}
-
-/**
- * The stream error event each API's SDKs raise as an error: an error chunk for chat completions,
- * and an `error` event for messages and responses. The responses event carries the error both at
- * the top level, as the OpenAI API sends it, and nested, as the gateway's other stream errors do.
- */
-function streamErrorEvent(kind: GatewayChatApiKind, error: GuardrailError): string {
-  if (kind === 'chat_completions') {
-    return `data: ${JSON.stringify(apiErrorBody(kind, error))}\n\n`;
-  }
-  if (kind === 'messages') {
-    return `event: error\ndata: ${JSON.stringify(apiErrorBody(kind, error))}\n\n`;
-  }
-  const event = {
-    type: 'error',
-    sequence_number: 0,
-    code: error.openAiCode,
-    message: error.message,
-    param: null,
-    error: { type: error.openAiType, code: error.openAiCode, message: error.message, param: null },
-    error_type: error.errorType,
-  };
-  return `event: error\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
 function rejectionJson(kind: GatewayChatApiKind, rejection: GuardrailRejection): NextResponse {
@@ -174,28 +132,5 @@ export function enkryptGuardrailRejectionResponse(
   if (verdict.action === 'skip' || verdict.action === 'allow' || verdict.action === 'fail_open') {
     return null;
   }
-  return rejectionJson(kind, guardrailRejection(verdict, 'input'));
-}
-
-/**
- * The response that replaces the model's after the output guardrail rejected it. A streamed
- * request has not received any headers yet, but its client expects a stream, so the rejection is a
- * well-formed stream with one error event.
- */
-export function enkryptOutputGuardrailRejectionResponse(
-  kind: GatewayChatApiKind,
-  verdict: EnkryptRejectingVerdict,
-  stream: boolean
-): NextResponse {
-  const rejection = guardrailRejection(verdict, 'output');
-  if (!stream) return rejectionJson(kind, rejection);
-  return new NextResponse(streamErrorEvent(kind, rejection.error), {
-    status: 200,
-    headers: {
-      ...rejection.headers,
-      'content-type': 'text/event-stream',
-      'content-encoding': 'identity',
-      'cache-control': 'no-cache, no-transform',
-    },
-  });
+  return rejectionJson(kind, guardrailRejection(verdict));
 }

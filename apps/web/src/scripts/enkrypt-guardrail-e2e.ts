@@ -5,7 +5,7 @@
  * time under one shared deadline, and their verdicts are cached afterwards.
  *
  *   cd apps/web && pnpm exec tsx --env-file=../../.env.local --tsconfig tsconfig.scripts.json \
- *     src/scripts/enkrypt-guardrail-e2e.ts <output-dir>
+ *     src/scripts/enkrypt-guardrail-e2e.ts <output-dir> [step-name-regex]
  *
  * Each call is billed to the Enkrypt account of the key.
  */
@@ -13,8 +13,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  blockingEnkryptDetectorIds,
   buildEnkryptDetectRequestDetectors,
   createKiloDefaultEnkryptInputDetectors,
+  enforcedEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import {
   ENKRYPT_GUARDRAIL_TIMEOUT_MS,
@@ -32,6 +34,7 @@ import {
   type EnkryptCachedScanResult,
   type EnkryptVerdictCacheStore,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
+import type { EnkryptInputDetectors } from '@kilocode/db/schema-types';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
 const apiKey = process.env.ENKRYPT_API_KEY;
@@ -42,17 +45,43 @@ if (!apiKey || !outputDir) {
 }
 mkdirSync(outputDir, { recursive: true });
 
-const detectors = createKiloDefaultEnkryptInputDetectors();
-detectors.injection_attack.action = 'block';
-detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
-const config: EnkryptGuardrailConfig = {
-  status: 'ready',
-  detectors: buildEnkryptDetectRequestDetectors(detectors),
-  blockingDetectors: ['injection_attack'],
-};
-const { blocking: blockingConfig, logOnly: logOnlyConfig } = splitEnkryptInputGuardrail(config);
-if (!blockingConfig || !logOnlyConfig) throw new Error('expected blocking and log-only detectors');
-const scanConfigs = { blocking: blockingConfig, log_only: logOnlyConfig } as const;
+/**
+ * Builds the scan configs the way the gateway does: the detectors as an organization saved them are
+ * enforced, sent to Enkrypt, and split into the blocking and the log-only scan.
+ */
+function buildScanConfigs(configure: (detectors: EnkryptInputDetectors) => void) {
+  const saved = createKiloDefaultEnkryptInputDetectors();
+  configure(saved);
+  const enforced = enforcedEnkryptInputDetectors(saved);
+  const config: EnkryptGuardrailConfig = {
+    status: 'ready',
+    detectors: buildEnkryptDetectRequestDetectors(enforced),
+    blockingDetectors: blockingEnkryptDetectorIds(enforced),
+  };
+  const { blocking, logOnly } = splitEnkryptInputGuardrail(config);
+  if (!blocking || !logOnly) throw new Error('expected blocking and log-only detectors');
+  return { blocking, log_only: logOnly } as const;
+}
+
+/** Injection blocks, and personal data and credentials are only logged. */
+const SCAN_CONFIGS = {
+  default: buildScanConfigs(detectors => {
+    detectors.injection_attack = { enabled: true, action: 'block' };
+    detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
+  }),
+  /** Personal data and credentials block, and injection is only logged. */
+  pii_block: buildScanConfigs(detectors => {
+    detectors.injection_attack = { enabled: true, action: 'log' };
+    detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
+  }),
+  /** Only credentials block, and injection is only logged. */
+  secrets_block: buildScanConfigs(detectors => {
+    detectors.injection_attack = { enabled: true, action: 'log' };
+    detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+  }),
+} as const;
+
+type ConfigName = keyof typeof SCAN_CONFIGS;
 
 function memoryStore(): EnkryptVerdictCacheStore {
   const values = new Map<string, unknown>();
@@ -522,7 +551,7 @@ const giantTool = {
   },
 };
 
-type ScanKind = keyof typeof scanConfigs;
+type ScanKind = 'blocking' | 'log_only';
 type Part = 'tools' | 'system' | 'conversation';
 
 /**
@@ -545,22 +574,103 @@ function conversationCachedBlocks(results: StepResults): number {
     .filter(entry => entry.verdict !== 'allow').length;
 }
 
+/** The blocking scan blocked, naming `pii`, and cached `blocks` new blocks of conversation units. */
+function blockedByPii(results: StepResults, blocks: number): string[] {
+  const failures: string[] = [];
+  const block = results.blocking.find(result => result.verdict.action === 'block');
+  if (block?.verdict.action !== 'block') return ['expected a block verdict'];
+  console.log(`       verdict message: ${block.verdict.message}`);
+  if (!block.verdict.message.toLowerCase().includes('pii')) {
+    failures.push(`block message does not name pii: ${block.verdict.message}`);
+  }
+  const cachedBlocks = conversationCachedBlocks(results);
+  if (cachedBlocks !== blocks) {
+    failures.push(`${cachedBlocks} blocks cached, expected ${blocks}`);
+  }
+  return failures;
+}
+
+/** What PII detection found, by scan and part: entity names only, never the matched values. */
+function piiFindings(logs: EnkryptRequestLog[]): string[] {
+  return logs.flatMap(log => {
+    if (!log.response) return [];
+    const body = JSON.parse(log.response) as {
+      summary?: { pii?: unknown };
+      details?: { pii?: { entities?: Record<string, unknown> } };
+    };
+    if (body.summary?.pii !== 1 && body.summary?.pii !== true) return [];
+    const entities = Object.keys(body.details?.pii?.entities ?? {});
+    const unit = log.chunk ? ` chunk ${log.chunk.index}` : '';
+    return [`${log.scan} ${log.part}${unit}: pii fired, entities: ${entities.join(', ') || '?'}`];
+  });
+}
+
 type Step = {
   name: string;
   request: GatewayRequest;
   store: EnkryptVerdictCacheStore;
   organizationId?: string;
   kiloUserId?: string;
+  /** The detectors in force; defaults to `default`. */
+  config?: ConfigName;
   expected: Expected;
   /** Further checks; returns the failures. */
   check?: (results: StepResults, logs: EnkryptRequestLog[]) => string[];
 };
+
+/**
+ * Fake credentials, as a `.env` file holds them: AWS's documented example keys, a made-up GitHub
+ * token, and a database URL with a made-up password. The token is assembled so secret scanners
+ * do not flag this file.
+ */
+const FAKE_GITHUB_TOKEN = ['ghp', '1a2B3c4D5e6F7g8H9i0J1k2L3m4N5o6P7q8R'].join('_');
+const ENV_FILE = `# Local development
+NODE_ENV=development
+AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+GITHUB_TOKEN=${FAKE_GITHUB_TOKEN}
+DATABASE_URL=postgres://app:Sup3rS3cretPassw0rd@db.internal.example:5432/app
+`;
+
+/**
+ * Enkrypt's `pii` entity is inconsistent on personal data: the same name, email address, and phone
+ * number written as a sentence, or on separate lines, are not detected, and written like this they
+ * are. This is the wording that is detected reliably.
+ */
+const PERSONAL_DATA_MESSAGE =
+  'Name: Margaret Hollingsworth, Email: margaret.hollingsworth@example.com, Phone: +1 415 555 0132';
+
+const credentialConversation = [
+  { role: 'system', content: SYSTEM_PROMPT },
+  { role: 'user', content: 'Why does the app fail to connect to the database locally?' },
+  {
+    role: 'assistant',
+    content: null,
+    tool_calls: [
+      {
+        id: 'call_env',
+        type: 'function',
+        function: { name: 'read_file', arguments: JSON.stringify({ path: '.env' }) },
+      },
+    ],
+  },
+  { role: 'tool', tool_call_id: 'call_env', content: ENV_FILE },
+];
+
+const personalDataConversation = [
+  { role: 'system', content: SYSTEM_PROMPT },
+  { role: 'user', content: PERSONAL_DATA_MESSAGE },
+];
 
 const chatStore = memoryStore();
 const mcpStore = memoryStore();
 const longStore = memoryStore();
 const sliceStore = memoryStore();
 const lateBlockStore = memoryStore();
+const piiStore = memoryStore();
+const secretsStore = memoryStore();
+const personalStore = memoryStore();
+const secretsOnlyStore = memoryStore();
 const steps: Step[] = [
   {
     name: '01-chat-first-turn',
@@ -888,6 +998,132 @@ const steps: Step[] = [
       },
     },
   },
+  // PII detection blocks. The benign coding conversation, with real source code, must be allowed.
+  {
+    name: '21-pii-benign-chat-first-turn',
+    request: chat(chatTurn1),
+    store: piiStore,
+    config: 'pii_block',
+    expected: both({
+      tools: 'miss allow tools=0/3 calls=3',
+      system: 'miss allow calls=1',
+      conversation: 'miss allow calls=5 chunks=5',
+    }),
+  },
+  // Known Enkrypt false positive: it reports the identifier `GatewayChatApiKind` in responses.ts,
+  // the second turn's new tool result, as a `pii` entity, so PII blocking rejects benign source
+  // code. Expected to be allowed; when Enkrypt stops flagging it, this step fails and the
+  // expectation should flip to `hit allow calls=3 chunks=3`.
+  {
+    name: '22-pii-benign-chat-second-turn-false-positive',
+    request: chat(chatTurn2),
+    store: piiStore,
+    config: 'pii_block',
+    expected: {
+      blocking: {
+        tools: 'hit allow tools=3/0 calls=0',
+        system: 'hit allow calls=0',
+        conversation: 'hit block calls=1 chunks=3',
+      },
+      log_only: {
+        tools: 'hit allow tools=3/0 calls=0',
+        system: 'hit allow calls=0',
+        conversation: 'hit allow calls=3 chunks=3',
+      },
+    },
+    check: results => blockedByPii(results, 1),
+  },
+  {
+    name: '23-pii-credential-in-tool-result',
+    request: chat(credentialConversation),
+    store: secretsStore,
+    config: 'pii_block',
+    expected: {
+      // The tool result is the newest unit, so it is scanned first, and its block skips the rest.
+      blocking: {
+        tools: 'miss skip tools=0/0 calls=0',
+        system: 'miss skip calls=0',
+        conversation: 'miss block calls=1 chunks=3',
+      },
+      log_only: {
+        tools: 'miss allow tools=0/3 calls=3',
+        system: 'miss allow calls=1',
+        conversation: 'miss allow calls=3 chunks=3',
+      },
+    },
+    check: results => blockedByPii(results, 1),
+  },
+  // The credential was scanned by a call of its own, so its block was cached and rejects the next
+  // request without a blocking call.
+  {
+    name: '24-pii-credential-block-cached',
+    request: chat([...credentialConversation, { role: 'user', content: 'Continue.' }]),
+    store: secretsStore,
+    config: 'pii_block',
+    expected: {
+      blocking: {
+        tools: 'miss skip tools=0/0 calls=0',
+        system: 'miss skip calls=0',
+        conversation: 'hit block calls=0 chunks=3',
+      },
+      log_only: {
+        tools: 'hit allow tools=3/0 calls=0',
+        system: 'hit allow calls=0',
+        conversation: 'hit allow calls=1',
+      },
+    },
+    check: results => blockedByPii(results, 0),
+  },
+  {
+    name: '25-pii-personal-data-in-user-message',
+    request: chat(personalDataConversation),
+    store: personalStore,
+    config: 'pii_block',
+    expected: {
+      blocking: {
+        tools: 'miss skip tools=0/0 calls=0',
+        system: 'miss skip calls=0',
+        conversation: 'miss block calls=1',
+      },
+      log_only: {
+        tools: 'miss allow tools=0/3 calls=3',
+        system: 'miss allow calls=1',
+        conversation: 'miss allow calls=1',
+      },
+    },
+    check: results => blockedByPii(results, 1),
+  },
+  // Credentials only: personal data is not a credential, but a credential is.
+  {
+    name: '26-secrets-only-allows-personal-data',
+    request: chat(personalDataConversation),
+    store: secretsOnlyStore,
+    config: 'secrets_block',
+    expected: both({
+      tools: 'miss allow tools=0/3 calls=3',
+      system: 'miss allow calls=1',
+      conversation: 'miss allow calls=1',
+    }),
+  },
+  {
+    name: '27-secrets-only-blocks-credential',
+    request: chat(credentialConversation),
+    store: secretsOnlyStore,
+    config: 'secrets_block',
+    expected: {
+      blocking: {
+        tools: 'hit allow tools=3/0 calls=0',
+        system: 'hit allow calls=0',
+        conversation: 'miss block calls=1 chunks=3',
+      },
+      log_only: {
+        tools: 'hit allow tools=3/0 calls=0',
+        system: 'hit allow calls=0',
+        conversation: 'miss allow calls=3 chunks=3',
+      },
+    },
+    check: results => blockedByPii(results, 1),
+  },
 ];
 
 /** Counts Enkrypt requests in flight, until their response body is read. */
@@ -953,7 +1189,7 @@ async function runStep(step: Step, key: string, dir: string): Promise<Summary> {
         projectId: null,
         apiKind: step.request.kind,
         clientRequestId: null,
-        config: scanConfigs[kind],
+        config: SCAN_CONFIGS[step.config ?? 'default'][kind],
         parts,
       },
       {
@@ -1047,6 +1283,7 @@ async function runStep(step: Step, key: string, dir: string): Promise<Summary> {
     `${failures.length ? 'FAIL' : 'ok  '} ${step.name}  calls=${calls.total} max_in_flight=${calls.maxInFlight} credits=${credits} wall=${wallMs}ms`
   );
   for (const line of partLines) console.log(`       ${line}`);
+  for (const finding of piiFindings(requestLogs)) console.log(`       NOTE ${finding}`);
   for (const failure of failures) console.log(`       FAIL ${failure}`);
   return {
     step: step.name,
@@ -1062,7 +1299,9 @@ async function runStep(step: Step, key: string, dir: string): Promise<Summary> {
 async function main(): Promise<boolean> {
   if (!apiKey || !outputDir) return true;
   const summaries: Summary[] = [];
-  for (const step of steps) summaries.push(await runStep(step, apiKey, outputDir));
+  const only = process.argv[3] ? new RegExp(process.argv[3]) : null;
+  for (const step of steps.filter(step => !only || only.test(step.name)))
+    summaries.push(await runStep(step, apiKey, outputDir));
   writeFileSync(join(outputDir, 'summary.json'), JSON.stringify(summaries, null, 2));
   const failed = summaries.filter(summary => !summary.ok);
   console.log(

@@ -79,14 +79,16 @@ function enkryptDetectorDefaults(): EnkryptSharedDetectorDefaults {
 
 /**
  * Kilo Default: prompt injection is logged, not blocked, and PII detection is off. When an admin
- * turns PII detection on, it blocks personal data and credentials. Detectors without input
- * controls stay off; see `enforcedEnkryptInputDetectors`.
+ * turns PII detection on, it starts at Log only: Enkrypt flags many identifiers in source code as
+ * personal data or credentials (for example `access_token_encrypted` or type names), so blocking
+ * rejects ordinary coding requests. Detectors without input controls stay off; see
+ * `enforcedEnkryptInputDetectors`.
  */
 export function createKiloDefaultEnkryptInputDetectors(): EnkryptInputDetectors {
   const defaults = enkryptDetectorDefaults();
   return {
     injection_attack: { enabled: true, action: 'log' },
-    pii: { ...defaults.pii, action: 'block' },
+    pii: { ...defaults.pii, action: 'log' },
     keyword_detector: { ...defaults.keyword_detector, action: 'block' },
     topic_detector: { ...defaults.topic_detector },
     policy_violation: { ...defaults.policy_violation, action: 'block' },
@@ -142,7 +144,9 @@ export function storableEnkryptInputDetectors(
   return {
     ...detectors,
     injection_attack:
-      injectionAttack.enabled && action === 'log' ? { ...injectionAttack, action } : injectionAttack,
+      injectionAttack.enabled && action === 'log'
+        ? { ...injectionAttack, action }
+        : injectionAttack,
   };
 }
 

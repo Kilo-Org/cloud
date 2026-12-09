@@ -99,9 +99,6 @@ vi.mock('@/components/organization/guardrails-input-section', () => ({
     return createElement('InputGuardrailsSection');
   },
 }));
-vi.mock('@/components/organization/guardrails-output-section', () => ({
-  OutputGuardrailsSection: () => null,
-}));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 // The real Button renders the actions the suite presses; its spinner's motion
 // read is mocked, and Text is the host stub above.
@@ -154,7 +151,7 @@ function payload(): OrgGuardrails {
         },
       },
     },
-    output_available: true,
+    output_available: false,
     invalid_saved_detectors: false,
     invalid_saved_output_detectors: false,
     groups: [],
@@ -251,7 +248,6 @@ function serverDraft(): GuardrailsDraft {
     enabled: data.enabled,
     group_id: data.group_id,
     detectors: data.detectors,
-    output: data.output,
   });
 }
 

@@ -12,7 +12,6 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
-import { REPLACED_ANSWER_HEADER } from '@kilocode/web-shared/lib/ai-gateway/replaced-answer-header';
 import type {
   MicrodollarUsageStats,
   UsageAccountingResult,
@@ -177,7 +176,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type * as GatewayConfigModule from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
-import { EnkryptOutputGuardrailReportSchema } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import {
   apiRequestLogBlobKey,
@@ -9088,9 +9086,7 @@ describe('briefing gateway accounting receipts', () => {
   });
 });
 
-describe('Enkrypt output guardrail', () => {
-  const enkryptDetectUrl = 'https://api.enkryptai.com/guardrails/detect';
-  const mockedRecordEnkryptUsage = jest.mocked(recordEnkryptUsage);
+describe('Enkrypt output guardrail (support removed)', () => {
   const secret = 'sk-live-4f9a2c';
   const assistantText = `The deploy key is ${secret}`;
   const assistantDeltas = ['The deploy key is ', secret];
@@ -9338,18 +9334,11 @@ describe('Enkrypt output guardrail', () => {
   }
 
   const piiDetected = { summary: { pii: 1 }, result_message: null };
-  const nothingDetected = { summary: { pii: 0 } };
 
   function enkryptAnswers(body: unknown, status = 200) {
     fetchSpy.mockImplementation(async () =>
       Response.json(body, { status, headers: { 'x-enkrypt-credits-cost': '2' } })
     );
-  }
-
-  function enkryptRequestBodies() {
-    return fetchSpy.mock.calls
-      .filter(([url]) => url === enkryptDetectUrl)
-      .map(([, init]) => readJsonBody(init?.body) as { text: string; detectors: unknown });
   }
 
   async function runAfterTasks() {
@@ -9358,270 +9347,8 @@ describe('Enkrypt output guardrail', () => {
     );
   }
 
-  const keepAlive = ': KILO PROCESSING\n\n';
-
-  function afterKeepAlive(text: string) {
-    expect(text.slice(0, keepAlive.length)).toBe(keepAlive);
-    return text.slice(keepAlive.length);
-  }
-
-  function sseEvents(text: string) {
-    return text
-      .split('\n\n')
-      .filter(block => block.trim() !== '')
-      .map(block => {
-        const lines = block.split('\n');
-        const event = lines.find(line => line.startsWith('event: '))?.slice('event: '.length);
-        const data = lines.find(line => line.startsWith('data: '))?.slice('data: '.length);
-        return { event, data: JSON.parse(data ?? 'null') as unknown };
-      });
-  }
-
-  function expectedErrorBody(kind: ApiKind, message: unknown, errorType: string) {
-    if (kind === 'messages') {
-      return {
-        type: 'error',
-        error: {
-          type: errorType === 'guardrail_blocked' ? 'invalid_request_error' : 'api_error',
-          message,
-        },
-        error_type: errorType,
-      };
-    }
-    return {
-      error: {
-        message,
-        type: errorType === 'guardrail_blocked' ? 'invalid_request_error' : 'server_error',
-        code: errorType,
-        param: null,
-      },
-      error_type: errorType,
-    };
-  }
-
-  function expectedStreamErrorEvents(kind: ApiKind, message: unknown, errorType: string) {
-    const body = expectedErrorBody(kind, message, errorType);
-    if (kind === 'chat_completions') return [{ event: undefined, data: body }];
-    if (kind === 'messages') return [{ event: 'error', data: body }];
-    return [
-      {
-        event: 'error',
-        data: {
-          type: 'error',
-          sequence_number: 0,
-          code: errorType,
-          message,
-          param: null,
-          error: body.error,
-          error_type: errorType,
-        },
-      },
-    ];
-  }
-
-  it('is off by default and passes the response through', async () => {
-    setOrganization({ enkrypt: { input_guardrail: { enabled: false } } });
-    enkryptAnswers(piiDetected);
-
-    const response = await sendRequest('chat_completions', false);
-
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe(upstreamBody('chat_completions', false));
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(mockedRewriteModelResponse).toHaveBeenCalledTimes(1);
-  });
-
-  it('makes no Enkrypt call when enabled without saved detectors', async () => {
-    setOrganization({ enkrypt: { output_guardrail: { enabled: true } } });
-    enkryptAnswers(piiDetected);
-
-    const response = await sendRequest('chat_completions', false);
-
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe(upstreamBody('chat_completions', false));
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(mockedRewriteModelResponse).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([0, -1])(
-    'rejects an output-only guardrail on a balance-exempt route at organization balance %s',
-    async balance => {
-      setOrganization(outputGuardrailSettings('block'), balance);
-      mockedIsAutoTopUpInFlight.mockResolvedValue(false);
-      mockedGetProvider.mockResolvedValue(
-        providerResult({
-          provider,
-          userByok: null,
-          isFree: false,
-          bypassAccessCheck: false,
-          skipBalanceCheck: true,
-        })
-      );
-      enkryptAnswers(nothingDetected);
-
-      const response = await sendRequest('chat_completions', false);
-
-      expect(response.status).toBe(402);
-      expect(await response.json()).toMatchObject({
-        error: {
-          title: 'Organization Credits Required',
-          balance,
-        },
-        error_type: 'usage_limit_exceeded',
-      });
-      expect(fetchSpy).not.toHaveBeenCalled();
-      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-      expect(mockedRecordEnkryptUsage).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([
-    {
-      name: 'a request without an organization',
-      setUp: () => {
-        setOrganization(outputGuardrailSettings('block'));
-        mockedGetUserFromAuth.mockResolvedValue({
-          user: {
-            id: 'user-123',
-            google_user_email: 'test@example.com',
-            microdollars_used: 0,
-          } as User,
-          authFailedResponse: null,
-          organizationId: undefined,
-        });
-      },
-      model: 'openai/gpt-4o',
-    },
-    {
-      name: 'an anonymous request',
-      setUp: () => {
-        setOrganization(outputGuardrailSettings('block'));
-        setAnonymousAuth();
-        mockedGetProvider.mockResolvedValue(
-          providerResult({
-            provider,
-            userByok: null,
-            isFree: true,
-            bypassAccessCheck: false,
-          })
-        );
-      },
-      model: 'test/free-model:free',
-    },
-  ])('skips the output guardrail for $name', async ({ setUp, model }) => {
-    setUp();
-    enkryptAnswers(piiDetected);
-
-    const response = await handleLlmProxyRequest(makeRequest(makeBody(model)));
-
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe(upstreamBody('chat_completions', false));
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(mockedRewriteModelResponse).toHaveBeenCalledTimes(1);
-  });
-
   it.each(cases)(
-    'scans and releases an allowed $kind response (stream: $stream) unchanged',
-    async ({ kind, stream }) => {
-      setOrganization(outputGuardrailSettings('block'));
-      respondUpstream(kind, stream);
-      enkryptAnswers(nothingDetected);
-
-      const response = await sendRequest(kind, stream);
-
-      expect(response.status).toBe(200);
-      const text = await response.text();
-      expect(stream ? afterKeepAlive(text) : text).toBe(upstreamBody(kind, stream));
-      expect(response.headers.get('request-id')).toBe('req-123');
-      expect(enkryptRequestBodies()).toEqual([
-        expect.objectContaining({ text: assistantText, detectors: { pii: expect.anything() } }),
-      ]);
-      expect(mockedRewriteModelResponse).toHaveBeenCalledTimes(1);
-      expect(mockedRewriteModelResponse).toHaveBeenCalledWith(expect.objectContaining({ kind }));
-    }
-  );
-
-  it('associates input and output guardrail usage with the same inference accounting id', async () => {
-    mockRedisValues.clear();
-    const settings = outputGuardrailSettings('block');
-    setOrganization({
-      ...settings,
-      enkrypt: { ...settings.enkrypt, input_guardrail: { enabled: true } },
-    });
-    enkryptAnswers(nothingDetected);
-
-    const response = await sendRequest('chat_completions', false);
-
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe(upstreamBody('chat_completions', false));
-    await runAfterTasks();
-
-    expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
-    const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
-    expect(usageId).toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-    );
-    expect(
-      mockedRecordEnkryptUsage.mock.calls.map(([record]) => record.microdollarUsageId)
-    ).toEqual([usageId, usageId]);
-    expect(
-      mockedRecordEnkryptUsage.mock.calls.map(([record]) => record.guardrail ?? 'input')
-    ).toEqual(expect.arrayContaining(['input', 'output']));
-    const callCounts = [...mockRedisValues]
-      .filter(([key]) => key.startsWith('enkrypt:calls:v1:'))
-      .reduce((sum, [, value]) => sum + Number(value), 0);
-    expect(callCounts).toBe(fetchSpy.mock.calls.length);
-    expect(callCounts).toBe(2);
-  });
-
-  it('gives the input and output guardrail scans the lowercased requested model and the normalized project', async () => {
-    mockRedisValues.clear();
-    const settings = outputGuardrailSettings('block');
-    setOrganization({
-      ...settings,
-      enkrypt: { ...settings.enkrypt, input_guardrail: { enabled: true } },
-    });
-    enkryptAnswers(nothingDetected);
-
-    const response = await handleLlmProxyRequest(
-      makeRequest(
-        { ...requests.chat_completions.body, model: 'OpenAI/GPT-4o', stream: false },
-        { 'X-KiloCode-ProjectId': 'https://github.com/Kilo-Org/cloud.git' }
-      )
-    );
-
-    expect(response.status).toBe(200);
-    await response.text();
-    await runAfterTasks();
-
-    const usageId = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1].usageId;
-    expect(mockedRecordEnkryptUsage.mock.calls).toEqual(
-      expect.arrayContaining([
-        [
-          expect.objectContaining({
-            microdollarUsageId: usageId,
-            requestedModel: 'openai/gpt-4o',
-            projectId: 'cloud',
-          }),
-        ],
-      ])
-    );
-    expect(
-      mockedRecordEnkryptUsage.mock.calls.map(([record]) => [
-        record.guardrail ?? 'input',
-        record.requestedModel,
-        record.projectId,
-      ])
-    ).toEqual(
-      expect.arrayContaining([
-        ['input', 'openai/gpt-4o', 'cloud'],
-        ['output', 'openai/gpt-4o', 'cloud'],
-      ])
-    );
-  });
-
-  it.each(cases)(
-    'replaces a blocked $kind response (stream: $stream) with a rejection',
+    'never scans a $kind response (stream: $stream), even with a saved blocking output guardrail',
     async ({ kind, stream }) => {
       setOrganization(outputGuardrailSettings('block'));
       respondUpstream(kind, stream);
@@ -9629,210 +9356,33 @@ describe('Enkrypt output guardrail', () => {
 
       const response = await sendRequest(kind, stream);
 
-      const text = await response.text();
-      expect(text).not.toContain(secret);
-      const message = expect.stringContaining("blocked the model's response");
-      if (stream) {
-        expect(response.status).toBe(200);
-        expect(response.headers.get('content-type')).toBe('text/event-stream');
-        expect(sseEvents(afterKeepAlive(text))).toEqual(
-          expectedStreamErrorEvents(kind, message, 'guardrail_blocked')
-        );
-      } else {
-        expect(response.status).toBe(400);
-        expect(response.headers.get('x-should-retry')).toBe('false');
-        expect(JSON.parse(text)).toEqual(expectedErrorBody(kind, message, 'guardrail_blocked'));
-      }
-      expect(enkryptRequestBodies()).toEqual([expect.objectContaining({ text: assistantText })]);
-      expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
-      expect(mockedLogUnrewrittenResponse).toHaveBeenCalledWith(
-        expect.objectContaining({ error: { guardrail_rejection: 'block', guardrail: 'output' } })
-      );
-      await runAfterTasks();
-      expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
-        [
-          expect.objectContaining({
-            organizationId: 'org-1',
-            kiloUserId: 'user-123',
-            decision: 'blocked',
-            creditsCost: 2,
-            addedLatencyMs: expect.any(Number),
-            guardrail: 'output',
-          }),
-        ],
-      ]);
-    }
-  );
-
-  it('bills the full upstream response even when the output is blocked', async () => {
-    setOrganization(outputGuardrailSettings('block'));
-    respondUpstream('messages', true);
-    enkryptAnswers(piiDetected);
-    let billedBody: string | undefined;
-    mockedAccountForMicrodollarUsage.mockImplementation(clone => {
-      const usagePromise = (async () => {
-        billedBody = await clone.text();
-        return null;
-      })();
-      return usageAccountingResult(usagePromise);
-    });
-
-    const response = await sendRequest('messages', true);
-
-    expect(await response.text()).not.toContain(secret);
-    expect(mockedAccountForMicrodollarUsage).toHaveBeenCalledTimes(1);
-    await mockedAccountForMicrodollarUsage.mock.results[0]?.value.usagePromise;
-    expect(billedBody).toBe(upstreamBody('messages', true));
-  });
-
-  it('still blocks flagged NSFW output', async () => {
-    setOrganization({
-      enkrypt: {
-        output_guardrail: {
-          enabled: true,
-          detectors: {
-            ...createEmptyEnkryptOutputDetectors(),
-            nsfw: { enabled: true, action: 'block' },
-          },
-        },
-      },
-    });
-    enkryptAnswers({ summary: { nsfw: 1 }, result_message: 'NSFW content detected.' });
-
-    const response = await sendRequest('chat_completions', false);
-
-    expect(response.status).toBe(400);
-    expect(await response.json()).toMatchObject({ error_type: 'guardrail_blocked' });
-    expect(enkryptRequestBodies()).toEqual([
-      expect.objectContaining({ text: assistantText, detectors: { nsfw: { enabled: true } } }),
-    ]);
-    expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
-    await runAfterTasks();
-    expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
-      [
-        expect.objectContaining({
-          decision: 'blocked',
-          detectorsFired: ['nsfw'],
-          guardrail: 'output',
-        }),
-      ],
-    ]);
-  });
-
-  it.each([{ stream: true }, { stream: false }])(
-    'releases the response unscanned when Enkrypt fails, without retrying (stream: $stream)',
-    async ({ stream }) => {
-      setOrganization(outputGuardrailSettings('block'));
-      respondUpstream('chat_completions', stream);
-      enkryptAnswers({ detail: 'unavailable' }, 500);
-
-      const response = await sendRequest('chat_completions', stream);
-
       expect(response.status).toBe(200);
-      const text = await response.text();
-      expect(stream ? afterKeepAlive(text) : text).toBe(upstreamBody('chat_completions', stream));
-      expect(response.headers.get(REPLACED_ANSWER_HEADER)).toBeNull();
-      expect(enkryptRequestBodies()).toHaveLength(1);
+      expect(await response.text()).toBe(upstreamBody(kind, stream));
+      expect(response.headers.get('request-id')).toBe('req-123');
+      expect(fetchSpy).not.toHaveBeenCalled();
       expect(mockedRewriteModelResponse).toHaveBeenCalledTimes(1);
-      await runAfterTasks();
-      expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
-        [expect.objectContaining({ decision: 'error', guardrail: 'output' })],
-      ]);
+      expect(mockedRewriteModelResponse).toHaveBeenCalledWith(expect.objectContaining({ kind }));
     }
   );
 
-  it('marks no decline that an upstream error itself answers with', async () => {
-    mockedUpstreamRequest.mockResolvedValue({
-      type: 'success',
-      response: new Response('upstream unavailable', { status: 502 }),
-    });
-    setOrganization(outputGuardrailSettings('block'));
+  it('requires no organization credits for a saved output guardrail', async () => {
+    setOrganization(outputGuardrailSettings('block'), 0);
+    mockedGetProvider.mockResolvedValue(
+      providerResult({
+        provider,
+        userByok: null,
+        isFree: false,
+        bypassAccessCheck: false,
+        skipBalanceCheck: true,
+      })
+    );
+    enkryptAnswers(piiDetected);
 
     const response = await sendRequest('chat_completions', false);
-
-    expect(response.status).toBe(502);
-    expect(response.headers.get(REPLACED_ANSWER_HEADER)).toBeNull();
-  });
-
-  it.each([
-    { stream: false, status: 503 },
-    { stream: true, status: 200 },
-  ])(
-    'withholds the response without an Enkrypt call when the saved detectors are invalid (stream: $stream)',
-    async ({ stream, status }) => {
-      setOrganization({
-        enkrypt: { output_guardrail: { enabled: true, detectors: { pii: true } } },
-      });
-      respondUpstream('chat_completions', stream);
-      enkryptAnswers(nothingDetected);
-
-      const response = await sendRequest('chat_completions', stream);
-
-      expect(response.status).toBe(status);
-      const text = await response.text();
-      expect(text).not.toContain(secret);
-      const message = expect.stringContaining("could not check the model's response");
-      if (stream) {
-        expect(response.headers.get('content-type')).toBe('text/event-stream');
-        expect(sseEvents(text)).toEqual(
-          expectedStreamErrorEvents('chat_completions', message, 'guardrail_unavailable')
-        );
-      } else {
-        expect(response.headers.get('x-should-retry')).toBe('false');
-        expect(JSON.parse(text)).toEqual(
-          expectedErrorBody('chat_completions', message, 'guardrail_unavailable')
-        );
-      }
-      expect(fetchSpy).not.toHaveBeenCalled();
-      expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
-      expect(mockedLogUnrewrittenResponse).toHaveBeenCalledWith(
-        expect.objectContaining({
-          error: { guardrail_rejection: 'unavailable', guardrail: 'output' },
-        })
-      );
-    }
-  );
-
-  it('starts a blocked stream with a keep-alive comment before Enkrypt answers', async () => {
-    setOrganization(outputGuardrailSettings('block'));
-    respondUpstream('chat_completions', true);
-    const enkrypt = Promise.withResolvers<void>();
-    fetchSpy.mockImplementation(async () => {
-      await enkrypt.promise;
-      return Response.json(piiDetected, { headers: { 'x-enkrypt-credits-cost': '2' } });
-    });
-
-    const response = await sendRequest('chat_completions', true);
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('content-type')).toBe('text/event-stream');
-    const reader = response.body?.getReader();
-    expect(reader).toBeDefined();
-    const decoder = new TextDecoder();
-    const first = await reader?.read();
-    expect(decoder.decode(first?.value)).toBe(keepAlive);
-    expect(mockedLogUnrewrittenResponse).not.toHaveBeenCalled();
-
-    enkrypt.resolve();
-    let rest = '';
-    for (;;) {
-      const next = await reader?.read();
-      if (!next || next.done) break;
-      rest += decoder.decode(next.value, { stream: true });
-    }
-
-    expect(rest).not.toContain(secret);
-    expect(sseEvents(rest)).toEqual(
-      expectedStreamErrorEvents(
-        'chat_completions',
-        expect.stringContaining("blocked the model's response"),
-        'guardrail_blocked'
-      )
-    );
-    expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
-    expect(mockedLogUnrewrittenResponse).toHaveBeenCalledWith(
-      expect.objectContaining({ error: { guardrail_rejection: 'block', guardrail: 'output' } })
-    );
+    expect(await response.text()).toBe(upstreamBody('chat_completions', false));
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   describe('provider metadata archive', () => {
@@ -9901,216 +9451,14 @@ describe('Enkrypt output guardrail', () => {
       return { text, archived, record: JSON.parse(archived) as Record<string, unknown> };
     }
 
-    it('archives the output report of a blocked streamed response without its text', async () => {
-      const { text, archived, record } = await archivedRecord(outputGuardrailSettings('block'));
+    it('archives no output report, even with a saved output guardrail', async () => {
+      const { text, record } = await archivedRecord(outputGuardrailSettings('block'));
 
-      expect(sseEvents(afterKeepAlive(text))).toEqual(
-        expectedStreamErrorEvents(
-          'chat_completions',
-          expect.stringContaining("blocked the model's response"),
-          'guardrail_blocked'
-        )
-      );
-      expect(archived).not.toContain(secret);
-      expect(record).toMatchObject({ usage_id: expect.any(String), ...decision });
-      const report = EnkryptOutputGuardrailReportSchema.parse(record.enkrypt_output);
-      expect(report).toMatchObject({
-        held_back: true,
-        verdict: 'block',
-        not_scanned_reason: null,
-        scans: [
-          {
-            scan: 'blocking',
-            decision: 'blocked',
-            detectors_fired: ['pii'],
-            verdict_cache: 'off',
-            credits_cost: 2,
-          },
-        ],
-      });
-    });
-
-    it('archives no output report when the output guardrail is off', async () => {
-      const { record } = await archivedRecord({
-        enkrypt: { input_guardrail: { enabled: false } },
-      });
-
+      expect(text).toBe(upstreamBody('chat_completions', true));
       expect(record).toMatchObject({ usage_id: expect.any(String), ...decision });
       expect(record).not.toHaveProperty('enkrypt_output');
       expect(fetchSpy).not.toHaveBeenCalled();
     });
-  });
-
-  it('persists input calls and blocked output calls only after the log-only output scan completes', async () => {
-    const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
-      '@kilocode/web-shared/lib/r2/create-client'
-    );
-    const send = jest.spyOn(fakeR2, 'send');
-    const vercelRequestId = 'enkrypt-output-request-log-test';
-    const logOnlyScan = Promise.withResolvers<void>();
-    const getterStarted = Promise.withResolvers<void>();
-    const inputResponse = '{ "summary": { "injection_attack": 0, "pii": 0 } }';
-    const blockedResponse = '{ "summary": { "pii": 1 }, "vendor_detail": "blocked raw" }';
-    const loggedResponse = '{ "summary": { "toxicity": 0 }, "vendor_detail": "delayed raw" }';
-    fakeR2.objects.clear();
-    mockRedisValues.clear();
-    mockedGetDynamicRequestLoggingMode.mockResolvedValue('all');
-    setOrganization({
-      enkrypt: {
-        input_guardrail: { enabled: true },
-        output_guardrail: {
-          enabled: true,
-          detectors: {
-            ...createEmptyEnkryptOutputDetectors(),
-            pii: { enabled: true, action: 'block', entities: ['secrets'] },
-            toxicity: { enabled: true, action: 'log' },
-          },
-        },
-      },
-    });
-    fetchSpy.mockImplementation(async (_url, init) => {
-      const request = readJsonBody(init?.body) as {
-        text: string;
-        detectors: Record<string, unknown>;
-      };
-      if (request.text === 'hello') return new Response(inputResponse);
-      if ('pii' in request.detectors) return new Response(blockedResponse);
-      await logOnlyScan.promise;
-      return new Response(loggedResponse);
-    });
-    mockedLogUnrewrittenResponse.mockImplementationOnce(async params => {
-      const getEnkrypt = params.logging.enkrypt;
-      if (!getEnkrypt) throw new Error('Missing Enkrypt archive getter');
-      const actual = jest.requireActual<typeof RewriteModelResponseModule>(
-        '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse'
-      );
-      return actual.logUnrewrittenResponse({
-        ...params,
-        logging: {
-          ...params.logging,
-          enkrypt: captureResponse => {
-            getterStarted.resolve();
-            return getEnkrypt(captureResponse);
-          },
-        },
-      });
-    });
-
-    try {
-      const response = await handleLlmProxyRequest(
-        makeRequest(makeBody(), { 'x-vercel-id': vercelRequestId })
-      );
-      expect(response.status).toBe(400);
-      const body = await response.json();
-      expect(body).toMatchObject({ error_type: 'guardrail_blocked' });
-      expect(mockedRewriteModelResponse).not.toHaveBeenCalled();
-      const persisted = runAfterTasks();
-      await getterStarted.promise;
-      expect(send).not.toHaveBeenCalled();
-      logOnlyScan.resolve();
-      await persisted;
-
-      const rows = await db
-        .select()
-        .from(api_request_log_2)
-        .where(eq(api_request_log_2.kilo_user_id, 'user-123'));
-      expect(rows).toHaveLength(1);
-      const archived =
-        fakeR2.objects.get(`test-api-request-log/${apiRequestLogBlobKey(rows[0])}`) ?? '';
-      const record = apiRequestLogBlobSchema.parse(JSON.parse(archived));
-      expect(record.error).toEqual({ guardrail_rejection: 'block', guardrail: 'output' });
-      expect(record.response).toBe(JSON.stringify(body));
-      expect(record.enkrypt).toHaveLength(3);
-      expect(record.enkrypt?.filter(call => call.guardrail === 'input')).toHaveLength(1);
-      expect(record.enkrypt?.filter(call => call.guardrail === 'output')).toEqual([
-        {
-          guardrail: 'output',
-          scan: 'blocking',
-          part: 'response',
-          request: {
-            text: assistantText,
-            detectors: { pii: { enabled: true, entities: ['secrets'] } },
-            user_metadata: { organization_id: 'org-1' },
-          },
-          response: blockedResponse,
-          status_code: 200,
-          error: null,
-        },
-        {
-          guardrail: 'output',
-          scan: 'log_only',
-          part: 'response',
-          request: {
-            text: assistantText,
-            detectors: { toxicity: { enabled: true } },
-            user_metadata: { organization_id: 'org-1' },
-          },
-          response: loggedResponse,
-          status_code: 200,
-          error: null,
-        },
-      ]);
-      expect(send).toHaveBeenCalledTimes(1);
-      expect(send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
-      expect(fakeR2.objects.size).toBe(1);
-      expect(archived).not.toContain('test-enkrypt-key');
-      expect(archived).not.toContain('apikey');
-    } finally {
-      logOnlyScan.resolve();
-      send.mockRestore();
-      mockedGetDynamicRequestLoggingMode.mockResolvedValue(null);
-      await db.delete(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, 'user-123'));
-    }
-  });
-
-  it('streams the response without waiting for a log-only scan, which never rejects', async () => {
-    setOrganization(outputGuardrailSettings('log'));
-    enkryptAnswers(piiDetected);
-    const body = upstreamBody('chat_completions', true);
-    const encoded = new TextEncoder().encode(body);
-    let upstream: ReadableStreamDefaultController<Uint8Array> | undefined;
-    mockedUpstreamRequest.mockResolvedValue({
-      type: 'success',
-      response: new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            upstream = controller;
-            controller.enqueue(encoded.slice(0, 10));
-          },
-        }),
-        { headers: { 'content-type': 'text/event-stream' } }
-      ),
-    });
-    let enkryptCallsAtRewrite: number | undefined;
-    const { wrapInSafeNextResponse } = jest.requireActual<{
-      wrapInSafeNextResponse: (response: Response) => NextResponse;
-    }>('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
-    mockedRewriteModelResponse.mockImplementationOnce(async ({ response }) => {
-      enkryptCallsAtRewrite = fetchSpy.mock.calls.length;
-      return wrapInSafeNextResponse(response);
-    });
-
-    const response = await sendRequest('chat_completions', true);
-
-    expect(response.status).toBe(200);
-    expect(enkryptCallsAtRewrite).toBe(0);
-    upstream?.enqueue(encoded.slice(10));
-    upstream?.close();
-    expect(await response.text()).toBe(body);
-    await runAfterTasks();
-    expect(enkryptRequestBodies()).toEqual([
-      expect.objectContaining({ text: assistantText, detectors: { pii: expect.anything() } }),
-    ]);
-    expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
-      [
-        expect.objectContaining({
-          organizationId: 'org-1',
-          decision: 'allowed',
-          creditsCost: 2,
-          guardrail: 'output',
-        }),
-      ],
-    ]);
   });
 });
 
@@ -11103,9 +10451,15 @@ describe('Enkrypt input guardrail', () => {
     expect(mockedLogUnrewrittenResponse).not.toHaveBeenCalled();
   });
 
-  it('never sends NSFW, secrets, or other hidden detectors to Enkrypt, even when saved enabled', async () => {
+  it('never sends NSFW, policy violation, or other hidden detectors to Enkrypt, even when saved enabled', async () => {
     const detectors = createKiloDefaultEnkryptInputDetectors();
-    detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+    detectors.policy_violation = {
+      enabled: true,
+      action: 'block',
+      format: 'policy_text',
+      policy_text: 'Do not disclose credentials.',
+      rules: [],
+    };
     detectors.nsfw.enabled = true;
     detectors.toxicity.enabled = true;
     detectors.sponge_attack.enabled = true;
@@ -11138,8 +10492,9 @@ describe('Enkrypt input guardrail', () => {
   it('makes no Enkrypt call when every configurable detector is off, whatever hidden detectors say', async () => {
     const detectors = createKiloDefaultEnkryptInputDetectors();
     detectors.injection_attack.enabled = false;
-    detectors.pii.enabled = true;
+    detectors.pii = { enabled: false, action: 'block', entities: ['pii', 'secrets'] };
     detectors.nsfw.enabled = true;
+    detectors.toxicity.enabled = true;
     setOrganization({
       enkrypt: {
         input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11247,16 +10602,10 @@ describe('Enkrypt input guardrail', () => {
       );
     }
 
-    function setBlockingInjectionAndLogOnlyPolicy() {
+    function setBlockingInjectionAndLogOnlyPii() {
       const detectors = createKiloDefaultEnkryptInputDetectors();
       detectors.injection_attack.action = 'block';
-      detectors.policy_violation = {
-        enabled: true,
-        action: 'log',
-        format: 'policy_text',
-        policy_text: 'Do not disclose credentials.',
-        rules: [],
-      };
+      detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
       setOrganization({
         enkrypt: {
           input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11265,21 +10614,15 @@ describe('Enkrypt input guardrail', () => {
     }
 
     it.each([
-      { injection: 'off', policy: 'log' },
-      { injection: 'log', policy: 'off' },
-      { injection: 'log', policy: 'log' },
+      { injection: 'off', pii: 'log' },
+      { injection: 'log', pii: 'off' },
+      { injection: 'log', pii: 'log' },
     ] as const)(
-      'does not gate inference on a delayed, failed scan with injection $injection and policy $policy',
-      async ({ injection, policy }) => {
+      'does not gate inference on a delayed, failed scan with injection $injection and PII $pii',
+      async ({ injection, pii }) => {
         const detectors = createKiloDefaultEnkryptInputDetectors();
         detectors.injection_attack = { enabled: injection === 'log', action: 'log' };
-        detectors.policy_violation = {
-          enabled: policy === 'log',
-          action: 'log',
-          format: 'policy_text',
-          policy_text: 'Do not disclose credentials.',
-          rules: [],
-        };
+        detectors.pii = { enabled: pii === 'log', action: 'log', entities: ['pii', 'secrets'] };
         setOrganization({
           enkrypt: {
             input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11308,15 +10651,7 @@ describe('Enkrypt input guardrail', () => {
                 ...(injection === 'log'
                   ? { injection_attack: { enabled: true, need_explanation: false } }
                   : {}),
-                ...(policy === 'log'
-                  ? {
-                      policy_violation: {
-                        enabled: true,
-                        need_explanation: false,
-                        policy_text: 'Do not disclose credentials.',
-                      },
-                    }
-                  : {}),
+                ...(pii === 'log' ? { pii: { enabled: true, entities: ['pii', 'secrets'] } } : {}),
               },
             }),
           ]);
@@ -11340,10 +10675,10 @@ describe('Enkrypt input guardrail', () => {
     );
 
     it('awaits only the blocking detectors and ignores a failing log-only scan', async () => {
-      setBlockingInjectionAndLogOnlyPolicy();
+      setBlockingInjectionAndLogOnlyPii();
       const logOnlyScan = Promise.withResolvers<void>();
       enkryptResponds(async detectors => {
-        if (!('policy_violation' in detectors)) {
+        if (!('pii' in detectors)) {
           return Response.json({ summary: { injection_attack: 0 } }, { headers: credits });
         }
         await logOnlyScan.promise;
@@ -11376,11 +10711,11 @@ describe('Enkrypt input guardrail', () => {
     ])(
       'returns $status from the blocking detectors alone when a log-only detector fires',
       async ({ blockingSummary, status, decision }) => {
-        setBlockingInjectionAndLogOnlyPolicy();
+        setBlockingInjectionAndLogOnlyPii();
         enkryptResponds(async detectors =>
           Response.json(
-            'policy_violation' in detectors
-              ? { summary: { policy_violation: 1 }, result_message: 'Credentials disclosed.' }
+            'pii' in detectors
+              ? { summary: { pii: 1 }, result_message: 'my key is <secrets_0>' }
               : {
                   summary: blockingSummary,
                   result_message: 'Potential prompt injection detected.',
@@ -11393,8 +10728,8 @@ describe('Enkrypt input guardrail', () => {
 
         expect(response.status).toBe(status);
         const body = JSON.stringify(await response.json());
-        expect(body).not.toContain('policy_violation');
-        expect(body).not.toContain('Credentials disclosed.');
+        expect(body).not.toContain('pii');
+        expect(body).not.toContain('<secrets_0>');
         await runAfterTasks();
         expect(mockedRecordEnkryptUsage.mock.calls).toEqual([
           [expect.objectContaining({ decision, addedLatencyMs: expect.any(Number) })],
@@ -11442,40 +10777,45 @@ describe('Enkrypt input guardrail', () => {
 
     it.each([
       {
-        summary: { policy_violation: 1 },
+        summary: { pii: 1 },
         scanStatus: 200,
         status: 400,
         error: 'guardrail_blocked',
       },
       { summary: {}, scanStatus: 402, status: 200, error: null },
     ])(
-      'blocks a detected policy violation, but fails open when its scan returns $scanStatus',
+      'blocks detected personal data, but fails open when its scan returns $scanStatus',
       async ({ summary, scanStatus, status, error }) => {
         const detectors = createKiloDefaultEnkryptInputDetectors();
         detectors.injection_attack.enabled = false;
-        detectors.policy_violation = {
-          enabled: true,
-          action: 'block',
-          format: 'policy_text',
-          policy_text: 'Do not disclose credentials.',
-          rules: [],
-        };
+        detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
         setOrganization({ enkrypt: { input_guardrail: { enabled: true, detectors } } });
         enkryptResponds(async () =>
-          Response.json({ summary }, { status: scanStatus, headers: credits })
+          Response.json(
+            { summary, result_message: 'my key is <secrets_0>' },
+            { status: scanStatus, headers: credits }
+          )
         );
 
         const response = await handleLlmProxyRequest(makeRequest(makeBody()));
 
         expect(response.status).toBe(status);
         if (error) {
-          expect(await response.json()).toMatchObject({ error_type: error });
+          const body = (await response.json()) as {
+            error_type: string;
+            error: { message: string };
+          };
+          expect(body).toMatchObject({ error_type: error });
+          expect(body.error.message).toContain(
+            'The request contains personal data or credentials, which your organization does not allow to be sent to AI models.'
+          );
+          expect(body.error.message).not.toContain('<secrets_0>');
           expect(mockedUpstreamRequest).not.toHaveBeenCalled();
         } else {
           expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
         }
-        expect(enkryptRequestBodies().map(body => Object.keys(body.detectors))).toEqual([
-          ['policy_violation'],
+        expect(enkryptRequestBodies().map(body => body.detectors)).toEqual([
+          { pii: { enabled: true, entities: ['pii', 'secrets'] } },
         ]);
         await runAfterTasks();
         expect(mockedRecordEnkryptUsage.mock.calls.map(([record]) => record.decision)).toEqual([
@@ -11485,10 +10825,10 @@ describe('Enkrypt input guardrail', () => {
     );
 
     it('sends the request when the blocking scan fails even if the log-only scan succeeds', async () => {
-      setBlockingInjectionAndLogOnlyPolicy();
+      setBlockingInjectionAndLogOnlyPii();
       enkryptResponds(async detectors =>
-        'policy_violation' in detectors
-          ? Response.json({ summary: { policy_violation: 0 } }, { headers: credits })
+        'pii' in detectors
+          ? Response.json({ summary: { pii: 0 } }, { headers: credits })
           : Response.json({ detail: 'payment required' }, { status: 402, headers: credits })
       );
 
@@ -11544,34 +10884,20 @@ describe('Enkrypt input guardrail', () => {
         : '';
     }
 
-    describe.each(['input', 'output'] as const)('%s error body capture', guardrail => {
+    describe('input error body capture', () => {
       const failedBody = '{ "detail": "unavailable", "vendor_detail": "raw failure" }';
 
       function configureGuardrail(action: 'block' | 'log') {
-        if (guardrail === 'input') {
-          const detectors = createKiloDefaultEnkryptInputDetectors();
-          detectors.injection_attack.action = action;
-          setOrganization({
-            enkrypt: {
-              input_guardrail: {
-                enabled: true,
-                detectors: storableEnkryptInputDetectors(detectors),
-              },
+        const detectors = createKiloDefaultEnkryptInputDetectors();
+        detectors.injection_attack.action = action;
+        setOrganization({
+          enkrypt: {
+            input_guardrail: {
+              enabled: true,
+              detectors: storableEnkryptInputDetectors(detectors),
             },
-          });
-        } else {
-          setOrganization({
-            enkrypt: {
-              output_guardrail: {
-                enabled: true,
-                detectors: {
-                  ...createEmptyEnkryptOutputDetectors(),
-                  pii: { enabled: true, action, entities: ['secrets'] },
-                },
-              },
-            },
-          });
-        }
+          },
+        });
         mockedUpstreamRequest.mockResolvedValue({
           type: 'success',
           response: upstreamJsonResponse({
@@ -11681,9 +11007,9 @@ describe('Enkrypt input guardrail', () => {
           const record = apiRequestLogBlobSchema.parse(JSON.parse(archived));
           expect(record.enkrypt).toEqual([
             expect.objectContaining({
-              guardrail,
+              guardrail: 'input',
               scan: 'blocking',
-              part: guardrail === 'input' ? 'conversation' : 'response',
+              part: 'conversation',
               response: failedBody,
               status_code: status,
               error: `http_${status}`,
@@ -11843,13 +11169,7 @@ describe('Enkrypt input guardrail', () => {
     it('passes a getter to the response rewrite that waits for the delayed log-only input call', async () => {
       const detectors = createKiloDefaultEnkryptInputDetectors();
       detectors.injection_attack.action = 'block';
-      detectors.policy_violation = {
-        enabled: true,
-        action: 'log',
-        format: 'policy_text',
-        policy_text: 'Do not disclose credentials.',
-        rules: [],
-      };
+      detectors.pii = { enabled: true, action: 'log', entities: ['pii', 'secrets'] };
       setOrganization({
         enkrypt: {
           input_guardrail: { enabled: true, detectors: storableEnkryptInputDetectors(detectors) },
@@ -11859,10 +11179,10 @@ describe('Enkrypt input guardrail', () => {
       const allowedResponse =
         '{ "summary": { "injection_attack": 0 }, "vendor_detail": "allowed raw" }';
       const loggedResponse =
-        '{ "summary": { "policy_violation": 1 }, "result_message": "raw log-only response" }';
+        '{ "summary": { "pii": 1 }, "result_message": "raw log-only response" }';
       fetchSpy.mockImplementation(async (_url, init) => {
         const request = readJsonBody(init?.body) as { detectors: Record<string, unknown> };
-        if (!('policy_violation' in request.detectors)) return new Response(allowedResponse);
+        if (!('pii' in request.detectors)) return new Response(allowedResponse);
         await logOnlyScan.promise;
         return new Response(loggedResponse);
       });
@@ -11910,11 +11230,7 @@ describe('Enkrypt input guardrail', () => {
             request: {
               text: HELLO_SCAN_TEXT,
               detectors: {
-                policy_violation: {
-                  enabled: true,
-                  need_explanation: false,
-                  policy_text: 'Do not disclose credentials.',
-                },
+                pii: { enabled: true, entities: ['pii', 'secrets'] },
               },
               user_metadata: { organization_id: 'org-1' },
             },

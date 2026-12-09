@@ -19,6 +19,9 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import { POST } from './route';
 
 const mockVerifierState = jest.fn();
@@ -154,6 +157,110 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
       user.id,
       cloudAgentSessionId
     );
+  });
+
+  it('refuses an SSO-required organization ticket for a session signed through another organization', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      amr: ['sso'],
+      sso_org: 'org_other',
+    });
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedVerifyOrg).not.toHaveBeenCalled();
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('refuses an SSO-required organization ticket for a personal token without SSO', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      amr: ['oauth'],
+    });
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockedVerifyOrg).not.toHaveBeenCalled();
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('mints an SSO-required organization ticket for a session signed through it', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      amr: ['sso'],
+      sso_org: 'org_target',
+    });
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
+  });
+
+  it('keeps a personal SSO session minted before provenance was recorded working', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      amr: ['sso'],
+    });
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(200);
   });
 
   it('refuses a signed organization that does not match the ticket target', async () => {

@@ -53,6 +53,10 @@ import {
   personalRuntimeControlRoutes,
 } from '../personal-runtime-control.js';
 import { hostedCliAuth } from './hosted-cli-auth.js';
+import {
+  withInteractiveSessionSso,
+  type InteractiveSessionSso,
+} from '../interactive-session-sso.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
@@ -396,6 +400,10 @@ function ssoRefusal(status: number, message: string, procedure: string | undefin
  * refuses it, 503 when the policy cannot be read. Returns null when the credential is not an
  * interactive user token acting for an organization, or the policy admits it. A workload or
  * delegated grant carries its own admission and is never sent here.
+ *
+ * `tokenOrganizationId` is the payer the credential binds, when it binds one, and
+ * `ssoOrganizationId` the WorkOS organization it signed through, when its token names one: a
+ * session signed for another payer never stands as this organization's proof.
  */
 async function organizationSsoRefusal(
   c: Context<HonoContext>,
@@ -408,12 +416,36 @@ async function organizationSsoRefusal(
   try {
     admitted = await admitsInteractiveOrganizationCredential(
       getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-      { organizationId, amr: claims.amr }
+      {
+        organizationId,
+        amr: claims.amr,
+        ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
+        ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+      }
     );
   } catch {
     return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
   }
   return admitted ? null : ssoRefusal(403, 'Session access denied', procedure);
+}
+
+/**
+ * The request's interactive SSO facts, for the session check a handler runs after the gate over a
+ * session whose organization the request itself did not name. A workload or delegated grant
+ * carries no interactive marker and passes none; the admitted organization is the one whose
+ * policy this request already answered, so the session check reads no second policy for it.
+ */
+function interactiveSessionSso(
+  claims: UtsAccessTokenClaims,
+  admittedOrganizationId: string | null
+): InteractiveSessionSso | undefined {
+  if (!isInteractiveUserUtsGrant(claims)) return undefined;
+  return {
+    amr: claims.amr,
+    ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
+    ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+    ...(admittedOrganizationId !== null && { admittedOrganizationId }),
+  };
 }
 
 export const authMiddleware = createMiddleware<HonoContext>(
@@ -601,6 +633,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           procedureName ?? undefined
         );
         if (ssoRefused !== null) return ssoRefused;
+        const interactiveSso = interactiveSessionSso(decision.claims, org);
         // The verified account, its pepper and the proved organization travel only as this
         // in-process admission. No bearer exists for another procedure to accept, and the handler
         // seals the destination runtime authority from the admission directly.
@@ -613,7 +646,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             organizationId: org ?? null,
           })
         );
-        return next();
+        return withInteractiveSessionSso(interactiveSso, next);
       }
       const readRoute = readRouteOf(pathname, requestOrg ?? undefined);
       const pendingInteractionsReadRoute = pathname === '/trpc/getPendingInteractions';
@@ -684,7 +717,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
           c.set('userId', userId);
           c.set('utsSessionReaderUserId', userId);
           c.set('utsOrgPendingInteractionsOrganizationId', requestOrg);
-          return next();
+          return withInteractiveSessionSso(
+            interactiveSessionSso(decision.claims, requestOrg),
+            next
+          );
         }
       }
       const previewOptionsReadRoute = pathname === '/trpc/getPreviewOptions';
@@ -966,7 +1002,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
               c.set('utsWriteBearer', token);
             }
           }
-          return next();
+          return withInteractiveSessionSso(
+            interactiveSessionSso(decision.claims, ssoOrganizationId),
+            next
+          );
         }
       }
 

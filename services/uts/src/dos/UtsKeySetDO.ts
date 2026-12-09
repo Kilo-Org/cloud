@@ -5,8 +5,8 @@ import {
   heldKeysToStore,
   newSignerKeysCache,
   readSignerObjects,
+  readStoredHeldKeys,
   signerKeysAnswer,
-  StoredHeldKeysSchema,
   type SignerKeysCache,
 } from '../signer-keys';
 import { dataCenter } from './data-center';
@@ -59,9 +59,9 @@ export class UtsKeySetDO extends DurableObject<Env> {
       .blockConcurrencyWhile(async () => {
         const stored: unknown = await ctx.storage.get(HELD_KEYS_KEY);
         if (stored === undefined) return;
-        const parsed = StoredHeldKeysSchema.safeParse(stored);
-        if (parsed.success) {
-          cache.held = { signers: parsed.data, feeds: cache.held.feeds };
+        const parsed = readStoredHeldKeys(stored);
+        if (parsed !== null) {
+          cache.held = parsed;
         } else {
           // Only public keys a later store replaces; the shard starts without them.
           console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_keys_invalid' }));

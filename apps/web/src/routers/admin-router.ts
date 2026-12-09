@@ -900,26 +900,31 @@ export const adminRouter = createTRPCRouter({
       .input(SignOutBrowserSessionsSchema)
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
+        // One `attemptId` per staff confirmation names the exact batch that confirmation
+        // committed, so its retry republishes that batch while a separate sign-out names a new
+        // one and ends any session that appeared in between. That key also makes the local
+        // rotation idempotent: the retry must not rotate the pepper again and end a session
+        // created after the first response was lost. Without it (an older client), the primary
+        // pepper keys the operation, exactly as the web and mobile sign-outs do: while UTS is
+        // unconfirmed the pepper has not rotated, so every retry names the batch the first
+        // attempt committed and UTS republishes it. The `staff:` prefix keeps this batch distinct
+        // from a mobile or web sign-out on the same pepper, and the admin keeps a staff sign-out
+        // of the same pepper from colliding with another admin's.
+        const attemptKey =
+          input.attemptId === undefined
+            ? undefined
+            : `staff:${ctx.user.id}:attempt:${input.attemptId}`;
         // UTS ends the account's browser sessions before the pepper rotates and before the
         // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
         // A copy, an authority or any registered deployment this sign-out can reach still holds
         // UTS sessions to end, so only a deployment with none skips the confirmation.
         if (requiresUtsSignOutConfirmation()) {
           const environment = utsSignOutEnvironment();
-          // One `attemptId` per staff confirmation keys the exact batch that confirmation
-          // committed, so its retry republishes that batch while a separate sign-out names a new
-          // one and ends any session that appeared in between. Without it (an older client), the
-          // primary pepper keys the operation, exactly as the web and mobile sign-outs do: while
-          // UTS is unconfirmed the pepper has not rotated, so every retry names the batch the
-          // first attempt committed and UTS republishes it. The `staff:` prefix keeps this batch
-          // distinct from a mobile or web sign-out on the same pepper, and the admin keeps a staff
-          // sign-out of the same pepper from colliding with another admin's.
           const endedSession =
-            input.attemptId === undefined
-              ? `staff:${ctx.user.id}:pepper:${
-                  (await readWebSessionPepper(input.userId)) ?? 'none'
-                }`
-              : `staff:${ctx.user.id}:attempt:${input.attemptId}`;
+            attemptKey ??
+            `staff:${ctx.user.id}:pepper:${
+              (await readWebSessionPepper(input.userId)) ?? 'none'
+            }`;
           if (
             environment === null ||
             !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {
@@ -935,8 +940,13 @@ export const adminRouter = createTRPCRouter({
           }
         }
         // The recipient comes from the revoking update itself, so no read
-        // after the rotation can fail the action or skip the audit write.
-        const revocation = await revokeWebSessions(input.userId);
+        // after the rotation can fail the action or skip the audit write. A
+        // retried attempt resolves null: it already rotated and noticed.
+        const revocation = await revokeWebSessions(
+          input.userId,
+          undefined,
+          attemptKey === undefined ? undefined : { attemptKey }
+        );
         if (revocation) {
           await scheduleSecurityNotice(
             revocation.user,

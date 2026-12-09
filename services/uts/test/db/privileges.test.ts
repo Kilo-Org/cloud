@@ -120,6 +120,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'asn',
       'country',
       'city',
+      'sso_organization_id',
     ],
     UPDATE: ['last_seen_at'],
   },

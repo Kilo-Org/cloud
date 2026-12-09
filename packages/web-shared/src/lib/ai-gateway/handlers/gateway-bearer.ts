@@ -27,6 +27,18 @@ import type { GatewayUtsBearerContext } from './gateway-uts-verifier';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
 
+/**
+ * The interactive user credential's SSO facts, which the organization's live policy decides.
+ * `tokenOrganizationId` is the payer the credential binds, passed only when it binds one.
+ * `ssoOrganizationId` is the WorkOS organization the token signed through (`sso_org`), absent on
+ * a token minted before that provenance was recorded.
+ */
+export type GatewayInteractiveSso = {
+  amr: readonly string[] | undefined;
+  tokenOrganizationId?: string | null;
+  ssoOrganizationId?: string;
+};
+
 type RefusedAuth = {
   user: null;
   authFailedResponse: NextResponse<FailureResult<string>>;
@@ -54,14 +66,14 @@ export type GatewayBearer =
        * Present on an interactive user token and on a personal PAT: the organization's live SSO
        * policy decides it. `tokenOrganizationId` is passed only when the credential binds one.
        */
-      interactiveSso?: { amr: readonly string[] | undefined };
+      interactiveSso?: GatewayInteractiveSso;
     }
   | { kind: 'uts-org-bot'; organizationId: string }
   | {
       kind: 'uts-cimd';
       subject: string;
       organizationId: string | null;
-      interactiveSso?: { amr: readonly string[] | undefined };
+      interactiveSso?: GatewayInteractiveSso;
     }
   | { kind: 'uts-watch'; subject: string; organizationId: string }
   | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
@@ -176,7 +188,7 @@ async function getGatewayUtsAccount(
   organizationId: string | undefined,
   botRefusal?: { error: string; reason: string },
   organizationService = false,
-  interactiveSso?: { amr: readonly string[] | undefined; tokenOrganizationId?: string | null }
+  interactiveSso?: GatewayInteractiveSso
 ) {
   try {
     const user = await findUserById(subject, readDb);
@@ -220,6 +232,9 @@ async function getGatewayUtsAccount(
           organizationId,
           amr: interactiveSso.amr,
           tokenOrganizationId: interactiveSso.tokenOrganizationId,
+          ...(interactiveSso.ssoOrganizationId !== undefined && {
+            ssoOrganizationId: interactiveSso.ssoOrganizationId,
+          }),
         }))
       ) {
         return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });

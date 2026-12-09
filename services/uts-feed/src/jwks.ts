@@ -57,15 +57,27 @@ export type KeySetFailure =
 /**
  * `ageMs`: how long ago the newest keys in `body` were read from their signer object, the
  * response's `Age`. `oldestAgeMs`: the same for the oldest keys, which bounds the last-good hold.
+ * `incompleteSigners`: the signers whose keys are not a fresh answer; sorted, empty when complete.
  */
 export type KeySetRead =
-  | { status: 'ok'; body: string; ageMs: number; oldestAgeMs: number }
+  | {
+      status: 'ok';
+      body: string;
+      ageMs: number;
+      oldestAgeMs: number;
+      incompleteSigners: readonly number[];
+    }
   | KeySetFailure;
 
 type HeldSigner = { keys: UtsPublicJwk[]; readAt: number };
 
-/** The key set of every signer held under 24 hours, serialized once per change. */
-type ServedSet = { body: string; oldestReadAt: number; newestReadAt: number };
+/** The key set of every signer and both feed objects held under 24 hours, serialized per change. */
+type ServedSet = {
+  body: string;
+  oldestReadAt: number;
+  newestReadAt: number;
+  incompleteSigners: readonly number[];
+};
 
 type ReadState =
   | { status: 'idle' }
@@ -85,6 +97,8 @@ type FeedIsolate = {
   environment: UtsEnvironment;
   signers: ReadonlyArray<HeldSigner | null>;
   feeds: ReadonlyArray<HeldSigner | null>;
+  /** The signers the last answer carried no fresh keys for, plus those whose hold has ended. */
+  incomplete: ReadonlySet<number>;
   served: ServedSet | null;
   read: ReadState;
 };
@@ -168,11 +182,17 @@ type HeldObjects = Pick<FeedIsolate, 'signers' | 'feeds'>;
  * keys come from one validated answer, so no `kid` repeats. An object past the hold drops out: a
  * signer's tokens, or a feed object's heads, then fail verification.
  *
- * A set with no live signer is no set: a verifier must keep its own last good set rather than take
- * one that verifies no token, so the request answers 503 (or 500). `Age` counts from the newest
- * signer read only (design 5.7); feed keys count toward the oldest age, which bounds every key.
+ * A set with no live signer or no live feed object is no set: a verifier must keep its own last
+ * good set rather than take one that verifies no token or no head, so the request answers 503 (or
+ * 500). `Age` counts from the newest signer read only (design 5.7); feed keys count toward the
+ * oldest age, which bounds every key. `incompleteSigners` names every signer whose keys are not a
+ * fresh answer, whether its object failed or its hold ended.
  */
-function servedSet(held: HeldObjects, now: number): ServedSet | null {
+function servedSet(
+  held: HeldObjects,
+  now: number,
+  incomplete: ReadonlySet<number>
+): ServedSet | null {
   const isLive = (entry: HeldSigner | null): entry is HeldSigner =>
     entry !== null && now - entry.readAt < UTS_SIGNER_KEYS_HOLD_MS;
   const signers = held.signers.filter(isLive);
@@ -184,12 +204,16 @@ function servedSet(held: HeldObjects, now: number): ServedSet | null {
   if (missing.signers.length > 0 || missing.feeds.length > 0) {
     console.error(JSON.stringify({ event: 'uts_feed.key_set.signers_missing', ...missing }));
   }
-  if (signers.length === 0) return null;
+  if (signers.length === 0 || feeds.length === 0) return null;
+  const incompleteSigners = held.signers.flatMap((entry, index) =>
+    isLive(entry) && !incomplete.has(index) ? [] : [index]
+  );
   const live = [...signers, ...feeds];
   return {
     body: JSON.stringify({ keys: live.flatMap(entry => entry.keys) } satisfies UtsJwks),
     oldestReadAt: Math.min(...live.map(entry => entry.readAt)),
     newestReadAt: Math.max(...signers.map(entry => entry.readAt)),
+    incompleteSigners,
   };
 }
 
@@ -232,7 +256,10 @@ async function runRead(
   if (result.status === 'answered') {
     state.signers = merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt);
     state.feeds = merge(state.feeds, result.answer.feeds ?? [], e => e.feed, result.receivedAt);
-    state.served = servedSet(state, Date.now());
+    // `incompleteSigners` already includes `heldSigners`; a mint Worker of an earlier release
+    // names only the held ones.
+    state.incomplete = new Set(result.answer.incompleteSigners ?? result.answer.heldSigners ?? []);
+    state.served = servedSet(state, Date.now(), state.incomplete);
     if (state.served !== null) {
       outcome = { status: 'succeeded', startedAt };
     } else {
@@ -270,7 +297,7 @@ function servedFor(state: FeedIsolate, now: number): ServedSet | null {
     );
   state.signers = live(state.signers);
   state.feeds = live(state.feeds);
-  state.served = servedSet(state, now);
+  state.served = servedSet(state, now, state.incomplete);
   return state.served;
 }
 
@@ -280,6 +307,7 @@ function isolateFor(environment: UtsEnvironment): FeedIsolate {
       environment,
       signers: Array.from({ length: UTS_SIGNER_COUNT }, () => null),
       feeds: Array.from({ length: UTS_FEED_COUNT }, () => null),
+      incomplete: new Set(),
       served: null,
       read: { status: 'idle' },
     };
@@ -293,6 +321,7 @@ function okRead(set: ServedSet, now: number): KeySetRead {
     body: set.body,
     ageMs: Math.max(0, now - set.newestReadAt),
     oldestAgeMs: Math.max(0, now - set.oldestReadAt),
+    incompleteSigners: set.incompleteSigners,
   };
 }
 

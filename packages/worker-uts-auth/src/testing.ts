@@ -71,6 +71,8 @@ export type FixtureClaims = {
   client_id?: string;
   sid?: string | undefined;
   org?: string | undefined;
+  /** The WorkOS organization an interactive token signed through. */
+  sso_org?: string | undefined;
   act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
   amr?: string[];
   cloud_session?: string;

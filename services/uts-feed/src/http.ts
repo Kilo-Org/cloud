@@ -5,6 +5,7 @@ import {
   UTS_FEED_HEAD_PATH,
   UTS_FEED_LIST_PATH_PREFIX,
   UTS_JWKS_MAX_AGE_SECONDS,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_PATH,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
@@ -41,7 +42,11 @@ function errorResponse(
  * to end, from arrival, no later than the oldest keys' hold, counted down to whole seconds; no
  * cache can then keep a key past 24 hours after its last good read.
  */
-function keySetHeaders(ageMs: number, oldestAgeMs: number): Record<string, string> {
+function keySetHeaders(
+  ageMs: number,
+  oldestAgeMs: number,
+  incompleteSigners: readonly number[]
+): Record<string, string> {
   const age = Math.floor(ageMs / 1000);
   const holdLeft = Math.floor((UTS_SIGNER_KEYS_HOLD_MS - oldestAgeMs) / 1000);
   const maxAge = Math.min(UTS_JWKS_MAX_AGE_SECONDS, age + holdLeft);
@@ -51,6 +56,9 @@ function keySetHeaders(ageMs: number, oldestAgeMs: number): Record<string, strin
     'Cache-Control': `max-age=${maxAge}, stale-if-error=${staleIfError}`,
     Age: String(age),
     [UTS_JWKS_OLDEST_AGE_HEADER]: String(Math.floor(oldestAgeMs / 1000)),
+    ...(incompleteSigners.length === 0
+      ? {}
+      : { [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: [...incompleteSigners].sort((a, b) => a - b).join(',') }),
   };
 }
 
@@ -59,7 +67,9 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
   const read = await serveKeySet(env.UTS_MINT, config.environment, ctx);
   switch (read.status) {
     case 'ok':
-      return new Response(read.body, { headers: keySetHeaders(read.ageMs, read.oldestAgeMs) });
+      return new Response(read.body, {
+        headers: keySetHeaders(read.ageMs, read.oldestAgeMs, read.incompleteSigners),
+      });
     case 'unavailable':
       // Reached only when the isolate holds no usable set; the next read may start this late.
       return errorResponse('temporarily_unavailable', 503, {
@@ -168,14 +178,25 @@ async function revocationFeed(
         key_ages: read.keyAges,
         head: read.head,
         list: encodeBase64Url(read.list),
+        ...(read.incompleteSigners.length === 0
+          ? {}
+          : { incomplete_signers: read.incompleteSigners }),
       };
-      // The same ages as the key-set response's headers, so either reader counts them.
+      // The same ages and incomplete signers as the key-set response's headers, so either reader
+      // counts them.
       return Response.json(body, {
         headers: {
           ...NO_STORE,
           Age: String(read.keyAges.newest),
           [UTS_JWKS_OLDEST_AGE_HEADER]: String(read.keyAges.oldest),
           [UTS_FEED_HEAD_AGE_HEADER]: headAge(read.headIssuedAt),
+          ...(read.incompleteSigners.length === 0
+            ? {}
+            : {
+                [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: [...read.incompleteSigners]
+                  .sort((a, b) => a - b)
+                  .join(','),
+              }),
         },
       });
     }

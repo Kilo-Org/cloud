@@ -6,16 +6,25 @@ import type { AccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-a
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PreviewTargetResult } from '../../control-plane/sandbox/preview-target.js';
 import { parseSessionMetadata, type SessionMetadata } from '../../persistence/session-metadata.js';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { TRPCContext } from '../../types.js';
 
-const { queryAccess } = vi.hoisted(() => ({ queryAccess: vi.fn() }));
+const { queryAccess, admitsOrganizationCredential } = vi.hoisted(() => ({
+  queryAccess: vi.fn(),
+  admitsOrganizationCredential: vi.fn(),
+}));
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn(() => ({})) }));
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryAccessibleCloudAgentSession: queryAccess,
 }));
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: admitsOrganizationCredential,
+}));
 
 import { appRouter } from '../../router.js';
+import { withInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const sessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
 const worktreeId = 'worktree_22345678-1234-4234-8234-123456789abc';
@@ -180,6 +189,7 @@ describe('listPreviewServices', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     queryAccess.mockResolvedValue(access);
+    admitsOrganizationCredential.mockReset().mockResolvedValue(true);
   });
 
   describe('session target', () => {
@@ -284,6 +294,42 @@ describe('listPreviewServices', () => {
         scopeId: worktreeId,
       });
       expect(previewServices).toHaveBeenCalledWith({
+        ownerId: userId,
+        organizationId: orgId,
+        scopeId: worktreeId,
+      });
+    });
+
+    it('refuses an input organization the caller SSO session did not sign through', async () => {
+      const { caller, previewTarget, previewServices } = setup({ organizationId: orgId });
+      admitsOrganizationCredential.mockResolvedValue(false);
+
+      await expect(
+        withInteractiveSessionSso({ amr: ['sso'], ssoOrganizationId: 'org_other' }, () =>
+          caller.listPreviewServices({ worktreeId, organizationId: orgId })
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(admitsOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+        organizationId: orgId,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_other',
+      });
+      expect(previewTarget).not.toHaveBeenCalled();
+      expect(previewServices).not.toHaveBeenCalled();
+    });
+
+    it('admits an input organization the caller SSO session signed through', async () => {
+      const { caller, previewTarget } = setup({ organizationId: orgId });
+
+      await expect(
+        withInteractiveSessionSso({ amr: ['sso'], ssoOrganizationId: 'org_target' }, () =>
+          caller.listPreviewServices({ worktreeId, organizationId: orgId })
+        )
+      ).resolves.toEqual({
+        services: [{ port: 3001, name: 'Next.js' }],
+        status: 'running',
+      });
+      expect(previewTarget).toHaveBeenCalledWith({
         ownerId: userId,
         organizationId: orgId,
         scopeId: worktreeId,

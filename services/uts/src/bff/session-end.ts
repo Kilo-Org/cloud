@@ -236,14 +236,17 @@ export async function endBrowserSessionsOf(tx: UtsDb, subject: string, reason: R
   return rows.length + (await endSubjectSessionGrants(tx, subject, reason, true));
 }
 
+/** A canonical lowercase or uppercase UUID text, so the guarded cast can never fail. */
+const UUID_TEXT = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+
 /**
- * Still-live revocation-feed entries of this subject's revoked browser sessions and `kilo-web`
- * grants, read in one constant-bind query starting from unexpired `uts.revocations` rows. Merged
- * into a subject-wide `end-browser-sessions` batch so a fresh confirmation after a failed feed
- * publish never reports success while the feed is still unavailable or missing the earlier entries.
+ * The drizzle query behind `liveBrowserSessionFeedEntries`, exported so the plan test can prove
+ * both primary-key probes. It starts from unexpired `uts.revocations` rows and guards the UUID
+ * cast on `subject_id`, so the planner can probe `browser_sessions_pkey` and `refresh_grants_pkey`
+ * instead of scanning either table as `id::text = …` forced.
  */
-export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) {
-  const rows = await tx
+export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
+  return tx
     .select({
       kind: revocations.kind,
       id: revocations.subjectId,
@@ -258,16 +261,32 @@ export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) 
         or(
           and(
             eq(revocations.kind, 'session'),
-            sql`EXISTS (SELECT 1 FROM ${browserSessions} bs WHERE bs.id::text = ${revocations.subjectId} AND bs.account_id = ${subject} AND bs.status = 'revoked')`
+            sql`EXISTS (SELECT 1 FROM ${browserSessions} bs WHERE bs.id = CASE
+              WHEN ${revocations.kind} = 'session' AND ${revocations.subjectId} ~ ${UUID_TEXT}
+              THEN ${revocations.subjectId}::uuid END
+              AND bs.account_id = ${subject} AND bs.status = 'revoked')`
           ),
           and(
             eq(revocations.kind, 'grant'),
-            sql`EXISTS (SELECT 1 FROM ${refreshGrants} rg WHERE rg.id::text = ${revocations.subjectId} AND rg.account_id = ${subject} AND rg.client_id = 'kilo-web' AND rg.status = 'revoked')`
+            sql`EXISTS (SELECT 1 FROM ${refreshGrants} rg WHERE rg.id = CASE
+              WHEN ${revocations.kind} = 'grant' AND ${revocations.subjectId} ~ ${UUID_TEXT}
+              THEN ${revocations.subjectId}::uuid END
+              AND rg.account_id = ${subject} AND rg.client_id = 'kilo-web' AND rg.status = 'revoked')`
           )
         )
       )
     )
     .orderBy(revocations.id);
+}
+
+/**
+ * Still-live revocation-feed entries of this subject's revoked browser sessions and `kilo-web`
+ * grants, read in one constant-bind query starting from unexpired `uts.revocations` rows. Merged
+ * into a subject-wide `end-browser-sessions` batch so a fresh confirmation after a failed feed
+ * publish never reports success while the feed is still unavailable or missing the earlier entries.
+ */
+export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) {
+  const rows = await liveBrowserSessionFeedEntriesQuery(tx, subject);
   return rows.map(row => StoredFeedEntrySchema.parse(row));
 }
 

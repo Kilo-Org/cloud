@@ -40,7 +40,12 @@ function organizationRow(overrides: Record<string, unknown> = {}) {
 
 function ssoRequiredDb(): OrganizationSsoDb {
   return fakeDb([
-    [organizationRow({ domains: ['example.test'] })],
+    [
+      organizationRow({
+        domains: ['example.test'],
+        workosOrganizationId: 'org_workos',
+      }),
+    ],
     [
       {
         id: ORG,
@@ -111,6 +116,48 @@ describe('the interactive organization SSO admission', () => {
     ).resolves.toBe(false);
   });
 
+  it('admits a credential that signed through the policy source\'s own WorkOS organization', async () => {
+    await expect(
+      admitsInteractiveOrganizationCredential(ssoRequiredDb(), {
+        organizationId: ORG,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_workos',
+      })
+    ).resolves.toBe(true);
+  });
+
+  it('refuses a credential that signed through another WorkOS organization', async () => {
+    await expect(
+      admitsInteractiveOrganizationCredential(ssoRequiredDb(), {
+        organizationId: ORG,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_other',
+      })
+    ).resolves.toBe(false);
+  });
+
+  it('refuses a mismatched provenance even when the credential binds the organization', async () => {
+    await expect(
+      admitsInteractiveOrganizationCredential(ssoRequiredDb(), {
+        organizationId: ORG,
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: 'org_other',
+      })
+    ).resolves.toBe(false);
+  });
+
+  it('admits a credential minted before provenance was recorded', async () => {
+    await expect(
+      admitsInteractiveOrganizationCredential(ssoRequiredDb(), {
+        organizationId: ORG,
+        amr: ['sso'],
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: undefined,
+      })
+    ).resolves.toBe(true);
+  });
+
   it('refuses a required policy when the credential records no SSO sign-in', async () => {
     await expect(
       admitsInteractiveOrganizationCredential(ssoRequiredDb(), {
@@ -148,6 +195,7 @@ describe('the inherited organization SSO policy', () => {
           parentOrganizationId: PARENT,
           parentId: PARENT,
           parentDomains: ['parent.example.test'],
+          parentWorkosOrganizationId: 'org_parent',
         }),
       ],
       [
@@ -178,6 +226,23 @@ describe('the inherited organization SSO policy', () => {
         organizationId: CHILD,
         amr: ['sso'],
         tokenOrganizationId: '55555555-5555-4555-8555-555555555555',
+      })
+    ).resolves.toBe(false);
+  });
+
+  it('matches provenance against the inherited policy source', async () => {
+    await expect(
+      admitsInteractiveOrganizationCredential(inheritedDb(), {
+        organizationId: CHILD,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_parent',
+      })
+    ).resolves.toBe(true);
+    await expect(
+      admitsInteractiveOrganizationCredential(inheritedDb(), {
+        organizationId: CHILD,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_workos',
       })
     ).resolves.toBe(false);
   });

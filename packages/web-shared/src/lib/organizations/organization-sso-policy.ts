@@ -154,6 +154,8 @@ async function loadOrganizationSsoInput(
       parentDeletedAt: parentOrganizations.deleted_at,
       parentDomains: organizationDomains(parentOrganizations.id),
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
+      workosOrganizationId: organizations.external_org_id,
+      parentWorkosOrganizationId: parentOrganizations.external_org_id,
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))

@@ -596,12 +596,11 @@ describe('failures', () => {
     expectKeySetHeaders(response, '120', '120', SAME_AGE_LIMITS);
   });
 
-  it('takes an answer without the feed objects, from a mint Worker of the previous release', async () => {
+  it('answers 503 to an answer without the feed objects, from a mint Worker of the previous release', async () => {
     const response = await get(
       mintBinding(async () => ({ status: 'answered', answer: { signers: allSigners() } }))
     );
-    expect(response.status).toBe(200);
-    expect(await keysOf(response)).toHaveLength(32);
+    expect(response.status).toBe(503);
   });
 
   it('answers 500 when the mint Worker refuses this caller or a signer object is misconfigured', async () => {
@@ -625,5 +624,75 @@ describe('failures', () => {
       resetIsolate();
       expect((await get(mintBinding(async () => answered(body.signers)))).status).toBe(500);
     }
+  });
+});
+
+describe('incomplete signers and missing feed keys', () => {
+  it('answers 503 when both feed objects have no keys, so a verifier keeps its last good set', async () => {
+    const answer = answered(allSigners(), [
+      { feed: 0, status: 'unavailable' },
+      { feed: 1, status: 'unavailable' },
+    ]);
+    const response = await get(
+      mintBinding(async () => answer),
+      T0
+    );
+    expect(response.status).toBe(503);
+  });
+
+  it('keeps the held feed keys when a later answer carries none', async () => {
+    let degraded = false;
+    const mint = mintBinding(async () =>
+      degraded
+        ? answered(allSigners(1), [
+            { feed: 0, status: 'unavailable' },
+            { feed: 1, status: 'unavailable' },
+          ])
+        : okAnswer(0, T0)
+    );
+    expect((await get(mint, T0)).status).toBe(200);
+    degraded = true;
+    const response = await get(mint, T0 + KEY_SET_FRESH_MS);
+    expect(response.status).toBe(200);
+    expect((await keysOf(response)).map(key => key.kid)).toEqual(
+      expect.arrayContaining(feedEntry(0, 0).keys.map(key => key.kid))
+    );
+  });
+
+  it('names every signer that answered no keys in the key-set header', async () => {
+    const signers = allSigners(0, T0);
+    signers[4] = { signer: 4, status: 'unavailable' };
+    signers[9] = { signer: 9, status: 'misconfigured' };
+    const response = await get(
+      mintBinding(async () => answered(signers)),
+      T0
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe('4,9');
+  });
+
+  it('names a signer whose keys the mint held, and omits the header when every signer answered', async () => {
+    let failing = false;
+    const mint = mintBinding(async () => {
+      if (!failing) return okAnswer(0, T0);
+      const signers = allSigners(0, T0);
+      signers[7] = { signer: 7, status: 'unavailable' };
+      return {
+        status: 'answered',
+        answer: {
+          signers,
+          feeds: [feedEntry(0, 0, T0), feedEntry(1, 0, T0)],
+          heldSigners: [7],
+          incompleteSigners: [7],
+        },
+      };
+    });
+    const complete = await get(mint, T0);
+    expect(complete.status).toBe(200);
+    expect(complete.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBeNull();
+    failing = true;
+    const held = await get(mint, T0 + 20_000);
+    expect(held.status).toBe(200);
+    expect(held.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe('7');
   });
 });

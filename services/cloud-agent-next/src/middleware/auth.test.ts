@@ -75,6 +75,7 @@ vi.mock('../logger.js', () => {
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { appRouter } = await import('../router.js');
 const { createTrpcContext } = await import('../trpc-context.js');
+const { currentInteractiveSessionSso } = await import('../interactive-session-sso.js');
 
 // One fixture for the whole file: the module-scope gates cache the verifier for an environment,
 // and a second fixture would sign with keys that verifier never learned.
@@ -887,6 +888,7 @@ describe('UTS session-reader admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: undefined,
+      tokenOrganizationId: organization,
     });
   });
 
@@ -905,6 +907,7 @@ describe('UTS session-reader admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
+      tokenOrganizationId: organization,
     });
   });
 
@@ -936,6 +939,7 @@ describe('UTS session-reader admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: undefined,
+      tokenOrganizationId: organization,
     });
 
     admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
@@ -964,6 +968,7 @@ describe('UTS session-reader admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
+      tokenOrganizationId: organization,
     });
   });
 
@@ -1920,6 +1925,7 @@ describe('UTS worktree-chat browser admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
+      tokenOrganizationId: organization,
     });
   });
 
@@ -1931,5 +1937,84 @@ describe('UTS worktree-chat browser admission', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(body.admission).toBeUndefined();
+  });
+});
+
+describe('interactive session SSO context', () => {
+  const fixture = utsFixture;
+  const organization = '11111111-1111-4111-8111-111111111111';
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+      ...overrides,
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  /** The SSO facts the request's admission left for the handler that resolves a session. */
+  async function readContext(token: string, headers: Record<string, string> = {}) {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/getSession', c => c.json({ sso: currentInteractiveSessionSso() ?? null }));
+    const response = await app.request(
+      '/trpc/getSession',
+      { method: 'GET', headers: { authorization: `Bearer ${token}`, ...headers } },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env,
+      { waitUntil: () => {}, props: {}, passThroughOnException: () => {} }
+    );
+    return { status: response.status, body: (await response.json()) as { sso: unknown } };
+  }
+
+  it('carries a personal token SSO method and provenance to the handler', async () => {
+    const token = await mint({ amr: ['sso'], sso_org: 'org_target' });
+
+    const { status, body } = await readContext(token);
+
+    expect(status).toBe(200);
+    expect(body.sso).toEqual({ amr: ['sso'], ssoOrganizationId: 'org_target' });
+  });
+
+  it('refuses an organization-bound token whose SSO session signed elsewhere', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mint({ org: organization, amr: ['sso'], sso_org: 'org_other' });
+
+    const { status } = await readContext(token, { 'x-kilocode-organizationid': organization });
+
+    expect(status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+      ssoOrganizationId: 'org_other',
+    });
+  });
+
+  it('carries the organization the admission already proved', async () => {
+    const token = await mint({ org: organization, amr: ['sso'], sso_org: 'org_target' });
+
+    const { status, body } = await readContext(token, {
+      'x-kilocode-organizationid': organization,
+    });
+
+    expect(status).toBe(200);
+    expect(body.sso).toEqual({
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+      ssoOrganizationId: 'org_target',
+      admittedOrganizationId: organization,
+    });
   });
 });

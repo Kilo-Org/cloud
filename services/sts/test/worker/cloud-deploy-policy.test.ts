@@ -11,6 +11,11 @@ const DEPLOY_WORKERS = 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs
 const RUNTIME_PUBLISH =
   'Kilo-Org/cloud/.github/workflows/cloud-agent-runtime-publish.yml@refs/heads/main';
 const DEPLOY_O11Y = 'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads/main';
+const DEPLOY_STS = 'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main';
+const DEPLOY_UTS = 'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main';
+const DEPLOY_UTS_FEED = 'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main';
+const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
+const KILOAPPS_ZONE = '9f7103cbcadbe93a052c120f231e8507';
 const SCRIPTS = 'e086da7e2179491d91ee5f35b3ca210a';
 
 /** A Kilo-Org/cloud deploy policy; each part can be replaced to break one rule. */
@@ -242,6 +247,121 @@ describe('Kilo-Org/cloud deploy policies', () => {
     expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id);
   });
 
+  it('deploys sts, uts and uts-feed from their own identities, one script tag each', () => {
+    const dedicated = [
+      {
+        workload: 'ci-deploy-sts',
+        workflow: DEPLOY_STS,
+        script: 'sts',
+        tag: '1c85818c62ee49379f27b2592db9330a',
+        permissionSet: 'cloud-sts-deploy',
+        queues: true,
+      },
+      {
+        workload: 'ci-deploy-uts',
+        workflow: DEPLOY_UTS,
+        script: 'uts',
+        tag: 'b9f7077af4ae4addbe235d82385fe75f',
+        permissionSet: 'cloud-uts-deploy',
+        queues: true,
+      },
+      {
+        workload: 'ci-deploy-uts-feed',
+        workflow: DEPLOY_UTS_FEED,
+        script: 'uts-feed',
+        tag: '944c7e786101476f93d024c78517d17b',
+        permissionSet: 'cloud-uts-feed-deploy',
+        queues: false,
+      },
+    ] as const;
+    const callers = [
+      'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+      'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
+    ];
+    for (const { workload, workflow, script, tag, permissionSet, queues } of dedicated) {
+      const policy = policyIndex.get('production', workload);
+      if (policy?.identity.kind !== 'github-oidc') throw new Error(`${workload} is github-oidc`);
+      expect(policy.identity).toMatchObject({
+        jobWorkflowRefs: [workflow],
+        callerWorkflowRefs: callers,
+        events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+      });
+      const grant = policy.dynamic[0];
+      expect(grant).toMatchObject({
+        grant: 'cloudflare-deploy',
+        permissionSet,
+        zones: [KILOAPPS_ZONE],
+        intendedScripts: [script],
+        intendedRoutes: [],
+        ttlSeconds: 3600,
+        maxActive: 1,
+        maxPerHour: 6,
+        maxPerRun: 2,
+      });
+      if (grant?.grant !== 'cloudflare-deploy') throw new Error(`${workload} deploy grant`);
+      expect(grant.scriptTags).toEqual({ [script]: tag });
+      // The policy maps no other Worker's tag, so a mint naming one cannot be scoped to it.
+      for (const other of ['sts', 'uts', 'uts-feed', 'o11y', 'audit-relay']) {
+        if (other !== script) expect(grant.scriptTags?.[other]).toBeUndefined();
+      }
+      expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual(
+        queues
+          ? [
+              ['Workers Scripts Write', 'account'],
+              ['Workers Routes Write', 'zone'],
+              ['Zone Read', 'zone'],
+              ['Queues Write', 'account'],
+            ]
+          : [
+              ['Workers Scripts Write', 'account'],
+              ['Workers Routes Write', 'zone'],
+              ['Zone Read', 'zone'],
+            ]
+      );
+      // The mint replaces the account-wide script group with the per-Worker group on this tag.
+      const policies = deployTokenPolicies(ACCOUNT, grant, {
+        scriptTag: tag,
+        pins: CLOUDFLARE_DEPLOY_PINS,
+      });
+      expect(JSON.stringify(policies)).not.toContain(
+        CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId
+      );
+      expect(policies).toContainEqual({
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
+        resources: {
+          [`com.cloudflare.api.account.${ACCOUNT}`]: {
+            [`com.cloudflare.edge.worker.script.${tag}`]: '*',
+          },
+        },
+      });
+      expect(policies.some(item => JSON.stringify(item).includes(KILOAPPS_ZONE))).toBe(true);
+    }
+  });
+
+  it('refuses the shared deploy identity a scoped token for sts, uts or uts-feed', () => {
+    const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    if (shared?.grant !== 'cloudflare-deploy') throw new Error('no shared deploy grant');
+    for (const script of ['sts', 'uts', 'uts-feed']) {
+      expect(shared.intendedScripts).not.toContain(script);
+      expect(Object.hasOwn(shared.scriptTags ?? {}, script)).toBe(false);
+      expect(shared.scriptTags?.[script]).toBeUndefined();
+    }
+    // DeployTokenDO.mint fails closed on a missing mapping (`script_not_allowed`), so a job under
+    // the shared identity cannot obtain the account-wide set by naming one of these Workers.
+    // The unscoped mint still carries that group for the Workers this policy does name.
+    expect(
+      deployTokenPolicies(ACCOUNT, shared, { pins: CLOUDFLARE_DEPLOY_PINS })
+    ).toContainEqual({
+      effect: 'allow',
+      permission_groups: expect.arrayContaining([
+        { id: CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId },
+      ]),
+      resources: { [`com.cloudflare.api.account.${ACCOUNT}`]: '*' },
+    });
+  });
+
   it('accept workflow_run with the other events and production for the carved-out deploy files (Q71b)', () => {
     expect(load(deployPolicy()).has('ci-deploy-x')).toBe(true);
     expect(
@@ -252,6 +372,9 @@ describe('Kilo-Org/cloud deploy policies', () => {
     expect(Q71_CLOUDFLARE_DEPLOY_CARVE_OUT.jobWorkflowRefs).toEqual([
       DEPLOY_WORKERS,
       DEPLOY_O11Y,
+      DEPLOY_STS,
+      DEPLOY_UTS,
+      DEPLOY_UTS_FEED,
       RUNTIME_PUBLISH,
     ]);
   });

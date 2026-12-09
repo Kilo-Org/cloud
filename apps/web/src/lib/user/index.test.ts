@@ -5222,6 +5222,7 @@ describe('User', () => {
         external_id: 'ext-abc-123',
         api_token_pepper: 'api-token-pepper',
         web_session_pepper: 'web-session-pepper',
+        last_web_session_signout_attempt_id: 'mobile:attempt:web-sign-out',
         blocked_reason: 'manual block',
         blocked_at: '2026-01-15T12:00:00.000Z',
         blocked_by_kilo_user_id: 'admin-user-id',
@@ -5261,6 +5262,7 @@ describe('User', () => {
       expect(softDeleted!.api_token_pepper).not.toBe('api-token-pepper');
       expect(softDeleted!.web_session_pepper).toEqual(expect.any(String));
       expect(softDeleted!.web_session_pepper).not.toBe('web-session-pepper');
+      expect(softDeleted!.last_web_session_signout_attempt_id).toBeNull();
       expect(softDeleted!.default_model).toBeNull();
       expect(softDeleted!.blocked_reason).toMatch(/^soft-deleted at \d{4}-\d{2}-\d{2}T/);
       expect(softDeleted!.blocked_at).toBeNull();

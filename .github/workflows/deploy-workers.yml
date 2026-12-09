@@ -50,10 +50,15 @@ on:
         required: false
         default: 'false'
         type: string
-      deploy_uts_feed_after_uts:
-        description: 'Deploy uts and then uts-feed ahead of the parallel matrix'
+      deploy_uts:
+        description: 'Deploy uts through its own workflow and STS policy'
         required: false
-        default: 'false'
+        default: ''
+        type: string
+      deploy_uts_feed:
+        description: 'Deploy uts-feed through its own workflow and STS policy'
+        required: false
+        default: ''
         type: string
       deploy_sts_first:
         description: 'Deploy sts ahead of every Worker that reads its secret bundle'
@@ -91,8 +96,10 @@ on:
         value: ${{ jobs.detect-changes.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy-cloud-agent-after-session-sync:
         value: ${{ jobs.detect-changes.outputs.deploy-cloud-agent-after-session-sync }}
-      deploy-uts-feed-after-uts:
-        value: ${{ jobs.detect-changes.outputs.deploy-uts-feed-after-uts }}
+      deploy-uts:
+        value: ${{ jobs.detect-changes.outputs.deploy-uts }}
+      deploy-uts-feed:
+        value: ${{ jobs.detect-changes.outputs.deploy-uts-feed }}
       deploy-sts-first:
         value: ${{ jobs.detect-changes.outputs.deploy-sts-first }}
       deploy-o11y:
@@ -109,7 +116,15 @@ concurrency:
 
 jobs:
   deploy-pinned-version:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main'
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main' &&
+      inputs.pinned_worker != 'o11y' &&
+      inputs.pinned_worker != 'sts' &&
+      inputs.pinned_worker != 'uts' &&
+      inputs.pinned_worker != 'uts-feed'
     name: Deploy pinned ${{ inputs.pinned_worker }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
@@ -188,7 +203,6 @@ jobs:
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       - name: Deploy and verify the pinned version
-        id: pin
         shell: bash
         env:
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
@@ -218,25 +232,12 @@ jobs:
           fi
           WRANGLER_OUTPUT_FILE_PATH="$scratch/deploy.jsonl" \
             "$wrangler" versions deploy "$version_id@100%" --name "$WORKER" -y --message "$RUN_URL: $REASON"
-          if [[ $WORKER == sts ]]; then
-            deployment_id=$(jq -ers '
-              map(select(.type == "version-deploy" and .version == 1 and .worker_name == "sts")) |
-              if length == 1 then .[0].deployment_id else empty end |
-              select(type == "string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z"))
-            ' "$scratch/deploy.jsonl")
-            printf 'deployment_id=%s\n' "$deployment_id" >> "$GITHUB_OUTPUT"
-          fi
           if ! "$wrangler" deployments status --name "$WORKER" --json | \
             jq -es --arg id "$version_id" 'length == 1 and (.[0].versions | length == 1 and .[0].version_id == $id and .[0].percentage == 100)' >/dev/null; then
             echo 'Cloudflare did not confirm that the requested version is serving 100% of traffic' >&2
             exit 1
           fi
           printf 'Verified %s version %s at 100%%\n' "$WORKER" "$version_id"
-
-      # The watch reads this receipt from GitHub job metadata, not untrusted deploy logs.
-      - name: Record STS deployment ${{ steps.pin.outputs.deployment_id }}
-        if: always() && steps.pin.outputs.deployment_id != ''
-        run: echo 'Recorded the Cloudflare deployment ID for the STS deployment watch'
 
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''
@@ -263,7 +264,8 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       deploy-cloud-agent-after-session-ingest: ${{ steps.set-matrix.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy-cloud-agent-after-session-sync: ${{ steps.set-matrix.outputs.deploy-cloud-agent-after-session-sync }}
-      deploy-uts-feed-after-uts: ${{ steps.set-matrix.outputs.deploy-uts-feed-after-uts }}
+      deploy-uts: ${{ steps.set-matrix.outputs.deploy-uts }}
+      deploy-uts-feed: ${{ steps.set-matrix.outputs.deploy-uts-feed }}
       deploy-sts-first: ${{ steps.set-matrix.outputs.deploy-sts-first }}
       deploy-o11y: ${{ steps.set-matrix.outputs.deploy-o11y }}
     steps:
@@ -391,13 +393,21 @@ jobs:
           fi
           echo "deploy-cloud-agent-after-session-sync=$DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC" >> "$GITHUB_OUTPUT"
 
-          # The UTS feed Worker binds the UTS mint Worker, so when both change (always on the
-          # first deploy of an environment), uts deploys first and uts-feed only after it succeeds.
-          DEPLOY_UTS_FEED_AFTER_UTS=false
-          if [[ " ${CHANGED[*]} " == *" services/uts "* && " ${CHANGED[*]} " == *" services/uts-feed "* ]]; then
-            DEPLOY_UTS_FEED_AFTER_UTS=true
+          # uts and uts-feed deploy through their own workflows (deploy-uts.yml, deploy-uts-feed.yml)
+          # and STS policies. The feed Worker binds the uts mint Worker, so the feed job waits for
+          # uts when both are selected (the job dependency in the deploy call); detection only has
+          # to publish which of the two changed.
+          DEPLOY_UTS=false
+          if [[ " ${CHANGED[*]} " == *" services/uts "* ]]; then
+            DEPLOY_UTS=true
           fi
-          echo "deploy-uts-feed-after-uts=$DEPLOY_UTS_FEED_AFTER_UTS" >> "$GITHUB_OUTPUT"
+          echo "deploy-uts=$DEPLOY_UTS" >> "$GITHUB_OUTPUT"
+
+          DEPLOY_UTS_FEED=false
+          if [[ " ${CHANGED[*]} " == *" services/uts-feed "* ]]; then
+            DEPLOY_UTS_FEED=true
+          fi
+          echo "deploy-uts-feed=$DEPLOY_UTS_FEED" >> "$GITHUB_OUTPUT"
 
           # The STS Worker serves every dependent Worker's secret bundle, so when it changes it
           # deploys first and the dependent jobs only after it succeeds. A dependent Worker that
@@ -409,35 +419,30 @@ jobs:
           echo "deploy-sts-first=$DEPLOY_STS_FIRST" >> "$GITHUB_OUTPUT"
 
           # o11y deploys through its own reusable workflow and STS policy (ci-deploy-o11y), the one
-          # token with account-wide Workers Scripts Write for its Pipelines bindings. Decide from
-          # the unfiltered set, then keep it out of the parallel matrix below.
+          # token with account-wide Workers Scripts Write for its Pipelines bindings; sts, uts and
+          # uts-feed deploy through their own workflows and script-tag-scoped policies. Decide
+          # from the unfiltered set, then keep them out of the parallel matrix below.
           DEPLOY_O11Y=false
           if [[ " ${CHANGED[*]} " == *" services/o11y "* ]]; then
             DEPLOY_O11Y=true
           fi
           echo "deploy-o11y=$DEPLOY_O11Y" >> "$GITHUB_OUTPUT"
 
-          # Each ordered deployment path owns all of its workers: each prerequisite runs as its
-          # own job and the dependent Worker needs those jobs, so none may also sit in the
-          # parallel matrix. Cloud Agent waits for every selected prerequisite in one job.
+          # Each ordered or dedicated deployment path owns all of its workers: each prerequisite
+          # runs as its own job and the dependent Worker needs those jobs, so none may also sit in
+          # the parallel matrix. cloud-agent-next waits for every selected prerequisite in one job.
+          # sts, uts, uts-feed and o11y deploy from their own workflows and STS identities.
           FILTERED=()
           for dir in "${CHANGED[@]}"; do
-            if [ "$dir" = services/o11y ]; then
-              continue
-            fi
-            if [ "$DEPLOY_STS_FIRST" = true ] && [ "$dir" = services/sts ]; then
-              continue
-            fi
+            case "$dir" in
+              services/sts | services/uts | services/uts-feed | services/o11y) continue ;;
+            esac
             if [ "$DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST" = true ] \
               && { [ "$dir" = services/session-ingest ] || [ "$dir" = services/cloud-agent-next ]; }; then
               continue
             fi
             if [ "$DEPLOY_CLOUD_AGENT_AFTER_SESSION_SYNC" = true ] \
               && { [ "$dir" = services/session-sync ] || [ "$dir" = services/cloud-agent-next ]; }; then
-              continue
-            fi
-            if [ "$DEPLOY_UTS_FEED_AFTER_UTS" = true ] \
-              && { [ "$dir" = services/uts ] || [ "$dir" = services/uts-feed ]; }; then
               continue
             fi
             FILTERED+=("$dir")
@@ -488,15 +493,23 @@ jobs:
       source_sha: ${{ inputs.source_sha || github.sha }}
 
   # Every deploy job below mints its own deploy token from STS over GitHub OIDC (policy
-  # ci-deploy-cloud, which counts limits per run, and ci-deploy-o11y for o11y), deploys Secrets
-  # Store bindings as inherited ones, takes temporary R2 credentials from the token for the Cloud
-  # Agent runtime, and revokes the token at the end. No job reads a stored Cloudflare deploy token.
+  # ci-deploy-cloud, which counts limits per run; the dedicated jobs below hand off to
+  # deploy-sts.yml/deploy-uts.yml/deploy-uts-feed.yml/deploy-o11y.yml, whose policies map their
+  # script tags), deploys Secrets Store bindings as inherited ones, takes temporary R2 credentials
+  # from the token for the Cloud Agent runtime, and revokes the token at the end. No job reads a
+  # stored Cloudflare deploy token.
   deploy-manual-sts:
     # Guard: this workflow_dispatch is reachable from a fork, and it deploys
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-production.yml, whose
     # caller job is itself guarded.)
-    if: inputs.worker != '' && inputs.worker != 'services/o11y' && github.repository == 'Kilo-Org/cloud'
+    if: >-
+      inputs.worker != '' &&
+      inputs.worker != 'services/o11y' &&
+      inputs.worker != 'services/sts' &&
+      inputs.worker != 'services/uts' &&
+      inputs.worker != 'services/uts-feed' &&
+      github.repository == 'Kilo-Org/cloud'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -1598,146 +1611,22 @@ jobs:
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
   deploy-sts-first-sts:
-    # Guard: this reusable workflow can be invoked from a fork, and the job
-    # deploys to the target environment with an STS deploy token. Only the
-    # canonical repo may run it. The flag comes from the detection call, because
-    # a deploy call does not run detection.
-    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_sts_first == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 25
-    environment: ${{ inputs.target_environment }}
+    # Guard: this reusable workflow can be invoked from a fork, and the job deploys to the target
+    # environment with an STS deploy token. Only the canonical repo may run it. The flag comes from
+    # the detection call, because a deploy call does not run detection. The job name inside
+    # deploy-sts.yml stays `Deploy services/sts` for scripts/sts-deployment-watch.mjs.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      (inputs.deploy_sts_first == 'true' || inputs.worker == 'services/sts')
     permissions:
       contents: read
       actions: read
       id-token: write
-    # The name stays `Deploy services/sts`: scripts/sts-deployment-watch.mjs only recognizes an
-    # STS deploy job matching /(^|\/ )Deploy services\/sts$/, and any other name pages Slack as an
-    # unexpected deployment.
-    name: Deploy services/sts
-    steps:
-      - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ inputs.source_sha || github.sha }}
-          # No job here pushes, and an install script can read .git/config.
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        working-directory: services/sts
-        # Only the Worker's dependency closure plus the root project; a recursive
-        # workspace install links every unrelated package as well.
-        run: |
-          filters=(--filter '{.}...' --filter kilocode-monorepo)
-          if [ -f wrapper/package.json ]; then
-            filters+=(--filter '@kilocode/cloud-agent-wrapper...')
-          fi
-          # A registry download that fails on the runner leaves a lifecycle script
-          # (such as the workerd postinstall) failed; a plain rerun repeats it.
-          for attempt in 1 2 3; do
-            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
-            echo "::warning::pnpm install failed (attempt $attempt of 3)"
-            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
-          done
-          exit 1
-
-      # The masked token is a step output. An STS refusal fails the ordered deploy.
-      - name: Get a deploy token from STS
-        id: sts
-        env:
-          STS_ENVIRONMENT: ${{ inputs.target_environment }}
-          STS_DEPLOY_SCRIPT: sts
-        run: bash scripts/ci/sts-deploy-token.sh mint
-
-      # The deployed version is a function of the uploaded script, the config
-      # beside it and the routes, custom domains and cron triggers the deploy
-      # applies, so a Worker that matches all three buys nothing from an upload:
-      # it would create a new version and restart the Worker's containers
-      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
-      # below runs unless it printed an explicit `deploy=false`, so an error here
-      # can only add an upload. A no-bundle entry this step built is reported as
-      # `prebuilt`, and the upload does not build it again.
-      - name: Compare the built bundle with the live version
-        id: bundle
-        continue-on-error: true
-        env:
-          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
-          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          DEPLOY_WORKER: services/sts
-        run: |
-          # A missing or failing helper fails this step; the upload then runs.
-          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
-          [ -n "$args" ] || exit 1
-          node scripts/deploy-bundle.mjs decide \
-            --worker "$DEPLOY_WORKER" \
-            --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$args"
-
-      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
-      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
-      - name: Inherit Secrets Store bindings
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-        run: |
-          config=wrangler.jsonc
-          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
-          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
-
-      # The job checks out `source_sha` (the CI-green commit the production caller passed), which
-      # can differ from this workflow event's `github.sha`. Attribution reads the checkout itself.
-      - name: Resolve the checked-out commit
-        id: source
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/sts
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Deploy sts
-        id: deploy
-        if: steps.bundle.outputs.deploy != 'false'
-        continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ steps.sts.outputs.token }}
-          workingDirectory: services/sts
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          # `--tag` stays the bundle fingerprint (skip logic reads it); the checked-out commit
-          # travels as the explicit var the STS policy-change audit row attributes itself to.
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ steps.source.outputs.sha }}
-
-      - name: Deploy sts (retry)
-        if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ steps.sts.outputs.token }}
-          workingDirectory: services/sts
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          # `--tag` stays the bundle fingerprint (skip logic reads it); the checked-out commit
-          # travels as the explicit var the STS policy-change audit row attributes itself to.
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ steps.source.outputs.sha }}
-
-      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
-      # revoked stays valid until STS deletes it at its expiry.
-      - name: Revoke the deploy token
-        if: always() && steps.sts.outputs.token_id != ''
-        env:
-          STS_ENVIRONMENT: ${{ inputs.target_environment }}
-          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
-        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+    uses: ./.github/workflows/deploy-sts.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/sts' }}
 
   # o11y needs the account-wide Workers Scripts Write group for its Basin Pipelines bindings, so
   # it deploys from its own workflow and STS policy: no other Worker's deploy job can mint it.
@@ -1761,261 +1650,42 @@ jobs:
 
   deploy-uts-sts:
     needs: deploy-sts-first-sts
-    # Guard: this reusable workflow can be invoked from a fork, and the job
-    # deploys to the target environment with an STS deploy token. Only the
-    # canonical repo may run it. The ordered path comes from the detection call,
-    # because a deploy call does not run detection.
+    # Guard: this reusable workflow can be invoked from a fork, and the job deploys to the target
+    # environment with an STS deploy token. Only the canonical repo may run it. The selection comes
+    # from the detection call, because a deploy call does not run detection.
     if: >-
       !cancelled() &&
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
-      github.repository == 'Kilo-Org/cloud' &&
-      inputs.deploy_uts_feed_after_uts == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 25
-    environment: ${{ inputs.target_environment }}
+      (inputs.deploy_uts == 'true' || inputs.worker == 'services/uts') &&
+      github.repository == 'Kilo-Org/cloud'
     permissions:
       contents: read
       actions: read
       id-token: write
-    name: Deploy uts before uts-feed
-    steps:
-      - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ inputs.source_sha || github.sha }}
-          # No job here pushes, and an install script can read .git/config.
-          persist-credentials: false
+    uses: ./.github/workflows/deploy-uts.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/uts' }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        working-directory: services/uts
-        # Only the Worker's dependency closure plus the root project; a recursive
-        # workspace install links every unrelated package as well.
-        run: |
-          filters=(--filter '{.}...' --filter kilocode-monorepo)
-          if [ -f wrapper/package.json ]; then
-            filters+=(--filter '@kilocode/cloud-agent-wrapper...')
-          fi
-          # A registry download that fails on the runner leaves a lifecycle script
-          # (such as the workerd postinstall) failed; a plain rerun repeats it.
-          for attempt in 1 2 3; do
-            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
-            echo "::warning::pnpm install failed (attempt $attempt of 3)"
-            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
-          done
-          exit 1
-
-      # The masked token is a step output. An STS refusal fails the ordered deploy.
-      - name: Get a deploy token from STS
-        id: sts
-        env:
-          STS_ENVIRONMENT: ${{ inputs.target_environment }}
-          STS_DEPLOY_SCRIPT: uts
-        run: bash scripts/ci/sts-deploy-token.sh mint
-
-      # The deployed version is a function of the uploaded script, the config
-      # beside it and the routes, custom domains and cron triggers the deploy
-      # applies, so a Worker that matches all three buys nothing from an upload:
-      # it would create a new version and restart the Worker's containers
-      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
-      # below runs unless it printed an explicit `deploy=false`, so an error here
-      # can only add an upload. A no-bundle entry this step built is reported as
-      # `prebuilt`, and the upload does not build it again.
-      - name: Compare the built bundle with the live version
-        id: bundle
-        continue-on-error: true
-        env:
-          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
-          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          DEPLOY_WORKER: services/uts
-        run: |
-          # A missing or failing helper fails this step; the upload then runs.
-          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
-          [ -n "$args" ] || exit 1
-          node scripts/deploy-bundle.mjs decide \
-            --worker "$DEPLOY_WORKER" \
-            --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$args"
-
-      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
-      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
-      - name: Inherit Secrets Store bindings
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/uts
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-        run: |
-          config=wrangler.jsonc
-          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
-          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
-
-      - name: Deploy uts
-        id: deploy
-        if: steps.bundle.outputs.deploy != 'false'
-        continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ steps.sts.outputs.token }}
-          workingDirectory: services/uts
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
-
-      - name: Deploy uts (retry)
-        if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ steps.sts.outputs.token }}
-          workingDirectory: services/uts
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
-
-      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
-      # revoked stays valid until STS deletes it at its expiry.
-      - name: Revoke the deploy token
-        if: always() && steps.sts.outputs.token_id != ''
-        env:
-          STS_ENVIRONMENT: ${{ inputs.target_environment }}
-          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
-        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
-
+  # uts-feed binds the uts mint Worker, so when both are selected the feed deploy waits for uts.
   deploy-uts-feed-after-uts-sts:
-    needs: deploy-uts-sts
-    # GitHub skips a dependent job when a needed job fails: uts-feed never
-    # deploys after an unsuccessful uts deployment.
+    needs: [deploy-sts-first-sts, deploy-uts-sts]
+    # GitHub skips a dependent job when a needed job fails: uts-feed never deploys after an
+    # unsuccessful uts deployment. The selections come from the detection call.
     if: >-
-      github.repository == 'Kilo-Org/cloud' &&
-      inputs.deploy_uts_feed_after_uts == 'true' &&
-      needs.deploy-uts-sts.result == 'success'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 25
-    environment: ${{ inputs.target_environment }}
+      !cancelled() &&
+      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
+      (inputs.deploy_uts != 'true' || needs.deploy-uts-sts.result == 'success') &&
+      (inputs.deploy_uts_feed == 'true' || inputs.worker == 'services/uts-feed') &&
+      github.repository == 'Kilo-Org/cloud'
     permissions:
       contents: read
       actions: read
       id-token: write
-    name: Deploy uts-feed after uts
-    steps:
-      - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          ref: ${{ inputs.source_sha || github.sha }}
-          # No job here pushes, and an install script can read .git/config.
-          persist-credentials: false
+    uses: ./.github/workflows/deploy-uts-feed.yml
+    with:
+      target_environment: ${{ inputs.target_environment }}
+      source_sha: ${{ inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker == 'services/uts-feed' }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        working-directory: services/uts-feed
-        # Only the Worker's dependency closure plus the root project; a recursive
-        # workspace install links every unrelated package as well.
-        run: |
-          filters=(--filter '{.}...' --filter kilocode-monorepo)
-          if [ -f wrapper/package.json ]; then
-            filters+=(--filter '@kilocode/cloud-agent-wrapper...')
-          fi
-          # A registry download that fails on the runner leaves a lifecycle script
-          # (such as the workerd postinstall) failed; a plain rerun repeats it.
-          for attempt in 1 2 3; do
-            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
-            echo "::warning::pnpm install failed (attempt $attempt of 3)"
-            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
-          done
-          exit 1
-
-      # The masked token is a step output. An STS refusal fails the ordered deploy.
-      - name: Get a deploy token from STS
-        id: sts
-        env:
-          STS_ENVIRONMENT: ${{ inputs.target_environment }}
-          STS_DEPLOY_SCRIPT: uts-feed
-        run: bash scripts/ci/sts-deploy-token.sh mint
-
-      # The deployed version is a function of the uploaded script, the config
-      # beside it and the routes, custom domains and cron triggers the deploy
-      # applies, so a Worker that matches all three buys nothing from an upload:
-      # it would create a new version and restart the Worker's containers
-      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
-      # below runs unless it printed an explicit `deploy=false`, so an error here
-      # can only add an upload. A no-bundle entry this step built is reported as
-      # `prebuilt`, and the upload does not build it again.
-      - name: Compare the built bundle with the live version
-        id: bundle
-        continue-on-error: true
-        env:
-          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
-          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          DEPLOY_WORKER: services/uts-feed
-        run: |
-          # A missing or failing helper fails this step; the upload then runs.
-          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
-          [ -n "$args" ] || exit 1
-          node scripts/deploy-bundle.mjs decide \
-            --worker "$DEPLOY_WORKER" \
-            --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$args"
-
-      # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
-      # an inherited binding, after a check that the Worker's latest version carries it unchanged.
-      - name: Inherit Secrets Store bindings
-        if: steps.bundle.outputs.deploy != 'false'
-        working-directory: services/uts-feed
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-        run: |
-          config=wrangler.jsonc
-          if [ -f wrangler.runtime-generated.json ]; then config=wrangler.runtime-generated.json; fi
-          node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
-
-      - name: Deploy uts-feed
-        id: deploy
-        if: steps.bundle.outputs.deploy != 'false'
-        continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ steps.sts.outputs.token }}
-          workingDirectory: services/uts-feed
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
-
-      - name: Deploy uts-feed (retry)
-        if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ steps.sts.outputs.token }}
-          workingDirectory: services/uts-feed
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
-
-      # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
-      # revoked stays valid until STS deletes it at its expiry.
-      - name: Revoke the deploy token
-        if: always() && steps.sts.outputs.token_id != ''
-        env:
-          STS_ENVIRONMENT: ${{ inputs.target_environment }}
-          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
-        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"

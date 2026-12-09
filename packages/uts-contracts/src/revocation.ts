@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { UtsEnvironment } from './environment';
+import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
+import { UtsSignerIndexSchema } from './jwks';
 
 /**
  * The UTS revocation feed (design 5.6, 7): a signed head and the list it covers, served by the
@@ -99,6 +100,12 @@ export const UtsBootstrapWireSchema = z.strictObject({
   key_ages: KeySetAgesSchema,
   head: z.string().min(1),
   list: z.string().regex(/^[A-Za-z0-9_-]*$/),
+  /**
+   * The signer indices whose keys this set does not carry from its read, as the
+   * `Kilo-Key-Set-Incomplete-Signers` response header names them. Absent when every signer
+   * answered, and absent from a feed Worker of an earlier release.
+   */
+  incomplete_signers: z.array(UtsSignerIndexSchema).optional(),
 });
 export type UtsBootstrapWire = z.infer<typeof UtsBootstrapWireSchema>;
 
@@ -180,6 +187,8 @@ export const FeedReaderBootstrapSchema = z.discriminatedUnion('status', [
     keyAges: KeySetAgesSchema,
     head: z.string().min(1),
     list: Bytes,
+    /** The signers this set carries no fresh answer for; see `SignerKeysAnswerSchema`. */
+    incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
   }),
   Unavailable,
   Refused,
@@ -190,6 +199,7 @@ export const FeedReaderJwksSchema = z.discriminatedUnion('status', [
     status: z.literal('ok'),
     jwks: z.record(z.string(), z.unknown()),
     keyAges: KeySetAgesSchema,
+    incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
   }),
   Unavailable,
   Refused,
@@ -244,7 +254,13 @@ export type FeedReaderBinding = {
  */
 export type JwksSourcePort = (
   signal: AbortSignal
-) => Promise<{ body: unknown; age: number; oldestAge: number }>;
+) => Promise<{
+  body: unknown;
+  age: number;
+  oldestAge: number;
+  /** The signers this set carries no fresh answer for, per the response header. */
+  incompleteSigners?: readonly number[] | null;
+}>;
 
 /**
  * `@kilocode/verify`'s `RevocationFeedSource`, declared here with the same shape so UTS can
@@ -264,6 +280,8 @@ export type UtsBootstrapAnswerPort = {
   keyAges: KeySetAges;
   head: string;
   list: Uint8Array<ArrayBuffer>;
+  /** The signers this set carries no fresh answer for; absent when every signer answered. */
+  incompleteSigners?: readonly number[] | null;
 };
 export type UtsBootstrapSourcePort = (signal: AbortSignal) => Promise<UtsBootstrapAnswerPort>;
 
@@ -352,12 +370,22 @@ export function feedReaderSources(
         keyAges: read.keyAges,
         head: read.head,
         list: copyBytes(read.list),
+        ...(read.incompleteSigners === undefined
+          ? {}
+          : { incompleteSigners: read.incompleteSigners }),
       };
     },
     async jwks(signal) {
       const read = await rpcCall(() => binding.jwks(), FeedReaderJwksSchema, signal);
       if (read.status !== 'ok') throw new Error(`key set ${read.status}`);
-      return { body: read.jwks, age: read.keyAges.newest, oldestAge: read.keyAges.oldest };
+      return {
+        body: read.jwks,
+        age: read.keyAges.newest,
+        oldestAge: read.keyAges.oldest,
+        ...(read.incompleteSigners === undefined
+          ? {}
+          : { incompleteSigners: read.incompleteSigners }),
+      };
     },
   };
 }
@@ -381,6 +409,22 @@ async function rejectNonOk(response: Response): Promise<never> {
     throw Object.assign(error, { retryAfterSeconds: Math.max(1, Math.min(60, Number(retry))) });
   }
   throw error;
+}
+
+/**
+ * The signer indices a `Kilo-Key-Set-Incomplete-Signers` header names: sorted and unique, `null`
+ * when the header is absent. A value that is not comma-separated signer indices fails the fetch,
+ * as a malformed `Age` does, so a bad answer never replaces a good held set.
+ */
+export function incompleteSignersHeader(headers: Headers): number[] | null {
+  const value = headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER);
+  if (value === null) return null;
+  const parts = value.split(',').map(part => part.trim());
+  const parsed = UtsSignerIndexSchema.array().min(1).safeParse(parts.map(Number));
+  if (!parsed.success || parts.some(part => !/^[0-9]{1,2}$/.test(part))) {
+    throw new Error('key set answered a malformed incomplete-signers header');
+  }
+  return [...new Set(parsed.data)].sort((a, b) => a - b);
 }
 
 async function okResponse(
@@ -452,11 +496,13 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         signal
       );
       const body = UtsBootstrapWireSchema.parse(await response.json());
+      const incompleteSigners = incompleteSignersHeader(response.headers) ?? body.incomplete_signers;
       return {
         jwks: body.jwks,
         keyAges: body.key_ages,
         head: body.head,
         list: decodeBase64Url(body.list),
+        ...(incompleteSigners === undefined ? {} : { incompleteSigners }),
       };
     },
   };

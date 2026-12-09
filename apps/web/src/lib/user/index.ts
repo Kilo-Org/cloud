@@ -1689,6 +1689,7 @@ export async function anonymizeCloudUserData(
       discord_server_membership_verified_at: null,
       api_token_pepper: randomUUID(),
       web_session_pepper: randomUUID(),
+      last_web_session_signout_attempt_id: null,
       app_store_account_token: randomUUID(),
       default_model: null,
       blocked_reason: isSoftDeletedBlockedReason(user.blocked_reason)

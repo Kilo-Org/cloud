@@ -80,6 +80,7 @@ const mockUser: User = {
   byok_kilo_credits_fallback: false,
   anthropic_user_profile_id: null,
   user_numeric_id: 1,
+  last_web_session_signout_attempt_id: null,
 };
 
 describe('Token Functions', () => {

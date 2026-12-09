@@ -614,6 +614,13 @@ export const kilocode_users = pgTable(
     user_numeric_id: integer()
       .notNull()
       .default(sql`nextval('kilocode_users_user_numeric_id_seq')`),
+
+    /**
+     * The last web sign-out confirmation that rotated `web_session_pepper`. A retry of that same
+     * confirmation must not rotate the pepper again, or it would end the session created after the
+     * first call's response was lost; a new confirmation carries a new attempt id and rotates.
+     */
+    last_web_session_signout_attempt_id: text(),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),

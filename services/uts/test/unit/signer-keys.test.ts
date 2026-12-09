@@ -16,6 +16,7 @@ import {
   heldKeysToStore,
   newSignerKeysCache,
   readThroughIsolateShard,
+  readStoredHeldKeys,
   SIGNER_KEYS_COPY_MS,
   SIGNER_READ_DEADLINE_MS,
   signerKeysAnswer,
@@ -144,6 +145,8 @@ describe('combineSignerKeys', () => {
     });
     expect(after.signers[4]).toEqual({ keys: keysOf(4), readAt: T0 });
     expect(combined.heldSigners).toEqual([4, 9]);
+    // The same signers are the incomplete ones: a kid either lacks is a retry, not an unknown key.
+    expect(combined.incompleteSigners).toEqual([4, 9]);
     expect(errors).toHaveBeenCalledWith(
       expect.stringContaining('"event":"uts.signer_keys.signer_failed","signer":4')
     );
@@ -158,6 +161,7 @@ describe('combineSignerKeys', () => {
     const { answer: combined } = combine(answers, held, late, late);
     expect(combined.signers[4]).toEqual({ signer: 4, status: 'unavailable' });
     expect(combined.signers[9]).toEqual({ signer: 9, status: 'misconfigured' });
+    expect(combined.incompleteSigners).toEqual([4, 9]);
     const { answer: cold } = combine(answers, noneHeld(), T0, T0);
     expect(cold.signers[4]).toEqual({ signer: 4, status: 'unavailable' });
   });
@@ -255,6 +259,9 @@ describe('signerKeysAnswer', () => {
     expect(answered.heldSigners).toEqual(
       Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer)
     );
+    expect(answered.incompleteSigners).toEqual(
+      Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer)
+    );
     expect(read.reads).toEqual([T0, T0 + SIGNER_KEYS_COPY_MS]);
   });
 
@@ -308,42 +315,51 @@ describe('signerKeysAnswer', () => {
 });
 
 describe('heldKeysToStore', () => {
-  it('stores nothing while no keys are held, then the first held signer keys', async () => {
+  it('stores nothing while no keys are held, then the first held keys', async () => {
     expect(heldKeysToStore(cache, T0)).toBeNull();
     await answerAt(
       T0,
       reader(async () => all())
     );
-    expect(heldKeysToStore(cache, T0)).toBe(cache.held.signers);
+    expect(heldKeysToStore(cache, T0)).toBe(cache.held);
   });
 
   it('stores again when a signer changes its kids, or once the stored copy is 10 minutes old', async () => {
     let answers = all();
     const read = reader(async () => answers);
     await answerAt(T0, read);
-    cache.stored = { held: cache.held.signers, at: T0 };
+    cache.stored = { held: cache.held, at: T0 };
     await answerAt(T0 + SIGNER_KEYS_COPY_MS, read);
     expect(heldKeysToStore(cache, T0 + SIGNER_KEYS_COPY_MS)).toBeNull();
-    expect(heldKeysToStore(cache, T0 + HELD_KEYS_STORE_MS)).toBe(cache.held.signers);
+    expect(heldKeysToStore(cache, T0 + HELD_KEYS_STORE_MS)).toBe(cache.held);
     answers = all();
     answers[5] = answer(5, 1);
     await answerAt(T0 + 2 * SIGNER_KEYS_COPY_MS, read);
-    expect(heldKeysToStore(cache, T0 + 2 * SIGNER_KEYS_COPY_MS)).toBe(cache.held.signers);
+    expect(heldKeysToStore(cache, T0 + 2 * SIGNER_KEYS_COPY_MS)).toBe(cache.held);
   });
 
-  it('accepts the stored form only with each kid under its own signer', async () => {
+  it('stores the feed keys beside the signer keys, and reads a legacy signer-only blob', async () => {
     await answerAt(
       T0,
       reader(async () => all())
     );
-    const signers = cache.held.signers;
-    expect(StoredHeldKeysSchema.parse(signers)).toEqual(signers);
+    const { signers, feeds } = cache.held;
+    expect(StoredHeldKeysSchema.parse({ signers, feeds })).toEqual({ signers, feeds });
     const swapped = [...signers];
     [swapped[1], swapped[2]] = [swapped[2] ?? null, swapped[1] ?? null];
-    expect(StoredHeldKeysSchema.safeParse(swapped).success).toBe(false);
-    expect(StoredHeldKeysSchema.safeParse(signers.slice(1)).success).toBe(false);
-    // The feed objects' keys stay in memory; they never pass as the stored signer keys.
-    expect(StoredHeldKeysSchema.safeParse(cache.held.feeds).success).toBe(false);
+    expect(StoredHeldKeysSchema.safeParse({ signers: swapped, feeds }).success).toBe(false);
+    expect(StoredHeldKeysSchema.safeParse({ signers: signers.slice(1), feeds }).success).toBe(
+      false
+    );
+    const swappedFeeds = [...feeds];
+    [swappedFeeds[0], swappedFeeds[1]] = [swappedFeeds[1] ?? null, swappedFeeds[0] ?? null];
+    expect(StoredHeldKeysSchema.safeParse({ signers, feeds: swappedFeeds }).success).toBe(false);
+    expect(StoredHeldKeysSchema.safeParse(signers).success).toBe(false);
+    // A shard of the release before feed keys stored the signer array alone: it reads as the same
+    // keys with no feed keys, so a restart keeps what that release held.
+    expect(readStoredHeldKeys(signers)).toEqual({ signers, feeds: noneHeld().feeds });
+    expect(readStoredHeldKeys({ signers, feeds })).toEqual({ signers, feeds });
+    expect(readStoredHeldKeys({ signers, feeds: [] })).toBeNull();
   });
 });
 

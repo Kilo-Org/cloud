@@ -56,6 +56,7 @@ export function defineTestUser(userData: Partial<User> = {}): User {
     anthropic_user_profile_id: null,
     byok_kilo_credits_fallback: false,
     user_numeric_id: 0,
+    last_web_session_signout_attempt_id: null,
     ...userData,
   } satisfies User;
 }

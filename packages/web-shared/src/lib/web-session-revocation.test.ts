@@ -130,6 +130,53 @@ describe('web session revocation', () => {
     expect(updated.web_session_pepper).not.toBe('old-web-pepper');
   });
 
+  it('rotates once per attempt key, and a replay neither rotates nor revokes new proofs', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'before-attempt' });
+    const attemptKey = 'mobile:attempt:00000000-0000-4000-8000-00000000000a';
+
+    const first = await revokeWebSessions(user.id, undefined, { attemptKey });
+    expect(first?.rotationId).toMatch(/^[0-9a-f]{64}$/);
+    const rotated = await readWebSessionPepper(user.id);
+    expect(rotated).not.toBe('before-attempt');
+
+    // A session that signed in after the first response was lost owns a fresh proof.
+    const proof = await insertProof(user.id);
+
+    await expect(revokeWebSessions(user.id, undefined, { attemptKey })).resolves.toBeNull();
+    expect(await readWebSessionPepper(user.id)).toBe(rotated);
+    const [storedProof] = await db
+      .select({ revokedAt: session_step_up_proofs.revoked_at })
+      .from(session_step_up_proofs)
+      .where(eq(session_step_up_proofs.id, proof.id));
+    expect(storedProof?.revokedAt).toBeNull();
+
+    // A separate confirmation names a new key, so it rotates and revokes again.
+    await expect(
+      revokeWebSessions(user.id, undefined, { attemptKey: `${attemptKey}-second` })
+    ).resolves.not.toBeNull();
+    expect(await readWebSessionPepper(user.id)).not.toBe(rotated);
+    await expect(
+      revokeWebSessions(`test-user-missing-${user.id}`, undefined, { attemptKey })
+    ).resolves.toBeNull();
+  });
+
+  it('leaves the recorded attempt key untouched for a sign-out that names none', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'before-attempt' });
+    const attemptKey = 'staff:admin:attempt:00000000-0000-4000-8000-00000000000a';
+
+    await revokeWebSessions(user.id, undefined, { attemptKey });
+    // An older client cannot name a confirmation, but its rotation must not erase the record that
+    // keeps a stale retry of the named confirmation from rotating again.
+    await revokeWebSessions(user.id);
+
+    const stored = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { last_web_session_signout_attempt_id: true },
+    });
+    expect(stored?.last_web_session_signout_attempt_id).toBe(attemptKey);
+    await expect(revokeWebSessions(user.id, undefined, { attemptKey })).resolves.toBeNull();
+  });
+
   it('rotates the pepper of a hold-enrolled account without mutating its held authority row', async () => {
     const saved = process.env.UTS_WEB_ACCOUNT_COPY;
     process.env.UTS_WEB_ACCOUNT_COPY = 'on';

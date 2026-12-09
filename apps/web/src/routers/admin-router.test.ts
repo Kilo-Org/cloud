@@ -457,6 +457,53 @@ describe('admin action audit logging', () => {
     expect(endedSessions[1]).not.toBe(endedSessions[0]);
   });
 
+  test('replays a staff attempt id without rotating the pepper again or sending a second notice', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+    const pepper = async () =>
+      (
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: { web_session_pepper: true },
+        })
+      )?.web_session_pepper;
+    const notices = async () =>
+      (
+        await db
+          .select({ id: transactional_email_log.id })
+          .from(transactional_email_log)
+          .where(
+            and(
+              eq(transactional_email_log.user_id, user.id),
+              eq(transactional_email_log.email_type, 'security_notice')
+            )
+          )
+      ).length;
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    const rotated = await pepper();
+    expect(rotated).not.toBe('pepper-before-sign-out');
+    expect(await notices()).toBe(1);
+
+    // The response was lost, so staff retry the same confirmation: the target's fresh session
+    // keeps its pepper and the owner gets no second notice.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    expect(await pepper()).toBe(rotated);
+    expect(await notices()).toBe(1);
+
+    // A separate staff confirmation rotates and notices again.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB });
+    expect(await pepper()).not.toBe(rotated);
+    expect(await notices()).toBe(2);
+    await deleteTransactionalEmailLogForUsers([user.id]);
+  });
+
   test('balance recompute is recorded against the target user', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const user = await insertTestUser();

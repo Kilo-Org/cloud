@@ -31,6 +31,9 @@ export async function readerJwks(env: Env, ctx: ExecutionContext): Promise<FeedR
       newest: Math.floor(read.ageMs / 1000),
       oldest: Math.floor(read.oldestAgeMs / 1000),
     },
+    ...(read.incompleteSigners.length === 0
+      ? {}
+      : { incompleteSigners: read.incompleteSigners }),
   };
 }
 
@@ -142,7 +145,16 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     if (!this.#admitted('bootstrap')) return { status: 'refused' };
     const read = await serveBootstrap(this.env, readConfig(this.env), this.ctx);
     return read.status === 'ok'
-      ? { status: 'ok', jwks: read.jwks, keyAges: read.keyAges, head: read.head, list: read.list }
+      ? {
+          status: 'ok',
+          jwks: read.jwks,
+          keyAges: read.keyAges,
+          head: read.head,
+          list: read.list,
+          ...(read.incompleteSigners.length === 0
+            ? {}
+            : { incompleteSigners: read.incompleteSigners }),
+        }
       : UNAVAILABLE;
   }
 }

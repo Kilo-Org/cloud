@@ -1028,6 +1028,7 @@ export async function assertOrganizationSso(
       ...(ctx.signedOrganizationId !== undefined && {
         tokenOrganizationId: ctx.signedOrganizationId,
       }),
+      ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
     });
   } catch {
     throw new TRPCError({
@@ -1075,6 +1076,7 @@ async function assertOrganizationsSso(
         ...(ctx.signedOrganizationId !== undefined && {
           tokenOrganizationId: ctx.signedOrganizationId,
         }),
+        ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
       })
     ) {
       throw new TRPCError({

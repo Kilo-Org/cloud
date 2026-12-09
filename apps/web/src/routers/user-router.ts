@@ -1522,20 +1522,22 @@ export const userRouter = createTRPCRouter({
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
         async () => {
+          // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
+          // the pepper untouched, so the app's retry repeats the same sign-out. The app sends
+          // one `attemptId` per confirmation, so its retry names the exact batch the first
+          // attempt committed while a second, independent confirmation names a new one and ends
+          // the sessions that appeared in between. That key also makes the local rotation
+          // idempotent: the retry must not rotate the pepper again and end a session created
+          // after the first response was lost. Without it (an older app), the primary pepper keys
+          // the operation, never the request's replica snapshot: after a rotation that replica may
+          // lag, and a later sign-out must end its own batch instead of replaying one an earlier
+          // sign-out already ended. The `mobile:` prefix keeps this batch distinct from a staff or
+          // web sign-out that named the same pepper.
+          const attemptKey =
+            input?.attemptId === undefined ? undefined : `mobile:attempt:${input.attemptId}`;
           if (requiresUtsSignOutConfirmation()) {
-            // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
-            // the pepper untouched, so the app's retry repeats the same sign-out. The app sends
-            // one `attemptId` per confirmation, so its retry names the exact batch the first
-            // attempt committed while a second, independent confirmation names a new one and ends
-            // the sessions that appeared in between. Without it (an older app), the primary
-            // pepper keys the operation, never the request's replica snapshot: after a rotation
-            // that replica may lag, and a later sign-out must end its own batch instead of
-            // replaying one an earlier sign-out already ended. The `mobile:` prefix keeps this
-            // batch distinct from a staff or web sign-out that named the same pepper.
             const endedSession =
-              input?.attemptId === undefined
-                ? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`
-                : `mobile:attempt:${input.attemptId}`;
+              attemptKey ?? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`;
             const environment = utsSignOutEnvironment();
             if (
               environment === null ||
@@ -1548,7 +1550,11 @@ export const userRouter = createTRPCRouter({
               });
             }
           }
-          return revokeWebSessions(ctx.user.id);
+          return revokeWebSessions(
+            ctx.user.id,
+            undefined,
+            attemptKey === undefined ? undefined : { attemptKey }
+          );
         }
       );
       if (revocation) {

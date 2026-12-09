@@ -141,6 +141,7 @@ export const DeviceSessionRowSchema = z.strictObject({
   status: z.enum(enums.SESSION_STATUSES),
   revoked_at: timestamp.nullable(),
   revoke_reason: z.enum(enums.REVOKE_REASONS).nullable(),
+  sso_organization_id: z.string().nullable(),
 });
 
 export const GatePassRowSchema = z.strictObject({

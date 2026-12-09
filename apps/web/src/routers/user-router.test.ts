@@ -733,6 +733,36 @@ describe('session and API token reset mutations', () => {
     expect(endedSessions[1]).not.toBe(endedSessions[0]);
   });
 
+  it('replays an attempt id without rotating the pepper again or sending a second notice', async () => {
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const user = await insertNoticeRecipient({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createCallerForUser(user.id);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    await caller.user.signOutBrowserSessions({ attemptId: attemptA });
+    const rotated = await findRequiredUser(user.id);
+    expect(rotated.web_session_pepper).not.toBe('pepper-before-sign-out');
+    expect(securityPushes()).toHaveLength(1);
+
+    // The response was lost, so the app retries the same confirmation: a session created after
+    // that rotation keeps its pepper and the owner gets no second notice.
+    await caller.user.signOutBrowserSessions({ attemptId: attemptA });
+    expect((await findRequiredUser(user.id)).web_session_pepper).toBe(rotated.web_session_pepper);
+    expect(mockSendBrowserSessionsRevoked).toHaveBeenCalledTimes(1);
+    expect(securityPushes()).toHaveLength(1);
+
+    // A second, independent confirmation rotates and notices again.
+    await caller.user.signOutBrowserSessions({ attemptId: attemptB });
+    expect((await findRequiredUser(user.id)).web_session_pepper).not.toBe(
+      rotated.web_session_pepper
+    );
+    expect(mockSendBrowserSessionsRevoked).toHaveBeenCalledTimes(2);
+    expect(securityPushes()).toHaveLength(2);
+  });
+
   it('keeps the pepper when UTS does not confirm the mobile browser sign-out', async () => {
     const user = await insertNoticeRecipient({ web_session_pepper: 'web-session-pepper-before' });
     const caller = await createCallerForUser(user.id);

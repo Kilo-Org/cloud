@@ -4,6 +4,7 @@ import { withLogTags } from '../../logger.js';
 import { resolveWorkspacePreviewTarget } from '../../preview/workspace-target.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { ListPreviewServicesOutputSchema } from '../../shared/preview-services.js';
 import { previewTargetSchema } from '../../shared/preview-target.js';
@@ -47,6 +48,9 @@ export const listPreviewServices = protectedProcedure
       }
 
       const organizationId = verifiedOrganizationId ?? input.organizationId ?? null;
+      // A named organization answers to its live SSO policy before any workspace target is read:
+      // the caller may be an interactive personal credential that only this input names one.
+      await requireInteractiveSessionSso(ctx.env, organizationId);
       const target = await resolveWorkspacePreviewTarget({
         env: ctx.env,
         kiloUserId: ctx.userId,

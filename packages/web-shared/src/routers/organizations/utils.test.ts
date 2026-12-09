@@ -2482,6 +2482,58 @@ describe('organization credential binding', () => {
     ).resolves.toBe(user.id);
   });
 
+  test('refuses a personal bearer whose SSO session signed through another organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(
+        utsCtx(user, {
+          utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_other' },
+        })
+      ).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a personal bearer whose SSO session signed through this organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(
+        utsCtx(user, {
+          utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_target' },
+        })
+      ).memberPing({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+  });
+
+  test('admits a personal bearer minted before provenance was recorded', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
   test('admits a personal bearer to an organization without an SSO policy', async () => {
     const user = await insertTestUser({ is_admin: false });
     const organization = await ownedOrganization(user.id);

@@ -159,8 +159,10 @@ export type TRPCContext = {
   /**
    * A verified interactive UTS user bearer's `amr`. A personal bearer names no organization, so
    * the organization procedure that resolves its input applies that organization's SSO policy.
+   * `ssoOrganizationId` is the WorkOS organization the token signed through (`sso_org`), absent
+   * on a token minted before that provenance was recorded.
    */
-  utsInteractiveSso?: { amr: readonly string[] | undefined };
+  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
   /**
    * The organization the credential itself signs, in canonical spelling: a target-bound UTS
    * bearer's route organization or a legacy API token's signed claim. Absent for a personal

@@ -247,26 +247,33 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     throw error;
   }
 
-  if (currentTarget) {
-    await atomicSymlink(previousLink, currentTarget);
-  }
-  await atomicSymlink(currentLink, releaseRelative);
-
   if (deps.mode === 'boot') {
+    // A boot cannot prove readiness before the claim, so it only stages. The live timer activates
+    // the release with a readiness check and rolls back if the candidate fails.
     await pruneOldReleases(deps.stateDir, [releaseRelative, currentTarget]);
     return { status: 'staged', version: manifest.version, sha256: manifest.sha256 };
   }
 
-  // Live update: restart only kilo-proxy.service and verify readiness, rolling back on failure.
+  // Live update: swap current, restart only kilo-proxy.service and verify readiness.
+  if (currentTarget) {
+    await atomicSymlink(previousLink, currentTarget);
+  }
+  await atomicSymlink(currentLink, releaseRelative);
   await rm(deps.readyFile, { force: true });
-  await deps.restartProxy();
-  const becameReady = await waitForReady({
-    readyFile: deps.readyFile,
-    hasReadyMarker: hasReady,
-    timeoutMs: deps.readyTimeoutMs ?? 30_000,
-    sleep,
-    now,
-  });
+  let becameReady = false;
+  try {
+    await deps.restartProxy();
+    becameReady = await waitForReady({
+      readyFile: deps.readyFile,
+      hasReadyMarker: hasReady,
+      timeoutMs: deps.readyTimeoutMs ?? 30_000,
+      sleep,
+      now,
+    });
+  } catch {
+    // A restart error is not readiness. Fall through and restore the known-good release.
+    becameReady = false;
+  }
 
   if (becameReady) {
     await rm(failedFile, { force: true });

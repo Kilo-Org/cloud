@@ -52,6 +52,8 @@ export interface ProxyClaimDeps {
   writeSignalMarker: (path: string) => Promise<void>;
   hasSignalMarker: (path: string) => Promise<boolean>;
   restartProxy: () => Promise<void>;
+  /** Whether kilo-proxy.service is running, so a failed boot claim can be recovered. */
+  proxyRunning: () => Promise<boolean>;
   runPreflightUpdate?: () => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -283,6 +285,7 @@ export async function proxyClaimSignal(deps: ProxyClaimDeps): Promise<ProxySigna
 
 export type ProxyReconcileResult =
   | { action: 'healthy' }
+  | { action: 'started' }
   | { action: 'yielded'; ownerEni: string }
   | { action: 'reclaimed' }
   | { action: 'reassociated_eip' };
@@ -313,6 +316,13 @@ export async function proxyClaimReconcile(deps: ProxyClaimDeps): Promise<ProxyRe
   if (ownsAddressAndEip(state, deps.config.proxyAddress, expectedEgressIp)) {
     // Re-assert local address in case DHCP lease renewal flushed the secondary /32.
     await deps.configureLocalAddress(deps.config.proxyAddress);
+    if (!(await deps.proxyRunning())) {
+      // The boot claim can fail on a transient preflight while the ENI still owns both
+      // addresses, and systemd then never starts the dependent proxy. Start it here so a
+      // transient failure cannot leave egress down until the next reboot.
+      await deps.restartProxy();
+      return { action: 'started' };
+    }
     return { action: 'healthy' };
   }
 
@@ -442,6 +452,14 @@ async function runCli(mode: string | undefined) {
     hasSignalMarker: async path => existsSync(path),
     restartProxy: async () => {
       await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
+    },
+    proxyRunning: async () => {
+      try {
+        await execFileAsync('systemctl', ['is-active', '--quiet', 'kilo-proxy.service']);
+        return true;
+      } catch {
+        return false;
+      }
     },
     runPreflightUpdate: env.KILO_PROXY_RELEASE_PARAM
       ? async () => {

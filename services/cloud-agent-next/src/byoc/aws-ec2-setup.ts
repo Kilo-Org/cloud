@@ -587,6 +587,10 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       } catch (error) {
         throw awsEc2StackVerificationFailure(error);
       }
+      // The release names the customer accounts its AMIs are shared with. Updating a stack for an
+      // account outside that list would fail when CloudFormation launches the new proxy or host.
+      if (!latest.customerAccounts.includes(resolved.roleArn.split(':')[4]))
+        throw new AwsSetupError('byoc_aws_account_not_enabled');
       const allocation = awsEc2EgressAllocationIdSchema.safeParse(stack.outputs.EgressAllocationId);
       if (!allocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
       if (config.egressAllocationId && config.egressAllocationId !== allocation.data)

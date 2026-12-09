@@ -139,6 +139,14 @@ accidental replacement or deletion during updates.
 
 - A Template v1 stack cannot be updated to Template v2 yet. The staged migration has not shipped,
   so live v1 stacks must stay unchanged.
+- A Template v2 stack keeps its Elastic IP when CloudFormation creates or replaces it
+  (`DeletionPolicy: Retain`). If initial stack creation rolls back, the stack is gone but the new
+  Elastic IP allocation stays in the account. Release that allocation in EC2 before starting setup
+  again; repeated failed setups otherwise accumulate billable addresses and can exhaust the quota.
+- The update panel detects a new template version, a changed host or proxy AMI, and a missing
+  size-tier output. It cannot see a template change that keeps the same template version and AMIs,
+  for example an IAM-only change: publish it in the CloudFormation console, or ship it as a new
+  template version when the code supports one.
 - A root disk size change still requires updating the stack and controller check together, because
   the controller verifies the launch template's exact 32 GiB root volume size.
 - A new host AMI invalidates the environment images of the old one.

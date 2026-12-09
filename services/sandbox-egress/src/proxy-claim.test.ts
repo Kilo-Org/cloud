@@ -42,6 +42,7 @@ function createFixture(
   let ready = overrides.ready ?? false;
   let signaled = false;
   let currentTime = 0;
+  let running = true;
 
   const aws: ProxyControlAws = {
     describeAddress: vi.fn(async () => ({
@@ -91,6 +92,7 @@ function createFixture(
     writeSignalMarker,
     hasSignalMarker: async () => signaled,
     restartProxy,
+    proxyRunning: async () => running,
     sleep: async ms => {
       currentTime += ms;
     },
@@ -110,6 +112,9 @@ function createFixture(
     },
     setReady(value: boolean) {
       ready = value;
+    },
+    setProxyRunning(value: boolean) {
+      running = value;
     },
     getExpectedIp: () => storedExpectedIp,
   };
@@ -321,6 +326,25 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'healthy' });
     expect(f.aws.describeAddress).not.toHaveBeenCalled();
     expect(f.aws.describeNetworkInterfacesByPrivateIp).not.toHaveBeenCalled();
+    expect(f.configureLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+    expect(f.restartProxy).not.toHaveBeenCalled();
+  });
+
+  it('reconcile starts the proxy after a boot claim failed on a transient preflight', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+    });
+    // The ENI kept both addresses, but kilo-proxy.service never started because the claim unit
+    // failed. Reconciliation must recover the proxy, not only the local address.
+    f.setProxyRunning(false);
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'started' });
+    expect(f.restartProxy).toHaveBeenCalledTimes(1);
     expect(f.configureLocalAddress).toHaveBeenCalledWith('10.84.0.10');
   });
 

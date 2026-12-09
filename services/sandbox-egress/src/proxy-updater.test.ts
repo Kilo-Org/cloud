@@ -72,7 +72,8 @@ describe('Ed25519-signed SSM proxy updater', () => {
       await writeFile(readyFile, '{"ok":true}');
     });
 
-    // Boot mode stages without calling restartProxy.
+    // Boot mode stages without touching current or restarting: readiness is unknown before the
+    // address claim, so the live timer must activate the release.
     const staged = await runProxyUpdate({
       mode: 'boot',
       stateDir,
@@ -89,6 +90,25 @@ describe('Ed25519-signed SSM proxy updater', () => {
       sha256: v1Manifest.sha256,
     });
     expect(restartProxy).not.toHaveBeenCalled();
+    expect(existsSync(join(stateDir, 'current'))).toBe(false);
+
+    // The live timer activates the staged release after a readiness check.
+    const activated = await runProxyUpdate({
+      mode: 'live',
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v1Manifest),
+      downloadBytes: async () => v1Bytes,
+      checkSyntax: async () => {},
+      restartProxy,
+      sleep: async () => {},
+    });
+    expect(activated).toEqual({
+      status: 'updated',
+      version: '2026.12.08-1',
+      sha256: v1Manifest.sha256,
+    });
     expect(await readlink(join(stateDir, 'current'))).toBe(`releases/${v1Manifest.sha256}`);
 
     // Re-running with the same release is a no-op.
@@ -129,7 +149,7 @@ describe('Ed25519-signed SSM proxy updater', () => {
       version: '2026.12.08-2',
       sha256: v2Manifest.sha256,
     });
-    expect(restartProxy).toHaveBeenCalledTimes(1);
+    expect(restartProxy).toHaveBeenCalledTimes(2);
     expect(await readlink(join(stateDir, 'current'))).toBe(`releases/${v2Manifest.sha256}`);
     expect(await readlink(join(stateDir, 'previous'))).toBe(`releases/${v1Manifest.sha256}`);
     expect((await readFile(join(stateDir, 'current', 'version.txt'), 'utf8')).trim()).toBe(
@@ -143,6 +163,9 @@ describe('Ed25519-signed SSM proxy updater', () => {
     const readyFile = join(root, 'ready');
     const v1Bytes = Buffer.from('console.log("v1");\n');
     const v1Manifest = makeSignedManifest(v1Bytes, { version: '2026.12.08-1' });
+    const activateV1 = vi.fn(async () => {
+      await writeFile(readyFile, '{"ok":true}');
+    });
     await runProxyUpdate({
       mode: 'boot',
       stateDir,
@@ -153,6 +176,19 @@ describe('Ed25519-signed SSM proxy updater', () => {
       checkSyntax: async () => {},
       restartProxy: async () => {},
     });
+    // Boot only stages; the live timer makes v1 current after a readiness check.
+    await runProxyUpdate({
+      mode: 'live',
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v1Manifest),
+      downloadBytes: async () => v1Bytes,
+      checkSyntax: async () => {},
+      restartProxy: activateV1,
+      sleep: async () => {},
+    });
+    expect(await readlink(join(stateDir, 'current'))).toBe(`releases/${v1Manifest.sha256}`);
 
     // v2 never writes readyFile -> rolls back to v1 and marks v2 failed.
     const v2Bytes = Buffer.from('console.log("broken-v2");\n');
@@ -198,6 +234,69 @@ describe('Ed25519-signed SSM proxy updater', () => {
     expect(skipped).toEqual({ status: 'skipped_failed', sha256: v2Manifest.sha256 });
   });
 
+  it('rolls back when restarting the candidate fails before readiness', async () => {
+    const root = await makeTempDir();
+    const stateDir = join(root, 'state');
+    const readyFile = join(root, 'ready');
+    const v1Bytes = Buffer.from('console.log("v1");\n');
+    const v1Manifest = makeSignedManifest(v1Bytes, { version: '2026.12.08-1' });
+    const activateV1 = vi.fn(async () => {
+      await writeFile(readyFile, '{"ok":true}');
+    });
+    await runProxyUpdate({
+      mode: 'boot',
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v1Manifest),
+      downloadBytes: async () => v1Bytes,
+      checkSyntax: async () => {},
+      restartProxy: async () => {},
+    });
+    await runProxyUpdate({
+      mode: 'live',
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v1Manifest),
+      downloadBytes: async () => v1Bytes,
+      checkSyntax: async () => {},
+      restartProxy: activateV1,
+      sleep: async () => {},
+    });
+
+    const v2Bytes = Buffer.from('console.log("v2");\n');
+    const v2Manifest = makeSignedManifest(v2Bytes, { version: '2026.12.08-2' });
+    let calls = 0;
+    const restartProxy = vi.fn(async () => {
+      calls += 1;
+      // The candidate restart fails before readiness; the rollback restart succeeds.
+      if (calls === 1) throw new Error('systemctl restart failed');
+      await writeFile(readyFile, '{"ok":true}');
+    });
+    const rolledBack = await runProxyUpdate({
+      mode: 'live',
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v2Manifest),
+      downloadBytes: async () => v2Bytes,
+      checkSyntax: async () => {},
+      restartProxy,
+      sleep: async () => {},
+    });
+    expect(rolledBack).toEqual({
+      status: 'rolled_back',
+      version: '2026.12.08-2',
+      sha256: v2Manifest.sha256,
+    });
+    expect(restartProxy).toHaveBeenCalledTimes(2);
+    expect(await readlink(join(stateDir, 'current'))).toBe(`releases/${v1Manifest.sha256}`);
+    expect((await readFile(join(stateDir, 'failed-sha256'), 'utf8')).trim()).toBe(
+      v2Manifest.sha256
+    );
+  });
+
   it('reverts back to baked image when parameter is set back to baked', async () => {
     const root = await makeTempDir();
     const stateDir = join(root, 'state');
@@ -217,6 +316,18 @@ describe('Ed25519-signed SSM proxy updater', () => {
     const restartProxy = vi.fn(async () => {
       await writeFile(readyFile, '{"ok":true}');
     });
+    // Boot only stages; the live timer makes v1 current first.
+    await runProxyUpdate({
+      mode: 'live',
+      stateDir,
+      readyFile,
+      keys,
+      readReleaseParameter: async () => JSON.stringify(v1Manifest),
+      downloadBytes: async () => v1Bytes,
+      checkSyntax: async () => {},
+      restartProxy,
+      sleep: async () => {},
+    });
     const reverted = await runProxyUpdate({
       mode: 'live',
       stateDir,
@@ -230,7 +341,7 @@ describe('Ed25519-signed SSM proxy updater', () => {
     });
     expect(reverted).toEqual({ status: 'reverted_to_baked' });
     expect(existsSync(join(stateDir, 'current'))).toBe(false);
-    expect(restartProxy).toHaveBeenCalledTimes(1);
+    expect(restartProxy).toHaveBeenCalledTimes(2);
   });
 
   it('rejects unsigned, HTTP, or SHA-256 mismatched releases before mutating current', async () => {

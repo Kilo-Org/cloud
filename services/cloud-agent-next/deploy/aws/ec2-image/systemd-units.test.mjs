@@ -41,6 +41,23 @@ test('the readiness signal runs once per creation and never again on a completed
   assert.deepEqual(values(section(service, 'Install'), 'WantedBy'), ['multi-user.target']);
 });
 
+test('oneshot shell guards leave the variable default to the shell', () => {
+  // systemd expands ${NAME} before the shell and does not understand ${NAME:-}. An unescaped
+  // guard can therefore see an empty value and skip the claim, signal, reclaim or update.
+  for (const name of [
+    'kilo-proxy-claim.service',
+    'kilo-proxy-signal.service',
+    'kilo-proxy-reclaim.service',
+    'kilo-proxy-updater.service',
+  ]) {
+    const [start, extra] = values(read(name), 'ExecStart');
+    assert.equal(extra, undefined, name);
+    assert.match(start, /^\/bin\/sh -c '/, name);
+    assert.match(start, /\$\$\{[A-Z_]+:-\}/, name);
+    assert.doesNotMatch(start, /(?<!\$)\$\{[A-Z_]+:-\}/, name);
+  }
+});
+
 test('install adds every unit and enables the timers and services at boot', () => {
   const install = read('install');
   const enabled = install.slice(install.indexOf('systemctl enable'));

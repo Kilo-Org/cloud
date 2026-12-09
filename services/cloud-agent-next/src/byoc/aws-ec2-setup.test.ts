@@ -408,6 +408,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       proxyAmiParameter?: string;
       latestProxyImageId?: string;
       releaseTemplateVersion?: 1 | 2;
+      releaseCustomers?: string[];
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -483,7 +484,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
           ? { proxyImageId: options.latestProxyImageId ?? 'ami-00000000000000003' }
           : {}),
         template: { bucket: 'kilo-releases', key: `${sha256}/template.json`, sha256 },
-        customerAccounts: [accountId],
+        customerAccounts: options.releaseCustomers ?? [accountId],
       }),
       AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
       AWS_STACK_PROXY: {
@@ -599,6 +600,13 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.latestTemplateVersion).toBe(1);
     expect(result.requiresStagedMigration).toBe(false);
     expect(result.changeSetCommand).toBeUndefined();
+  });
+
+  it('refuses an update when the release does not include the connected account', async () => {
+    const f = sealedConnectedFixture(2, { releaseCustomers: ['999999999999'] });
+    await expect(
+      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
+    ).rejects.toMatchObject({ code: 'byoc_aws_account_not_enabled' });
   });
 
   it('emits a single-step Change Set command for a v2 mapping-based update', async () => {

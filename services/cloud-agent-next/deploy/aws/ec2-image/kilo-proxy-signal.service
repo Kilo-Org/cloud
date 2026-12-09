@@ -12,7 +12,7 @@ After=kilo-proxy-claim.service kilo-proxy.service kilo-proxy-dns.service
 Type=oneshot
 RemainAfterExit=yes
 EnvironmentFile=/etc/kilo/proxy.env
-ExecStart=/bin/sh -c 'test -z "${KILO_EGRESS_ALLOCATION_ID:-}" || exec /usr/local/bin/node /opt/kilo/proxy/proxy-claim.mjs signal'
+ExecStart=/bin/sh -c 'test -z "$${KILO_EGRESS_ALLOCATION_ID:-}" || exec /usr/local/bin/node /opt/kilo/proxy/proxy-claim.mjs signal'
 
 [Install]
 WantedBy=multi-user.target

@@ -60,11 +60,11 @@ wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
 echo "${GH_STACK_SHA256}  $work/gh-stack" | sha256sum -c -
 install -D -m 0755 "$work/gh-stack" /usr/local/lib/gh-extensions/gh-stack/gh-stack
 
-curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 \
+curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 	"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o "$work/node.tar.xz"
 tar -xJf "$work/node.tar.xz" -C /usr/local --strip-components=1
 
-curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 \
+curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 	"https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -o "$work/bun.zip"
 unzip -o "$work/bun.zip" -d "$work/bun"
 install -m 0755 "$work/bun/bun-linux-x64/bun" /usr/local/bin/bun

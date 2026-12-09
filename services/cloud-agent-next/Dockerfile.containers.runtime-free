@@ -76,7 +76,7 @@ RUN set -eux; \
 		arm64) node_arch="arm64" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 \
+	curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 		"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz; \
 	tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1; \
 	rm /tmp/node.tar.xz; \
@@ -90,7 +90,7 @@ RUN set -eux; \
 		arm64) bun_arch="aarch64" ;; \
 		*) echo "Unsupported architecture: $arch" >&2; exit 1 ;; \
 	esac; \
-	curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --connect-timeout 30 \
+	curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
 		"https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${bun_arch}.zip" -o /tmp/bun.zip; \
 	unzip -o /tmp/bun.zip -d /tmp/bun; \
 	install -m 0755 "/tmp/bun/bun-linux-${bun_arch}/bun" /usr/local/bin/bun; \

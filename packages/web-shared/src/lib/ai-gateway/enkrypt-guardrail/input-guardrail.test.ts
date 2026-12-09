@@ -63,12 +63,15 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => 
   scanRequest: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const deferredRedisClient = {
+    pipeline: () => ({ incrby: jest.fn(), expire: jest.fn(), exec: jest.fn(async () => []) }),
+    eval: jest.fn(async () => 0),
+  };
   return {
     redisClient: { mget: jest.fn(), set: jest.fn() },
+    deferredRedisClient,
     getRedisClient: jest.fn(),
-    getDeferredRedisClient: async () => ({
-      pipeline: () => ({ incrby: jest.fn(), expire: jest.fn(), exec: jest.fn(async () => []) }),
-    }),
+    getDeferredRedisClient: async () => deferredRedisClient,
   };
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => ({
@@ -79,9 +82,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits', () => 
   })),
 }));
 
-const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
-  '@kilocode/web-shared/lib/redis'
-);
+const { redisClient, deferredRedisClient } = jest.requireMock<{
+  redisClient: RedisClient;
+  deferredRedisClient: { eval: jest.Mock<Promise<unknown>, unknown[]> };
+}>('@kilocode/web-shared/lib/redis');
 const mockedAfter = jest.mocked(after);
 const mockedRecordUsage = jest.mocked(recordEnkryptUsage);
 const mockedScanRequest = jest.mocked(scanRequest);
@@ -305,6 +309,7 @@ beforeEach(() => {
   mockedRedisClient.mockReset().mockResolvedValue(redisClient);
   mockedRedisMget.mockReset().mockResolvedValue([null]);
   mockedRedisSet.mockReset().mockResolvedValue('OK');
+  deferredRedisClient.eval.mockReset().mockResolvedValue(0);
 });
 
 afterEach(() => {
@@ -359,6 +364,41 @@ describe('startEnkryptInputGuardrail', () => {
       expect(mockedRecordUsage).not.toHaveBeenCalled();
     }
   );
+
+  it('renews cached verdicts through the deferred client without delaying the verdict', async () => {
+    jest.spyOn(console, 'debug').mockImplementation(() => {});
+    mockedScanRequest.mockImplementation(
+      jest.requireActual<{ scanRequest: typeof scanRequest }>(
+        '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect'
+      ).scanRequest
+    );
+    mockedRedisMget.mockResolvedValue(['allow']);
+    const refresh = Promise.withResolvers<unknown>();
+    deferredRedisClient.eval.mockReturnValue(refresh.promise);
+    let afterTasksDone = false;
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+
+    expect(await guardrail.awaitVerdict()).toEqual({ action: 'allow' });
+    expect(mockedScanRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ text: '' }),
+      expect.anything()
+    );
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(deferredRedisClient.eval).toHaveBeenCalledTimes(1);
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('EXPIRE', key, ARGV[1])"),
+      partKeys(scan),
+      [ENKRYPT_VERDICT_CACHE_TTL_SECONDS, 5 * 60 * 1_000]
+    );
+    const afterTasks = runAfterTasks().then(() => {
+      afterTasksDone = true;
+    });
+    await immediate();
+    expect(afterTasksDone).toBe(false);
+    refresh.resolve(1);
+    await afterTasks;
+  });
 
   it('does not start a key or cache read for an already aborted request', async () => {
     const readKey = jest.fn(async () => 'test-enkrypt-key');

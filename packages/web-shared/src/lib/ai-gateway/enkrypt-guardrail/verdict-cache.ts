@@ -47,12 +47,17 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
  */
 const VERDICT_CACHE_VERSION = 6;
 
-export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * How long a genuine verdict stays cached after it was last used: each request that finds it
+ * renews it to this TTL; see `refreshRequestVerdicts`.
+ */
+export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 24 * 60 * 60;
 
 /**
  * How long content whose scan Enkrypt failed is cached as allowed. Deliberately short: long enough
  * that the following steps of a conversation do not resend the same content to an Enkrypt that is
  * already failing, short enough that the content is rescanned soon, once Enkrypt has recovered.
+ * Hits never renew it.
  */
 export const ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS = 5 * 60;
 
@@ -76,6 +81,11 @@ export type EnkryptVerdictCacheStore = {
     value: EnkryptVerdictCacheEntry['verdict'],
     options: { ex: number } & ({ nx: true } | { nx?: never })
   ): Promise<unknown>;
+  /**
+   * Resets the TTL of each of `keys` to `ex` seconds, but only of a key that exists and has more
+   * than `minRemainingMs` milliseconds left, so a failed scan's short-lived allow is never renewed.
+   */
+  refresh(keys: string[], options: { ex: number; minRemainingMs: number }): Promise<unknown>;
 };
 
 export type EnkryptGuardrailRequest = EnkryptScanContext & {
@@ -100,6 +110,11 @@ type ScanDependencies = EnkryptDetectDependencies & {
    * the entry can be written while the scan goes on. The same object is also in the part's result.
    */
   onCacheEntry?: (entry: EnkryptVerdictCacheEntry) => void;
+  /**
+   * Called once, after every lookup and before any call starts, with the keys of the cached verdicts
+   * the request found, each once, so their TTLs can be renewed with `refreshRequestVerdicts`.
+   */
+  onCacheHits?: (keys: string[]) => void;
 };
 
 function configHash(config: ReadyConfig): Buffer {
@@ -168,8 +183,11 @@ function cachedVerdict(
 
 type CachedVerdict = EnkryptVerdictCacheEntry['verdict'];
 
-/** The verdict cache of a request, when it is used: with a store and a ready configuration. */
-type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig };
+/**
+ * The verdict cache of a request, when it is used: with a store and a ready configuration. `hits`
+ * collects the keys of the verdicts its lookups found.
+ */
+type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig; hits: Set<string> };
 
 /** A unit and its verdict cache key, or null when the cache is not used. */
 type KeyedUnit = ScanUnit & { key: string | null };
@@ -207,7 +225,9 @@ async function lookup(
     const values = await cache.store.mget(keys);
     keys.forEach((key, index) => {
       const verdict = cachedVerdict(values[index], cache.config);
-      if (verdict) verdicts.set(key, verdict);
+      if (!verdict) return;
+      verdicts.set(key, verdict);
+      cache.hits.add(key);
     });
     return { status: verdicts.size > 0 ? 'hit' : 'miss', verdicts };
   } catch (error) {
@@ -933,14 +953,15 @@ async function planTools(
  */
 export async function scanRequestWithVerdictCache(
   { parts, ...request }: EnkryptGuardrailRequest,
-  { store, onCacheEntry, ...deps }: ScanDependencies
+  { store, onCacheEntry, onCacheHits, ...deps }: ScanDependencies
 ): Promise<EnkryptCachedScanResult[]> {
   const scanDeps: EnkryptDetectDependencies = {
     ...deps,
     deadline: deps.deadline ?? AbortSignal.timeout(deps.timeoutMs),
   };
   const { config } = request;
-  const cache = store && config.status === 'ready' ? { store, config } : null;
+  const cache =
+    store && config.status === 'ready' ? { store, config, hits: new Set<string>() } : null;
   const [tools, system, conversation] = await Promise.all([
     parts.tools.length > 0 ? planTools(parts.tools, request, cache, deps.maxScanCharacters) : null,
     parts.system.length > 0
@@ -948,6 +969,7 @@ export async function scanRequestWithVerdictCache(
       : null,
     planSegmentsPart('conversation', parts.conversation, request, cache, deps.maxScanCharacters),
   ]);
+  if (cache && cache.hits.size > 0) onCacheHits?.([...cache.hits]);
   const plans = [tools, system, conversation].filter(plan => plan !== null);
   const scanOrder = [conversation, system, tools].flatMap(plan => plan?.scanOrder ?? []);
   const unitOfScan = new Map(plans.flatMap(plan => [...plan.unitOfScan]));
@@ -994,5 +1016,29 @@ export async function rememberRequestVerdict(
       error: error instanceof Error ? error.message : String(error),
     });
     return 'failed';
+  }
+}
+
+/**
+ * Renews the TTL of cached verdicts a request used, so a verdict stays cached for
+ * `ENKRYPT_VERDICT_CACHE_TTL_SECONDS` after its last use. A key with no more than
+ * `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS` left is not renewed: that is the short-lived allow of a
+ * failed scan, which must expire so the content is rescanned, or a genuine verdict unused for
+ * nearly the whole TTL, which may as well expire. Never rejects; a failed renewal is logged.
+ */
+export async function refreshRequestVerdicts(
+  keys: string[],
+  store: EnkryptVerdictCacheStore
+): Promise<void> {
+  try {
+    await store.refresh(keys, {
+      ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+      minRemainingMs: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS * 1_000,
+    });
+  } catch (error) {
+    warnExceptInTest('[enkrypt-guardrail] verdict cache refresh failed', {
+      keys: keys.length,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }

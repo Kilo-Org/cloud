@@ -512,24 +512,31 @@ const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
  * The wrapper's report that a selected variant was dropped before the native
  * model switch or rejected by the runtime. The exact pair is compared with the
  * persisted selection, so an incomplete lookup or a stale report cannot clear a
- * newer one. The pair can originate from a public send, so the log keeps only
- * values the wrapper's catalog read verified.
+ * newer one.
  */
 const variantRecoveryEventSchema = z
   .object({
     model: z.string().min(1).max(200),
     variant: z.string().min(1).max(50),
-    /**
-     * The wrapper's catalog read listed the model or the variant. Only such
-     * values come from the runtime catalog; a public send can carry any string,
-     * so unverified values stay out of telemetry.
-     */
-    modelVerified: z.boolean().optional(),
-    variantVerified: z.boolean().optional(),
     outcome: z.enum(VARIANT_RECOVERY_OUTCOMES),
   })
   .strict();
-const UNVERIFIED_LOG_VALUE = '<unverified>';
+/**
+ * `agent_variant_recovery` is a privacy-safe line: the model appears only when
+ * it matches the session's validated stored model, and the variant only for the
+ * standard effort names. Both carry a fixed label otherwise.
+ */
+const STANDARD_VARIANT_NAMES = new Set([
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+const UNVERIFIED_MODEL_LOG_VALUE = '<unverified>';
+const OTHER_VARIANT_LOG_VALUE = '<other>';
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -4060,8 +4067,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     logger
       .withFields({
         metric: 'agent_variant_recovery',
-        model: parsed.data.modelVerified === true ? parsed.data.model : UNVERIFIED_LOG_VALUE,
-        variant: parsed.data.variantVerified === true ? parsed.data.variant : UNVERIFIED_LOG_VALUE,
+        model: storedModel === parsed.data.model ? parsed.data.model : UNVERIFIED_MODEL_LOG_VALUE,
+        variant: STANDARD_VARIANT_NAMES.has(parsed.data.variant)
+          ? parsed.data.variant
+          : OTHER_VARIANT_LOG_VALUE,
         outcome,
       })
       .info('Cloud Agent model variant recovery');

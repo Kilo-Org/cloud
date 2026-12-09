@@ -166,8 +166,6 @@ export type PendingPrompt = {
   message?: Promise<MaterializedPrompt>;
   /** The prompt, compact or command call has been made to Kilo. */
   dispatched?: boolean;
-  /** The explicit variant this dispatch applied, with catalog verification. */
-  variantSelection?: HarnessVariantSelection;
 };
 
 export type Turn = {
@@ -895,7 +893,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
       if (runtime.isRetiredClient(client) && client.isUnavailableError(error)) return;
       throw error;
     }
-    if (variantSelection !== undefined) pending.variantSelection = variantSelection;
     reportVariantFallback(turn, variantSelection);
     if (isCurrent()) {
       pending.acknowledged = true;
@@ -1295,33 +1292,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
         properties: {
           model: selection.model,
           variant: selection.variant,
-          modelVerified: selection.modelVerified,
-          variantVerified: selection.variantVerified,
           outcome: 'preflight_dropped',
         },
       },
     ]);
-  }
-
-  /**
-   * The catalog verification of the selection a rejected pair came from. Only a
-   * pair this turn actually dispatched with counts; a queued prompt cannot
-   * supply it, and an unknown pair stays unverified.
-   */
-  function rejectedVariantSelection(
-    turn: Turn,
-    pair: { model: string; variant: string }
-  ): HarnessVariantSelection {
-    for (const pending of turn.prompts) {
-      const selection = pending.variantSelection;
-      if (
-        selection !== undefined &&
-        selection.model === pair.model &&
-        selection.variant === pair.variant
-      )
-        return selection;
-    }
-    return { ...pair, modelVerified: false, variantVerified: false, dropped: false };
   }
 
   /**
@@ -1349,18 +1323,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
     if (failure.reason === 'variant_unsupported' && !turn.variantClearReported) {
       const rejected = rejectedVariantPair(properties);
       if (rejected !== undefined) {
-        const selection = rejectedVariantSelection(turn, rejected);
         turn.variantClearReported = true;
         emitEvents(turn.route.sessionId, [
           {
             type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
-            properties: {
-              model: selection.model,
-              variant: selection.variant,
-              modelVerified: selection.modelVerified,
-              variantVerified: selection.variantVerified,
-              outcome: 'rejected_cleared',
-            },
+            properties: { ...rejected, outcome: 'rejected_cleared' },
           },
         ]);
       }

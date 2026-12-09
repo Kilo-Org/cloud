@@ -17,18 +17,13 @@ export class UnsupportedOperationError extends Error {}
 
 export type HarnessSession = { sessionId: string; directory: string; signal?: AbortSignal };
 /**
- * The explicit variant one submit or command applied. The catalog flags say
- * whether the runtime's own model catalog listed the model and the variant, so
- * telemetry can log only values from that trusted source.
+ * The explicit variant one submit or command applied. `dropped` means the
+ * wrapper omitted it before the native model switch because the runtime model
+ * catalog does not list it.
  */
 export type HarnessVariantSelection = {
   model: string;
   variant: string;
-  /** This call's catalog read listed the exact model. */
-  modelVerified: boolean;
-  /** This call's catalog read listed the variant for that model. */
-  variantVerified: boolean;
-  /** The wrapper omitted the variant before the native model switch. */
   dropped: boolean;
 };
 export type HarnessPrompt = HarnessSession & {
@@ -136,10 +131,9 @@ export type Harness = {
     }
   ): Promise<boolean>;
   /**
-   * Resolves to the explicit variant this call applied, with the catalog
-   * verification of its model and variant. `undefined` means the call carried
-   * no explicit variant. The result belongs to this call only, so sibling chats
-   * and failed calls cannot exchange it.
+   * Resolves to the explicit variant this call applied. `undefined` means the
+   * call carried no explicit variant. The result belongs to this call only, so
+   * sibling chats and failed calls cannot exchange it.
    */
   submit(input: HarnessPrompt): Promise<HarnessVariantSelection | undefined>;
   command(

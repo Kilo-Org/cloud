@@ -151,11 +151,11 @@ export function createKilo2Harness(options: {
       return undefined;
     }
     const entry = catalog?.find(item => item.providerID === 'kilo' && item.id === input.model);
-    const variantVerified = entry?.variants?.some(item => item.id === input.variant) === true;
     // Omit the variant only when the ready catalog lists the exact Kilo model
     // with a usable variant list that excludes it. A missing catalog, model or
     // list keeps the requested selection unchanged.
-    const dropped = entry?.variants !== undefined && !variantVerified;
+    const dropped =
+      entry?.variants !== undefined && !entry.variants.some(item => item.id === input.variant);
     await post(
       `${kilo2SessionPath(input.sessionId)}/model`,
       {
@@ -167,13 +167,7 @@ export function createKilo2Harness(options: {
       },
       input.signal
     );
-    return {
-      model: input.model,
-      variant: input.variant,
-      modelVerified: entry !== undefined,
-      variantVerified,
-      dropped,
-    };
+    return { model: input.model, variant: input.variant, dropped };
   }
   async function interrupt(input: HarnessSession) {
     const signal = input.signal ?? AbortSignal.timeout(10_000);

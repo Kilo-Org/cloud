@@ -65,21 +65,15 @@ describe('session variant recovery', () => {
   it.each(['preflight_dropped', 'rejected_cleared'] as const)(
     'clears the stored pair for a %s report that still matches',
     async outcome => {
-      const { stub } = await setup();
+      const { stub } = await setup({ variant: 'high' });
       const fields = vi.spyOn(logger, 'withFields');
       try {
-        await sendEvent(stub, {
-          model: 'test-model',
-          variant: 'instant',
-          modelVerified: true,
-          variantVerified: true,
-          outcome,
-        });
+        await sendEvent(stub, { model: 'test-model', variant: 'high', outcome });
         const logged = fields.mock.calls
           .map(([record]) => record)
           .filter(record => record.metric === 'agent_variant_recovery');
         expect(logged).toEqual([
-          { metric: 'agent_variant_recovery', model: 'test-model', variant: 'instant', outcome },
+          { metric: 'agent_variant_recovery', model: 'test-model', variant: 'high', outcome },
         ]);
       } finally {
         fields.mockRestore();
@@ -96,8 +90,6 @@ describe('session variant recovery', () => {
       await sendEvent(stub, {
         model: 'test-model',
         variant: 'instant',
-        modelVerified: true,
-        variantVerified: true,
         outcome: 'rejected_cleared',
       });
       const logged = fields.mock.calls
@@ -107,7 +99,7 @@ describe('session variant recovery', () => {
         {
           metric: 'agent_variant_recovery',
           model: 'test-model',
-          variant: 'instant',
+          variant: '<other>',
           outcome: 'clear_skipped_stale',
         },
       ]);
@@ -159,9 +151,7 @@ describe('session variant recovery', () => {
     try {
       await sendEvent(stub, {
         model: 'test-model',
-        variant: 'instant',
-        modelVerified: true,
-        variantVerified: true,
+        variant: 'high',
         outcome: 'rejected_cleared',
       });
       expect(
@@ -172,7 +162,7 @@ describe('session variant recovery', () => {
         {
           metric: 'agent_variant_recovery',
           model: 'test-model',
-          variant: 'instant',
+          variant: 'high',
           outcome: 'no_stored_variant',
         },
       ]);
@@ -182,18 +172,16 @@ describe('session variant recovery', () => {
     expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
   });
 
-  it('logs a catalog-verified model but redacts an unverified identifier', async () => {
-    // The identifier matches the format a variant could have; only the catalog
-    // read can say it is public, and this report did not verify the variant.
-    const identifier = 'alice.smith';
+  it('logs <other> for a private-looking variant the runtime catalog lists', async () => {
+    // The runtime catalog can list a custom variant name. The recovery log still
+    // uses the standard-name allowlist, never the catalog.
+    const identifier = 'user-1-example.com';
     const { stub } = await setup({ variant: identifier });
     const fields = vi.spyOn(logger, 'withFields');
     try {
       await sendEvent(stub, {
         model: 'test-model',
         variant: identifier,
-        modelVerified: true,
-        variantVerified: false,
         outcome: 'preflight_dropped',
       });
       expect(
@@ -204,7 +192,7 @@ describe('session variant recovery', () => {
         {
           metric: 'agent_variant_recovery',
           model: 'test-model',
-          variant: '<unverified>',
+          variant: '<other>',
           outcome: 'preflight_dropped',
         },
       ]);
@@ -214,14 +202,14 @@ describe('session variant recovery', () => {
     expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
   });
 
-  it('redacts both fields when the report carries no catalog verification', async () => {
+  it('logs <unverified> when the report model differs from the stored model', async () => {
     const { stub } = await setup();
     const fields = vi.spyOn(logger, 'withFields');
     try {
       await sendEvent(stub, {
-        model: 'test-model',
-        variant: 'instant',
-        outcome: 'rejected_cleared',
+        model: 'other-model',
+        variant: 'high',
+        outcome: 'preflight_dropped',
       });
       expect(
         fields.mock.calls
@@ -231,13 +219,14 @@ describe('session variant recovery', () => {
         {
           metric: 'agent_variant_recovery',
           model: '<unverified>',
-          variant: '<unverified>',
-          outcome: 'rejected_cleared',
+          variant: 'high',
+          outcome: 'clear_skipped_stale',
         },
       ]);
     } finally {
       fields.mockRestore();
     }
+    expect((await stub.getMetadata())?.agent?.variant).toBe('instant');
   });
 
   it('accepts an exact registration replay after recovery without restoring the variant', async () => {
@@ -284,14 +273,12 @@ describe('session variant recovery', () => {
   });
 
   it('applies a recovery delivery once when the sender retries it', async () => {
-    const { stub } = await setup();
+    const { stub } = await setup({ variant: 'high' });
     const fields = vi.spyOn(logger, 'withFields');
     const delivery = { id: crypto.randomUUID(), expiresAt: Date.now() + 60_000 };
     const properties = {
       model: 'test-model',
-      variant: 'instant',
-      modelVerified: true,
-      variantVerified: true,
+      variant: 'high',
       outcome: 'preflight_dropped',
     };
     try {
@@ -305,7 +292,7 @@ describe('session variant recovery', () => {
         {
           metric: 'agent_variant_recovery',
           model: 'test-model',
-          variant: 'instant',
+          variant: 'high',
           outcome: 'preflight_dropped',
         },
       ]);
@@ -330,8 +317,6 @@ describe('session variant recovery', () => {
               properties: {
                 model: 'test-model',
                 variant: 'instant',
-                modelVerified: true,
-                variantVerified: true,
                 outcome: 'preflight_dropped',
               },
             },
@@ -350,7 +335,7 @@ describe('session variant recovery', () => {
         {
           metric: 'agent_variant_recovery',
           model: 'test-model',
-          variant: 'instant',
+          variant: '<other>',
           outcome: 'clear_failed',
         },
       ]);

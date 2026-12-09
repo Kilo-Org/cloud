@@ -211,10 +211,7 @@ function createFakeClient(
             Partial<Omit<HarnessVariantSelection, 'model' | 'variant'>>)
         | undefined
     ) => {
-      variantSelection =
-        selection === undefined
-          ? undefined
-          : { modelVerified: true, variantVerified: false, dropped: true, ...selection };
+      variantSelection = selection === undefined ? undefined : { dropped: true, ...selection };
     },
     setPermissionImpl: (impl: () => Promise<boolean>) => {
       permissionImpl = impl;
@@ -6471,8 +6468,6 @@ describe('turn manager variant recovery', () => {
         properties: {
           model: 'test/model',
           variant: 'instant',
-          modelVerified: true,
-          variantVerified: false,
           outcome: 'preflight_dropped',
         },
       },
@@ -6492,13 +6487,6 @@ describe('turn manager variant recovery', () => {
     const h = createHarness({ nativeDrain: false });
     const spec = routeSpec();
     h.registerRoute(spec);
-    h.client(spec).setVariantFallback({
-      model: 'test/model',
-      variant: 'instant',
-      dropped: false,
-      modelVerified: true,
-      variantVerified: true,
-    });
     h.manager.submit(SESSION_ID, variantPayload('m1'));
     await settle();
 
@@ -6523,8 +6511,6 @@ describe('turn manager variant recovery', () => {
         properties: {
           model: 'test/model',
           variant: 'instant',
-          modelVerified: true,
-          variantVerified: true,
           outcome: 'rejected_cleared',
         },
       },
@@ -6540,22 +6526,10 @@ describe('turn manager variant recovery', () => {
     const h = createHarness({ nativeDrain: false });
     const spec = routeSpec();
     h.registerRoute(spec);
-    h.client(spec).setVariantFallback({
-      model: 'test/model',
-      variant: 'instant',
-      dropped: false,
-      modelVerified: true,
-      variantVerified: true,
-    });
+    h.client(spec).setVariantFallback({ model: 'test/model', variant: 'instant', dropped: false });
     h.manager.submit(SESSION_ID, variantPayload('m1'));
     await settle();
-    h.client(spec).setVariantFallback({
-      model: 'test/model',
-      variant: 'newer',
-      dropped: false,
-      modelVerified: false,
-      variantVerified: false,
-    });
+    h.client(spec).setVariantFallback({ model: 'test/model', variant: 'newer', dropped: false });
     h.manager.submit(SESSION_ID, {
       ...promptPayload('m2'),
       agent: { mode: 'code', model: 'test/model', variant: 'newer' },
@@ -6583,8 +6557,6 @@ describe('turn manager variant recovery', () => {
         properties: {
           model: 'test/model',
           variant: 'instant',
-          modelVerified: true,
-          variantVerified: true,
           outcome: 'rejected_cleared',
         },
       },

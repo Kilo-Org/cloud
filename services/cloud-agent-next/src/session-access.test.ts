@@ -167,9 +167,8 @@ describe('requireCurrentSessionAccess organization SSO', () => {
     admitsOrganizationCredentialMock.mockResolvedValue(false);
 
     await expect(
-      withInteractiveSessionSso(
-        { amr: ['sso'], ssoOrganizationId: 'org_other' },
-        () => requireCurrentSessionAccess(request)
+      withInteractiveSessionSso({ amr: ['sso'], ssoOrganizationId: 'org_other' }, () =>
+        requireCurrentSessionAccess(request)
       )
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(admitsOrganizationCredentialMock).toHaveBeenCalledWith(expect.anything(), {
@@ -195,9 +194,8 @@ describe('requireCurrentSessionAccess organization SSO', () => {
     admitsOrganizationCredentialMock.mockResolvedValue(true);
 
     await expect(
-      withInteractiveSessionSso(
-        { amr: ['sso'], ssoOrganizationId: 'org_target' },
-        () => requireCurrentSessionAccess(request)
+      withInteractiveSessionSso({ amr: ['sso'], ssoOrganizationId: 'org_target' }, () =>
+        requireCurrentSessionAccess(request)
       )
     ).resolves.toEqual({
       kiloSessionId: 'ses_12345678901234567890123456',
@@ -241,18 +239,16 @@ describe('requireCurrentSessionAccess organization SSO', () => {
     admitsOrganizationCredentialMock.mockResolvedValue(false);
 
     await expect(
-      withInteractiveSessionSso(
-        { amr: ['oauth'] },
-        () =>
-          requireCurrentSessionAccess({
-            ...request,
-            validatedSessionAccess: {
-              kiloUserId: 'usr_owner',
-              cloudAgentSessionId: 'agent_owned',
-              kiloSessionId: 'ses_12345678901234567890123456',
-              organizationId: 'organization_current',
-            },
-          })
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        requireCurrentSessionAccess({
+          ...request,
+          validatedSessionAccess: {
+            kiloUserId: 'usr_owner',
+            cloudAgentSessionId: 'agent_owned',
+            kiloSessionId: 'ses_12345678901234567890123456',
+            organizationId: 'organization_current',
+          },
+        })
       )
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(queryAccessibleCloudAgentSessionMock).not.toHaveBeenCalled();

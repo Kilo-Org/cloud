@@ -298,7 +298,9 @@ describe('UTS bearer admission', () => {
       .update(organizations)
       .set({ external_org_id: 'org_target' })
       .where(eq(organizations.id, organization.id));
-    bearer(await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: 'org_other' }));
+    bearer(
+      await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: 'org_other' })
+    );
 
     const result = await getUserFromAuth({
       adminOnly: false,
@@ -325,7 +327,9 @@ describe('UTS bearer admission', () => {
       .update(organizations)
       .set({ external_org_id: 'org_target' })
       .where(eq(organizations.id, organization.id));
-    bearer(await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: 'org_target' }));
+    bearer(
+      await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: 'org_target' })
+    );
 
     const result = await getUserFromAuth({
       adminOnly: false,

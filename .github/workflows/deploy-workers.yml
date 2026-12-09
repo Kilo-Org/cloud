@@ -1688,4 +1688,3 @@ jobs:
       target_environment: ${{ inputs.target_environment }}
       source_sha: ${{ inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/uts-feed' }}
-

@@ -922,9 +922,7 @@ export const adminRouter = createTRPCRouter({
           const environment = utsSignOutEnvironment();
           const endedSession =
             attemptKey ??
-            `staff:${ctx.user.id}:pepper:${
-              (await readWebSessionPepper(input.userId)) ?? 'none'
-            }`;
+            `staff:${ctx.user.id}:pepper:${(await readWebSessionPepper(input.userId)) ?? 'none'}`;
           if (
             environment === null ||
             !(await endUtsBrowserSessionsOf(environment, input.userId, endedSession, {

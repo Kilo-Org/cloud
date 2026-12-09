@@ -1898,10 +1898,7 @@ test('Worker detection and deploy run beside the Vercel chain', () => {
       deploy.with.deploy_cloud_agent_after_session_sync,
       '${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}'
     );
-    assert.equal(
-      deploy.with.deploy_uts,
-      '${{ needs.detect-workers.outputs.deploy-uts }}'
-    );
+    assert.equal(deploy.with.deploy_uts, '${{ needs.detect-workers.outputs.deploy-uts }}');
     assert.equal(
       deploy.with.deploy_uts_feed,
       '${{ needs.detect-workers.outputs.deploy-uts-feed }}'
@@ -2456,7 +2453,9 @@ test('the ordered and dedicated production paths take their workers out of the p
     ['services/scim-sync'],
     'both prerequisites and Cloud Agent leave the matrix together'
   );
-  assert.deepEqual(filter(['services/sts', 'services/latency-ingest']), ['services/latency-ingest']);
+  assert.deepEqual(filter(['services/sts', 'services/latency-ingest']), [
+    'services/latency-ingest',
+  ]);
   assert.deepEqual(filter(['services/sts']), [], 'an STS-only change leaves an empty matrix');
   assert.deepEqual(
     filter(['services/sts', 'services/uts', 'services/uts-feed', 'services/scim-sync']),
@@ -2520,7 +2519,10 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
 
   const feed = workers.jobs['deploy-uts-feed-after-uts-sts'];
   assert.deepEqual([feed.needs].flat(), ['deploy-sts-first-sts', 'deploy-uts-sts']);
-  assert.match(feed.if, /inputs\.deploy_uts != 'true' \|\| needs\.deploy-uts-sts\.result == 'success'/);
+  assert.match(
+    feed.if,
+    /inputs\.deploy_uts != 'true' \|\| needs\.deploy-uts-sts\.result == 'success'/
+  );
   assert.match(feed.if, /inputs\.deploy_uts_feed == 'true'/);
   assert.match(feed.if, /inputs\.worker == 'services\/uts-feed'/);
   assert.equal(feed.uses, './.github/workflows/deploy-uts-feed.yml');
@@ -2578,7 +2580,9 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
       deploy.steps.find(step => step.name === 'Checkout code').with.ref,
       '${{ inputs.source_sha || github.sha }}'
     );
-    assert.ok(deploy.steps.some(step => step.name === 'Require UTS migrations for the checked-out SHA'));
+    assert.ok(
+      deploy.steps.some(step => step.name === 'Require UTS migrations for the checked-out SHA')
+    );
   }
 });
 
@@ -2687,11 +2691,7 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
 
   // Every dependent path waits for the ordered deployment, and a failed prerequisite keeps a
   // dependent Worker from starting: its cached `denied` bundle would outlive the STS rollout.
-  for (const id of [
-    'deploy-changed-sts',
-    'deploy-session-ingest-sts',
-    'deploy-session-sync-sts',
-  ]) {
+  for (const id of ['deploy-changed-sts', 'deploy-session-ingest-sts', 'deploy-session-sync-sts']) {
     const job = workers.jobs[id];
     assert.deepEqual([job.needs].flat(), ['deploy-sts-first-sts'], id);
     assert.match(job.if, /!cancelled\(\)/, id);

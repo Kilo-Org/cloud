@@ -31,9 +31,7 @@ export async function readerJwks(env: Env, ctx: ExecutionContext): Promise<FeedR
       newest: Math.floor(read.ageMs / 1000),
       oldest: Math.floor(read.oldestAgeMs / 1000),
     },
-    ...(read.incompleteSigners.length === 0
-      ? {}
-      : { incompleteSigners: read.incompleteSigners }),
+    ...(read.incompleteSigners.length === 0 ? {} : { incompleteSigners: read.incompleteSigners }),
   };
 }
 

@@ -252,9 +252,7 @@ export type FeedReaderBinding = {
  * `keyAges.oldest`), whole seconds. The library allows null ages only for an STS set; this source
  * never answers them. Any rejection is a failed fetch.
  */
-export type JwksSourcePort = (
-  signal: AbortSignal
-) => Promise<{
+export type JwksSourcePort = (signal: AbortSignal) => Promise<{
   body: unknown;
   age: number;
   oldestAge: number;
@@ -496,7 +494,8 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         signal
       );
       const body = UtsBootstrapWireSchema.parse(await response.json());
-      const incompleteSigners = incompleteSignersHeader(response.headers) ?? body.incomplete_signers;
+      const incompleteSigners =
+        incompleteSignersHeader(response.headers) ?? body.incomplete_signers;
       return {
         jwks: body.jwks,
         keyAges: body.key_ages,

@@ -116,7 +116,7 @@ describe('the interactive organization SSO admission', () => {
     ).resolves.toBe(false);
   });
 
-  it('admits a credential that signed through the policy source\'s own WorkOS organization', async () => {
+  it("admits a credential that signed through the policy source's own WorkOS organization", async () => {
     await expect(
       admitsInteractiveOrganizationCredential(ssoRequiredDb(), {
         organizationId: ORG,

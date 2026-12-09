@@ -324,9 +324,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         scriptTag: tag,
         pins: CLOUDFLARE_DEPLOY_PINS,
       });
-      expect(JSON.stringify(policies)).not.toContain(
-        CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId
-      );
+      expect(JSON.stringify(policies)).not.toContain(CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId);
       expect(policies).toContainEqual({
         effect: 'allow',
         permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
@@ -351,9 +349,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     // DeployTokenDO.mint fails closed on a missing mapping (`script_not_allowed`), so a job under
     // the shared identity cannot obtain the account-wide set by naming one of these Workers.
     // The unscoped mint still carries that group for the Workers this policy does name.
-    expect(
-      deployTokenPolicies(ACCOUNT, shared, { pins: CLOUDFLARE_DEPLOY_PINS })
-    ).toContainEqual({
+    expect(deployTokenPolicies(ACCOUNT, shared, { pins: CLOUDFLARE_DEPLOY_PINS })).toContainEqual({
       effect: 'allow',
       permission_groups: expect.arrayContaining([
         { id: CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId },

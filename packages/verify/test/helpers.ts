@@ -189,9 +189,7 @@ export function fakeJwks(keys: unknown[]): FakeJwks {
         body: { keys: fake.keys },
         age: fake.age,
         oldestAge: fake.oldestAge,
-        ...(fake.incompleteSigners === null
-          ? {}
-          : { incompleteSigners: fake.incompleteSigners }),
+        ...(fake.incompleteSigners === null ? {} : { incompleteSigners: fake.incompleteSigners }),
       };
     },
   };

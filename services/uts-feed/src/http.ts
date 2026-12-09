@@ -58,7 +58,11 @@ function keySetHeaders(
     [UTS_JWKS_OLDEST_AGE_HEADER]: String(Math.floor(oldestAgeMs / 1000)),
     ...(incompleteSigners.length === 0
       ? {}
-      : { [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: [...incompleteSigners].sort((a, b) => a - b).join(',') }),
+      : {
+          [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: [...incompleteSigners]
+            .sort((a, b) => a - b)
+            .join(','),
+        }),
   };
 }
 

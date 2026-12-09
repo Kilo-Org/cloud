@@ -103,9 +103,7 @@ export function parseKeySetAges(value: unknown): KeySetAges | null {
  * set needs both ages, `age <= oldestAge`; an STS set counts a missing `age` as 0 (STS sends
  * none, but a proxy may add one) and ignores `oldestAge`. Invalid ages are a failed refresh.
  */
-export type JwksSource = (
-  signal: AbortSignal
-) => Promise<{
+export type JwksSource = (signal: AbortSignal) => Promise<{
   body: unknown;
   age: number | null;
   oldestAge: number | null;

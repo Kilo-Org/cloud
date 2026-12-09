@@ -24,14 +24,18 @@ describe('public SCM downloads', () => {
     expect(allowPublicScmDownload(request)).toBe(false);
   });
 
-  it.each(['private_token', 'access_token', 'job_token', 'token', 'PRIVATE_TOKEN', 'Access_Token'])(
-    'refuses a %s query parameter',
-    name => {
-      expect(allowPublicScmDownload(download('GET', 'gitlab.com', `?${name}=synthetic`))).toBe(
-        false
-      );
-    }
-  );
+  it.each([
+    'private_token',
+    'access_token',
+    'job_token',
+    'feed_token',
+    'rss_token',
+    'token',
+    'PRIVATE_TOKEN',
+    'Feed_Token',
+  ])('refuses a %s query parameter', name => {
+    expect(allowPublicScmDownload(download('GET', 'gitlab.com', `?${name}=synthetic`))).toBe(false);
+  });
 
   it('admits a download with a non-credential query parameter', () => {
     expect(allowPublicScmDownload(download('GET', 'gitlab.com', '?download=1'))).toBe(true);

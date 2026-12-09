@@ -651,6 +651,7 @@ describe('stack proxy link', () => {
         ['cookie', ''],
         ['job-token', ''],
         ['deploy-token', ''],
+        ['x-gitlab-static-object-token', ''],
       ],
     });
     const lease = await f.stack.grants.acquire(
@@ -667,6 +668,7 @@ describe('stack proxy link', () => {
           cookie: 'session=placeholder',
           'job-token': 'job-placeholder',
           'deploy-token': 'deploy-placeholder',
+          'x-gitlab-static-object-token': 'static-placeholder',
           'user-agent': 'curl/8.14.1',
         },
       }),
@@ -682,6 +684,7 @@ describe('stack proxy link', () => {
     expect(request.headers.get('cookie')).toBe('');
     expect(request.headers.get('job-token')).toBe('');
     expect(request.headers.get('deploy-token')).toBe('');
+    expect(request.headers.get('x-gitlab-static-object-token')).toBe('');
     expect(request.headers.get('user-agent')).toBe('curl/8.14.1');
     lease.release();
     await f.stop();

@@ -28,7 +28,14 @@ export type AwsScmAdmission = Omit<ControlPlaneScmForwardAdmission, 'oidcToken'>
 const scmAdmissionSchema = controlPlaneScmForwardAdmissionSchema.omit({ oidcToken: true });
 
 /** Query parameters that carry a caller-owned credential for a standard SCM host. */
-const CREDENTIAL_QUERY_PARAMS = new Set(['private_token', 'access_token', 'job_token', 'token']);
+const CREDENTIAL_QUERY_PARAMS = new Set([
+  'private_token',
+  'access_token',
+  'job_token',
+  'feed_token',
+  'rss_token',
+  'token',
+]);
 
 function hasCredentialQueryParam(url: URL): boolean {
   for (const name of url.searchParams.keys())

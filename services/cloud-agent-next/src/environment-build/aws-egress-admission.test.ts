@@ -18,6 +18,7 @@ const publicDownloadHeaders: [string, string][] = [
   ['cookie', ''],
   ['job-token', ''],
   ['deploy-token', ''],
+  ['x-gitlab-static-object-token', ''],
 ];
 
 function buildContext(grant: BuildScmGrant, allowlist?: readonly string[]): AwsBuildEgressContext {
@@ -180,15 +181,18 @@ describe('AWS build egress admission for public SCM downloads', () => {
     });
   });
 
-  it('denies a request with a credential query parameter', async () => {
-    const h = await fixture({ url: `${release}?private_token=synthetic` });
-    expect(await answerStackProxyRequest(h.proxyEnv, h.proxyGrant, h.message)).toEqual({
-      type: 'scm_result',
-      id: h.message.id,
-      result: { kind: 'deny', status: 403 },
-    });
-    expect(h.admitScm).toHaveBeenCalledOnce();
-  });
+  it.each(['private_token', 'feed_token', 'rss_token'])(
+    'denies a request with a %s credential query parameter',
+    async name => {
+      const h = await fixture({ url: `${release}?${name}=synthetic` });
+      expect(await answerStackProxyRequest(h.proxyEnv, h.proxyGrant, h.message)).toEqual({
+        type: 'scm_result',
+        id: h.message.id,
+        result: { kind: 'deny', status: 403 },
+      });
+      expect(h.admitScm).toHaveBeenCalledOnce();
+    }
+  );
 
   it('denies the same request when the egress allowlist excludes the host', async () => {
     const h = await fixture({ allowlist: ['nodejs.org'] });

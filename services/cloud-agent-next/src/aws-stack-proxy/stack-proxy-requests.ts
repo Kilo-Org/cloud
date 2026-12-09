@@ -27,6 +27,7 @@ const PUBLIC_SCM_DOWNLOAD_HEADERS: [string, string][] = [
   ['cookie', ''],
   ['job-token', ''],
   ['deploy-token', ''],
+  ['x-gitlab-static-object-token', ''],
 ];
 
 /** The grant's owner decides; the stack proxy DO only routes. Builds own their builder's grant. */

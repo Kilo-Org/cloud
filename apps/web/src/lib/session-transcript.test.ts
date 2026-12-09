@@ -1,9 +1,12 @@
 import { decodeJwt } from 'jose';
 import { v2SnapshotToLogEntries } from './code-reviews/session-log';
-import { fetchSessionSnapshot } from './session-ingest-client';
-import { fetchSessionTranscript } from './session-transcript';
+import { fetchSessionMessagesPage, fetchSessionSnapshot } from './session-ingest-client';
+import { fetchSessionIngestHistory, fetchSessionTranscript } from './session-transcript';
 
-jest.mock('./session-ingest-client', () => ({ fetchSessionSnapshot: jest.fn() }));
+jest.mock('./session-ingest-client', () => ({
+  fetchSessionSnapshot: jest.fn(),
+  fetchSessionMessagesPage: jest.fn(),
+}));
 jest.mock('./web-config.server', () => ({ SESSION_SYNC_WORKER_URL: 'https://sync.test' }));
 
 const session = {
@@ -255,4 +258,56 @@ it.each([
   fetchMock.mockResolvedValueOnce(Response.json({ error: { code } }, { status }));
   await expect(fetchSessionTranscript(session)).rejects.toMatchObject({ code });
   expect(fetchSessionSnapshot).not.toHaveBeenCalled();
+});
+
+it('reads paged ingest history newest page last, keeping row order', async () => {
+  const pageMessage = (id: string) => ({ info: { id }, parts: [] });
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: {
+        messages: [pageMessage('msg_newer_a'), pageMessage('msg_newer_b')],
+        nextCursor: 'older',
+        omittedItemCount: 1,
+      },
+    } as never)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: {
+        messages: [pageMessage('msg_older')],
+        nextCursor: null,
+        omittedItemCount: 2,
+      },
+    } as never);
+
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).resolves.toEqual({
+    messages: [pageMessage('msg_older'), pageMessage('msg_newer_a'), pageMessage('msg_newer_b')],
+    omittedItemCount: 3,
+  });
+  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(1, session.sessionId, session.userId, {
+    limit: 100,
+  });
+  expect(fetchSessionMessagesPage).toHaveBeenNthCalledWith(2, session.sessionId, session.userId, {
+    limit: 100,
+    before: 'older',
+  });
+});
+
+it('returns null when paged ingest history has no session', async () => {
+  jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+    kiloSessionId: session.sessionId,
+    history: null,
+  } as never);
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).resolves.toBeNull();
+});
+
+it('rejects a typed paged ingest history failure', async () => {
+  jest.mocked(fetchSessionMessagesPage).mockResolvedValue({
+    kiloSessionId: session.sessionId,
+    history: { kind: 'invalid_data' },
+  } as never);
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).rejects.toThrow(
+    'Session Ingest history read failed: invalid_data'
+  );
 });

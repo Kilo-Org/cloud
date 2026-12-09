@@ -3,6 +3,7 @@ import 'server-only';
 import {
   fetchNativeSnapshot,
   projectNativeSnapshot,
+  type NativeSnapshotProjection,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -15,7 +16,12 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { SignJWT } from 'jose';
 import { z } from 'zod';
-import { fetchSessionSnapshot } from '@/lib/session-ingest-client';
+import {
+  fetchSessionMessagesPage,
+  fetchSessionSnapshot,
+  type SessionMessage,
+  type SessionSnapshot,
+} from '@/lib/session-ingest-client';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 
 type TranscriptSession = {
@@ -24,6 +30,19 @@ type TranscriptSession = {
   organizationId: string | null;
   version: number;
 };
+
+/**
+ * A transcript read from one of its two mirrors. `null` means the session is
+ * gone (deleted in session sync, or unknown to session ingest); an empty
+ * `messages` array is a real, readable-session answer and never a tombstone.
+ */
+export type SessionTranscript =
+  | {
+      source: 'sync';
+      messages: NativeSnapshotProjection['messages'];
+      incompleteMessageCount: number;
+    }
+  | { source: 'ingest'; messages: SessionSnapshot['messages'] };
 
 const syncErrorSchema = z.object({ error: z.object({ code: z.string() }) });
 
@@ -74,7 +93,9 @@ async function fetchSyncedTranscript({ sessionId, userId, organizationId }: Tran
   );
 }
 
-export async function fetchSessionTranscript(session: TranscriptSession) {
+export async function fetchSessionTranscript(
+  session: TranscriptSession
+): Promise<SessionTranscript | null> {
   if (session.version === CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2 && SESSION_SYNC_WORKER_URL) {
     try {
       const snapshot = await fetchSyncedTranscript(session);
@@ -94,4 +115,47 @@ export async function fetchSessionTranscript(session: TranscriptSession) {
 
   const snapshot = await fetchSessionSnapshot(session.sessionId, session.userId);
   return snapshot ? { source: 'ingest' as const, messages: snapshot.messages } : null;
+}
+
+const INGEST_HISTORY_MAX_PAGES = 20;
+const INGEST_HISTORY_PAGE_LIMIT = 100;
+
+export type SessionIngestHistory = {
+  messages: SessionMessage[];
+  omittedItemCount: number;
+};
+
+/**
+ * Read the paged Session Ingest history the web and mobile transcripts use.
+ * The export snapshot the admin trace reads can be empty for a session whose
+ * native messages are materialized, so the admin falls back to `/messages`.
+ * Pages are newest-first and rows inside a page are oldest-first.
+ */
+export async function fetchSessionIngestHistory(
+  sessionId: string,
+  userId: string
+): Promise<SessionIngestHistory | null> {
+  const pages: SessionMessage[][] = [];
+  let omittedItemCount = 0;
+  let before: string | undefined;
+  let complete = false;
+  for (let pageIndex = 0; pageIndex < INGEST_HISTORY_MAX_PAGES; pageIndex += 1) {
+    const result = await fetchSessionMessagesPage(sessionId, userId, {
+      limit: INGEST_HISTORY_PAGE_LIMIT,
+      ...(before === undefined ? {} : { before }),
+    });
+    if (result === null || result.history === null) return null;
+    if ('kind' in result.history) {
+      throw new Error(`Session Ingest history read failed: ${result.history.kind}`);
+    }
+    pages.push(result.history.messages);
+    omittedItemCount += result.history.omittedItemCount;
+    if (result.history.nextCursor === null) {
+      complete = true;
+      break;
+    }
+    before = result.history.nextCursor;
+  }
+  if (!complete) throw new Error('Session Ingest history exceeds the admin read cap');
+  return { messages: pages.reverse().flat(), omittedItemCount };
 }

@@ -1,5 +1,7 @@
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
+const mockFetchSessionMessagesPage = jest.fn();
+const mockFetchCloudAgentSessionHistory = jest.fn();
 const mockRedisGet = jest.fn();
 const mockRedisSet = jest.fn();
 
@@ -14,6 +16,11 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
 
 jest.mock('@/lib/session-ingest-client', () => ({
   fetchSessionSnapshot: (...args: unknown[]) => mockFetchSessionSnapshot(...args),
+  fetchSessionMessagesPage: (...args: unknown[]) => mockFetchSessionMessagesPage(...args),
+}));
+
+jest.mock('@/lib/cloud-agent-session-history', () => ({
+  fetchCloudAgentSessionHistory: (...args: unknown[]) => mockFetchCloudAgentSessionHistory(...args),
 }));
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -44,6 +51,8 @@ describe('admin.sessionTraces authorization', () => {
   beforeEach(() => {
     mockGetBlobContent.mockReset();
     mockFetchSessionSnapshot.mockReset();
+    mockFetchSessionMessagesPage.mockReset();
+    mockFetchCloudAgentSessionHistory.mockReset();
     mockRedisGet.mockReset();
     mockRedisSet.mockReset();
     windows = new Map();
@@ -508,6 +517,117 @@ describe('admin.sessionTraces authorization', () => {
         },
       ],
       format: 'v2',
+    });
+  });
+
+  test('getMessages falls back to Cloud Agent history when the v2 mirrors have no messages', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    const cloudAgentSessionId = `workspace_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: cloudAgentSessionId,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    const message = {
+      info: { id: 'message-1', sessionID: sessionId, role: 'user' },
+      parts: [],
+    };
+    mockFetchCloudAgentSessionHistory.mockResolvedValue({
+      messages: [message],
+      omittedItemCount: 2,
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({
+      messages: [message],
+      incompleteMessageCount: 2,
+      format: 'v2',
+    });
+    expect(mockFetchCloudAgentSessionHistory).toHaveBeenCalledWith({
+      ownerUserId: owner.id,
+      organizationId: null,
+      cloudAgentSessionId,
+      kiloSessionId: sessionId,
+    });
+  });
+
+  test('getMessages reads the paged ingest history for a CLI session with an empty export', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    const message = {
+      info: { id: `msg_${'a'.repeat(26)}`, sessionID: sessionId, role: 'user' },
+      parts: [],
+    };
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: sessionId,
+      history: { messages: [message], nextCursor: null, omittedItemCount: 1 },
+    });
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({
+      messages: [message],
+      incompleteMessageCount: 1,
+      format: 'v2',
+    });
+    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, owner.id, {
+      limit: 100,
+    });
+    expect(mockFetchCloudAgentSessionHistory).not.toHaveBeenCalled();
+  });
+
+  test('getMessages does not read Cloud Agent history for a deleted session', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockResolvedValue(null);
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toEqual({ messages: [], format: 'v2' });
+    expect(mockFetchCloudAgentSessionHistory).not.toHaveBeenCalled();
+  });
+
+  test('getMessages surfaces an unreadable transcript instead of an empty session', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID()}`;
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: owner.id,
+      cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Session Ingest is unavailable'));
+    mockFetchCloudAgentSessionHistory.mockResolvedValue(null);
+
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).rejects.toMatchObject({
+      code: 'BAD_GATEWAY',
+      message: 'Failed to load the session transcript',
     });
   });
 

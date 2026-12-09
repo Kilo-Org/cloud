@@ -519,6 +519,52 @@ describe('session share tokens', () => {
     });
   });
 
+  it('keeps a frozen hosted share untitled when it published no title', async () => {
+    const selectResult = vi
+      .fn<() => Promise<unknown[]>>()
+      .mockResolvedValueOnce([
+        {
+          sessionId: SESSION_ID,
+          kiloUserId: 'usr_123',
+          organizationId: null,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          // A rename after publication would update this legacy copy.
+          title: 'Renamed after publish',
+          ownerName: 'Shared owner',
+          gitUrl: null,
+          gitBranch: null,
+          createdAt: '2026-08-19T10:00:00.000Z',
+        },
+      ])
+      .mockResolvedValue([]);
+    const select = {
+      from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
+      where: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => select) } as never);
+
+    const token = await signSessionShareToken(
+      makeEnv(),
+      {
+        sessionId: SESSION_ID,
+        publicId: PUBLIC_ID,
+        include_new_messages: false,
+        syncRevision: 4,
+      },
+      FIXED_CLOCK
+    );
+
+    await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).resolves.toMatchObject({
+      hosted: true,
+      title: null,
+      includeNewMessages: false,
+      syncRevision: 4,
+    });
+  });
+
   it('keeps a version-1 hosted link a live share', async () => {
     const selectResult = vi.fn(async () => [
       {

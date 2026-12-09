@@ -1840,7 +1840,10 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   });
 
   const publicId = crypto.randomUUID();
+  // A hosted share keeps its transcript in Session Sync, so it never wakes or creates the ingest
+  // object, neither for a frozen snapshot nor for cleanup.
   const removeSnapshot = async () => {
+    if (hosted) return;
     try {
       await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
         publicId
@@ -1877,7 +1880,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   // a snapshot or signing failure leaves the previous generation untouched.
   let sharedAt = Date.now();
   try {
-    if (!shareOptions.data.include_new_messages) {
+    if (!hosted && !shareOptions.data.include_new_messages) {
       sharedAt = await getSessionIngestDO(c.env, {
         kiloUserId,
         sessionId: parsed.data,
@@ -2044,7 +2047,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
   const previousPublicId = sharedSession.publicId;
-  if (previousPublicId) {
+  if (previousPublicId && !hosted) {
     try {
       await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
         previousPublicId

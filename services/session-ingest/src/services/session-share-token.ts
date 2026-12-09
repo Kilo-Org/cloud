@@ -369,7 +369,9 @@ export async function resolveSessionShareToken(
   ]);
   return {
     ...resolved,
-    title: title ?? resolved.title,
+    // A frozen hosted share never falls back to a live or legacy title: a publication without a
+    // title stays untitled even after a rename.
+    title: includeNewMessages ? (title ?? resolved.title) : title,
     gitUrl: repository?.gitUrl ?? resolved.gitUrl,
     gitBranch: repository?.gitBranch ?? resolved.gitBranch,
   };

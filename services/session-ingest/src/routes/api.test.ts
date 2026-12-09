@@ -97,6 +97,7 @@ type TestBindings = {
   SESSION_SHARE_TOKEN_MIN_IAT: string;
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  SESSION_SYNC?: Fetcher;
 };
 
 function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
@@ -1088,6 +1089,56 @@ describe('api routes', () => {
     expect(response.status).toBe(200);
     expect(ingestStub.deleteShareInfo).toHaveBeenCalledExactlyOnceWith('previous-generation');
     expect(fns.selectFor).toHaveBeenCalledWith('update');
+  });
+
+  it('POST /session/:sessionId/share never wakes the ingest object for a hosted share', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([
+      {
+        organizationId: null,
+        sessionManifest: [
+          {
+            sessionId: 'ses_12345678901234567890123456',
+            cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+            createdAt: '2026-08-19T10:00:00.000Z',
+          },
+        ],
+      },
+    ]);
+    vi.mocked(getSessionIngestDO).mockImplementation(() => {
+      throw new Error('The ingest object must not be touched for a hosted share');
+    });
+    const sessionSync = {
+      fetch: async () =>
+        Response.json({
+          version: 1,
+          sessionID: 'ses_12345678901234567890123456',
+          deleted: false,
+          position: 0,
+          revision: 4,
+        }),
+    } as unknown as Fetcher;
+
+    const env = makeTestEnv({
+      SESSION_SYNC: sessionSync,
+      STS: testSts({
+        SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+        NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes',
+      }),
+    });
+    const response = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/share', { method: 'POST' }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { share_token: string };
+    await expect(verifySessionShareToken(env, body.share_token)).resolves.toMatchObject({
+      include_new_messages: false,
+      sync_revision: 4,
+    });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 
   it('POST /session/:sessionId/share returns 413 before rotation for an oversized snapshot', async () => {

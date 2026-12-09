@@ -172,6 +172,29 @@ describe('passkey step-up page', () => {
     expect(calls.map(call => call.method)).toEqual(['readSession']);
   });
 
+  it('answers a retryable options store failure with 503', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw new IdentityStoreError('retryable', {
+          sqlState: '08006',
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ECONNRESET',
+        });
+      },
+    });
+    const response = await handlePasskeyOptions(
+      pageJson(
+        '/signin/passkey/options',
+        { ceremony: 'step_up', expectedSessionId: crypto.randomUUID() },
+        { cookie: COOKIE }
+      ),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+  });
+
   it('refuses passkey verification for a session the page did not name', async () => {
     const live = session();
     const { deps, calls } = fakeSignIn({ readSession: async () => live });

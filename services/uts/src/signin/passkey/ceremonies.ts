@@ -167,15 +167,6 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const { ceremony } = body;
   const sessionTokenHash = ceremony === 'sign_in' ? null : await sessionHashOf(request);
   if (ceremony !== 'sign_in' && sessionTokenHash === null) return refused('no_session');
-  // The page named the session it was rendered for: the cookie must still be that session
-  // before any challenge is issued.
-  if (body.ceremony === 'step_up' && body.expectedSessionId !== undefined) {
-    if (sessionTokenHash === null) return refused('no_session');
-    const session = await deps.signIn(store => store.readSession(sessionTokenHash));
-    if (session === null || session.sessionId !== body.expectedSessionId) {
-      return refused('session_mismatch');
-    }
-  }
   if (ceremony === 'sign_in') {
     const address = requestNetwork(request).clientIp;
     const autofill = 'autofill' in body && body.autofill === true;
@@ -188,6 +179,15 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const challenge = await newChallenge();
 
   try {
+    // The page named the session it was rendered for: the cookie must still be that session
+    // before any challenge is issued.
+    if (body.ceremony === 'step_up' && body.expectedSessionId !== undefined) {
+      if (sessionTokenHash === null) return refused('no_session');
+      const session = await deps.signIn(store => store.readSession(sessionTokenHash));
+      if (session === null || session.sessionId !== body.expectedSessionId) {
+        return refused('session_mismatch');
+      }
+    }
     const created = await deps.signIn(async store =>
       store.createChallenge({
         ceremony,

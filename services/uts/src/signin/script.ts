@@ -691,8 +691,11 @@ const SCRIPT = `'use strict';
       try {
         verified = await assertion('step_up', { expectedSessionId });
       } catch (error) {
-        // Another tab replaced the issuer cookie: this page's session is gone.
-        if (error instanceof Error && error.message === 'session_mismatch') {
+        // Another tab replaced or cleared the issuer cookie: this page's session is gone.
+        if (
+          error instanceof Error &&
+          (error.message === 'session_mismatch' || error.message === 'no_session')
+        ) {
           fail();
           return;
         }

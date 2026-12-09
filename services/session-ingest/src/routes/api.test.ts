@@ -5520,6 +5520,55 @@ describe('api routes', () => {
     expect(fns.selectFor).toHaveBeenCalledWith('update');
   });
 
+  it('keeps the committed unshare success and warns without identifiers when snapshot cleanup fails', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const livePublicId = 'live-shared-generation';
+    // The legacy row exists with no public_id; the live generation comes from the share table.
+    fns.selectResult
+      .mockResolvedValueOnce([{ publicId: null }])
+      .mockResolvedValueOnce([{ publicId: livePublicId }]);
+    const ingestStub = {
+      deleteShareInfo: vi.fn(async (..._args: unknown[]) => {
+        throw new Error(`snapshot cleanup failed for usr_test ${sessionId}`);
+      }),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/unshare`, { method: 'POST' }),
+        makeTestEnv()
+      );
+
+      // The revocation committed, so the caller still sees success.
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toEqual({ success: true });
+      expect(ingestStub.deleteShareInfo).toHaveBeenCalledExactlyOnceWith(livePublicId);
+      expect(fns.update).toHaveBeenCalled();
+      expect(warnSpy.mock.calls).toStrictEqual([
+        ['share_snapshot_cleanup_failed', { stage: 'unshare' }],
+      ]);
+      const logged = [...errorSpy.mock.calls, ...warnSpy.mock.calls, ...logSpy.mock.calls]
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain('snapshot cleanup failed');
+    } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
   it('answers a retryable 503 with one fixed log line when unshare authorization cannot read', async () => {
     const { db } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);

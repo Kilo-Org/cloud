@@ -2211,11 +2211,10 @@ api.post('/session/:sessionId/unshare', async c => {
       await getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }).deleteShareInfo(
         previousPublicId
       );
-    } catch (error) {
-      console.warn('Failed to clear share snapshot after unshare', {
-        sessionId: parsed.data,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      // The revocation is committed, so the retired snapshot is unreachable and the caller still
+      // gets its success. Record only the fixed failure: no identifier and no error text.
+      console.warn('share_snapshot_cleanup_failed', { stage: 'unshare' });
     }
   }
 

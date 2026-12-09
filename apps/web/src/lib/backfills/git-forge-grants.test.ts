@@ -251,6 +251,7 @@ async function insertGitlabConfig(input: {
   owner: { type: 'user'; id: string } | { type: 'org'; id: string };
   createdByUserId: string;
   integrationType?: 'oauth' | 'pat';
+  authorizedByUserId?: string;
   metadata?: Record<string, unknown>;
   createdAt?: string;
 }) {
@@ -293,6 +294,7 @@ async function insertGitlabConfig(input: {
         provider_subject_id: '98',
         provider_subject_login: 'octocat',
         access_token_encrypted: 'synthetic-oauth-envelope',
+        authorized_by_user_id: input.authorizedByUserId ?? null,
         credential_version: 1,
       })
       .returning({ id: platform_oauth_credentials.id });
@@ -2116,12 +2118,12 @@ describe('runGitForgeGrantsBackfill — round-6 regressions', () => {
       kilo_user_id: author.id,
       role: 'member',
     });
-    const { configId, integrationId, credentialId } = await insertGitlabConfig({
+    const { configId, integrationId, oauthCredentialId } = await insertGitlabConfig({
       owner: { type: 'org', id: organization.id },
       createdByUserId: creator.id,
       authorizedByUserId: author.id,
     });
-    const connectionKey = `gitlab:${integrationId}:oauth:${credentialId}:v1`;
+    const connectionKey = `gitlab:${integrationId}:oauth:${oauthCredentialId}:v1`;
     const oldGrantId = randomUUID();
     const { store, entries } = testIntentStore();
     // Tick 1 had selected the creator while the author was absent and left an ambiguous intent.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bindWithinDeadline,
   createHostedLeaseCoordinator,
   uploadLeaseAction,
   uploadLeaseFromBind,
@@ -278,5 +279,56 @@ describe('upload lease bind decision', () => {
     expect(
       uploadLeaseFromBind({ verified, result: { kind: 'unavailable' }, leaseConfigured: false })
     ).toEqual({ kind: 'omit' });
+  });
+});
+
+describe('bounded lease binds for one sandbox hello', () => {
+  it('finishes several stalled binds at one shared deadline and skips the rest', async () => {
+    const startedAt = Date.now();
+    const started: number[] = [];
+    const items = [1, 2, 3, 4, 5, 6, 7, 8];
+    const result = await bindWithinDeadline({
+      items,
+      deadlineAt: startedAt + 60,
+      concurrency: 4,
+      // Each bind "stalls" for its whole remaining budget, as a slow Session Sync would.
+      bind: async (item, timeoutMs) => {
+        started.push(item);
+        await new Promise(resolve => setTimeout(resolve, timeoutMs));
+      },
+    });
+    const elapsed = Date.now() - startedAt;
+    // One deadline covers the hello, not one timeout per chat (8 x 60 ms serially).
+    expect(elapsed).toBeLessThan(200);
+    expect(result.started).toBe(4);
+    expect(result.skipped).toBe(4);
+    expect(started).toEqual([1, 2, 3, 4]);
+  });
+
+  it('binds every chat when the deadline allows it and gives each the remaining budget', async () => {
+    const startedAt = Date.now();
+    const budgets: number[] = [];
+    const result = await bindWithinDeadline({
+      items: ['a', 'b', 'c'],
+      deadlineAt: startedAt + 1_000,
+      bind: async (_item, timeoutMs) => {
+        budgets.push(timeoutMs);
+      },
+    });
+    expect(result).toEqual({ started: 3, skipped: 0 });
+    expect(budgets).toHaveLength(3);
+    expect(budgets.every(budget => budget > 0 && budget <= 1_000)).toBe(true);
+  });
+
+  it('never rejects the hello when one chat bind fails', async () => {
+    await expect(
+      bindWithinDeadline({
+        items: [1, 2, 3],
+        deadlineAt: Date.now() + 1_000,
+        bind: async item => {
+          if (item === 2) throw new Error('bind failed');
+        },
+      })
+    ).resolves.toEqual({ started: 3, skipped: 0 });
   });
 });

@@ -234,9 +234,10 @@ import {
   type SandboxKind,
 } from '../../sandbox-placement.js';
 import { sessionDoName } from '../../session-identity.js';
-import type {
-  HostedLeaseDecision,
-  SessionSyncLeaseBindResult,
+import {
+  bindWithinDeadline,
+  type HostedLeaseDecision,
+  type SessionSyncLeaseBindResult,
 } from '../../session-sync-hosted-lease.js';
 import { logger } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
@@ -6974,22 +6975,40 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (incarnation === null) return;
     const ownerId = await this.requireOwner();
     if (ownerId === null) return;
-    for (const route of await listRoutes(this.db)) {
-      await this.bindSessionLease(ownerId, route.sessionId, incarnation);
+    const routes = await listRoutes(this.db);
+    // One shared deadline for the whole hello: a multi-chat worktree binds its chats with
+    // bounded concurrency, and a slow Session Sync cannot delay readiness by one timeout per
+    // chat. A route not reached in time stays unbound and retries on its next upload.
+    const { skipped } = await bindWithinDeadline({
+      items: routes,
+      deadlineAt: Date.now() + SESSION_SYNC_LEASE_BIND_MS,
+      bind: (route, timeoutMs) =>
+        this.bindSessionLease(ownerId, route.sessionId, incarnation, timeoutMs),
+    });
+    if (skipped > 0) {
+      logger
+        .withFields({
+          logTag: 'session_sync_lease_bind_deadline',
+          allocationId: incarnation.allocationID,
+          skipped,
+          routeCount: routes.length,
+        })
+        .info('Session Sync lease binds left for later uploads after the hello deadline');
     }
   }
 
   private async bindSessionLease(
     ownerId: string,
     sessionId: string,
-    incarnation: SessionSyncIncarnation
+    incarnation: SessionSyncIncarnation,
+    timeoutMs = SESSION_SYNC_LEASE_BIND_MS
   ): Promise<HostedLeaseDecision> {
     const peer = this.sessionPeerFor(ownerId, sessionId);
     if (peer === null) return { kind: 'unavailable', code: 'peer_unavailable' };
     try {
       const decision = await withTimeout(
         peer.ensureHostedLease(incarnation),
-        SESSION_SYNC_LEASE_BIND_MS,
+        timeoutMs,
         'Session Sync lease bind timed out'
       );
       if (decision.kind === 'unavailable') {

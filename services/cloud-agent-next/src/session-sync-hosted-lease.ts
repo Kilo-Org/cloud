@@ -271,3 +271,50 @@ export function uploadLeaseFromBind(input: {
     ? { kind: 'attach', producerEpoch: input.result.producerEpoch }
     : { kind: 'omit' };
 }
+
+/** How many chats one sandbox hello binds at once. */
+export const SESSION_SYNC_LEASE_BIND_CONCURRENCY = 4;
+
+/**
+ * Runs `bind` for as many items as one shared deadline allows, at most `concurrency` at a time,
+ * giving each call the remaining budget. Items not started before the deadline are skipped and
+ * stay unbound; their next upload retries them lazily. A failed bind is the caller's to log and
+ * never rejects this loop, so a slow or failing Session Sync cannot block or fail sandbox
+ * readiness for more than one deadline.
+ */
+export async function bindWithinDeadline<T>(input: {
+  items: readonly T[];
+  deadlineAt: number;
+  concurrency?: number;
+  bind: (item: T, timeoutMs: number) => Promise<unknown>;
+  now?: () => number;
+}): Promise<{ started: number; skipped: number }> {
+  const now = input.now ?? Date.now;
+  const concurrency = Math.max(1, input.concurrency ?? SESSION_SYNC_LEASE_BIND_CONCURRENCY);
+  let next = 0;
+  let started = 0;
+  let skipped = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const index = next;
+      next += 1;
+      const item = input.items[index];
+      if (item === undefined) return;
+      const remaining = Math.max(0, input.deadlineAt - now());
+      if (remaining <= 0) {
+        skipped += 1;
+        continue;
+      }
+      started += 1;
+      try {
+        await input.bind(item, remaining);
+      } catch {
+        // The bind logs its own failure; one chat must not reject the shared loop.
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, input.items.length) }, () => worker())
+  );
+  return { started, skipped };
+}

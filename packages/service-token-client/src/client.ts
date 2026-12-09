@@ -184,7 +184,15 @@ export function createServiceTokens(
     const key = `${target.audience} ${target.scope}`;
     let entry = entries.get(key);
     if (entry === undefined) {
-      entry = { target, held: null, denied: null, fetch: { state: 'idle' }, appliedId: 0 };
+      // Snapshot, never the caller's object: a caller mutating its request during the batch
+      // window must not rewrite the entry already cached under the original audience and scope.
+      entry = {
+        target: { audience: target.audience, scope: target.scope },
+        held: null,
+        denied: null,
+        fetch: { state: 'idle' },
+        appliedId: 0,
+      };
       entries.set(key, entry);
     }
     return entry;

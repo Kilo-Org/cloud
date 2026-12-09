@@ -13,27 +13,12 @@ import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import type { PolicyIndex } from '../policy/load';
-import { cloudflareDeployGrant, type CloudflareDeployGrant } from '../policy/schema';
+import { cloudflareDeployGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
   status: 'unavailable',
   retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
 } as const;
-
-/**
- * The grant a mint RPC carries. A scoped mint needs `scriptTags` so the object can resolve the
- * Worker. An unscoped mint leaves them out: a new HTTP Worker must not hand a previous active
- * deploy-token object (whose strict schema predates `scriptTags`) a field it rejects, or a
- * rolling deploy would answer 503 until every object runs the new code.
- */
-export function deployTokenGrantForRpc(
-  grant: CloudflareDeployGrant,
-  script: string | undefined
-): CloudflareDeployGrant {
-  const rpcGrant = { ...grant };
-  if (script === undefined) delete rpcGrant.scriptTags;
-  return rpcGrant;
-}
 
 /** Audits a refused deploy token or revoke after the response (one denial-object hop at most). */
 export function recordDeployTokenDenial(
@@ -92,6 +77,12 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
+  // A policy that maps scripts grants only per-Worker tokens. A request that names none must
+  // never fall back to the account-wide `Workers Scripts Write` set.
+  if (grant.scriptTags !== undefined && parsed.data.script === undefined) {
+    recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
+    return { status: 'denied', reason: 'script_not_allowed' };
+  }
 
   const requestedAt = Date.now();
   const result = await callCiObject({
@@ -101,7 +92,7 @@ export async function serveDeployToken(
       await getDeployTokenStub(env, config).mint({
         environment: config.environment,
         caller: auditCaller,
-        grant: deployTokenGrantForRpc(grant, parsed.data.script),
+        grant,
         ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
         requestedAt,
       }),

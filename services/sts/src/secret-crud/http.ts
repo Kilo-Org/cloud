@@ -1,6 +1,7 @@
 import {
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
   ServiceTokenClaimsSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   secretCrudResultHttpStatus,
@@ -8,6 +9,7 @@ import {
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
+import { inspectBearerScope, type WaitUntil } from '@kilocode/verify';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import { getBundleStub, getRefresherStub, getSecretCrudStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
@@ -34,7 +36,12 @@ function clientFor(env: Env, config: StsConfig): InfisicalClient | null {
   if (crudClient === null || crudClient.identityId !== config.crud.identityId) {
     crudClient = {
       identityId: config.crud.identityId,
-      client: new InfisicalClient(config.crud, () => signManagerAssertion(env, config, 'crud')),
+      // A Worker-scope client serves unrelated requests: never share one caller's login.
+      client: new InfisicalClient(
+        config.crud,
+        () => signManagerAssertion(env, config, 'crud'),
+        { sharePendingLogin: false }
+      ),
     };
   }
   return crudClient.client;
@@ -96,6 +103,7 @@ export async function handleSecretCrudRequest(params: {
   policies: PolicyIndex;
   tokenJwks: readonly TokenJwk[] | null;
   bodyText: string | null;
+  waitUntil: WaitUntil;
 }): Promise<Response> {
   const { request, env, config } = params;
   const pathname = new URL(request.url).pathname as SecretCrudPath;
@@ -114,7 +122,20 @@ export async function handleSecretCrudRequest(params: {
   if (!(await verifyWorkloadToken(workloadToken, config, params.tokenJwks))) {
     return json({ status: 'identity_rejected' });
   }
-  const staffResult = await verifyUtsStaffToken(staffToken, config);
+  // The scope is read without its signature only to pick the verifier route; the verifier
+  // re-checks it from the signed claims, and the route gate in `serve.ts` enforces the exact
+  // scope each path accepts.
+  const presented = inspectBearerScope(`Bearer ${staffToken}`)?.scopeHint;
+  if (presented !== STS_SECRET_CRUD.scope && presented !== STS_SECRET_CRUD_APPROVE.scope) {
+    return json({ status: 'identity_rejected' });
+  }
+  const staffResult = await verifyUtsStaffToken(
+    staffToken,
+    env,
+    config,
+    presented,
+    params.waitUntil
+  );
   if (!staffResult.ok) {
     return json(
       staffResult.kind === 'unavailable'

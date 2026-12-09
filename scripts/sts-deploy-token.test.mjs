@@ -222,6 +222,30 @@ test('mint masks the token first, then writes the id and the token', async () =>
   assert.equal(result.requests.length, 3);
 });
 
+test('mint names the Worker in the body when STS_DEPLOY_SCRIPT is set', async () => {
+  const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
+    env: { STS_DEPLOY_SCRIPT: 'bouncer-watch' },
+  });
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(result.written, `token_id=${TOKEN_ID}\ntoken=${TOKEN}\n`);
+  assert.deepEqual(
+    result.requests.map(request => request.body),
+    ['', '{"script":"bouncer-watch"}', '']
+  );
+  assertNoLeak(result);
+});
+
+test('mint refuses an invalid STS_DEPLOY_SCRIPT before any request', async () => {
+  for (const script of ['Bouncer', 'bouncer watch', '-bouncer', 'a'.repeat(64), 'bouncer/']) {
+    const result = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
+      env: { STS_DEPLOY_SCRIPT: script },
+    });
+    assert.equal(result.code, 1, script);
+    assert.match(errorLine(result.stdout), /STS_DEPLOY_SCRIPT must be a Worker name/, script);
+    assert.deepEqual(result.requests, [], script);
+  }
+});
+
 test('mint retries verification without minting another token', async () => {
   const answers = stsAnswers(MINT_PATH, 200, ISSUED);
   let polls = 0;

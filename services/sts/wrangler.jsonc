@@ -44,6 +44,17 @@
       "custom_domain": true,
     },
   ],
+  // The UTS verifier sources (staff tokens): the key set and the signed revocation feed. STS
+  // reads the verifier methods only; the feed admits this deployed name in production
+  // (services/uts-feed/src/reader.ts).
+  "services": [
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "sts" },
+    },
+  ],
   "vars": {
     "STS_ENVIRONMENT": "production",
     "STS_ISSUER": "https://sts.kiloapps.io",
@@ -128,6 +139,15 @@
           "custom_domain": true,
         },
       ],
+      // The staging feed deployment, under this block's own deployed name.
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-staging",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "sts-staging" },
+        },
+      ],
       "vars": {
         "STS_ENVIRONMENT": "staging",
         "STS_ISSUER": "https://sts-staging.kiloapps.io",
@@ -184,6 +204,15 @@
       "triggers": { "crons": [] },
       "workers_dev": false,
       "routes": [],
+      // The local feed deployment only, under this block's own deployed name.
+      "services": [
+        {
+          "binding": "UTS_FEED",
+          "service": "uts-feed-local",
+          "entrypoint": "FeedReader",
+          "props": { "caller": "sts-local" },
+        },
+      ],
       "vars": {
         "STS_ENVIRONMENT": "staging",
         // Its own loopback issuer: the local run signs with its own keys, never the hosted ones.

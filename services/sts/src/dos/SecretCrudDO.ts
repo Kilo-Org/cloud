@@ -630,12 +630,13 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
+    superAdmins: readonly string[];
   }): Promise<CrudDoResult> {
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#checkChallenge({ ...params, decision: 'approve' });
     if (refusal !== null) return { ok: false, reason: refusal };
-    const result = applyApproval(row, params.approverSub, params.now);
+    const result = applyApproval(row, params.approverSub, params.now, params.superAdmins);
     if (!result.ok) {
       // A presented decision still burns its challenge and jti, as before.
       this.ctx.storage.transactionSync(() => this.#spendChallenge(params));
@@ -682,10 +683,17 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
+    superAdmins: readonly string[];
   }): Promise<CrudDoResult> {
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyOpenSlot(row, params.requesterSub, params.slotTokenHash, params.now);
+    const result = applyOpenSlot(
+      row,
+      params.requesterSub,
+      params.slotTokenHash,
+      params.now,
+      params.superAdmins
+    );
     if (!result.ok) return result;
     // The slot token (and its hash) never enters the record: the opening alone is named.
     await this.#commitAudit(
@@ -700,10 +708,17 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
+    superAdmins: readonly string[];
   }): Promise<CrudDoResult> {
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyConsumeSlot(row, params.requesterSub, params.slotTokenHash, params.now);
+    const result = applyConsumeSlot(
+      row,
+      params.requesterSub,
+      params.slotTokenHash,
+      params.now,
+      params.superAdmins
+    );
     if (!result.ok) return result;
     // The claim and its audit row commit atomically BEFORE the Worker may call
     // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
@@ -721,6 +736,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     attemptId: string;
     deadlineMs: number;
     now: number;
+    superAdmins: readonly string[];
   }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
     // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
     // check and the transition: a stale caller-supplied `now` can never claim an
@@ -729,7 +745,13 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (now >= params.deadlineMs) return { ok: false, deadlineExceeded: true };
     const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyClaimDelete(row, params.requesterSub, now, params.attemptId);
+    const result = applyClaimDelete(
+      row,
+      params.requesterSub,
+      now,
+      params.attemptId,
+      params.superAdmins
+    );
     if (!result.ok) return result;
     await this.#commitAudit(
       [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
@@ -802,6 +824,11 @@ export class SecretCrudDO extends DurableObject<Env> {
   }): Promise<CrudDoResult> {
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    // A terminal row is never overwritten: a lost reply from a committed execution makes the
+    // caller retry settlement, and that retry must not turn `executed` back into `failed`.
+    if (row.status !== 'executing') {
+      return { ok: false, reason: 'request_not_awaiting_write' };
+    }
     const next = applyFailed(row, params.failureCode, params.now);
     await this.#commitAudit(
       [

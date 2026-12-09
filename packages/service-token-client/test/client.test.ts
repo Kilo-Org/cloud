@@ -110,6 +110,21 @@ describe('first use', () => {
     expect(requests).toEqual([{ tokens: [WEB, INGEST] }]);
   });
 
+  it('a caller mutating its request during the batch window cannot poison the cached entry', async () => {
+    const { transport, requests } = scripted(issueAll());
+    const tokens = client(transport);
+    const target = { audience: 'web', scope: 'web:sts.canary' };
+    const read = tokens.get(target);
+    // The entry must snapshot the original pair: the batch sends after the window, and the
+    // answer is cached under the key it was created with.
+    target.audience = 'usage-ingest';
+    target.scope = 'usage-ingest:sts.canary';
+    expect(await settle(read)).toBe('web:sts.canary#1');
+    expect(requests).toEqual([{ tokens: [WEB] }]);
+    expect(await tokens.get(WEB)).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
   it('a read after the window opens a new call', async () => {
     const { transport, requests } = scripted(issueAll());
     const tokens = client(transport);

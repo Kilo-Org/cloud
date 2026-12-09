@@ -91,10 +91,14 @@ export function checkZeroPolicyRefs(
  * Whether one stored secret value references the delete target in any form the bundle
  * resolver or Infisical itself expands. The env-qualified form
  * `${<targetEnv>.<folder>.<key>}` counts from an entry in ANY environment (a cross-env
- * reference into the target). The bare forms (`${<key>}`, `${<folder>/<key>}`) name a
- * secret of the entry's own environment, so they count only when the entry sits in the
- * target environment. Any mention counts: deletion must be safe even where a reference
- * would currently be refused at serve time.
+ * reference into the target); the folder segments are normalized the way Infisical's
+ * `path.posix.join` normalizes them, so `${production..shared.KEY}` and
+ * `${production.workloads..web.KEY}` name `/shared` and `/workloads/web`. The bare forms
+ * (`${<key>}`, `${<folder>/<key>}`, `${<folder>.<key>}`) name a secret of the entry's own
+ * folder, so they count when the entry sits in the target environment; with
+ * `relativeToTargetFolder` they also count in any environment, for a folder the delete scan
+ * proved imports the target folder. Any mention counts: deletion must be safe even where a
+ * reference would currently be refused at serve time.
  */
 export function valueReferencesSecret(params: {
   entryEnvironmentSlug: string;
@@ -102,8 +106,16 @@ export function valueReferencesSecret(params: {
   targetEnvironmentSlug: string;
   targetFolder: string;
   targetKey: string;
+  relativeToTargetFolder?: boolean;
 }): boolean {
-  const { entryEnvironmentSlug, entry, targetEnvironmentSlug, targetFolder, targetKey } = params;
+  const {
+    entryEnvironmentSlug,
+    entry,
+    targetEnvironmentSlug,
+    targetFolder,
+    targetKey,
+    relativeToTargetFolder = false,
+  } = params;
   if (
     entryEnvironmentSlug === targetEnvironmentSlug &&
     entry.path === targetFolder &&
@@ -112,7 +124,7 @@ export function valueReferencesSecret(params: {
     return false;
   }
   if (!entry.value.includes('${')) return false;
-  if (entryEnvironmentSlug === targetEnvironmentSlug) {
+  if (entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder) {
     const needles = [
       `\${${targetKey}}`,
       `\${${targetFolder}/${targetKey}}`,
@@ -120,11 +132,21 @@ export function valueReferencesSecret(params: {
     ];
     if (needles.some(needle => entry.value.includes(needle))) return true;
   }
-  for (const match of entry.value.matchAll(/\$\{([^}]*)\}/g)) {
+  // `[^{}]*` never spans a `${`, so an unclosed earlier reference cannot swallow a later
+  // valid one.
+  for (const match of entry.value.matchAll(/\$\{([^{}]*)\}/g)) {
     const token = match[1];
-    if (entryEnvironmentSlug === targetEnvironmentSlug && token === targetKey) return true;
+    if (
+      (entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder) &&
+      token === targetKey
+    ) {
+      return true;
+    }
     if (!token.startsWith(`${targetEnvironmentSlug}.`)) continue;
-    const segments = token.slice(targetEnvironmentSlug.length + 1).split('.');
+    const segments = token
+      .slice(targetEnvironmentSlug.length + 1)
+      .split('.')
+      .filter(segment => segment.length > 0);
     if (segments.length < 2) continue;
     const referencedKey = segments[segments.length - 1];
     const referencedFolder = `/${segments.slice(0, -1).join('/')}`;

@@ -50,14 +50,19 @@ const PRODUCTION_READERS: Record<string, true> = {
   'user-data-export': true,
 };
 
-// The attribution Worker verifies user tokens: its verifier reads the key set, the feed head and
-// list, and the bootstrap, and nothing else. Widget-grant revocation status is not part of that
-// contract, so its name reads only these methods in production.
-const ATTRIBUTION_READER_METHODS: Record<string, true> = {
+// The attribution and STS Workers verify UTS tokens: their verifiers read the key set, the
+// feed head and list, and the bootstrap, and nothing else. Widget-grant revocation status is
+// not part of that contract, so their names read only these methods in production.
+const VERIFIER_READER_METHODS: Record<string, true> = {
   jwks: true,
   head: true,
   list: true,
   bootstrap: true,
+};
+
+const RESTRICTED_READERS: Record<string, true> = {
+  'kilo-ai-attribution': true,
+  sts: true,
 };
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
@@ -80,7 +85,7 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     if (
       this.env.UTS_ENVIRONMENT !== 'production' ||
       Object.hasOwn(PRODUCTION_READERS, caller) ||
-      (caller === 'kilo-ai-attribution' && Object.hasOwn(ATTRIBUTION_READER_METHODS, method))
+      (Object.hasOwn(RESTRICTED_READERS, caller) && Object.hasOwn(VERIFIER_READER_METHODS, method))
     ) {
       return true;
     }

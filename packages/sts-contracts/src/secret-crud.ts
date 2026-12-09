@@ -262,6 +262,8 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'slot_invalid',
   'request_not_pending',
   'request_not_awaiting_write',
+  'scope_mismatch',
+  'approver_revoked',
 ] as const;
 export type SecretCrudRefusalReason = (typeof SECRET_CRUD_REFUSAL_REASONS)[number];
 
@@ -299,12 +301,18 @@ export const SecretCrudResultSchema = z.discriminatedUnion('status', [
 ]);
 export type SecretCrudResult = z.infer<typeof SecretCrudResultSchema>;
 
-export function secretCrudResultHttpStatus(result: SecretCrudResult): 200 | 400 | 401 | 409 | 503 {
+export function secretCrudResultHttpStatus(
+  result: SecretCrudResult
+): 200 | 400 | 401 | 403 | 409 | 503 {
   switch (result.status) {
     case 'ok':
       return 200;
     case 'refused':
-      return 409;
+      // A wrong-scope token or a revoked approver is an authorization refusal, not a
+      // conflicting ledger state.
+      return result.reason === 'scope_mismatch' || result.reason === 'approver_revoked'
+        ? 403
+        : 409;
     case 'invalid_request':
       return 400;
     case 'identity_rejected':

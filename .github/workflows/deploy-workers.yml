@@ -177,6 +177,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: production
+          STS_DEPLOY_SCRIPT: ${{ inputs.pinned_worker }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       - name: Deploy and verify the pinned version
@@ -564,6 +565,7 @@ jobs:
         if: inputs.worker == 'services/cloud-agent-next'
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: cloud-agent-next
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # Temporary read-only R2 credentials for the runtime bucket, from the runtime token: this job
@@ -606,6 +608,24 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      - name: Resolve the Worker script name
+        env:
+          WORKER_DIR: ${{ inputs.worker }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { join } from "node:path";
+            import { jsoncToJson } from "./scripts/jsonc.mjs";
+            const name = JSON.parse(
+              jsoncToJson(readFileSync(join(process.env.WORKER_DIR, "wrangler.jsonc"), "utf8"))
+            ).name;
+            if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) {
+              console.error("::error::wrangler.jsonc has no valid top-level name");
+              process.exit(1);
+            }
+            console.log(`STS_DEPLOY_SCRIPT=${name}`);
+          ' >> "$GITHUB_ENV"
 
       - name: Get a deploy token from STS
         id: sts
@@ -852,6 +872,7 @@ jobs:
         if: matrix.worker == 'services/cloud-agent-next'
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: cloud-agent-next
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # Temporary read-only R2 credentials for the runtime bucket, from the runtime token: this job
@@ -894,6 +915,24 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      - name: Resolve the Worker script name
+        env:
+          WORKER_DIR: ${{ matrix.worker }}
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { join } from "node:path";
+            import { jsoncToJson } from "./scripts/jsonc.mjs";
+            const name = JSON.parse(
+              jsoncToJson(readFileSync(join(process.env.WORKER_DIR, "wrangler.jsonc"), "utf8"))
+            ).name;
+            if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) {
+              console.error("::error::wrangler.jsonc has no valid top-level name");
+              process.exit(1);
+            }
+            console.log(`STS_DEPLOY_SCRIPT=${name}`);
+          ' >> "$GITHUB_ENV"
 
       - name: Get a deploy token from STS
         id: sts
@@ -1102,6 +1141,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: session-ingest
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # The deployed version is a function of the uploaded script, the config
@@ -1233,6 +1273,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: session-sync
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # The deployed version is a function of the uploaded script, the config
@@ -1389,6 +1430,7 @@ jobs:
         id: sts_runtime
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: cloud-agent-next
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # Temporary read-only R2 credentials for the runtime bucket, from the runtime token: this job
@@ -1434,6 +1476,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: cloud-agent-next
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # The deployed version is a function of the uploaded script, the config
@@ -1593,6 +1636,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: sts
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # The deployed version is a function of the uploaded script, the config
@@ -1736,6 +1780,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: uts
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # The deployed version is a function of the uploaded script, the config
@@ -1864,6 +1909,7 @@ jobs:
         id: sts
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
+          STS_DEPLOY_SCRIPT: uts-feed
         run: bash scripts/ci/sts-deploy-token.sh mint
 
       # The deployed version is a function of the uploaded script, the config

@@ -38,7 +38,6 @@ import {
   MINTING_FOLDER,
   type CloudflareDeployPins,
 } from '../../src/constants';
-import { deployTokenGrantForRpc } from '../../src/deploy-tokens/serve';
 import {
   DeployTokenDO,
   deployTokenPolicies,
@@ -900,9 +899,22 @@ describe('mint', () => {
     });
   });
 
-  it('mints the account-wide permission set when the request names no Worker, even for a mapped policy', async () => {
+  it('refuses an unscoped mint on a policy that maps scripts, with no Cloudflare call', async () => {
     const cloudflare = installFakes(github);
-    expect((await mint(scriptedClaims(), '{}')).status).toBe(200);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The grant maps both Workers to tags, so only a per-Worker mint is possible: an omitted
+    // script must never fall back to the account-wide Workers Scripts Write set.
+    const { status, result } = await mint(scriptedClaims(), '{}');
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    expect(cloudflare.calls).toEqual([]);
+    const denials = (await flushedDenials()).map(event => event.data.attributes);
+    expect(denials.map(attributes => attributes.reason)).toEqual(['script_not_allowed']);
+  });
+
+  it('mints the account-wide permission set when the policy maps no scripts', async () => {
+    const cloudflare = installFakes(github);
+    expect((await mint(JOB_CLAIMS, '{}')).status).toBe(200);
     const body = cloudflare.creates()[0].body as { policies: unknown };
     expect(JSON.stringify(body.policies)).toContain(SCRIPTS_GROUP);
     expect(JSON.stringify(body.policies)).not.toContain(PER_WORKER_GROUP);
@@ -946,18 +958,26 @@ describe('mint', () => {
     ]);
   });
 
-  it('leaves scriptTags out of an unscoped mint RPC and keeps them for a scoped one', () => {
-    const scripted = authority.policies.get('staging', 'ci-deploy-scripted')?.dynamic[0];
-    if (scripted?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
-    const unscoped = deployTokenGrantForRpc(scripted, undefined);
-    expect(Object.hasOwn(unscoped, 'scriptTags')).toBe(false);
-    expect(unscoped).toMatchObject({
-      grant: 'cloudflare-deploy',
-      permissionSet: scripted.permissionSet,
-      permissionGroups: scripted.permissionGroups,
+  it('the object itself refuses a scripted grant that names no script', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const grant = authority.policies.get('staging', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const result = await getDeployTokenStub(env, config).mint({
+      environment: 'staging',
+      caller: {
+        workload: 'ci-deploy-scripted',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+      },
+      grant,
+      requestedAt: Date.now(),
     });
-    // A scoped mint needs the tags for the object to resolve the Worker.
-    expect(deployTokenGrantForRpc(scripted, 'bouncer').scriptTags).toEqual(scripted.scriptTags);
+    // Refused before any budget or Cloudflare hold; the strict object enforces the same rule
+    // as the HTTP route, so a direct RPC cannot mint the account-wide set either.
+    expect(result).toEqual({ status: 'refused', reason: 'script_not_allowed' });
+    expect(cloudflare.calls).toEqual([]);
   });
 
   it('refuses an inherited object key as a Worker name, with no Cloudflare call', async () => {
@@ -986,18 +1006,19 @@ describe('mint', () => {
     installFakes(github);
     const scoped = issued((await mint(scriptedClaims(), '{"script":"bouncer"}')).result);
     expect(await intendedScriptsOf(scoped.tokenId)).toEqual(['bouncer']);
-    const unscoped = issued((await mint(scriptedClaims('8002'), '{}')).result);
+    // The unscoped mint rides the policy without script tags; both of its Workers are covered.
+    const unscoped = issued((await mint(JOB_CLAIMS, '{}')).result);
     expect(await intendedScriptsOf(unscoped.tokenId)).toEqual(['bouncer', 'bouncer-watch']);
   });
 
   it('keeps the YAML permission-group order in an unscoped mint audit row', async () => {
     installFakes(github);
-    expect((await mint(scriptedClaims(), '{}')).status).toBe(200);
+    expect((await mint(JOB_CLAIMS, '{}')).status).toBe(200);
     const [minted] = await deployTokenEvents('minted');
     expect(minted.data.attributes.permissionGroups).toEqual([
-      ROUTES_GROUP,
       SCRIPTS_GROUP,
       CONTAINERS_GROUP,
+      ROUTES_GROUP,
     ]);
   });
 

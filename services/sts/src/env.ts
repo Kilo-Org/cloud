@@ -1,5 +1,6 @@
 import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
+import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import {
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
@@ -341,6 +342,11 @@ export type Env = {
   STS_GITHUB_APP_TOKEN_DO: DurableObjectNamespace<GithubAppTokenDO>;
   STS_DB_MIGRATION_LEASE_DO: DurableObjectNamespace<DbMigrationLeaseDO>;
   STS_SECRET_CRUD_DO: DurableObjectNamespace<SecretCrudDO>;
+  /**
+   * The `uts-feed` Worker's `FeedReader` entrypoint: the key set and signed revocation feed the
+   * staff-token verifier reads. Absent: every staff-token check answers unavailable.
+   */
+  UTS_FEED?: FeedReaderBinding;
   DB_MIGRATION_LEASE_APP?: Hyperdrive;
   DB_MIGRATION_LEASE_UTS?: Hyperdrive;
   AUDIT_QUEUE: Queue;

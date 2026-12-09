@@ -55,6 +55,19 @@ function refused(reason: SecretCrudRefusalReason): Transition {
   return { ok: false, reason };
 }
 
+/**
+ * Both stored approvals must still sit on the live super-admin allowlist: a vote cast by
+ * someone since removed must never gate an execution. Three call sites share this one rule.
+ */
+function approversStillAllowed(row: SecretChangeRow, superAdmins: readonly string[]): boolean {
+  return (
+    row.approver1Sub !== null &&
+    superAdmins.includes(row.approver1Sub) &&
+    row.approver2Sub !== null &&
+    superAdmins.includes(row.approver2Sub)
+  );
+}
+
 /** An execution left in flight past its slot window plus this grace is interrupted, not live. */
 export const EXECUTING_GRACE_MS = 15 * 60 * 1000;
 
@@ -84,11 +97,29 @@ export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRo
 export function applyApproval(
   input: SecretChangeRow,
   approverSub: string,
-  now: number
+  now: number,
+  superAdmins: readonly string[]
 ): Transition & { fullyApproved?: boolean } {
   const row = expireIfStale(input, now);
   if (row.status !== 'pending_approvals') return refused('request_not_pending');
   if (approverSub === row.requesterSub) return refused('self_approval');
+  if (!superAdmins.includes(approverSub)) return refused('not_super_admin');
+  if (row.approver1Sub !== null && !superAdmins.includes(row.approver1Sub)) {
+    // The first approval came from someone since removed from the allowlist: their vote is
+    // void. Record this valid approval in its place instead of granting quorum.
+    return {
+      ok: true,
+      fullyApproved: false,
+      row: {
+        ...row,
+        approver1Sub: approverSub,
+        approver1At: now,
+        approver2Sub: null,
+        approver2At: null,
+        updatedAt: now,
+      },
+    };
+  }
   if (row.approver1Sub === null) {
     return {
       ok: true,
@@ -136,16 +167,20 @@ export function applyOpenSlot(
   input: SecretChangeRow,
   sub: string,
   slotTokenHash: string,
-  now: number
+  now: number,
+  superAdmins: readonly string[]
 ): Transition {
   const row = expireIfStale(input, now);
   if (row.operation === 'delete') return refused('operation_mismatch');
   if (row.status === 'executing') return refused('already_executing');
-  // Non-renewable: one open per approved request, ever. A second open would let the
-  // requester probe /shared equality repeatedly under a single approval.
-  if (row.slotOpenCount >= 1) return refused('slot_consumed');
+  // Still one consumption per approval: a slot whose token was already claimed can never
+  // reopen. An unconsumed slot may be reopened, because a lost open-slot reply would
+  // otherwise strand both approvals; the newest hash replaces the old one atomically, so
+  // only the newest token ever works and the original 15-minute window is unchanged.
+  if (row.slotConsumedAt !== null) return refused('slot_consumed');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
+  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
   if (sub !== row.requesterSub) return refused('not_requester');
   return {
     ok: true,
@@ -168,13 +203,15 @@ export function applyConsumeSlot(
   input: SecretChangeRow,
   sub: string,
   slotTokenHash: string,
-  now: number
+  now: number,
+  superAdmins: readonly string[]
 ): Transition {
   const row = expireIfStale(input, now);
   if (row.operation === 'delete') return refused('operation_mismatch');
   if (row.status === 'executing') return refused('already_executing');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
+  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
   if (sub !== row.requesterSub) return refused('not_requester');
   if (row.slotTokenHash === null || row.slotTokenHash !== slotTokenHash) {
     return refused('slot_invalid');
@@ -191,13 +228,15 @@ export function applyClaimDelete(
   input: SecretChangeRow,
   sub: string,
   now: number,
-  attemptId: string
+  attemptId: string,
+  superAdmins: readonly string[]
 ): Transition {
   const row = expireIfStale(input, now);
   if (row.operation !== 'delete') return refused('operation_mismatch');
   if (row.status === 'executing') return refused('already_executing');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
+  if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
   if (sub !== row.requesterSub) return refused('not_requester');
   return {
     ok: true,

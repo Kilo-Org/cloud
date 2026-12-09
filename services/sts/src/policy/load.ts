@@ -48,7 +48,15 @@ export type PolicySnapshotEntry = {
 
 function dynamicKey(entry: DynamicGrant): string {
   if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
-    return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}`;
+    const defaultTimeout =
+      entry.defaultStatementTimeoutMs === undefined
+        ? ''
+        : `:defaultTimeout${entry.defaultStatementTimeoutMs}`;
+    const maxTimeout =
+      entry.maxStatementTimeoutMs === undefined
+        ? ''
+        : `:maxTimeout${entry.maxStatementTimeoutMs}`;
+    return `${entry.grant}:${entry.target}:${entry.ttlSeconds}:run${entry.maxPerRun}:hour${entry.maxPerHour}${defaultTimeout}${maxTimeout}`;
   }
   if (entry.grant === GITHUB_APP_TOKEN_GRANT) {
     const repositories = [...entry.repositories].sort().join('+');

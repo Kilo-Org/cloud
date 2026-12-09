@@ -392,6 +392,14 @@ export class DeployTokenDO extends DurableObject<Env> {
       return { status: 'refused', reason: 'not_configured' };
     }
     const { caller, grant } = input;
+    // A grant that maps scripts mints only for the named Worker. Refused before the budget and
+    // any Cloudflare hold, so the account-wide script group can never be handed out.
+    if (grant.scriptTags !== undefined && input.script === undefined) {
+      console.error('sts: deploy token refused: a scoped grant minted without a script', {
+        workload: caller.workload,
+      });
+      return { status: 'refused', reason: 'script_not_allowed' };
+    }
     // A request for one Worker's own scope fails closed: the grant must own that Worker's tag and
     // still declare the account-wide script group the mint replaces. Checked before the budget
     // and any Cloudflare hold, so a permanent refusal always answers 403 and logs.

@@ -3576,6 +3576,42 @@ test('every Worker deploy is STS-only, with no token switch or stored deploy sec
   }
 });
 
+// A policy that maps scripts mints only per-Worker tokens, so every mint names the Worker it
+// deploys; an omitted name would fall back to the account-wide Workers Scripts Write set.
+test('every deploy-workers mint names the Worker it deploys', () => {
+  const fixed = {
+    'deploy-pinned-version': '${{ inputs.pinned_worker }}',
+    'deploy-session-ingest-sts': 'session-ingest',
+    'deploy-session-sync-sts': 'session-sync',
+    'deploy-sts-first-sts': 'sts',
+    'deploy-uts-sts': 'uts',
+    'deploy-uts-feed-after-uts-sts': 'uts-feed',
+    'deploy-cloud-agent-after-dependencies-sts': 'cloud-agent-next',
+  };
+  for (const [id, script] of Object.entries(fixed)) {
+    const mints = workers.jobs[id].steps.filter(
+      step => step.run === 'bash scripts/ci/sts-deploy-token.sh mint'
+    );
+    assert.ok(mints.length > 0, `${id} mints`);
+    for (const mint of mints) {
+      assert.equal(mint.env.STS_DEPLOY_SCRIPT, script, `${id}: ${mint.id ?? mint.name}`);
+    }
+  }
+  // The manual and matrix jobs keep cloud-agent-next's runtime mint literal and resolve every
+  // other Worker's name from its own config before the deploy mint.
+  for (const id of ['deploy-manual-sts', 'deploy-changed-sts']) {
+    const steps = workers.jobs[id].steps;
+    const runtime = steps.findIndex(step => step.id === 'sts_runtime');
+    assert.equal(steps[runtime].env.STS_DEPLOY_SCRIPT, 'cloud-agent-next', `${id} runtime`);
+    const resolve = steps.findIndex(step => step.name === 'Resolve the Worker script name');
+    const deploy = steps.findIndex(step => step.id === 'sts');
+    assert.ok(resolve >= 0 && resolve < deploy, `${id} resolves the name before minting`);
+    assert.match(steps[resolve].env.WORKER_DIR, /^\$\{\{ (inputs|matrix)\.worker \}\}$/);
+    assert.match(steps[resolve].run, /wrangler\.jsonc/);
+    assert.match(steps[resolve].run, /GITHUB_ENV/);
+  }
+});
+
 /**
  * Evaluates the GitHub expression subset these `if` conditions use: property paths, `vars[...]`
  * indexing, string literals, `!`, `==`, `!=`, `&&`, `||`, `always()`, `cancelled()`, `contains()` and parentheses.
@@ -4458,7 +4494,10 @@ test('pinned Worker dispatch uses the existing protected production STS job', ()
 
   const mint = job.steps.findIndex(step => step.id === 'sts');
   assert.equal(job.steps[mint].run, 'bash scripts/ci/sts-deploy-token.sh mint');
-  assert.deepEqual(job.steps[mint].env, { STS_ENVIRONMENT: 'production' });
+  assert.deepEqual(job.steps[mint].env, {
+    STS_ENVIRONMENT: 'production',
+    STS_DEPLOY_SCRIPT: '${{ inputs.pinned_worker }}',
+  });
   const deploy = job.steps[mint + 1];
   assert.equal(deploy.env.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
   const revoke = job.steps.at(-1);

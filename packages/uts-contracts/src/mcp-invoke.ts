@@ -1,50 +1,50 @@
 import { z } from 'zod';
 
-export type McpInvokeProcedure = {
-  readonly kind: 'query' | 'mutation';
-  readonly tenant: 'global' | 'personal' | 'organizationId' | 'optionalOrganizationId';
+// Staff-guarded paths without an admin prefix. The Web router checks the guard middleware
+// independently; its catalog parity test also checks that the issuer refuses these paths.
+const GUARDED_MCP_TARGETS: Record<string, true> = {
+  'organizations.reviewAgent.triggerBitbucketCodeReview': true,
+  'organizations.seatPurchases': true,
+  'organizations.sso.addSsoDomain': true,
+  'organizations.sso.createConfig': true,
+  'organizations.sso.deleteConfig': true,
+  'organizations.sso.generateAdminPortalLink': true,
+  'organizations.sso.removeSsoDomain': true,
+  'organizations.updatePlan': true,
+  'organizations.updateSeatsRequired': true,
+  'stepUp.getStatus': true,
 };
 
-// The authority of catalog.invoke v1. Adding a procedure or broadening its tenant access
-// requires a new consent scope. Router and catalog additions do not modify this list.
-export const MCP_INVOKE_PROCEDURES_V1: Readonly<Record<string, McpInvokeProcedure>> = {
-  'agentProfiles.create': { kind: 'mutation', tenant: 'optionalOrganizationId' },
-  'agentProfiles.list': { kind: 'query', tenant: 'optionalOrganizationId' },
-  'agentProfiles.overview': { kind: 'query', tenant: 'optionalOrganizationId' },
-  'agentProfiles.update': { kind: 'mutation', tenant: 'optionalOrganizationId' },
-  'modelPreferences.addFavorite': { kind: 'mutation', tenant: 'personal' },
-  'modelPreferences.clearLastSelected': { kind: 'mutation', tenant: 'personal' },
-  'modelPreferences.removeFavorite': { kind: 'mutation', tenant: 'personal' },
-  'modelPreferences.setFavorites': { kind: 'mutation', tenant: 'personal' },
-  'modelPreferences.setLastSelected': { kind: 'mutation', tenant: 'personal' },
-  'models.list': { kind: 'query', tenant: 'global' },
-  'models.preferred': { kind: 'query', tenant: 'global' },
-  'models.providerNames': { kind: 'query', tenant: 'global' },
-  'organizations.usageStats': { kind: 'query', tenant: 'organizationId' },
-  'user.getBalance': { kind: 'query', tenant: 'personal' },
-  'user.getContextBalance': { kind: 'query', tenant: 'optionalOrganizationId' },
-  'user.getMe': { kind: 'query', tenant: 'personal' },
-  'user.getProfileLinks': { kind: 'query', tenant: 'personal' },
-  'user.updateProfile': { kind: 'mutation', tenant: 'personal' },
-};
+const GUARDED_MCP_PREFIX = /(?:^|\.)admin|^debug(?:\.|$)/i;
 
-export function mcpInvokeProcedureV1(path: string): McpInvokeProcedure | undefined {
-  return Object.hasOwn(MCP_INVOKE_PROCEDURES_V1, path) ? MCP_INVOKE_PROCEDURES_V1[path] : undefined;
+/** Path-only guard for the issuer, which does not have the router or its middleware. */
+export function isGuardedMcpTarget(path: string): boolean {
+  return GUARDED_MCP_PREFIX.test(path) || Object.hasOwn(GUARDED_MCP_TARGETS, path);
 }
 
-const TenantInputSchema = z.object({ organizationId: z.uuid().optional() }).optional();
+const TenantInputSchema = z.object({ organizationId: z.uuid() });
 
-export function mcpInvokeTenantMatches(
-  tenant: McpInvokeProcedure['tenant'],
+/** Resource-keyed calls without an explicit organization use the resolver's access check. */
+export function mcpInvokeTenantMatches(signedOrg: string | null, input: unknown): boolean {
+  return (
+    input === null ||
+    typeof input !== 'object' ||
+    !Object.hasOwn(input, 'organizationId') ||
+    mcpInvokeRequiredOrganizationMatches(signedOrg, input)
+  );
+}
+
+/** The dedicated pending-interactions scope requires an explicit signed organization. */
+export function mcpInvokeRequiredOrganizationMatches(
   signedOrg: string | null,
   input: unknown
 ): boolean {
-  if (tenant === 'global') return true;
-  if (tenant === 'personal') return signedOrg === null;
+  if (signedOrg === null) return false;
   const parsed = TenantInputSchema.safeParse(input);
-  if (!parsed.success) return false;
-  const organizationId = parsed.data?.organizationId;
-  return organizationId === undefined
-    ? tenant === 'optionalOrganizationId' && signedOrg === null
-    : signedOrg !== null && organizationId.toLowerCase() === signedOrg.toLowerCase();
+  return parsed.success && parsed.data.organizationId.toLowerCase() === signedOrg.toLowerCase();
+}
+
+/** These queries keep project IDs out of the URL; other queries use GET. */
+export function isMcpPostQuery(path: string): boolean {
+  return path === 'organizations.requestLogs.list' || path === 'requestLogs.list';
 }

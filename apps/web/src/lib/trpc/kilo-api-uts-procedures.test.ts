@@ -1,9 +1,10 @@
 import { describe, expect, test } from '@jest/globals';
+import { z } from 'zod';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
-  MCP_INVOKE_PROCEDURES_V1,
+  isGuardedMcpTarget,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import {
@@ -50,7 +51,7 @@ const single = (
   method: type === 'query' ? 'GET' : 'POST',
   isBatchCall: false,
   methodOverride: null,
-  calls: [{ path, ...(input === undefined ? {} : { getRawInput: async () => input }) }],
+  calls: [{ path, getRawInput: async () => input }],
   ...overrides,
 });
 
@@ -119,15 +120,40 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test('one ordinary mutation takes the target-bound call scope', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(single('mutation', 'agentProfiles.create'), KILO_API_MCP_CALL_SCOPE)
-    ).toMatchObject({
-      scope: KILO_API_MCP_CALL_SCOPE,
-      target: 'agentProfiles.create',
-      requiresSession: true,
-    });
+  test.each([
+    ['mutation', 'codeReviews.retrigger', { reviewId: '00000000-0000-4000-8000-000000000001' }],
+    ['query', 'user.listDeviceSessions', undefined],
+  ] as const)('%s %s takes the target-bound call scope', async (kind, path, input) => {
+    const policy = kiloApiUtsProcedurePolicy(single(kind, path, input), KILO_API_MCP_CALL_SCOPE);
+    expect(policy).toMatchObject({ scope: KILO_API_MCP_CALL_SCOPE, target: path });
+    if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+    await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
   });
+
+  test('an explicit input organization must match the signed tenant', async () => {
+    const organizationId = 'abcdefab-0000-4000-8000-000000000001';
+    const info = single('query', 'organizations.usageStats', {
+      organizationId: organizationId.toUpperCase(),
+    });
+    const policy = kiloApiUtsProcedurePolicy(info, KILO_API_MCP_CALL_SCOPE);
+    if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+    await expect(policy.acceptsOrganization?.(null)).resolves.toBe(false);
+    await expect(policy.acceptsOrganization?.(organizationId)).resolves.toBe(true);
+    await expect(
+      policy.acceptsOrganization?.('abcdefab-0000-4000-8000-000000000002')
+    ).resolves.toBe(false);
+  });
+
+  test.each(['requestLogs.list', 'organizations.requestLogs.list'])(
+    '%s accepts the POST query transport used by MCP',
+    path => {
+      const info = single('query', path, {}, { method: 'POST' });
+      expect(kiloApiUtsProcedurePolicy(info, KILO_API_MCP_CALL_SCOPE)).toMatchObject({
+        scope: KILO_API_MCP_CALL_SCOPE,
+        target: path,
+      });
+    }
+  );
 
   test.each([
     ['two first-party scopes', calls('query', 'user.getMe', 'organizations.list')],
@@ -175,6 +201,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['a debug procedure', single('query', 'debug.badInputError')],
     ['an internal procedure', single('query', 'admin.users.list')],
     ['a native-only procedure', single('mutation', 'cloudEnvironments.setupRuns.publish', {})],
+    ['a staff-guarded non-admin path', single('query', 'organizations.seatPurchases')],
     [
       'unlisted procedures',
       {
@@ -187,7 +214,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ],
     ['a non-query invocation of a global model read', calls('mutation', 'models.preferred')],
     ['unlisted procedures', calls('query', 'user.listDeviceSessions', 'admin.users.list')],
-    ['user.listDeviceSessions, which no consent names', calls('query', 'user.listDeviceSessions')],
+    ['an unknown procedure', single('query', 'models.newQuery')],
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('a call token on %s keeps the legacy bearer only', (_label, info) => {
@@ -550,13 +577,22 @@ describe('policy table against the router', () => {
     for (const leaf of permitted) expect(leaf.inputs).toEqual([]);
   });
 
-  test('every consented invoke target is a published ordinary procedure with the same kind', () => {
-    const catalog: unknown = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8'));
-    for (const [path, { kind }] of Object.entries(MCP_INVOKE_PROCEDURES_V1)) {
-      expect(leaves.get(path)).toMatchObject({ type: kind });
-      expect(catalog).toHaveProperty([path], expect.objectContaining({ kind }));
-      expect(catalog).not.toHaveProperty([path, 'admin']);
-      expect(catalog).not.toHaveProperty([path, 'debug']);
+  test('the issuer and Web refuse every guarded catalog row', () => {
+    const catalog = z
+      .record(
+        z.string(),
+        z.object({
+          kind: z.enum(['query', 'mutation']),
+          admin: z.boolean().optional(),
+          debug: z.boolean().optional(),
+        })
+      )
+      .parse(JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')));
+    for (const [path, { kind, admin, debug }] of Object.entries(catalog)) {
+      if (admin !== true && debug !== true) continue;
+      expect(isGuardedMcpTarget(path)).toBe(true);
+      const policy = kiloApiUtsProcedurePolicy(single(kind, path), KILO_API_MCP_CALL_SCOPE);
+      expect(policy).toBeUndefined();
     }
   });
 });

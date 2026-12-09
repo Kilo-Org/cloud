@@ -55,6 +55,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/
 import { DrizzleQueryError } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { createPatString } from '@kilocode/verify';
+import { KILO_API_MCP_CALL_SCOPE, mcpInvokeTenantMatches } from '@kilocode/uts-contracts';
 import { getUserFromAuth, type RequiredPermissions } from './server';
 import { KILO_API_UTS_MIXED_SCOPES, KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import {
@@ -108,11 +109,11 @@ let feed: UtsFixtureFeed;
 
 beforeAll(async () => {
   // The owner registry keeps the session-bound scopes out of a long-lived credential:
-  // `kilo-api:credits.redeem` needs a session and `kilo-api:mcp.read` is delegated only.
+  // Credits redemption needs a session; MCP scopes use the delegated bearer path.
   fixture = await createUtsFixture(
-    [PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ],
+    [PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ, KILO_API_MCP_CALL_SCOPE],
     undefined,
-    [CREDITS_REDEEM, MCP_READ]
+    [CREDITS_REDEEM, MCP_READ, KILO_API_MCP_CALL_SCOPE]
   );
 });
 
@@ -424,6 +425,75 @@ describe('UTS bearer admission', () => {
   });
 
   describe('delegated actor', () => {
+    function delegatedCallToken(subject: string, target: string, organizationId?: string) {
+      return utsToken({
+        sub: subject,
+        client_id: 'https://client.example.com/oauth/client.json',
+        sid: crypto.randomUUID(),
+        scope: KILO_API_MCP_CALL_SCOPE,
+        target,
+        org: organizationId,
+        act: { sub: 'kilo-mcp' },
+        req: 'kilo-mcp',
+        exp: Math.floor(Date.now() / 1000) + 300,
+      });
+    }
+
+    function callPolicy(target: string, input: unknown): RequiredPermissions {
+      return {
+        adminOnly: false,
+        uts: {
+          scope: KILO_API_MCP_CALL_SCOPE,
+          requiresSession: true,
+          target,
+          acceptsOrganization: org => mcpInvokeTenantMatches(org, input),
+        },
+      };
+    }
+
+    test('a personal call token authenticates its exact resource-keyed target', async () => {
+      const user = await insertTestUser();
+      const target = 'codeReviews.retrigger';
+      const input = { reviewId: crypto.randomUUID() };
+      bearer(await delegatedCallToken(user.id, target));
+
+      const result = await getUserFromAuth(callPolicy(target, input));
+      expect(result.user?.id).toBe(user.id);
+      expect(result.signedOrganizationId).toBeUndefined();
+
+      const organizationId = crypto.randomUUID();
+      const refusedOrg = await getUserFromAuth(callPolicy(target, { ...input, organizationId }));
+      expect(refusedOrg.utsRefusal).toEqual({ error: 'org_mismatch' });
+
+      const refused = await getUserFromAuth(callPolicy('codeReviews.cancel', input));
+      expect(refused.user).toBeNull();
+      expect(refused.utsRefusal).toEqual({
+        error: 'insufficient_scope',
+        scope: KILO_API_MCP_CALL_SCOPE,
+      });
+    });
+
+    test('an organization call token binds both the request input and header', async () => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization(`mcp-${crypto.randomUUID()}`, user.id, 0);
+      const target = 'organizations.usageStats';
+      const token = await delegatedCallToken(user.id, target, org.id);
+      const foreignOrg = crypto.randomUUID();
+      const policy = callPolicy(target, { organizationId: org.id.toUpperCase() });
+      bearer(token, { [ORGANIZATION_ID_HEADER]: org.id.toUpperCase() });
+
+      const result = await getUserFromAuth(policy);
+      expect(result.user?.id).toBe(user.id);
+      expect(result.signedOrganizationId).toBe(org.id);
+
+      const badInput = await getUserFromAuth(callPolicy(target, { organizationId: foreignOrg }));
+      expect(badInput.utsRefusal).toEqual({ error: 'org_mismatch' });
+
+      bearer(token, { [ORGANIZATION_ID_HEADER]: foreignOrg });
+      const badHeader = await getUserFromAuth(policy);
+      expect(badHeader.utsRefusal).toEqual({ error: 'org_mismatch' });
+    });
+
     test.each([
       ['kilo-mcp in one hop', { sub: 'kilo-mcp' }],
       ['another actor', { sub: 'kilo-chat' }],

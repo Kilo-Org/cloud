@@ -1,7 +1,7 @@
 import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  mcpInvokeProcedureV1,
+  isGuardedMcpTarget,
 } from '@kilocode/uts-contracts';
 import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
@@ -104,16 +104,11 @@ import type { ZodError } from 'zod';
 const catalog = catalogJson as unknown as Catalog;
 /** Delegated callers see only the procedures covered by their consent. */
 const utsReadCatalog: Catalog = {};
-const utsPersonalInvokeCatalog: Catalog = {};
-const utsOrgInvokeCatalog: Catalog = {};
+const utsInvokeCatalog: Catalog = {};
 const utsOrgPendingInteractionsCatalog: Catalog = {};
 for (const [path, row] of Object.entries(catalog)) {
   if (isGuardedRow(row)) continue;
-  const procedure = mcpInvokeProcedureV1(path);
-  if (procedure?.kind === row.kind) {
-    if (procedure.tenant !== 'organizationId') utsPersonalInvokeCatalog[path] = row;
-    if (procedure.tenant !== 'personal') utsOrgInvokeCatalog[path] = row;
-  }
+  if (!isGuardedMcpTarget(path)) utsInvokeCatalog[path] = row;
   if (Object.hasOwn(MCP_DELEGATED_READ_PATHS, path) && row.kind === 'query')
     utsReadCatalog[path] = row;
   if (path === MCP_ORG_PENDING_INTERACTIONS_PATH && row.kind === 'query') {
@@ -1211,11 +1206,9 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
       const catalog =
         auth.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
           ? utsOrgPendingInteractionsCatalog
-          : auth.catalogScope !== KILO_MCP_CATALOG_INVOKE_SCOPE
-            ? utsReadCatalog
-            : auth.organizationId === undefined
-              ? utsPersonalInvokeCatalog
-              : utsOrgInvokeCatalog;
+          : auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE
+            ? utsInvokeCatalog
+            : utsReadCatalog;
       // A UTS caller is a delegated credential: the protected-request store and
       // the legacy org-consent gate never apply to it, and the selected catalog
       // is already the consent's scope. Search still runs its full semantic and

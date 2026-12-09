@@ -2,7 +2,9 @@ import { Validator, type OutputUnit, type SchemaDraft } from '@cfworker/json-sch
 import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  mcpInvokeProcedureV1,
+  isGuardedMcpTarget,
+  isMcpPostQuery,
+  mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -388,19 +390,14 @@ export async function fetchCatalogCall(options: {
     const org = auth.organizationId ?? null;
     let allowed: boolean;
     switch (auth.catalogScope) {
-      case KILO_MCP_CATALOG_INVOKE_SCOPE: {
-        const procedure = mcpInvokeProcedureV1(row.path);
-        allowed =
-          procedure !== undefined &&
-          procedure.kind === row.kind &&
-          mcpInvokeTenantMatches(procedure.tenant, org, input);
+      case KILO_MCP_CATALOG_INVOKE_SCOPE:
+        allowed = !isGuardedMcpTarget(row.path) && mcpInvokeTenantMatches(org, input);
         break;
-      }
       case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
         allowed =
           row.path === MCP_ORG_PENDING_INTERACTIONS_PATH &&
           row.kind === 'query' &&
-          mcpInvokeTenantMatches('organizationId', org, input);
+          mcpInvokeRequiredOrganizationMatches(org, input);
         break;
       default:
         allowed = row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
@@ -412,10 +409,7 @@ export async function fetchCatalogCall(options: {
   assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
-  const postInput =
-    row.kind === 'mutation' ||
-    path === 'organizations.requestLogs.list' ||
-    path === 'requestLogs.list';
+  const postInput = row.kind === 'mutation' || isMcpPostQuery(path);
   const url = new URL(`/api/trpc/${row.path}`, webBaseUrl);
   if (!postInput && sendInput) {
     url.searchParams.set('input', JSON.stringify(input));

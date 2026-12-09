@@ -23,6 +23,8 @@ vi.mock('./runtime', async importOriginal => {
 
 const subject = 'test-user';
 const resource = 'http://localhost:8815/mcp';
+const organizationId = '26ef646a-13d5-4ca7-95e8-4a52a4d47e50';
+const otherOrganizationId = '9d732542-d82f-4fa7-9c11-fd89239fd677';
 const metadataPath = '/.well-known/oauth-protected-resource/mcp';
 const headers = { 'content-type': 'application/json' };
 
@@ -117,8 +119,7 @@ describe('UTS MCP route authority', () => {
     );
   });
 
-  it('sends the organization query only with its own consent and matching signed tenant', async () => {
-    const organizationId = '26ef646a-13d5-4ca7-95e8-4a52a4d47e50';
+  it('requires an explicit matching tenant for the dedicated pending query', async () => {
     const input = { organizationId, cloudAgentSessionId: 'fixture-session' };
     const exchange = vi.fn(async () => 'Bearer delegated');
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: [] } }));
@@ -130,10 +131,10 @@ describe('UTS MCP route authority', () => {
     const options = { row: row(MCP_ORG_PENDING_INTERACTIONS_PATH), input, webBaseUrl, fetchImpl };
 
     for (const refused of [
-      { ...options, auth: { ...caller(exchange, true), organizationId } },
+      { ...options, input: { cloudAgentSessionId: 'fixture-session' } },
       { ...options, auth: { ...auth, organizationId: undefined } },
-      { ...options, auth: { ...auth, organizationId: '9d732542-d82f-4fa7-9c11-fd89239fd677' } },
-      { ...options, auth, row: row('models.preferred') },
+      { ...options, auth: { ...auth, organizationId: otherOrganizationId } },
+      { ...options, row: row('models.preferred') },
       { ...options, auth, row: { ...options.row, kind: 'mutation' as const } },
     ]) {
       await expect(fetchCatalogCall(refused)).rejects.toThrow('cannot call that procedure');
@@ -158,11 +159,10 @@ describe('UTS MCP route authority', () => {
   });
 
   it.each([
-    { ...row('debug.badInputError'), debug: true as const },
-    row('kiloChat.getToken'),
+    row('admin.users.list'),
+    row('debug.badInputError'),
     row('organizations.seatPurchases'),
-    row('user.getAutocompleteMetrics'),
-    row('models.newQuery'),
+    { ...row('organizations.futureStaffQuery'), admin: true as const },
   ])('refuses $path even with the invoke consent', async deniedRow => {
     const exchange = vi.fn(async () => 'Bearer delegated');
     await expect(
@@ -175,6 +175,32 @@ describe('UTS MCP route authority', () => {
       })
     ).rejects.toThrow('cannot call');
     expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('enforces the signed tenant on an explicit invoke organization before exchange', async () => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: [] } }));
+    const auth = caller(exchange, true);
+    const options = {
+      row: row('organizations.usageStats'),
+      input: { organizationId: organizationId.toUpperCase() },
+      webBaseUrl,
+      fetchImpl,
+    };
+    await expect(fetchCatalogCall({ ...options, auth })).rejects.toThrow('cannot call');
+    await expect(
+      fetchCatalogCall({ ...options, auth: { ...auth, organizationId: otherOrganizationId } })
+    ).rejects.toThrow('cannot call');
+    expect(exchange).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    await expect(
+      fetchCatalogCall({ ...options, auth: { ...auth, organizationId } })
+    ).resolves.toEqual([]);
+    expect(exchange).toHaveBeenCalledWith(options.row.path);
+    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get(ORGANIZATION_ID_HEADER)).toBe(
+      organizationId
+    );
   });
 
   it('binds a global model read to its exact target on an invoke grant', async () => {
@@ -528,6 +554,77 @@ describe('UTS /mcp handler wiring', () => {
   afterEach(() => {
     vi.mocked(readUtsRequest).mockReset();
     vi.restoreAllMocks();
+  });
+
+  it.each([undefined, organizationId])('searches the same invoke catalog for org %s', async org => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    vi.mocked(readUtsRequest).mockResolvedValue({ ...caller(exchange, true), organizationId: org });
+    const response = await worker.fetch(
+      searchRequest('zzzz'),
+      utsEnv({
+        AI: { run: async () => ({ data: [[0.5, 0.25]] }) },
+        VECTORIZE: {
+          query: async () => ({
+            matches: [
+              { id: 'codeReviews.retrigger', score: 0.99 },
+              { id: 'user.listDeviceSessions', score: 0.98 },
+              { id: 'debug.badInputError', score: 0.97 },
+              { id: 'organizations.seatPurchases', score: 0.96 },
+            ],
+          }),
+        },
+      }),
+      ctx
+    );
+    const body = await response.text();
+    expect(body).toContain('codeReviews.retrigger');
+    expect(body).toContain('user.listDeviceSessions');
+    expect(body).not.toContain('debug.badInputError');
+    expect(body).not.toContain('organizations.seatPurchases');
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      path: 'codeReviews.retrigger',
+      input: { reviewId: 'ab000000-0000-4000-8000-000000000001' },
+      method: 'POST',
+    },
+    { path: 'user.listDeviceSessions', input: undefined, method: 'GET' },
+  ])('forwards $path with a personal invoke grant', async ({ path, input, method }) => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    vi.mocked(readUtsRequest).mockResolvedValue(caller(exchange, true));
+    const web = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ result: { data: { message: 'Call completed' } } }));
+
+    const response = await worker.fetch(
+      rpc('tools/call', { name: 'call', arguments: { path, input } }),
+      utsEnv({}),
+      ctx
+    );
+    expect(await response.text()).toContain('Call completed');
+    expect(exchange).toHaveBeenCalledWith(path);
+    expect(web).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}`, {
+      method,
+      redirect: 'manual',
+      headers: {
+        Accept: 'application/json',
+        Authorization: 'Bearer delegated',
+        ...(method === 'POST' && { 'Content-Type': 'application/json' }),
+      },
+      ...(method === 'POST' && { body: JSON.stringify(input) }),
+    });
+  });
+
+  it.each(['call_protected', 'submit_otp'])('refuses %s for the invoke grant', async name => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    vi.mocked(readUtsRequest).mockResolvedValue(caller(exchange, true));
+    const response = await worker.fetch(rpc('tools/call', { name }), utsEnv({}), ctx);
+    expect(await response.json()).toMatchObject({
+      error: { message: `Unknown tool "${name}". Available tools: search, call.` },
+    });
+    expect(exchange).not.toHaveBeenCalled();
   });
 
   it('runs the semantic stage behind the allowance and keeps only consent-catalog matches', async () => {

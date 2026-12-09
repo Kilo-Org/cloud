@@ -1149,6 +1149,11 @@ it('moves a proven GitHub sign-in onto its own unproved method as the primary ma
 
 it("refreshes another environment's positive proof with this deployment's observation", async () => {
   const fixture = await seed('github');
+  // A production copy refuses that proof first; the live sign-in is the fresh observation.
+  mockMirror.mockResolvedValueOnce({
+    outcome: 'unsupported_snapshot',
+    reason: 'mailbox_proof_refresh_required',
+  });
   await db
     .update(user_auth_provider)
     .set({
@@ -1322,7 +1327,7 @@ it('keeps the refusal for a Worker that does not name the mailbox step', async (
 
 it('keeps a continuity proof-refresh refusal out of the email-confirmation step', async () => {
   const fixture = await seed('github');
-  mockMirror.mockResolvedValueOnce({
+  mockMirror.mockResolvedValue({
     outcome: 'unsupported_snapshot',
     reason: 'mailbox_proof_refresh_required',
   });

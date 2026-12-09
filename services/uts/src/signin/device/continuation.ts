@@ -155,10 +155,9 @@ export async function emailReturnPath(
   returnTo: string,
   posted: string | null
 ): Promise<string> {
-  const device = deviceReturnOf(returnTo);
-  if (device === null || posted === null) return returnTo;
-  const sealed = await sealedReturnPath(hashKey, normalizeUserCode(posted));
-  return device.continuation === null ? sealed : `${sealed}&${FLOW_PARAM}=${device.continuation}`;
+  const code =
+    returnTo === UTS_DEVICE_VERIFICATION_PATH && posted !== null ? normalizeUserCode(posted) : null;
+  return code === null ? returnTo : await sealedReturnPath(hashKey, code);
 }
 
 /**

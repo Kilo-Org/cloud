@@ -737,7 +737,7 @@ describe('provider routes', () => {
       else
         expect(resolve).toHaveBeenCalledExactlyOnceWith(
           { provider, subject: 'unknown-subject', emailHint: email },
-          { providerClientId: undefined }
+          { providerClientId: undefined, observedAt: expect.any(String) }
         );
     }
   );

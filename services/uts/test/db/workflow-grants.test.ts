@@ -640,14 +640,8 @@ describe('the audited git-forge migration mint', () => {
     const outsider = await insertAccount(owner);
     expect(await migrate(outsider)).toEqual({ outcome: 'org_denied' });
     const ssoOrg = randomUUID();
-    await owner.query(
-      "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)",
-      [ssoOrg, accountId]
-    );
-    await owner.query(
-      "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
-      [ssoOrg]
-    );
+    authorityFixture.member(accountId, ssoOrg, 'member');
+    authorityFixture.policy(ssoOrg, 'required');
     expect(await migrate(accountId, ssoOrg)).toEqual({ outcome: 'sso_required' });
     const rows = await owner.query<{ count: number }>(
       'SELECT count(*)::integer AS count FROM uts.workflow_grants WHERE account_id = $1',
@@ -664,10 +658,7 @@ describe('the audited git-forge migration mint', () => {
     );
     expect(await migrate(blocked)).toEqual({ outcome: 'subject_not_found' });
     const removed = await member();
-    await owner.query(
-      "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE account_id = $1",
-      [removed]
-    );
+    authorityFixture.removeMember(removed, ORG);
     expect(await migrate(removed)).toEqual({ outcome: 'org_denied' });
   });
 

@@ -217,7 +217,11 @@ const SCRIPT = `'use strict';
     if (ceremony === 'sign_in' && owner !== null && !claimSignIn(owner)) {
       throw Object.assign(new Error('Aborted.'), { name: 'AbortError' });
     }
-    const verified = await post(VERIFY, { ceremony, response: assertionJson(credential) });
+    const verified = await post(VERIFY, {
+      ceremony,
+      response: assertionJson(credential),
+      ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
+    });
     // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
     // the page reports.
     if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
@@ -673,16 +677,29 @@ const SCRIPT = `'use strict';
   if (PAGE === 'passkey-step-up') {
     on('passkey-step-up-button', async () => {
       const box = document.getElementById('passkey-step-up');
-      status('Verify with your passkey.');
-      const verified = await assertion('step_up');
-      // A handle-less session (a cookie replaced in another tab) still completes the ceremony,
-      // but it cannot mint the staff token. Show the recovery link instead of the return target.
-      if (verified.handle_updated !== true) {
+      const expectedSessionId = box === null ? undefined : box.dataset.sessionId;
+      const fail = () => {
         const button = document.getElementById('passkey-step-up-button');
         const failed = document.getElementById('passkey-step-up-failed');
         if (button) button.hidden = true;
         if (failed) failed.hidden = false;
         status('This sign-in cannot complete the passkey step-up.');
+      };
+      status('Verify with your passkey.');
+      let verified;
+      try {
+        verified = await assertion('step_up', { expectedSessionId });
+      } catch (error) {
+        // Another tab replaced the issuer cookie: this page's session is gone.
+        if (error instanceof Error && error.message === 'session_mismatch') {
+          fail();
+          return;
+        }
+        throw error;
+      }
+      // A handle-less session still completes the ceremony but cannot mint the staff token.
+      if (verified.handle_updated !== true) {
+        fail();
         return;
       }
       const returnTo = box === null ? undefined : box.dataset.returnTo;

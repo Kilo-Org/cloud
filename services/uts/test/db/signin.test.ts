@@ -787,6 +787,94 @@ describe('passkey step-up', () => {
     );
     expect(stored.rows).toEqual([{ handle_hash: null, handle_auth_time: null, handle_amr: null }]);
   });
+
+  it('does not stamp a session revoked while the ceremony completes', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await handleBrowserSession(accountId);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const stepUpStore = identityStoreSignIn(
+      new IdentityStore(await db.connect('uts_app_a')),
+      authorityFixture.sso,
+      { freshOrgs: authorityFixture.orgs }
+    );
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT id FROM uts.browser_sessions WHERE id = $1 FOR UPDATE', [
+      session.id,
+    ]);
+    const pending = stepUpStore.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+    });
+    // A failed wait must not leave the blocked promise unhandled.
+    void pending.catch(() => undefined);
+    try {
+      await waitForLockWaiters(owner, pid, 1);
+    } finally {
+      // The ceremony already read this live session; ending it now must not be stamped.
+      await blocker.query(
+        `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+           revoke_reason = 'replaced' WHERE id = $1`,
+        [session.id]
+      );
+      await blocker.query('COMMIT');
+    }
+    expect(await pending).toMatchObject({ outcome: 'completed', handleUpdated: false });
+    const stored = await owner.query<{ status: string; age: number; handle_amr: string }>(
+      `SELECT status, extract(epoch FROM now() - handle_auth_time)::int AS age,
+              handle_amr::text AS handle_amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(stored.rows[0].status).toBe('revoked');
+    expect(stored.rows[0].handle_amr).toBe('{sso}');
+    expect(stored.rows[0].age).toBeGreaterThan(1500);
+  });
+
+  it('refuses a step-up whose page names another session, consuming nothing', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await handleBrowserSession(accountId);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    const stepUp = await signIn.completeStepUp({
+      environment,
+      challengeHash: hash,
+      sessionTokenHash: session.hash,
+      passkeyId: passkey.id,
+      previousCount: 1n,
+      newCount: 2n,
+      backedUp: true,
+      expectedSessionId: randomUUID(),
+    });
+    expect(stepUp).toEqual({ outcome: 'session_mismatch' });
+    const steps = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.step_ups WHERE browser_session_id = $1',
+      [session.id]
+    );
+    expect(steps.rows).toEqual([{ count: 0 }]);
+    const issued = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.webauthn_challenges WHERE challenge_hash = $1',
+      [hash]
+    );
+    expect(issued.rows).toEqual([{ status: 'issued' }]);
+    const stored = await owner.query<{ age: number; handle_amr: string }>(
+      `SELECT extract(epoch FROM now() - handle_auth_time)::int AS age,
+              handle_amr::text AS handle_amr
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    expect(stored.rows[0].handle_amr).toBe('{sso}');
+    expect(stored.rows[0].age).toBeGreaterThan(1500);
+  });
 });
 
 /** A pending device code with a fresh device code and user code. */

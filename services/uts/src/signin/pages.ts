@@ -197,14 +197,20 @@ export function secretCrudConfirmPage(body: string, rpId: string): Response {
  * passkey pages, so it renders with the relying-party id and the unavailable notice.
  * `returnTo` is already validated and absolute on the Web app origin; `recoveryHref` is
  * the Web re-auth page the notice offers when the session behind the cookie lost its
- * handle during the ceremony.
+ * handle or was replaced during the ceremony. `sessionId` is the issuer session the page
+ * and its verification are bound to.
  */
-export function passkeyStepUpPage(returnTo: string, rpId: string, recoveryHref: string): Response {
+export function passkeyStepUpPage(
+  returnTo: string,
+  rpId: string,
+  recoveryHref: string,
+  sessionId: string
+): Response {
   return render(
     'Verify your identity',
     'passkey-step-up',
     `<p>Confirm with your passkey to continue to the admin page.</p>
-<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}"></div>
+<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}"></div>
 <p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
 <button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
     200,

@@ -269,6 +269,11 @@ export async function completeSignIn(
 export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<StepUpResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
   if (!live) return { outcome: 'no_session' };
+  // The page was rendered for one session. If another tab replaced the cookie, the ceremony
+  // must not stamp the new session's handle, and nothing of this challenge is consumed.
+  if (input.expectedSessionId !== undefined && live.id !== input.expectedSessionId) {
+    return { outcome: 'session_mismatch' };
+  }
   const [challenge] = await tx
     .update(c)
     .set({ status: 'consumed', consumedAt: now })
@@ -296,7 +301,15 @@ export async function completeStepUp(tx: UtsDb, input: StepUpInput): Promise<Ste
         then ${browserSessions.handleAmr}
         else coalesce(${browserSessions.handleAmr}, ARRAY[]::uts.auth_method[]) || ARRAY['passkey']::uts.auth_method[] end`,
     })
-    .where(and(eq(browserSessions.id, live.id), isNotNull(browserSessions.handleHash)))
+    .where(
+      and(
+        eq(browserSessions.id, live.id),
+        isNotNull(browserSessions.handleHash),
+        eq(browserSessions.status, 'active'),
+        gt(browserSessions.expiresAt, sql`now()`),
+        gt(browserSessions.idleExpiresAt, sql`now()`)
+      )
+    )
     .returning({ id: browserSessions.id });
   await writeSignInAudit(
     tx,

@@ -74,15 +74,16 @@ function recoveryPage(deps: SignInDeps): Response {
   );
 }
 
+/** The issuer session id the page and its verification are bound to (a UUID). */
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export async function handlePasskeyStepUpPage(
   request: Request,
   deps: SignInDeps
 ): Promise<Response> {
   // The validated return target is also where a failed load retries, so it is read first.
-  const returnTo = stepUpReturnUrl(
-    deps.config.environment,
-    new URL(request.url).searchParams.get('return_to')
-  );
+  const url = new URL(request.url);
+  const returnTo = stepUpReturnUrl(deps.config.environment, url.searchParams.get('return_to'));
   let session: BrowserSession | null;
   try {
     session = await requestSession(request, deps);
@@ -91,5 +92,19 @@ export async function handlePasskeyStepUpPage(
     return unavailablePage(classifyFailure(error, 'passkey_step_up_page') === 'retryable', retry);
   }
   if (session === null || session.hasHandle !== true) return recoveryPage(deps);
-  return passkeyStepUpPage(returnTo, deps.config.relyingParty.rpId, recoveryHref(deps));
+  // The Web session that started this flow must be the issuer session behind the cookie.
+  const expectedSessionId = url.searchParams.get('session_id');
+  if (
+    expectedSessionId !== null &&
+    (!SESSION_ID.test(expectedSessionId) ||
+      expectedSessionId.toLowerCase() !== session.sessionId.toLowerCase())
+  ) {
+    return recoveryPage(deps);
+  }
+  return passkeyStepUpPage(
+    returnTo,
+    deps.config.relyingParty.rpId,
+    recoveryHref(deps),
+    session.sessionId
+  );
 }

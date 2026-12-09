@@ -89,7 +89,11 @@ const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
 
 const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), response: AuthenticationResponseSchema }),
-  z.strictObject({ ceremony: z.literal('step_up'), response: AuthenticationResponseSchema }),
+  z.strictObject({
+    ceremony: z.literal('step_up'),
+    response: AuthenticationResponseSchema,
+    expectedSessionId: z.uuid().optional(),
+  }),
   z.strictObject({
     ceremony: z.literal('registration'),
     response: RegistrationResponseSchema,
@@ -110,7 +114,8 @@ type Refusal =
   | 'no_passkey'
   | 'account_inactive'
   | 'account_managed_by_web'
-  | 'sso_required';
+  | 'sso_required'
+  | 'session_mismatch';
 
 const REFUSAL_STATUS: Record<Refusal, number> = {
   no_session: 401,
@@ -126,6 +131,8 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
   account_managed_by_web: 409,
   // The account's address is in a domain whose org requires SSO (design 5.2).
   sso_required: 403,
+  // Another tab replaced the issuer cookie after this page rendered for one session.
+  session_mismatch: 403,
 };
 
 function refused(reason: Refusal): Response {
@@ -272,6 +279,7 @@ async function verifySignIn(
     backedUp: result.backedUp,
     environment: deps.config.environment,
     sessionTokenHash,
+    expectedSessionId: body.expectedSessionId,
   });
   if (stepUp.outcome !== 'completed') {
     return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);

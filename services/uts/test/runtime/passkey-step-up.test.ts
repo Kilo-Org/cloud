@@ -27,10 +27,13 @@ function pageRequest(query = ''): Request {
 
 describe('passkey step-up page', () => {
   it('renders the ceremony for a handle-backed session and returns to the admin path', async () => {
-    const { deps } = fakeSignIn({ readSession: async () => session() });
+    const live = session();
+    const { deps } = fakeSignIn({ readSession: async () => live });
     const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');
     const response = await handlePasskeyStepUpPage(
-      pageRequest(`?return_to=${encodeURIComponent('/admin/signing-keys')}`),
+      pageRequest(
+        `?return_to=${encodeURIComponent('/admin/signing-keys')}&session_id=${live.sessionId}`
+      ),
       deps
     );
     expect(response.status).toBe(200);
@@ -40,10 +43,27 @@ describe('passkey step-up page', () => {
     const html = await response.text();
     expect(html).toContain('id="passkey-step-up-button"');
     expect(html).toContain(`data-return-to="${webOrigin}/admin/signing-keys"`);
+    expect(html).toContain(`data-session-id="${live.sessionId}"`);
     expect(html).toContain(`data-rp-id="${deps.config.relyingParty.rpId}"`);
     expect(html).toContain('id="passkey-unavailable"');
     expect(html).toContain('id="passkey-step-up-failed"');
     expect(html).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
+  });
+
+  it('recovers when the Web session id is not the issuer session', async () => {
+    const live = session();
+    const webOrigin = resourceOriginOf('development', 'kilo-api');
+    for (const sessionId of [crypto.randomUUID(), 'not-a-uuid']) {
+      const { deps } = fakeSignIn({ readSession: async () => live });
+      const response = await handlePasskeyStepUpPage(
+        pageRequest(`?return_to=%2Fadmin&session_id=${sessionId}`),
+        deps
+      );
+      expect(response.status).toBe(200);
+      const html = await response.text();
+      expect(html).not.toContain('passkey-step-up-button');
+      expect(html).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
+    }
   });
 
   it('accepts an absolute admin URL on the web origin and nothing else', () => {

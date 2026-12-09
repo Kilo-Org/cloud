@@ -263,7 +263,11 @@ async function setRouteDeadline(
 }
 
 async function runAlarm(stub: DurableObjectStub<SandboxControlV2>): Promise<void> {
-  await runInDurableObject(stub, instance => instance.alarm());
+  await runInDurableObject(stub, async (instance, state) => {
+    // The runtime clears the delivered alarm before it invokes the handler.
+    await state.storage.deleteAlarm();
+    await instance.alarm();
+  });
 }
 
 /**

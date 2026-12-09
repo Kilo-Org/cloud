@@ -431,6 +431,9 @@ async function resolveUtsBrowserSession(
           : auth
       );
     }
+    const hasStepUpAuthTime =
+      session.auth_time > session.issued_at ||
+      (session.amr.includes('passkey') && session.amr.length > 1);
     const auth = await validateUserAuthorization({
       kiloUserId: user.id,
       user,
@@ -441,11 +444,11 @@ async function resolveUtsBrowserSession(
       webSession: {
         id: session.session_id,
         pepper,
-        // Anchor sign-in freshness to the handle's issuance: an in-place passkey step-up
-        // advances `auth_time` past `issued_at` without renewing the underlying sign-in
-        // (such as SSO), so `auth_time` alone would read as a fresh SSO sign-in. Passkey
-        // step-up freshness is checked separately via `evaluateStepUp` / UTS.
-        authenticatedAt: Math.min(session.auth_time, session.issued_at),
+        // A passkey step-up updates `auth_time` without renewing the underlying sign-in
+        // (such as SSO), so `auth_time` no longer proves when sign-in happened. Omit
+        // `authenticatedAt` in that state so fresh-sign-in gates require fresh reauth;
+        // passkey step-up freshness is checked separately via `evaluateStepUp` / UTS.
+        authenticatedAt: hasStepUpAuthTime ? undefined : session.auth_time,
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });

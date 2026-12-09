@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
+import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
@@ -114,6 +115,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
           ['Queues Write', 'account'],
           ['D1 Write', 'account'],
           ['Workers R2 Storage Write', 'account'],
+          ['Pipelines Write', 'account'],
         ],
       ],
       [
@@ -167,6 +169,45 @@ describe('Kilo-Org/cloud deploy policies', () => {
       grant.permissionGroups.some(
         group =>
           group.id === CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId && group.scope === 'account'
+      )
+    ).toBe(true);
+  });
+
+  it('grants o11y Pipelines Write in its per-Worker deploy token', () => {
+    const grant = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no deploy grant');
+    const tag = grant.scriptTags?.o11y;
+    if (tag === undefined) throw new Error('o11y has no script tag');
+    const account = 'e115e769bcdd4c3d66af59d3332cb394';
+    const policies = deployTokenPolicies(account, grant, {
+      scriptTag: tag,
+      pins: CLOUDFLARE_DEPLOY_PINS,
+    });
+    const accountPolicy = policies.find(
+      policy => policy.resources[`com.cloudflare.api.account.${account}`] === '*'
+    );
+    // o11y's version upload carries the Worker's Pipelines bindings, so its token needs
+    // Pipelines Write; the per-Worker mint keeps every declared account group and replaces only
+    // Workers Scripts Write.
+    expect(accountPolicy?.permission_groups.map(group => group.id)).toContain(
+      'e34111af393449539859485aa5ddd5bd'
+    );
+    expect(accountPolicy?.permission_groups.map(group => group.id)).not.toContain(
+      CLOUDFLARE_DEPLOY_PINS.scriptsWriteGroupId
+    );
+    const scoped = policies.find(policy =>
+      Object.values(policy.resources).some(
+        value =>
+          typeof value === 'object' &&
+          Object.hasOwn(value, `com.cloudflare.edge.worker.script.${tag}`)
+      )
+    );
+    expect(scoped?.permission_groups.map(group => group.id)).toEqual([
+      CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id,
+    ]);
+    expect(
+      CLOUDFLARE_DEPLOY_PINS.allowedGroups.some(
+        group => group.id === 'e34111af393449539859485aa5ddd5bd' && group.scope === 'account'
       )
     ).toBe(true);
   });

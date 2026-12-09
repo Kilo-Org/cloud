@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { WorkloadIdentity } from './workload-identity.js';
+import { SANDBOX_PROCESS_INVENTORY_MAX } from '../../../src/shared/control-plane-protocol.js';
 import type {
   SandboxProcessInventoryEntry,
   ControlPlaneSandboxProcessCreditFrame,
@@ -161,11 +162,28 @@ export class SandboxExec {
     return total;
   }
 
+  /**
+   * The live-process inventory the heartbeat and hello carry. Completed
+   * processes are never mixed in: the wire schema has one 64-entry budget and a
+   * completed entry could displace a live ID the DO must not forget. Terminal
+   * results travel through {@link replayTerminal} instead.
+   */
   inventory(): SandboxProcessInventoryEntry[] {
-    return [...this.processes.values()].map(state => ({
-      processId: state.processId,
-      status: state.exited ? 'exited' : 'running',
-    }));
+    return [...this.processes.values()]
+      .filter(state => !state.exited)
+      .map(state => ({ processId: state.processId, status: 'running' }));
+  }
+
+  /**
+   * The terminal result of every completed process still retained (the ring and
+   * exit stay for five minutes after exit). A reconnect re-sends these frames so
+   * an evicted DO marks the exact process exited and can still replay its
+   * bounded output from the ring.
+   */
+  replayTerminal(): Array<{ processId: string; exit: SandboxProcessExit }> {
+    return [...this.processes.values()]
+      .filter(state => state.exited && state.exit !== null)
+      .map(state => ({ processId: state.processId, exit: state.exit as SandboxProcessExit }));
   }
 
   private root(): string {
@@ -205,6 +223,16 @@ export class SandboxExec {
   ): { ok: true; processId: string } | { ok: false; code: string; message: string } {
     if (this.processes.has(frame.processId))
       return { ok: false, code: 'conflict', message: 'The process already exists' };
+    // The cap covers live processes and the start being admitted, checked before
+    // any cwd pin, ring or child, so a refused start leaves no phantom process.
+    if (this.liveProcesses >= SANDBOX_PROCESS_INVENTORY_MAX) {
+      this.options.log?.('sandbox_exec_process_capacity_reached');
+      return {
+        ok: false,
+        code: 'capacity',
+        message: `At most ${SANDBOX_PROCESS_INVENTORY_MAX} processes can run at once`,
+      };
+    }
     const identity = this.options.workload;
     if (identity === null) {
       this.options.log?.('sandbox_exec_isolation_unavailable');

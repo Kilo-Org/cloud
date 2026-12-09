@@ -70,6 +70,19 @@ export function readSandboxProcess(
   return row === undefined ? null : toRecord(row);
 }
 
+/** The process a client idempotency key already names, or null. */
+export function findSandboxProcessByIdempotencyKey(
+  db: SandboxProcessDatabase,
+  idempotencyKey: string
+): SandboxProcessRecord | null {
+  const row = db
+    .select()
+    .from(sandboxProcessesTable)
+    .where(eq(sandboxProcessesTable.idempotency_key, idempotencyKey))
+    .get();
+  return row === undefined ? null : toRecord(row);
+}
+
 export function listSandboxProcesses(db: SandboxProcessDatabase): SandboxProcessRecord[] {
   return db
     .select()
@@ -189,7 +202,10 @@ export function recordSandboxProcessExit(
 ): SandboxProcessRecord | null {
   const record = readSandboxProcess(db, input.pid);
   if (record === null) return null;
-  if (!isLiveSandboxProcess(record)) return record;
+  // A terminal frame is authoritative for the exact allocation the DO has
+  // already fenced by generation. It corrects a row the live inventory reported
+  // lost, so a recoverable exit is not thrown away.
+  if (record.status === 'exited') return record;
   db.update(sandboxProcessesTable)
     .set({
       status: 'exited',

@@ -690,6 +690,9 @@ async function main(
       shutdownRef.current?.(reason);
     },
     onConnected: () => {
+      // A reconnected DO may have missed terminal frames; re-sending them is
+      // idempotent and keeps a completed process from looking live.
+      sandboxRef.current?.resume();
       const canRenew = connection.supportsTransferGrants();
       transferClientRef.current?.setConnected(canRenew);
       logClient?.setConnected(canRenew);

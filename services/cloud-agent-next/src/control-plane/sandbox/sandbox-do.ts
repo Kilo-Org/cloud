@@ -345,6 +345,7 @@ import {
   controlPlaneCancelWorkspacePayloadSchema,
   controlPlaneDeliverPayloadSchema,
   controlPlaneKiloRequestInputSchema,
+  SANDBOX_PROCESS_INVENTORY_MAX,
   controlPlanePrepareInputSchema,
   controlPlaneRouteSpecSchema,
   controlPlaneSessionCredentialsPayloadSchema,
@@ -577,6 +578,7 @@ import {
   clearSandboxProcessSignal,
   deleteSandboxProcess,
   deleteSandboxProcesses,
+  findSandboxProcessByIdempotencyKey,
   listSandboxProcesses,
   liveSandboxProcesses,
   markSandboxProcessRunning,
@@ -9275,7 +9277,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const ctx = this.routeContext(currentState);
     switch (frame.type) {
       case 'sandbox.process.exit': {
-        if (!current) return;
+        // The wrapper replays retained terminal results as soon as it sees the
+        // welcome, which can precede this DO's hello-accepted commit. An exit
+        // only mutates the process table, so a frame from the same allocation is
+        // accepted; a row from another allocation is ignored.
+        if (!current && attachment.allocationId !== currentState.allocationId) return;
+        const existing = readSandboxProcess(this.db, frame.processId);
+        if (
+          existing !== null &&
+          existing.allocationGeneration !== null &&
+          existing.allocationGeneration !== currentState.allocationId
+        )
+          return;
         recordSandboxProcessExit(this.db, {
           pid: frame.processId,
           exitCode: frame.exitCode ?? null,
@@ -10871,6 +10884,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const workspace = this.workspaceSpec();
     const startedAt = Date.now();
     const recorded = await this.enqueue(async () => {
+      const existing =
+        readSandboxProcess(this.db, input.processId) ??
+        (input.idempotencyKey === undefined
+          ? null
+          : findSandboxProcessByIdempotencyKey(this.db, input.idempotencyKey));
+      if (
+        existing === null &&
+        liveSandboxProcesses(this.db).length >= SANDBOX_PROCESS_INVENTORY_MAX
+      )
+        return { kind: 'capacity' as const };
       const allocation = await this.readAllocation();
       const result = recordSandboxProcessStart(this.db, {
         pid: input.processId,
@@ -10889,6 +10912,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       return result;
     });
+    if (recorded.kind === 'capacity') {
+      logControlDiagnostic('sandbox_v1_process_capacity_refused', {
+        sandboxId: this.sandboxId,
+        live: liveSandboxProcesses(this.db).length,
+      });
+      return {
+        ok: false,
+        error: {
+          code: 'capacity',
+          message: `At most ${SANDBOX_PROCESS_INVENTORY_MAX} processes can run at once`,
+          retryable: true,
+        },
+      };
+    }
     if (recorded.kind === 'conflict') {
       return {
         ok: false,

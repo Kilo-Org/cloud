@@ -731,3 +731,86 @@ describe('sandbox v1 workspace credential grant', () => {
     expect(after.secrets).toEqual([]);
   });
 });
+
+describe('sandbox v1 process inventory budget', () => {
+  it('admits 64 live IDs and refuses the 65th before dispatch', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const live = Array.from({ length: 64 }, (_, index) => `p-${index}`);
+    const inventory = live.map(processId => ({ processId, status: 'running' as const }));
+    wrapper.heartbeat(false, false, inventory);
+    await waitFor(async () => {
+      const running = (await stub.getWorkspaceProcesses()).filter(
+        process => process.status === 'running'
+      );
+      expect(running).toHaveLength(64);
+    });
+
+    await evictDurableObject(stub);
+    const reconnect = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+    });
+    await reconnect.hello({
+      wrapperId: 'wr_capacity',
+      allocationId,
+      sandboxV1: true,
+      processes: inventory,
+    });
+    await waitFor(async () => {
+      const running = (await stub.getWorkspaceProcesses()).filter(
+        process => process.status === 'running'
+      );
+      expect(running).toHaveLength(64);
+    });
+
+    const before = reconnect.receivedFrames();
+    const refused = await stub.startWorkspaceProcess({
+      processId: 'p-overflow',
+      argv: ['true'],
+      timeoutMs: 1_000,
+    });
+    expect(refused).toMatchObject({ ok: false, error: { code: 'capacity' } });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // A refused start never reaches the wrapper, so no child is spawned.
+    expect(reconnect.receivedFrames()).toBe(before);
+    expect((await stub.getWorkspaceProcesses()).some(process => process.pid === 'p-overflow')).toBe(
+      false
+    );
+
+    // The live inventory drops one process before its terminal frame arrives;
+    // reconciliation marks it lost, then the retained terminal frame corrects it
+    // to exited instead of losing the recoverable result.
+    reconnect.heartbeat(
+      false,
+      false,
+      inventory.filter(entry => entry.processId !== 'p-0')
+    );
+    await waitFor(async () => {
+      expect(
+        (await stub.getWorkspaceProcesses()).find(process => process.pid === 'p-0')?.status
+      ).toBe('lost');
+    });
+    reconnect.send({ type: 'sandbox.process.exit', processId: 'p-0', exitCode: 0 });
+    await waitFor(async () => {
+      expect(
+        (await stub.getWorkspaceProcesses()).find(process => process.pid === 'p-0')?.status
+      ).toBe('exited');
+    });
+    // The freed slot admits a replacement.
+    const started = stub.startWorkspaceProcess({
+      processId: 'p-replacement',
+      argv: ['true'],
+      timeoutMs: 1_000,
+    });
+    const frame = await reconnect.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (frame?.type !== 'sandbox.process.start') throw new Error('expected start frame');
+    reconnect.send({
+      type: 'sandbox.result',
+      requestId: frame.requestId,
+      ok: true,
+      result: { processId: 'p-replacement' },
+    });
+    await expect(started).resolves.toMatchObject({ ok: true });
+  });
+});

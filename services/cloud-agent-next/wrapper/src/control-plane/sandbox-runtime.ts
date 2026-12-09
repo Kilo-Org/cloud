@@ -17,7 +17,10 @@ import {
 export type SandboxRuntime = {
   /** Handles one `sandbox.*` frame; false when the frame belongs elsewhere. */
   handle(frame: ControlPlaneWrapperFrame): boolean;
+  /** Live processes only; completed results are replayed by {@link resume}. */
   inventory(): SandboxProcessInventoryEntry[];
+  /** Re-sends retained terminal results after a handshake (idempotent). */
+  resume(): void;
   /** True while a process can still write to the workspace. */
   busy(): boolean;
   shutdown(): Promise<void>;
@@ -305,13 +308,18 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return false;
       }
     },
-    inventory: () => {
-      const all = exec?.inventory() ?? [];
-      // The heartbeat schema is bounded; running processes are the ones the DO
-      // must not forget, so they lead the list.
-      const running = all.filter(entry => entry.status === 'running');
-      const exited = all.filter(entry => entry.status === 'exited');
-      return [...running, ...exited].slice(0, 64);
+    inventory: () => exec?.inventory() ?? [],
+    resume: () => {
+      for (const terminal of exec?.replayTerminal() ?? []) {
+        options.send({
+          type: 'sandbox.process.exit',
+          processId: terminal.processId,
+          ...(terminal.exit.exitCode === null ? {} : { exitCode: terminal.exit.exitCode }),
+          ...(terminal.exit.signal === null ? {} : { signal: terminal.exit.signal }),
+          ...(terminal.exit.timedOut ? { timedOut: true } : {}),
+          ...(terminal.exit.error === undefined ? {} : { error: terminal.exit.error }),
+        });
+      }
     },
     busy: () => (exec?.liveProcesses ?? 0) > 0,
     async shutdown() {

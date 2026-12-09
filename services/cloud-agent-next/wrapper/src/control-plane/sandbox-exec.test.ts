@@ -11,7 +11,11 @@ import {
   workloadEnvironment,
   type SandboxProcessExit,
 } from './sandbox-exec.js';
-import type { ControlPlaneSandboxProcessOutputFrame } from '../../../src/shared/control-plane-protocol.js';
+import {
+  SANDBOX_PROCESS_INVENTORY_MAX,
+  controlPlaneWrapperFrameSchema,
+  type ControlPlaneSandboxProcessOutputFrame,
+} from '../../../src/shared/control-plane-protocol.js';
 
 let root: string;
 let workspace: string;
@@ -125,7 +129,10 @@ describe('processes', () => {
     expect(test.text()).toBe('hello');
     expect(test.exits[0]?.exit.exitCode).toBe(0);
     expect(test.exits[0]?.exit.timedOut).toBe(false);
-    expect(test.exec.inventory()).toEqual([{ processId: 'p1', status: 'exited' }]);
+    // Completed processes leave the live inventory; their terminal result is
+    // replayed separately.
+    expect(test.exec.inventory()).toEqual([]);
+    expect(test.exec.replayTerminal().map(entry => entry.processId)).toEqual(['p1']);
     await test.exec.abortAll();
   });
 
@@ -243,4 +250,96 @@ describe('processes', () => {
     ).toBe('replay');
     await test.exec.abortAll();
   });
+});
+
+describe('process capacity and inventory', () => {
+  function startMany(test: Harness, count: number, prefix = 'p'): void {
+    for (let index = 0; index < count; index += 1) {
+      expect(
+        start(test, ['sh', '-c', 'sleep 30'], { processId: `${prefix}${index}`, timeoutMs: 0 }).ok
+      ).toBe(true);
+    }
+  }
+
+  it('carries every live ID up to the wire maximum and refuses the next before spawning', async () => {
+    const test = harness();
+    startMany(test, SANDBOX_PROCESS_INVENTORY_MAX);
+    expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
+    const inventory = test.exec.inventory();
+    expect(inventory).toHaveLength(SANDBOX_PROCESS_INVENTORY_MAX);
+    expect(new Set(inventory.map(entry => entry.processId)).size).toBe(
+      SANDBOX_PROCESS_INVENTORY_MAX
+    );
+    const heartbeat = controlPlaneWrapperFrameSchema.safeParse({
+      type: 'heartbeat',
+      active: false,
+      degraded: false,
+      processes: inventory,
+    });
+    expect(heartbeat.success).toBe(true);
+    expect(
+      controlPlaneWrapperFrameSchema.safeParse({
+        type: 'heartbeat',
+        active: false,
+        degraded: false,
+        processes: [...inventory, { processId: 'p-overflow', status: 'running' }],
+      }).success
+    ).toBe(false);
+
+    const exitsBefore = test.exits.length;
+    const refused = start(test, ['sh', '-c', 'printf spawned'], { processId: 'p-overflow' });
+    expect(refused).toEqual({
+      ok: false,
+      code: 'capacity',
+      message: `At most ${SANDBOX_PROCESS_INVENTORY_MAX} processes can run at once`,
+    });
+    // No child was spawned for the refused start: no process entry and no exit.
+    expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
+    expect(test.exec.inventory().some(entry => entry.processId === 'p-overflow')).toBe(false);
+    await Bun.sleep(50);
+    expect(test.exits).toHaveLength(exitsBefore);
+    await test.exec.abortAll();
+  }, 30_000);
+
+  it('admits a replacement after an exit and retains the completed replay', async () => {
+    const test = harness();
+    expect(
+      start(test, ['sh', '-c', 'printf done; sleep 30'], {
+        processId: 'p-completed',
+        timeoutMs: 0,
+      }).ok
+    ).toBe(true);
+    startMany(test, SANDBOX_PROCESS_INVENTORY_MAX - 1, 'live');
+    expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
+
+    expect(
+      test.exec.signal({
+        type: 'sandbox.process.signal',
+        requestId: 'stop',
+        processId: 'p-completed',
+        signal: 'TERM',
+      }).ok
+    ).toBe(true);
+    await waitFor(() => test.exits.some(exit => exit.processId === 'p-completed'), 10_000);
+    await waitFor(() => test.exec.liveProcesses === SANDBOX_PROCESS_INVENTORY_MAX - 1);
+
+    const inventory = test.exec.inventory();
+    expect(inventory).toHaveLength(SANDBOX_PROCESS_INVENTORY_MAX - 1);
+    expect(inventory.some(entry => entry.processId === 'p-completed')).toBe(false);
+    const terminal = test.exec.replayTerminal();
+    expect(terminal.map(entry => entry.processId)).toContain('p-completed');
+    expect(terminal.find(entry => entry.processId === 'p-completed')?.exit.signal).toBe('SIGTERM');
+    const output = test.exec.readOutput('p-completed', 0, 1024);
+    expect(
+      Buffer.concat(output.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
+    ).toBe('done');
+    // A reconnect replays the same retained terminal result.
+    expect(test.exec.replayTerminal().map(entry => entry.processId)).toContain('p-completed');
+
+    expect(
+      start(test, ['sh', '-c', 'sleep 30'], { processId: 'p-replacement', timeoutMs: 0 }).ok
+    ).toBe(true);
+    expect(test.exec.liveProcesses).toBe(SANDBOX_PROCESS_INVENTORY_MAX);
+    await test.exec.abortAll();
+  }, 30_000);
 });

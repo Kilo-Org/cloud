@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type SignInMethods, signInChoices } from '../../src/signin/flows';
+import { type SignInMethods, lazyImportRefusal, signInChoices } from '../../src/signin/flows';
 import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
 import {
   confirmAppPage,
@@ -1204,5 +1204,89 @@ describe('create card', () => {
     expect(html).toContain('href="/signin/oauth/apple/start?return_to=');
     expect(html).toContain('Continue with Google');
     expect(html).toContain('Continue with Apple');
+  });
+});
+
+describe('lazy import refusal', () => {
+  const returnTo = '/authorize?client_id=kilo-web&state=a';
+
+  it('offers the one-time email confirmation for a sign-in that does not prove the account address', async () => {
+    const response = lazyImportRefusal('mailbox_unverified', returnTo, 'person@example.test', true);
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain(
+      'Enter the address your account uses once to finish signing in; we email you a link'
+    );
+    expect(html).toContain('id="email-recovery-form"');
+    expect(html).toContain('action="/signin/email/start"');
+    // The account exists and its address is unproved; that is not the "already exists" refusal.
+    expect(html).not.toContain('already have a Kilo account');
+    expect(html).not.toContain('already exists');
+  });
+
+  it('stops with a next step when this server offers no email sign-in', async () => {
+    const response = lazyImportRefusal(
+      'mailbox_unverified',
+      returnTo,
+      'person@example.test',
+      false
+    );
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('email sign-in is unavailable on this server');
+    expect(html).not.toContain('email-recovery-form');
+  });
+
+  it('opens the organization SSO page prefilled with the address the sign-in proved', async () => {
+    const response = lazyImportRefusal(
+      'sso_required',
+      returnTo,
+      'person@example.test',
+      true,
+      'signup_unavailable',
+      true
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('action="/signin/sso/start"');
+    expect(html).toContain('name="return_to" value="/authorize?client_id=kilo-web&amp;state=a"');
+    expect(html).toContain('value="person@example.test"');
+    // A required-SSO organization refuses the email sign-in, so the page offers no such form.
+    expect(html).not.toContain('/signin/email/start');
+  });
+
+  it('keeps the SSO refusal when this server runs no SSO start', async () => {
+    const response = lazyImportRefusal('sso_required', returnTo, 'person@example.test', true);
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain('requires single sign-on');
+    expect(html).not.toContain('sso-continuation-form');
+  });
+
+  it("keeps the device tab's flow on the SSO continuation, and no code with it", async () => {
+    const flow = 'f'.repeat(32);
+    const response = lazyImportRefusal(
+      'sso_required',
+      `/device?flow=${flow}&user_code=ABCD-EFGH`,
+      'person@example.test',
+      true,
+      'signup_unavailable',
+      true
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(`name="return_to" value="/device?flow=${flow}"`);
+  });
+
+  it('keeps the SSO refusal when this sign-in proved no address', async () => {
+    const response = lazyImportRefusal(
+      'sso_required',
+      returnTo,
+      null,
+      true,
+      'signup_unavailable',
+      true
+    );
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain('requires single sign-on');
   });
 });

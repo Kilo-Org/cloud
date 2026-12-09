@@ -3945,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "Ja hi ha un compte amb aquesta adreça de correu electrònic i un altre mètode d'inici de sessió. Prova un altre mètode o utilitza «$t(login.moreSignInOptions)».",
+    "emailUnverified": "Per acabar de traslladar el compte, confirma'n l'adreça de correu electrònic iniciant sessió per correu electrònic o al navegador.",
     "ssoError": "La teva organització requereix SSO. Utilitza «$t(login.moreSignInOptions)».",
     "blocked": "Aquest compte s'ha bloquejat. Contacta amb el servei d'assistència.",
     "signupRateLimited": "Has fet massa intents. Torna-ho a provar més tard.",

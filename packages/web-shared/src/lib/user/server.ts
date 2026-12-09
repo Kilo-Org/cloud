@@ -986,9 +986,11 @@ type GetAuthResponse =
       /**
        * A verified interactive UTS user bearer's `amr`, for a receiver that resolves the target
        * organization after the gate: a personal token carries no organization, so the procedure
-       * that names one applies that organization's live SSO policy.
+       * that names one applies that organization's live SSO policy. `ssoOrganizationId` is the
+       * WorkOS organization the token signed through (`sso_org`), absent on a token minted
+       * before that provenance was recorded.
        */
-      utsInteractiveSso?: { amr: readonly string[] | undefined };
+      utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
       /** The organization the credential itself signs, in canonical spelling. */
       signedOrganizationId?: string;
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
@@ -1806,6 +1808,7 @@ async function resolveKiloApiBearer(
         organizationId,
         amr: claims.amr,
         tokenOrganizationId: organizationId,
+        ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
       }))
     ) {
       return bearerGateRefusal(403, 'sso_required', { error: 'access_denied' }, {});
@@ -1852,7 +1855,10 @@ async function resolveKiloApiBearer(
     userBearerFamily: 'uts',
     ...(actor === null &&
       isInteractiveUserUtsGrant(claims) && {
-        utsInteractiveSso: { amr: claims.amr },
+        utsInteractiveSso: {
+          amr: claims.amr,
+          ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+        },
       }),
     ...(organizationId !== null && { signedOrganizationId: organizationId }),
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),

@@ -674,6 +674,28 @@ export const kilocode_users = pgTable(
 
 export type User = typeof kilocode_users.$inferSelect;
 
+/**
+ * One row per web sign-out confirmation that rotated `web_session_pepper`. The receipt makes a
+ * retried confirmation idempotent: a retry of the same key finds its row and must not rotate
+ * again, or it would end the session created after the first call's response was lost, while a
+ * new confirmation carries a new key and rotates.
+ *
+ * No foreign key to `kilocode_users`: claiming a receipt must not lock the user row, and a
+ * deleted account never has to cascade through this table. Soft-deleting an account deletes its
+ * rows in `anonymizeCloudUserData`.
+ */
+export const web_session_signout_attempts = pgTable(
+  'web_session_signout_attempts',
+  {
+    kilo_user_id: text('kilo_user_id').notNull(),
+    attempt_key: text('attempt_key').notNull(),
+    created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  table => [primaryKey({ columns: [table.kilo_user_id, table.attempt_key] })]
+);
+
 export const web_uts_authority_schema = pgSchema('web_uts_authority');
 
 export const uts_web_authority_versions = web_uts_authority_schema.table(

@@ -95,6 +95,50 @@ describe('the Gateway interactive token decision', () => {
       interactiveSso: { amr: ['sso'] },
     });
   });
+
+  test('carries the token WorkOS provenance into the SSO marker', async () => {
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    expect(config.status).toBe('configured');
+    if (config.status !== 'configured') return;
+
+    const subject = crypto.randomUUID();
+    const fixture = await createUtsFixture([]);
+    const transport = fixture.transport({ list: emptyRevocationList(), available: true });
+    const verifier = createVerifier({
+      audience: KILO_GATEWAY_AUDIENCE,
+      environment: 'development',
+      resourceMetadataUrl: `${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource`,
+      uts: {
+        issuer: transport.issuer,
+        jwks: transport.jwks,
+        revocation: transport.revocation,
+        bootstrap: transport.bootstrap,
+        scopeRegistry: config.transport.scopeRegistry,
+      },
+    });
+    const token = await fixture.token({
+      sub: subject,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      client_id: 'kilo-web',
+      amr: ['sso'],
+      sso_org: 'org_target',
+    });
+
+    const result = await verifier.verify(
+      `Bearer ${token}`,
+      { issuer: 'uts', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+      { waitUntil: promise => void promise.catch(() => {}) }
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    await expect(decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE)).resolves.toEqual({
+      kind: 'uts',
+      subject,
+      interactiveSso: { amr: ['sso'], ssoOrganizationId: 'org_target' },
+    });
+  });
 });
 
 describe('the Gateway runtime delegation decision', () => {

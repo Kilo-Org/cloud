@@ -4015,6 +4015,7 @@
   },
   "authErrors": {
     "differentOauth": "Konto z tym adresem e-mail już istnieje i używa innej metody logowania. Spróbuj innej metody lub użyj „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Aby dokończyć przenoszenie konta, zaloguj się przez e-mail lub w przeglądarce i potwierdź adres e-mail przypisany do konta.",
     "ssoError": "Twoja organizacja wymaga logowania SSO. Użyj opcji „$t(login.moreSignInOptions)”.",
     "blocked": "To konto zostało zablokowane. Skontaktuj się z pomocą techniczną.",
     "signupRateLimited": "Zbyt wiele prób. Spróbuj ponownie później.",

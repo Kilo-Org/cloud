@@ -96,11 +96,26 @@ describe('the stamp trigger', () => {
       since: new Date(Date.now() - 20 * MINUTE),
     });
     expect(recent.status === 'read' && recent.entries.some(entry => entry.id === id)).toBe(true);
-    // A later sign-out everywhere updates the subject row and leaves `revoked_at` alone.
+    // A later sign-out everywhere updates the subject row. The update keeps the absolute expiry
+    // it already holds (0060), so the feed time does not slide while the remaining duration
+    // shrinks by the time since the insert.
+    const expiry = (
+      await owner.query<{ feed_expires_at: Date }>(
+        'SELECT feed_expires_at FROM uts.revocations WHERE subject_id = $1',
+        [id]
+      )
+    ).rows[0]?.feed_expires_at;
     await owner.query(`UPDATE uts.revocations SET revoked_before = now() WHERE subject_id = $1`, [
       id,
     ]);
-    expect(await read()).toEqual({ fresh: true, kept: { hours: 1, minutes: 10 } });
+    const expiryAfter = (
+      await owner.query<{ feed_expires_at: Date }>(
+        'SELECT feed_expires_at FROM uts.revocations WHERE subject_id = $1',
+        [id]
+      )
+    ).rows[0]?.feed_expires_at;
+    expect(expiryAfter).toEqual(expiry);
+    expect((await read())?.fresh).toBe(true);
     // An update that sets the feed time keeps the value it set.
     await owner.query(
       `UPDATE uts.revocations SET feed_expires_at = now() + interval '3 hours' WHERE subject_id = $1`,
@@ -200,6 +215,89 @@ describe('a feed past its size limit', () => {
     } finally {
       await crowded.drop();
     }
+  });
+});
+
+describe('the stamp and bound guards', () => {
+  it('keeps a shortened block at the 10 minutes it set instead of re-inflating it by the old duration', async () => {
+    const accountId = await insertAccount(owner);
+    await owner.query('BEGIN');
+    try {
+      await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
+      await owner.query(
+        `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+         VALUES ('blocked_account', $1, now() - interval '70 minutes', now() + interval '10 minutes')`,
+        [accountId]
+      );
+      await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
+      // The unblock writes exactly the value the row already holds; one transaction, so `now()`
+      // equals the inserted row's.
+      await owner.query(
+        `UPDATE uts.revocations SET feed_expires_at = now() + interval '10 minutes'
+         WHERE kind = 'blocked_account' AND subject_id = $1`,
+        [accountId]
+      );
+      const { rows } = await owner.query<{ minutes: number }>(
+        `SELECT round(extract(epoch FROM feed_expires_at - now()) / 60)::int AS minutes
+         FROM uts.revocations WHERE kind = 'blocked_account' AND subject_id = $1`,
+        [accountId]
+      );
+      expect(rows).toEqual([{ minutes: 10 }]);
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+  });
+
+  it('rejects a future-dated cutoff and an expiry beyond 48 hours, as the app login', async () => {
+    const app = await db.connect('uts_app_a');
+    const subject = randomUUID();
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+           VALUES ('subject', $1, now() + interval '1 hour', now() + interval '70 minutes')`,
+          [subject]
+        )
+      )
+    ).toBe('23514');
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+           VALUES ('grant', $1, now() + interval '30 days')`,
+          [randomUUID()]
+        )
+      )
+    ).toBe('23514');
+  });
+
+  it('still accepts a 24-hour subject entry and a 24-hour-and-5-second key removal', async () => {
+    const app = await db.connect('uts_app_a');
+    const subject = randomUUID();
+    await app.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, now(), now() + interval '24 hours')`,
+      [subject]
+    );
+    const kid = `uts-token-03-${'E'.repeat(43)}`;
+    const entries = await owner.query<{ id: string }>(
+      `SELECT * FROM uts.revoke_signing_key('development', $1,
+         now() + interval '24 hours 5 seconds', $2, 3, $3, $4)`,
+      [kid, randomUUID(), Date.now() + 24 * 60 * 60_000, randomUUID()]
+    );
+    expect(entries.rows.map(row => row.id)).toEqual([kid]);
+  });
+
+  it('rejects a key-removal expiry beyond 48 hours', async () => {
+    expect(
+      await sqlStateOf(() =>
+        owner.query(
+          `SELECT * FROM uts.revoke_signing_key('development', $1,
+             now() + interval '49 hours', $2, 3, $3, $4)`,
+          [`uts-token-04-${'F'.repeat(43)}`, randomUUID(), Date.now() + 60_000, randomUUID()]
+        )
+      )
+    ).toBe('22023');
   });
 });
 

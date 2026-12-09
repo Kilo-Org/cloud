@@ -17,9 +17,15 @@ import { FEED_RETRY_AFTER_SECONDS, serveHead, serveList } from './revocation';
  * The key set this isolate holds (reading the mint Worker's `SignerKeys` as the key-set route
  * does) with its two ages, for `FeedReader.jwks()`. No feed object or list is read. With no
  * signer key held the answer is `unavailable`, never a set that verifies no token. A deploy error
- * also answers `unavailable` here; the HTTPS key-set route reports it as 500.
+ * also answers `unavailable` here; the HTTPS key-set route reports it as 500. The incomplete
+ * signers are named only when the caller asks for them, so a verifier of an earlier release that
+ * parses the answer strictly keeps accepting it.
  */
-export async function readerJwks(env: Env, ctx: ExecutionContext): Promise<FeedReaderJwks> {
+export async function readerJwks(
+  env: Env,
+  ctx: ExecutionContext,
+  withIncompleteSigners = false
+): Promise<FeedReaderJwks> {
   const read = await serveKeySet(env.UTS_MINT, readConfig(env).environment, ctx);
   if (read.status !== 'ok') {
     return { status: 'unavailable', retryAfterSeconds: KEY_SET_READ_GUARD_MS / 1000 };
@@ -31,6 +37,9 @@ export async function readerJwks(env: Env, ctx: ExecutionContext): Promise<FeedR
       newest: Math.floor(read.ageMs / 1000),
       oldest: Math.floor(read.oldestAgeMs / 1000),
     },
+    ...(withIncompleteSigners && read.incompleteSigners.length > 0
+      ? { incompleteSigners: read.incompleteSigners }
+      : {}),
   };
 }
 
@@ -73,6 +82,18 @@ const PRODUCTION_VERIFIER_ONLY_CALLERS: Record<string, true> = {
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
 
 /**
+ * Whether a `jwks()` or `bootstrap()` call asked for the incomplete signers. The request crosses
+ * a deploy boundary, so a missing, malformed or other value keeps them out: an answer without
+ * them is what every earlier reader release parses.
+ */
+function askedForIncompleteSigners(options: unknown): boolean {
+  return (
+    z.object({ incompleteSigners: z.boolean().optional() }).safeParse(options).data
+      ?.incompleteSigners === true
+  );
+}
+
+/**
  * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
  * (`UTS_FEED_READER_ENTRYPOINT`), the transport of `feedReaderSources` in
  * `@kilocode/uts-contracts`. Every caller must name itself; production restricts that name to
@@ -103,9 +124,9 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     return false;
   }
 
-  async jwks(): Promise<FeedReaderJwks> {
+  async jwks(options?: unknown): Promise<FeedReaderJwks> {
     if (!this.#admitted('jwks')) return { status: 'refused' };
-    return await readerJwks(this.env, this.ctx);
+    return await readerJwks(this.env, this.ctx, askedForIncompleteSigners(options));
   }
 
   async head(): Promise<FeedReaderHead> {
@@ -138,11 +159,21 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     }
   }
 
-  async bootstrap(): Promise<FeedReaderBootstrap> {
+  async bootstrap(options?: unknown): Promise<FeedReaderBootstrap> {
     if (!this.#admitted('bootstrap')) return { status: 'refused' };
+    const withIncompleteSigners = askedForIncompleteSigners(options);
     const read = await serveBootstrap(this.env, readConfig(this.env), this.ctx);
     return read.status === 'ok'
-      ? { status: 'ok', jwks: read.jwks, keyAges: read.keyAges, head: read.head, list: read.list }
+      ? {
+          status: 'ok',
+          jwks: read.jwks,
+          keyAges: read.keyAges,
+          head: read.head,
+          list: read.list,
+          ...(withIncompleteSigners && read.incompleteSigners.length > 0
+            ? { incompleteSigners: read.incompleteSigners }
+            : {}),
+        }
       : UNAVAILABLE;
   }
 }

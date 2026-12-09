@@ -64,6 +64,8 @@ export const tenantRosterApi = new Hono<{ Bindings: Env }>().get(
         !(await admitsInteractiveOrganizationCredential(getWorkerDb(connectionString), {
           organizationId,
           amr: claims.amr,
+          ...(claims.org !== undefined && { tokenOrganizationId: claims.org }),
+          ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
         }))
       ) {
         return c.json({ error: 'sso_required' }, 403);

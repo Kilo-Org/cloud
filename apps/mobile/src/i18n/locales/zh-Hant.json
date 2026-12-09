@@ -3812,6 +3812,7 @@
   },
   "authErrors": {
     "differentOauth": "此電子郵件地址已有帳戶，但使用其他方式登入。請改用其他登入方式，或選擇「$t(login.moreSignInOptions)」。",
+    "emailUnverified": "請透過電子郵件或在瀏覽器中登入，確認帳戶的電子郵件地址，以完成帳戶移轉。",
     "ssoError": "你的組織規定必須使用單一登入（SSO）。請選擇「$t(login.moreSignInOptions)」。",
     "blocked": "此帳戶已封鎖。請聯絡客服。",
     "signupRateLimited": "嘗試次數過多。請稍後再試。",

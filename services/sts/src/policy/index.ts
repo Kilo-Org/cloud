@@ -12,6 +12,9 @@ import ciDbMigrateAppPolicy from '../../policy/ci-db-migrate-app.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
 import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
 import ciDeployCloudO11yPolicy from '../../policy/ci-deploy-o11y.yaml';
+import ciDeployStsPolicy from '../../policy/ci-deploy-sts.yaml';
+import ciDeployUtsPolicy from '../../policy/ci-deploy-uts.yaml';
+import ciDeployUtsFeedPolicy from '../../policy/ci-deploy-uts-feed.yaml';
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
 import ciDeployKiloBenchPolicy from '../../policy/ci-deploy-kilo-bench.yaml';
@@ -111,6 +114,9 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-bouncer.yaml': ciDeployBouncerPolicy,
   'ci-deploy-cloud.yaml': ciDeployCloudPolicy,
   'ci-deploy-o11y.yaml': ciDeployCloudO11yPolicy,
+  'ci-deploy-sts.yaml': ciDeployStsPolicy,
+  'ci-deploy-uts.yaml': ciDeployUtsPolicy,
+  'ci-deploy-uts-feed.yaml': ciDeployUtsFeedPolicy,
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
   'ci-deploy-kilo-bench.yaml': ciDeployKiloBenchPolicy,

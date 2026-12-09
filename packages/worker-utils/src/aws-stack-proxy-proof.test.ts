@@ -6,6 +6,7 @@ import {
   verifyAwsStackProxyProof,
 } from './aws-stack-proxy-proof';
 import {
+  AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS,
   awsStackProxyGrantSchema,
   awsStackProxyMessageSchema,
   awsStackProxyWorkerMessageSchema,
@@ -159,6 +160,41 @@ describe('AWS stack proxy link messages', () => {
       expect(awsStackProxyMessageSchema.safeParse({ ...scm, headers }).success).toBe(false);
     expect(
       awsStackProxyMessageSchema.safeParse({ ...scm, url: 'http://github.com/o/r' }).success
+    ).toBe(false);
+  });
+
+  it('carries a bounded GitHub GraphQL body and rejects a malformed or oversized one', () => {
+    const scm = {
+      type: 'scm',
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: grant.allocationId,
+      method: 'POST',
+      url: 'https://api.github.com/graphql',
+      headers: [['authorization', 'Bearer placeholder']],
+      body: { contentType: 'application/json', base64: 'e30=' },
+    };
+    expect(awsStackProxyMessageSchema.safeParse(scm).success).toBe(true);
+    expect(
+      awsStackProxyMessageSchema.safeParse({
+        ...scm,
+        body: { ...scm.body, extra: 'field' },
+      }).success
+    ).toBe(false);
+    expect(
+      awsStackProxyMessageSchema.safeParse({
+        ...scm,
+        body: { ...scm.body, contentType: 'application/json\r\nx-kilo: value' },
+      }).success
+    ).toBe(false);
+    expect(
+      awsStackProxyMessageSchema.safeParse({
+        ...scm,
+        body: {
+          ...scm.body,
+          base64: 'a'.repeat(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS + 1),
+        },
+      }).success
     ).toBe(false);
   });
 });

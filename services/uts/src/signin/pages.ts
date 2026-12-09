@@ -14,7 +14,6 @@ import {
   TURNSTILE_RESPONSE_FIELD,
 } from './email/turnstile';
 import { maskedAddress } from './email/address';
-import { plainReturnPath } from './device/continuation';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
@@ -707,6 +706,32 @@ ${deviceCode}<button type="submit" class="button button-outline">${marked(EMAIL_
 }
 
 /**
+ * The continuation of a sign-in that the account's organization requires SSO for, with the
+ * address this sign-in proved already filled in: one click instead of a refusal whose form the
+ * user types again. The address stays editable, because the organization's connection serves the
+ * address's domain and the provider's address need not be it. The email sign-in is left out on
+ * purpose: a required-SSO org refuses it.
+ */
+export function ssoContinuationPage(view: { email: string; returnTo: string }): Response {
+  const back = escapeHtml(view.returnTo);
+  return page(
+    'Sign in to Kilo',
+    'sso-continuation',
+    `<p class="notice" role="status">Your account signs in with single sign-on. Continue with the work email address your organization signs you in with.</p>
+<form method="post" action="${UTS_SSO_START_PATH}" id="sso-continuation-form">
+<input type="hidden" name="return_to" value="${back}">
+<div class="field">
+<label for="sso-continuation-email">Work email address</label>
+<input id="sso-continuation-email" name="email" type="email" autocomplete="email" maxlength="320" value="${escapeHtml(view.email)}" required>
+</div>
+<button type="submit">${marked(SSO_MARK, 'Continue with single sign-on')}</button>
+</form>
+<p><a href="${back}" class="back-link">Back</a></p>`,
+    200
+  );
+}
+
+/**
  * A refused sign-in whose account already exists under the same address, such as an SSO sign-in
  * of an org whose SSO is optional for an account that has only its email method. With the email
  * sign-in offered, the page has its own email form: it posts with the email route, so the address
@@ -715,11 +740,9 @@ ${deviceCode}<button type="submit" class="button button-outline">${marked(EMAIL_
  */
 export function emailRecoveryPage(message: string, returnTo: string): Response {
   const back = escapeHtml(returnTo);
-  // A device-page sign-in keeps the tab's code through the email: the page script fills this
-  // field from the tab's storage, and the email start seals it, so a link opened in another
-  // browser still lands on a filled device page (src/signin/device/continuation.ts).
+  // Only a bare device return takes the tab's code; a named flow uses its own cookie.
   const deviceCode =
-    plainReturnPath(returnTo) === UTS_DEVICE_VERIFICATION_PATH
+    returnTo === UTS_DEVICE_VERIFICATION_PATH
       ? '<input type="hidden" id="email-device-code" name="device_code" value="">\n'
       : '';
   return page(

@@ -193,6 +193,7 @@ export async function mintBrowserToken(
     sessionDeadline,
     mintTime,
     subjectId: live.accountId,
+    ssoOrganizationId: live.ssoOrganizationId,
     orgId,
     orgRole,
     authTime: new Date(live.handleAuthTime),

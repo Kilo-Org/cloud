@@ -120,6 +120,8 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       revision: refreshGrants.widgetRevision,
       authTime: deviceSessions.authTime,
       amr: deviceSessions.amr,
+      /** The SSO organization the interactive sign-in proved, for the `sso_org` claim. */
+      ssoOrganizationId: deviceSessions.ssoOrganizationId,
       /**
        * The grant itself is live: its row and device session are active and unexpired. It says
        * nothing about the account, so a read can compare it with `accountActive` and `accountHeld`

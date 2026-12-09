@@ -65,6 +65,8 @@ async function loadOrganizationSsoInput(
       parentDeletedAt: parentOrganizations.deleted_at,
       parentDomains: organizationDomains(parentOrganizations.id),
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
+      workosOrganizationId: organizations.external_org_id,
+      parentWorkosOrganizationId: parentOrganizations.external_org_id,
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
@@ -117,6 +119,11 @@ export async function findEffectiveOrganizationSsoStatus(
  * and one bound elsewhere proves nothing about this organization. Omit it on a receiver whose
  * personal credentials carry no bound organization, such as the Web membership gate, where the
  * SSO method stands as the account's proof.
+ *
+ * `ssoOrganizationId` is the WorkOS organization the credential signed through, when its token
+ * carries one. A required policy admits it only when it names the policy source's own WorkOS
+ * organization, so a session signed for one payer never stands as another's proof. A credential
+ * minted before that provenance was recorded omits it and keeps the `amr`-only admission.
  */
 export async function admitsInteractiveOrganizationCredential(
   db: OrganizationSsoDb,
@@ -124,6 +131,7 @@ export async function admitsInteractiveOrganizationCredential(
     organizationId: string;
     amr: readonly string[] | undefined;
     tokenOrganizationId?: string | null;
+    ssoOrganizationId?: string;
   }
 ): Promise<boolean> {
   const canonicalOrganizationId = params.organizationId.toLowerCase();
@@ -143,11 +151,26 @@ export function admitsInteractiveOrganizationPolicy(
   params: {
     amr: readonly string[] | undefined;
     tokenOrganizationId?: string | null;
+    /**
+     * The WorkOS organization the credential signed through (`sso_org`). A credential that names
+     * one proves this policy only when it names the effective source's own; a credential minted
+     * before provenance was recorded omits it and keeps the `amr`-only admission.
+     */
+    ssoOrganizationId?: string;
   }
 ): boolean {
   if (policy.status === 'not_required') return true;
   if (policy.status !== 'required') return false;
   if (params.amr?.includes('sso') !== true) return false;
+  // A token that names the WorkOS organization it signed through must name the one this policy's
+  // source binds: a session signed for another payer is not this organization's proof, however
+  // it reached the receiver.
+  if (
+    params.ssoOrganizationId !== undefined &&
+    params.ssoOrganizationId !== policy.workosOrganizationId
+  ) {
+    return false;
+  }
   if (params.tokenOrganizationId === undefined) return true;
   if (params.tokenOrganizationId === null) return false;
   // An inherited policy makes the parent the organization a credential bound through it signs, so

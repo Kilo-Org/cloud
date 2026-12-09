@@ -4015,6 +4015,7 @@
   },
   "authErrors": {
     "differentOauth": "Já existe uma conta com este e-mail vinculada a outra forma de login. Tente outra forma ou use '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Para concluir a migração da sua conta, confirme o endereço de e-mail associado entrando por e-mail ou pelo navegador.",
     "ssoError": "Sua organização exige SSO. Use '$t(login.moreSignInOptions)'.",
     "blocked": "Esta conta foi bloqueada. Entre em contato com o suporte.",
     "signupRateLimited": "Muitas tentativas. Tente novamente mais tarde.",

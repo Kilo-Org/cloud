@@ -37,6 +37,14 @@ export const UTS_JWKS_STALE_IF_ERROR_SECONDS = 24 * 60 * 60;
  */
 export const UTS_JWKS_OLDEST_AGE_HEADER = 'Kilo-Key-Set-Oldest-Age';
 
+/**
+ * Response header naming the signer objects whose keys in this key set are not this read's answer:
+ * comma-separated signer indices, omitted when every signer answered. A verifier treats a `kid` of
+ * one as unavailable (503) rather than unknown (401), so a transient signer failure never retires a
+ * grant whose token key simply could not be read (design 5.7).
+ */
+export const UTS_JWKS_INCOMPLETE_SIGNERS_HEADER = 'Kilo-Key-Set-Incomplete-Signers';
+
 export type UtsEndpoints = {
   /** The exact `iss` of every token this environment's UTS signs (design 7). */
   issuer: string;

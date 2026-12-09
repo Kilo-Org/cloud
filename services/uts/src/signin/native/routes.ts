@@ -263,7 +263,10 @@ async function resolvedAccount(
   store: ProviderSignInStore,
   provider: 'apple' | 'google' | 'email',
   subject: string,
-  email: string | null
+  email: string | null,
+  emailProven: boolean,
+  providerClientId: string | undefined,
+  observedAt: string
 ): Promise<string | undefined | Response> {
   const owner = await store.localSignInOwner(provider, subject);
   if (owner !== undefined) return owner;
@@ -275,8 +278,11 @@ async function resolvedAccount(
       : {
           provider,
           subject,
-          ...(email === null ? {} : { emailHint: email }),
-        }
+          // Only a provider-verified address is a hint, as in the browser callback: a claim the
+          // provider did not verify must never name the account's mailbox.
+          ...(emailProven && email !== null ? { emailHint: email } : {}),
+        },
+    { providerClientId, observedAt }
   );
   switch (resolved.outcome) {
     case 'ready':
@@ -285,6 +291,10 @@ async function resolvedAccount(
       return retryLater();
     case 'sso_required':
       return refusal('sso_required', 'the account signs in through its organization');
+    case 'mailbox_unverified':
+      // The identity is the account's, but this sign-in does not prove the account's address:
+      // the app's next step is the email sign-in, which moves the account over.
+      return refusal('email_unverified', 'confirm the email address of the account');
     case 'refused':
       return refusal('account_blocked', 'the account cannot sign in');
     case 'email_in_use':
@@ -836,7 +846,10 @@ async function settleIdentity(
         store,
         method,
         identity.subject,
-        identity.email
+        identity.email,
+        identity.emailProven,
+        identity.profile?.clientId,
+        new Date().toISOString()
       );
       if (expectedAccount instanceof Response) return expectedAccount;
       return await store.completeFlow({
@@ -904,7 +917,16 @@ async function settleIdentity(
         return refusal('invalid_grant', 'the sign-in was refused');
       }
       if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
-      const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
+      const expectedAccount = await resolvedAccount(
+        deps,
+        store,
+        'email',
+        email,
+        email,
+        true,
+        undefined,
+        new Date().toISOString()
+      );
       if (expectedAccount instanceof Response) {
         // The code is already consumed: a retryable account-read failure cannot be retried with
         // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.

@@ -538,6 +538,7 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId,
       amr: undefined,
+      tokenOrganizationId: organizationId,
     });
 
     admitsInteractiveOrganizationCredential.mockResolvedValue(true);
@@ -549,6 +550,61 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
       organizationId,
       amr: ['sso'],
+      tokenOrganizationId: organizationId,
+    });
+  });
+
+  it('binds sso_org on the ordinary API route: a mismatched signer is refused, matching and legacy admitted', async () => {
+    const fixture = await (connectFixture ??= createUtsFixture('production'));
+    const env: TestEnv = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      client_id: 'kilo-web',
+      org: organizationId,
+      amr: ['sso'],
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+
+    const mismatched = await request(await fixture.mint({ ...claims, sso_org: 'org_other' }), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+    expect(mismatched.status).toBe(403);
+    expect(await mismatched.json()).toEqual({ success: false, error: 'sso_required' });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId,
+      amr: ['sso'],
+      tokenOrganizationId: organizationId,
+      ssoOrganizationId: 'org_other',
+    });
+
+    const matching = await request(await fixture.mint({ ...claims, sso_org: 'org_target' }), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+    expect(matching.status).toBe(200);
+
+    const legacy = await request(await fixture.mint(claims), {
+      env,
+      path: '/api/sessions/active',
+    }).response;
+    expect(legacy.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId,
+      amr: ['sso'],
+      tokenOrganizationId: organizationId,
     });
   });
 

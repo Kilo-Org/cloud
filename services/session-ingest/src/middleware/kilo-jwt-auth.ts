@@ -500,7 +500,16 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         try {
           admitted = await admitsInteractiveOrganizationCredential(
             getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-            { organizationId: decision.caller.org, amr: decision.claims.amr }
+            {
+              organizationId: decision.caller.org,
+              amr: decision.claims.amr,
+              ...(decision.claims.org !== undefined && {
+                tokenOrganizationId: decision.claims.org,
+              }),
+              ...(decision.claims.sso_org !== undefined && {
+                ssoOrganizationId: decision.claims.sso_org,
+              }),
+            }
           );
         } catch {
           return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {

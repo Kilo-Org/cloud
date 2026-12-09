@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Đã có tài khoản với email này nhưng sử dụng phương thức đăng nhập khác. Hãy thử phương thức khác hoặc dùng '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Để hoàn tất việc chuyển tài khoản, hãy đăng nhập bằng email hoặc trong trình duyệt để xác nhận địa chỉ email của tài khoản.",
     "ssoError": "Tổ chức của bạn yêu cầu SSO. Dùng '$t(login.moreSignInOptions)'.",
     "blocked": "Tài khoản này đã bị chặn. Vui lòng liên hệ bộ phận hỗ trợ.",
     "signupRateLimited": "Quá nhiều lần thử. Vui lòng thử lại sau.",

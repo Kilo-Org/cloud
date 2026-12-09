@@ -23,7 +23,7 @@ import {
   type SessionSnapshot,
 } from '@/lib/session-ingest-client';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
-import { PAGE_READ_RETRY_DELAY_MS, readPageWithRetry } from '@/lib/control-plane-page-retry';
+import { pauseBeforeReplay, readPageWithRetry } from '@/lib/control-plane-page-retry';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 
 type TranscriptSession = {
@@ -166,12 +166,9 @@ export async function fetchSessionIngestHistory(
       result?.history != null &&
       'kind' in result.history &&
       result.history.kind === 'retryable_failure' &&
-      Date.now() + PAGE_READ_RETRY_DELAY_MS < deadlineAt
+      (await pauseBeforeReplay(deadlineAt))
     ) {
       pageLimit = Math.max(INGEST_HISTORY_MIN_PAGE_LIMIT, Math.floor(pageLimit / 2));
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, PAGE_READ_RETRY_DELAY_MS);
-      await promise;
       result = await readPage(pageLimit);
     }
     if (result === null || result.history === null) {

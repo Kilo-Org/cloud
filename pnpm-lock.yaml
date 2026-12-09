@@ -2480,6 +2480,9 @@ importers:
       '@kilocode/encryption':
         specifier: workspace:*
         version: link:../encryption
+      '@kilocode/organization-entitlement':
+        specifier: workspace:*
+        version: link:../organization-entitlement
       '@kilocode/service-token-client':
         specifier: workspace:*
         version: link:../service-token-client

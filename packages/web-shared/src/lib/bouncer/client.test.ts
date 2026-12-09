@@ -311,6 +311,16 @@ describe('chargeDecide', () => {
     });
   });
 
+  it('sends the payer trust answer and omits it when unknown', async () => {
+    mockFetch.mockResolvedValue(Response.json({ enforced: false, flags: [] }));
+    await chargeDecide({ ...request, trustedOrganization: true });
+    expect(lastRequestBody()).toMatchObject({ trustedOrganization: true });
+
+    mockFetch.mockClear();
+    await chargeDecide(request);
+    expect(lastRequestBody()).not.toHaveProperty('trustedOrganization');
+  });
+
   it('fails open on a 404 from an older bouncer deploy', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     mockFetch.mockResolvedValue(new Response('not found', { status: 404 }));

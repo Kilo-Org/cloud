@@ -16,17 +16,19 @@ import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/up
 import { getGatewayUserFromAuth } from './gateway-bearer';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import {
-  byokKiloCreditsFallbackRefusedResponse,
-  countAndStoreFimUsage,
-  credentialUnreadableResponse,
-  extractFimPromptInfo,
-  extractHeaderAndLimitLength,
-  kiloCreditsFallbackHint,
   invalidRequestResponse,
   malformedJsonResponse,
   temporarilyUnavailableResponse,
-  wrapInSafeNextResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  byokKiloCreditsFallbackRefusedResponse,
+  credentialUnreadableResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { countAndStoreFimUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
+import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import { extractFimPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';

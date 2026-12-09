@@ -1,0 +1,157 @@
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type { PromptInfo } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+
+export function extractFimPromptInfo(body: { prompt: string; suffix?: string | null }): PromptInfo {
+  return {
+    system_prompt_length: (body.suffix || '').length + body.prompt.length,
+    system_prompt_kind: null,
+  };
+}
+
+/** An input item with a role, as both the chat and the responses APIs use. */
+function isRoleMessage(value: unknown): value is { role?: unknown; content?: unknown } {
+  return typeof value === 'object' && value !== null && 'role' in value;
+}
+
+/** Joins the text of a message content, which is a string or a list of content parts. */
+function textFromPromptContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts: unknown[] = content;
+  const texts: string[] = [];
+  for (const part of parts) {
+    // The text payload field is always `text`; its part type differs per API
+    // (`text` for chat and messages, `input_text` for responses). Non-text
+    // parts (images, tool output) carry no `text` field.
+    if (part && typeof part === 'object' && 'text' in part && typeof part.text === 'string') {
+      texts.push(part.text);
+    }
+  }
+  return texts.join('\n');
+}
+
+/** The text of the last `user` turn, scanning from the end of the input list. */
+function lastUserTurnText(input: unknown): string | null {
+  if (typeof input === 'string') return input; // responses accepts a plain prompt string
+  if (!Array.isArray(input)) return null;
+  const messages: unknown[] = input;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (isRoleMessage(message) && message.role === 'user') {
+      return textFromPromptContent(message.content);
+    }
+  }
+  return null;
+}
+
+/**
+ * The request shapes that carry a user prompt. The body is typed structurally
+ * because only the three gateway kinds pass through here, and FIM's `prompt`
+ * body is not part of `GatewayRequest`.
+ */
+type PromptBearingRequest = {
+  kind: GatewayChatApiKind | 'fim_completions';
+  body: { messages?: unknown; input?: unknown; prompt?: unknown };
+};
+
+/**
+ * The last user turn's text, which bouncer hashes into a prompt SimHash.
+ * Chat Completions and Messages carry it in `messages`, Responses in `input`
+ * (a prompt string or an input-item list), FIM in `prompt`. Null when the
+ * request carries no user text.
+ */
+export function lastUserPromptText(request: PromptBearingRequest): string | null {
+  if (request.kind === 'responses') return lastUserTurnText(request.body.input);
+  if (request.kind === 'fim_completions') {
+    return typeof request.body.prompt === 'string' ? request.body.prompt : null;
+  }
+  return lastUserTurnText(request.body.messages);
+}
+
+/**
+ * True when the request asked for token-level probabilities, which bouncer
+ * reads as a distillation signal. No gateway request type declares all three
+ * fields (Messages declares none), so read them structurally.
+ */
+export function requestedLogprobs(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null) return false;
+  const logitBias = 'logit_bias' in body ? body.logit_bias : undefined;
+  return (
+    ('logprobs' in body && Boolean(body.logprobs)) ||
+    ('top_logprobs' in body && Boolean(body.top_logprobs)) ||
+    (typeof logitBias === 'object' && logitBias !== null && Object.keys(logitBias).length > 0)
+  );
+}
+
+/** The `n` sampling parameter, or null when the request did not set one. */
+export function requestedSamples(body: unknown): number | null {
+  if (typeof body !== 'object' || body === null || !('n' in body)) return null;
+  return typeof body.n === 'number' ? body.n : null;
+}
+
+function reasoningBudgetBucket(value: unknown): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (value <= 1_000) return 'le1k';
+  if (value <= 4_000) return 'le4k';
+  if (value <= 16_000) return 'le16k';
+  if (value <= 64_000) return 'le64k';
+  return 'gt64k';
+}
+
+/**
+ * The Vercel inference region set on the upstream request. Clients cannot send `providerOptions`,
+ * so the value always comes from `applyVercelSettings` and stays within the known regions.
+ */
+export function extractInferenceRegion(body: GatewayRequest['body']): string | null {
+  const inferenceRegion = body.providerOptions?.gateway?.inferenceRegion;
+  return inferenceRegion?.scope === 'zone' ? inferenceRegion.geoRegion : null;
+}
+
+/**
+ * Bounded labels for requested thinking, effort, and reasoning (in that order).
+ * Never persist client-provided strings. When effort aliases coexist, prefer
+ * Anthropic output_config, then Chat Completions, then the reasoning object.
+ */
+export function extractReasoningSetting(body: unknown): string | null {
+  if (!isRecord(body)) return null;
+  const labels: string[] = [];
+  const thinking = isRecord(body.thinking) ? body.thinking : undefined;
+  if (
+    thinking?.type === 'enabled' ||
+    thinking?.type === 'adaptive' ||
+    thinking?.type === 'disabled'
+  ) {
+    const bucket = reasoningBudgetBucket(thinking.budget_tokens);
+    labels.push(`thinking:${thinking.type}${bucket ? `:${bucket}` : ''}`);
+  }
+
+  const outputConfig = isRecord(body.output_config) ? body.output_config : undefined;
+  const reasoning = isRecord(body.reasoning) ? body.reasoning : undefined;
+  const effort = outputConfig?.effort ?? body.reasoning_effort ?? reasoning?.effort;
+  if (typeof effort === 'string') {
+    switch (effort) {
+      case 'none':
+      case 'minimal':
+      case 'low':
+      case 'medium':
+      case 'high':
+      case 'xhigh':
+      case 'max':
+        labels.push(`effort:${effort}`);
+        break;
+      default:
+        labels.push('effort:other');
+    }
+  }
+
+  if (reasoning?.enabled === false) labels.push('reasoning:disabled');
+  const bucket = reasoningBudgetBucket(reasoning?.max_tokens);
+  if (bucket) labels.push(`reasoning:budget:${bucket}`);
+  return labels.length > 0 ? labels.join('+') : null;
+}
+
+export function extractEmbeddingPromptInfo(): PromptInfo {
+  return { system_prompt_length: 0, system_prompt_kind: null };
+}

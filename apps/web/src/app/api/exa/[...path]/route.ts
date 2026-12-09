@@ -13,7 +13,7 @@ import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { after } from 'next/server';
-import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import {
   getExaMonthlyUsage,
   getExaFreeAllowanceMicrodollars,

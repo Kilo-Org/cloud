@@ -25,7 +25,7 @@ import {
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getCachedVercelInferenceProviderIdsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
-import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
   emitApiMetricsForResponse,
   emitGatewayApiMetrics,
@@ -43,11 +43,11 @@ import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gatew
 import { logMicrodollarUsageAndReportToBouncer } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import type * as LlmProxyHelpers from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import type * as UsageAccounting from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 
-const actualLlmProxyHelpers = jest.requireActual<typeof LlmProxyHelpers>(
-  '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'
+const actualUsageAccounting = jest.requireActual<typeof UsageAccounting>(
+  '@kilocode/web-shared/lib/ai-gateway/usage-accounting'
 );
 
 jest.mock('@sentry/nextjs', () => ({
@@ -86,8 +86,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
   getKiloEmbeddingModelCatalogFromDatabase: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/usage-accounting'),
   countAndStoreEmbeddingUsage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
@@ -217,7 +217,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     mockedGetKiloEmbeddingModelCatalogFromDatabase.mockResolvedValue(null);
     jest
       .mocked(countAndStoreEmbeddingUsage)
-      .mockImplementation(actualLlmProxyHelpers.countAndStoreEmbeddingUsage);
+      .mockImplementation(actualUsageAccounting.countAndStoreEmbeddingUsage);
     jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
     mockedFetch.mockResolvedValue(
       new Response(JSON.stringify({ object: 'list', data: [] }), {

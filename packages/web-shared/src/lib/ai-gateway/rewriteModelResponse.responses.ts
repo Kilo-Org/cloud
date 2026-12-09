@@ -1,4 +1,4 @@
-import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import type { OpenRouterUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {

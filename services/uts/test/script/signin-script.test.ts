@@ -1564,6 +1564,21 @@ describe('device code boxes', () => {
     expect(page.element('device-code-form').requestedSubmits).toBe(1);
   });
 
+  it('ignores the Enter a WebKit IME sends to confirm a composition', async () => {
+    const page = await atDevice();
+    await complete(page);
+    await page.fire('user-code-8', 'compositionstart', {});
+    await page.fire('user-code-8', 'compositionend', { data: '' });
+    await page.fire('user-code-8', 'keydown', {
+      key: 'Enter',
+      keyCode: 229,
+      isComposing: false,
+      preventDefault: () => undefined,
+    });
+    expect(page.element('device-code-form').requestedSubmits).toBe(0);
+    expect(page.element('device-code-form').submits).toBe(0);
+  });
+
   it('steps over the dash rather than storing it', async () => {
     const page = await atDevice();
     await complete(page, 'BCDF');
@@ -1693,9 +1708,17 @@ describe('device code boxes', () => {
     const form = page.element('device-code-form');
     Reflect.deleteProperty(form, 'requestSubmit');
     await key(page, 8, 'Enter');
+    // A second Enter while the post is in flight starts nothing.
+    await key(page, 8, 'Enter');
     expect(form.submits).toBe(1);
     expect(form.buttons[0].disabled).toBe(true);
     expect(form.getAttribute('aria-busy')).toBe('true');
+    // Editing a box while busy must not re-enable Continue.
+    await type(page, 1, 'z');
+    expect(form.buttons[0].disabled).toBe(true);
+    await page.pageShow();
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(form.buttons[0].disabled).toBe(false);
   });
 
   it('imports a code typed into the plain field before the script ran', async () => {

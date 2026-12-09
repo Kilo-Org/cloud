@@ -178,7 +178,7 @@ code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono)
    of four and the dash gives its place to them. Each box then keeps a whole character with no
    clipping, while a 320px-and-wider card at the default size keeps one row. */
 @container (max-width: 15em) {
-  .code-slots { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .code-slots { grid-template-columns: repeat(auto-fit, minmax(min(100%, 1.2em), 1fr)); }
   .code-slots .code-dash { display: none; }
 }
 

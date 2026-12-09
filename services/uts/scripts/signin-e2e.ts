@@ -99,6 +99,29 @@ function deviceLayout(page: Page) {
     .then(result => LayoutSchema.parse(result));
 }
 
+/** The boxes with the browser's root font size enlarged, and whether each fits its character. */
+const ScaledLayoutSchema = z.object({
+  fits: z.boolean(),
+  rows: z.number(),
+  overflow: z.boolean(),
+  narrowest: z.number(),
+});
+
+function scaledLayout(page: Page, size: number) {
+  return page
+    .evaluate(`(() => {
+      document.documentElement.style.fontSize = '${size}px';
+      const boxes = [...document.querySelectorAll('.code-slot')];
+      return {
+        fits: boxes.every(box => box.scrollWidth <= box.clientWidth && box.clientWidth >= parseFloat(getComputedStyle(box).fontSize)),
+        rows: new Set(boxes.map(box => Math.round(box.getBoundingClientRect().top))).size,
+        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        narrowest: Math.min(...boxes.map(box => box.getBoundingClientRect().width)),
+      };
+    })()`)
+    .then(result => ScaledLayoutSchema.parse(result));
+}
+
 const TokenSchema = z.looseObject({
   access_token: z.string(),
   issued_tokens: z.array(
@@ -502,28 +525,17 @@ async function main() {
   await page.setViewportSize({ width: 320, height: 800 });
   const phone = await deviceLayout(page);
   check(phone.rows === 1 && !phone.overflow, 'the boxes fit on one row at 320px');
-  // An enlarged browser text size wraps the boxes to two rows of four, with no overflow and every
-  // box wide enough for its character.
-  await page.evaluate(`document.documentElement.style.fontSize = '32px'`);
-  const enlargedText = z
-    .object({ fits: z.boolean(), rows: z.number(), overflow: z.boolean(), narrowest: z.number() })
-    .parse(
-      await page.evaluate(`(() => {
-        const boxes = [...document.querySelectorAll('.code-slot')];
-        return {
-          fits: boxes.every(box => box.scrollWidth <= box.clientWidth && box.clientWidth >= parseFloat(getComputedStyle(box).fontSize)),
-          rows: new Set(boxes.map(box => Math.round(box.getBoundingClientRect().top))).size,
-          overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          narrowest: Math.min(...boxes.map(box => box.getBoundingClientRect().width)),
-        };
-      })()`)
-    );
+  // An enlarged browser text size wraps the boxes, with no overflow and every box wide enough for
+  // its character; a larger size uses fewer columns rather than clipping them.
+  const doubled = await scaledLayout(page, 32);
   check(
-    enlargedText.rows === 2 &&
-      !enlargedText.overflow &&
-      enlargedText.fits &&
-      enlargedText.narrowest >= 32,
+    doubled.rows === 2 && !doubled.overflow && doubled.fits && doubled.narrowest >= 32,
     'the boxes wrap to two rows and keep their characters at 32px root text'
+  );
+  const tripled = await scaledLayout(page, 48);
+  check(
+    tripled.rows >= 3 && !tripled.overflow && tripled.fits,
+    'the boxes use fewer columns and keep their characters at 48px root text'
   );
   await page.evaluate(`document.documentElement.style.fontSize = ''`);
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -532,7 +544,14 @@ async function main() {
   check(pastedSource === 'typed', 'a pasted code posts as typed');
   await page.getByRole('button', { name: 'Approve' }).click();
   await page.getByText('Device approved.', { exact: false }).waitFor({ timeout: 20_000 });
-  log('4 pasted code', { source: pastedSource, desktop, mobile: mobileLayout, phone });
+  log('4 pasted code', {
+    source: pastedSource,
+    desktop,
+    mobile: mobileLayout,
+    phone,
+    doubled,
+    tripled,
+  });
 
   // A well-formed code that no device asked for answers the retry page: every box carries the
   // error, and the first typed character clears it.

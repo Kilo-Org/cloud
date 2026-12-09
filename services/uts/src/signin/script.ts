@@ -763,7 +763,9 @@ const SCRIPT = `'use strict';
     const sync = () => {
       const code = value();
       field.value = code.length === 8 ? code.slice(0, 4) + '-' + code.slice(4) : code;
-      if (submit !== null) submit.disabled = code.length !== 8;
+      if (submit !== null) {
+        submit.disabled = code.length !== 8 || form.getAttribute('aria-busy') === 'true';
+      }
     };
     const clearInvalid = () => {
       for (const slot of slots) {
@@ -878,7 +880,9 @@ const SCRIPT = `'use strict';
       slot.addEventListener('keydown', event => {
         // The IME owns the keys of its session, and a browser shortcut belongs to the browser:
         // Cmd+ArrowLeft is Back on macOS, not a move between boxes.
-        if (event.isComposing || composing || event.key === 'Process') return;
+        if (event.isComposing || composing || event.key === 'Process' || event.keyCode === 229) {
+          return;
+        }
         if (event.ctrlKey || event.metaKey || event.altKey) return;
         const key = event.key;
         if (key === 'Backspace') {
@@ -918,6 +922,8 @@ const SCRIPT = `'use strict';
             return;
           }
           event.preventDefault();
+          // A post already in flight owns the form: another Enter starts nothing.
+          if (form.getAttribute('aria-busy') === 'true') return;
           if (typeof form.requestSubmit === 'function') {
             form.requestSubmit();
             return;

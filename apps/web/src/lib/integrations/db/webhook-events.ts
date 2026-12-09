@@ -90,15 +90,22 @@ export function newWebhookEventRef(): WebhookEventRef {
 
 type WebhookEventBody = { payload: unknown; headers: unknown };
 
-/** Stores the payload and headers in the row, where R2 storage is not configured yet. */
-async function storeWebhookEventBodyInTable(event: WebhookEventRef, body: WebhookEventBody) {
-  // Matches no row when the event was released or its owner deleted meanwhile.
-  await db
+/**
+ * Stores the payload and headers in the row, where R2 storage is not configured yet. Returns false
+ * when no row matched, because the event was released or its owner deleted meanwhile.
+ */
+async function storeWebhookEventBodyInTable(
+  event: WebhookEventRef,
+  body: WebhookEventBody
+): Promise<boolean> {
+  const updated = await db
     .update(webhook_events_v2)
     .set({ payload: stripNulBytes(body.payload), headers: stripNulBytes(body.headers) })
     .where(
       and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
-    );
+    )
+    .returning({ id: webhook_events_v2.id });
+  return updated.length > 0;
 }
 
 /**
@@ -128,13 +135,14 @@ function scheduleWebhookEventObjectUpload(event: WebhookEventRef, body: WebhookE
           report('upload', error);
           return;
         }
-        warnExceptInTest(
-          'Webhook events R2 access key is not configured; storing the payload and headers in webhook_events_v2:',
-          event.id,
-          error.message
-        );
         try {
-          await storeWebhookEventBodyInTable(event, body);
+          if (await storeWebhookEventBodyInTable(event, body)) {
+            warnExceptInTest(
+              'Webhook events R2 access key is not configured; stored the payload and headers in webhook_events_v2:',
+              event.id,
+              error.message
+            );
+          }
         } catch (fallbackError) {
           report('table_fallback', fallbackError);
         }

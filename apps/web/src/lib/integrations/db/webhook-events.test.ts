@@ -178,11 +178,14 @@ describe('logWebhookEvent R2 storage', () => {
 
     await runAfterCallbacks();
 
+    expect(mockPutWebhookEventObject).toHaveBeenCalledTimes(1);
     const rows = await db
       .select({ id: webhook_events_v2.id })
       .from(webhook_events_v2)
       .where(eq(webhook_events_v2.event_signature, signature));
     expect(rows).toEqual([]);
+    // Nothing was stored, so nothing claims it was.
+    expect(mockWarn).not.toHaveBeenCalled();
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 

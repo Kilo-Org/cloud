@@ -12,6 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import {
+  hasBlockingDetector,
   issueAt,
   type EnkryptGuardrailsIssues,
   type EnkryptInputDetectorsDraft,
@@ -95,18 +96,20 @@ export function EnkryptDetectorList({
   detectors,
   issues,
   onUpdate,
-  action,
 }: {
   detectors: EnkryptInputDetectorsDraft;
   issues: EnkryptGuardrailsIssues;
   onUpdate: UpdateEnkryptDetector;
-  action: ReactNode;
 }) {
   return (
     <DetectorSection
       title="Detectors"
       description="Block stops a flagged request. Log only records detections without delaying the request."
-      action={action}
+      note={
+        hasBlockingDetector(detectors)
+          ? 'Enkrypt has speed and capacity limits, so blocking scans can delay requests that are large or sent during busy periods.'
+          : undefined
+      }
     >
       {ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.map(id => (
         <DetectorRow
@@ -136,27 +139,25 @@ function detectorChoice(detector: { enabled: boolean; action: 'log' | 'block' })
 function DetectorSection({
   title,
   description,
-  action,
+  note,
   children,
 }: {
   title: string;
   description: string;
-  action?: ReactNode;
+  note?: string;
   children: ReactNode;
 }) {
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} className="grid gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="grid min-w-0 flex-1 gap-1">
-          <h4 id={titleId} className="text-sm font-semibold">
-            {title}
-          </h4>
-          <p className="text-muted-foreground text-sm">{description}</p>
-        </div>
-        {action}
+      <div className="grid gap-1">
+        <h4 id={titleId} className="text-sm font-semibold">
+          {title}
+        </h4>
+        <p className="text-muted-foreground text-sm">{description}</p>
       </div>
       <ul className="divide-border divide-y rounded-md border px-4">{children}</ul>
+      {note && <p className="text-muted-foreground text-sm">{note}</p>}
     </section>
   );
 }

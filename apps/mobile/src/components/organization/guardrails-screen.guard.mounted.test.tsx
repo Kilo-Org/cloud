@@ -119,7 +119,7 @@ function payload(): OrgGuardrails {
   return {
     enabled: true,
     group_id: null,
-    // Kilo Default (`createKiloDefaultEnkryptInputDetectors` in web-shared):
+    // The defaults (`createDefaultEnkryptInputDetectors` in web-shared):
     // the configuration the router answers for an organization that never
     // saved guardrails.
     detectors: {

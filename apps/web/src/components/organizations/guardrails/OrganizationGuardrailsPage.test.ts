@@ -5,7 +5,7 @@ import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailsConfig, GuardrailGroup } from './enkrypt-guardrails-draft';
 import type { OrganizationGuardrailsPage as PageComponent } from './OrganizationGuardrailsPage';
@@ -19,6 +19,8 @@ type GuardrailsResponse = EnkryptGuardrailsConfig & {
 };
 type GuardrailsUpdate = EnkryptGuardrailsConfig & { organizationId: string };
 
+const BLOCKING_DELAY_NOTICE =
+  'Enkrypt has speed and capacity limits, so blocking scans can delay requests that are large or sent during busy periods.';
 const organizationId = 'aaaaaaaa-1111-4111-8111-111111111111';
 const engineering = { id: 'bbbbbbbb-2222-4222-8222-222222222222', name: 'Engineering' };
 const support = { id: 'cccccccc-3333-4333-8333-333333333333', name: 'Support' };
@@ -121,7 +123,7 @@ describe('OrganizationGuardrailsPage', () => {
     mockConfig = {
       enabled: true,
       group_id: null,
-      detectors: createKiloDefaultEnkryptInputDetectors(),
+      detectors: createDefaultEnkryptInputDetectors(),
       output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
       groups: [],
       output_available: false,
@@ -492,24 +494,59 @@ describe('OrganizationGuardrailsPage', () => {
     expect(mockUpdate.mock.calls[0][0].detectors.pii.enabled).toBe(true);
   });
 
-  it('applies Kilo Default by logging prompt injection and turning PII detection off', async () => {
+  it('has no preset action for the detectors', () => {
+    render();
+
+    expect(container.textContent).not.toContain('Kilo Default');
+    expect(Array.from(container.querySelectorAll('button')).map(b => b.textContent)).not.toContain(
+      'Apply Kilo Default'
+    );
+  });
+
+  it('warns that blocking scans can delay requests only while a detector is set to Block', () => {
+    render();
+    expect(container.textContent).not.toContain(BLOCKING_DELAY_NOTICE);
+
+    choose('Prompt injection', 'Block');
+    expect(textElement(BLOCKING_DELAY_NOTICE).tagName).toBe('P');
+
+    choose('Prompt injection', 'Log only');
+    expect(container.textContent).not.toContain(BLOCKING_DELAY_NOTICE);
+
+    choose('Personal data and credentials', 'Block');
+    expect(container.textContent).toContain(BLOCKING_DELAY_NOTICE);
+
+    choose('Personal data and credentials', 'Log only');
+    expect(container.textContent).not.toContain(BLOCKING_DELAY_NOTICE);
+  });
+
+  it('places the blocking delay notice after the PII note, below the detector list', () => {
     render();
     choose('Personal data and credentials', 'Block');
-    choose('Prompt injection', 'Block');
-    await advance();
 
-    act(() => button('Apply Kilo Default').click());
-    await advance();
+    const notice = textElement(BLOCKING_DELAY_NOTICE);
+    const list = notice.previousElementSibling;
+    expect(list?.tagName).toBe('UL');
+    expect(list?.textContent).toContain('Try Log only first.');
+  });
 
-    expect(checkedChoice('Prompt injection')).toBe('Log only');
-    expect(checkedChoice('Personal data and credentials')).toBe('Off');
-    expect(mockUpdate.mock.calls.at(-1)?.[0].detectors.pii.enabled).toBe(false);
+  it('hides the blocking delay notice while input guardrails are off', () => {
+    mockConfig.enabled = false;
+    mockConfig.detectors.injection_attack = { enabled: true, action: 'block' };
+    render();
+
+    expect(container.textContent).not.toContain(BLOCKING_DELAY_NOTICE);
+    act(() => switchControl('Input guardrails').click());
+    expect(container.textContent).toContain(BLOCKING_DELAY_NOTICE);
   });
 
   it('saves input repairs without an output guardrail', async () => {
     mockConfig.invalid_saved_detectors = true;
     render();
 
+    expect(container.textContent).toContain(
+      'Review the input detectors below. Your changes save automatically.'
+    );
     expect(button('Save detector settings').disabled).toBe(false);
     await act(async () => button('Save detector settings').click());
     await advance(0);

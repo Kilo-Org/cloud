@@ -15,7 +15,6 @@ import {
   assertUserCanBeSoftDeleted,
   checkAuthProviderUnlink,
   getUserAuthProviders,
-  prepareUnlinkAccountCopy,
   SoftDeletePreconditionError,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
@@ -90,7 +89,12 @@ import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import { assertNoTrpcError, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  readDb,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
 import {
   listNotificationHistory,
@@ -920,19 +924,24 @@ async function signInMethodChangeBinding(
   };
 }
 
-/** Uses the emailed code for the change, or refuses the change. */
+/**
+ * Uses the emailed code for the change and returns the refusal to raise, or null. A transaction
+ * spends the code inside the caller's work, so a refused operation rolls the consumption back.
+ */
 async function spendSignInMethodChangeCode(
   binding: SignInMethodChangeCodeBinding,
   code: string | undefined,
-  challengeId: string | undefined
-): Promise<void> {
+  challengeId: string | undefined,
+  transaction?: DrizzleTransaction
+): Promise<TRPCError | null> {
   if (!code || !challengeId) {
-    throw signInMethodChangeRefused('codeInvalid');
+    return signInMethodChangeRefused('codeInvalid');
   }
-  const result = await consumeSignInMethodChangeCode(binding, code, challengeId);
-  if (result === 'invalid') throw signInMethodChangeRefused('codeInvalid');
-  if (result === 'locked_now') throw markAuthAuditLockout(signInMethodChangeRefused('codeLocked'));
-  if (result === 'locked') throw signInMethodChangeRefused('codeLocked');
+  const result = await consumeSignInMethodChangeCode(binding, code, challengeId, transaction);
+  if (result === 'invalid') return signInMethodChangeRefused('codeInvalid');
+  if (result === 'locked_now') return markAuthAuditLockout(signInMethodChangeRefused('codeLocked'));
+  if (result === 'locked') return signInMethodChangeRefused('codeLocked');
+  return null;
 }
 
 // Passkey enrollment and management change which authenticators can sign in
@@ -1306,7 +1315,8 @@ export const userRouter = createTRPCRouter({
 
           const binding = await signInMethodChangeBinding(ctx, 'link', input.provider);
           await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
-          await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
+          const refusal = await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
+          if (refusal) throw refusal;
 
           try {
             // Create a secure linking session, bound to this browser session
@@ -1351,15 +1361,13 @@ export const userRouter = createTRPCRouter({
           const binding = await signInMethodChangeBinding(ctx, 'unlink', input.provider);
           // A refused unlink must not spend the code.
           assertNoTrpcError(await checkAuthProviderUnlink(ctx.user.id, input.provider));
-          // Settle the account copy before the code is spent, so a retry keeps the same code. The
-          // delivery publishes the account's current state, which the copy drain publishes anyway;
-          // the removal below still requires the code.
-          const copy = assertNoTrpcError(
-            await prepareUnlinkAccountCopy(ctx.user.id, input.provider)
-          );
-          await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
           const unlinked = assertNoTrpcError(
-            await unlinkAuthProviderFromUser(ctx.user.id, input.provider, copy)
+            await unlinkAuthProviderFromUser(ctx.user.id, input.provider, {
+              // The removal uses the code in its own transaction, after the mirror fence, so a
+              // refused copy never spends it and a removal never happens without it.
+              consumeApproval: transaction =>
+                spendSignInMethodChangeCode(binding, input.code, input.challengeId, transaction),
+            })
           );
           await recordSignInMethodChange({
             user: ctx.user,

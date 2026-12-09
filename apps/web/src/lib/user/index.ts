@@ -3150,13 +3150,19 @@ export async function prepareUnlinkAccountCopy(
 /**
  * Whether the account still holds the mirror version the delivery settled. Both rows are locked
  * for the rest of the delete transaction, so a concurrent authority writer serializes with the
- * check and the removal instead of moving the version between them.
+ * check and the removal instead of moving the version between them. The user row is locked first,
+ * the order every other authority writer takes.
  */
 async function mirrorIsCurrent(
   tx: DrizzleTransaction,
   kiloUserId: string,
   mirroredVersion: number
 ): Promise<boolean> {
+  const [user] = await tx
+    .select({ updatedAt: kilocode_users.updated_at })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, kiloUserId))
+    .for('update');
   const [version] = await tx
     .select({ version: uts_web_authority_versions.source_version })
     .from(uts_web_authority_versions)
@@ -3166,11 +3172,6 @@ async function mirrorIsCurrent(
         eq(uts_web_authority_versions.subject, kiloUserId)
       )
     )
-    .for('update');
-  const [user] = await tx
-    .select({ updatedAt: kilocode_users.updated_at })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.id, kiloUserId))
     .for('update');
   // The same fallback the delivery compares against, so both judge the snapshot's own version.
   return (version?.version ?? Date.parse(user?.updatedAt ?? '')) === mirroredVersion;
@@ -3201,6 +3202,19 @@ export async function checkAuthProviderUnlink(
   return successResult();
 }
 
+/** The caller's one-time approval: uses the code in `tx` and returns the refusal to raise. */
+export type UnlinkApproval = (tx?: DrizzleTransaction) => Promise<TRPCError | null>;
+
+export type UnlinkOptions = {
+  /** A caller that settled the copy before spending an approval passes it, so it is reused. */
+  prepared?: UnlinkCopyPreparation;
+  /**
+   * The approval for this removal. The change transaction runs it after the mirror fence, so a
+   * refused mirror never spends it, and the removal never runs without it.
+   */
+  consumeApproval?: UnlinkApproval;
+};
+
 /**
  * Removes the provider's link rows. `removedLinkCreatedAt` holds when each
  * removed row was written, empty when a concurrent unlink removed them first.
@@ -3208,7 +3222,7 @@ export async function checkAuthProviderUnlink(
 export async function unlinkAuthProviderFromUser(
   kiloUserId: string,
   provider: AuthProviderId,
-  prepared?: UnlinkCopyPreparation
+  { prepared, consumeApproval }: UnlinkOptions = {}
 ): Promise<Result<{ removedLinkCreatedAt: string[] }, TRPCError>> {
   const unlinkable = await checkAuthProviderUnlink(kiloUserId, provider);
   if (!unlinkable.success) return unlinkable;
@@ -3271,8 +3285,13 @@ export async function unlinkAuthProviderFromUser(
     }
     return removed;
   }
-  const removed = held
-    ? ((await runHeldWebAuthorityMutation({
+  let removed: { created_at: string; provider_account_id: string }[];
+  if (held) {
+    // The hold validates the mutation against UTS itself, so the approval is used before it runs.
+    const refusal = consumeApproval === undefined ? null : await consumeApproval();
+    if (refusal !== null) return failureResult(refusal);
+    removed =
+      (await runHeldWebAuthorityMutation({
         subject: kiloUserId,
         async plan(tx) {
           await lockGitHubIdentityWrites(tx, kiloUserId);
@@ -3301,20 +3320,29 @@ export async function unlinkAuthProviderFromUser(
           const rows = await remove(tx, false);
           return { value: rows, effects: removalEffects(rows) };
         },
-      })) ?? [])
-    : webAuthorityEnabled() || provider === 'discord'
-      ? await withWebAuthorityWriter(async tx => {
-          // The removal applies to the mirror the delivery settled. A concurrent authority write
-          // leaves that snapshot stale, so refuse instead of deleting against it.
-          if (
-            mirroredVersion !== undefined &&
-            !(await mirrorIsCurrent(tx, kiloUserId, mirroredVersion))
-          )
-            return null;
-          return remove(tx);
-        })
-      : await remove(db);
-  if (removed === null) return failureResult(accountCopyPendingFailure());
+      })) ?? [];
+  } else if (webAuthorityEnabled() || provider === 'discord') {
+    const outcome = await withWebAuthorityWriter(async tx => {
+      // The removal applies to the mirror the delivery settled. A concurrent authority write
+      // leaves that snapshot stale, so refuse instead of deleting against it.
+      if (
+        mirroredVersion !== undefined &&
+        !(await mirrorIsCurrent(tx, kiloUserId, mirroredVersion))
+      )
+        return { kind: 'copy-pending' as const };
+      // The approval commits with the removal, so a refused mirror never spends it.
+      const refusal = consumeApproval === undefined ? null : await consumeApproval(tx);
+      if (refusal !== null) return { kind: 'refused' as const, refusal };
+      return { kind: 'removed' as const, rows: await remove(tx) };
+    });
+    if (outcome.kind === 'copy-pending') return failureResult(accountCopyPendingFailure());
+    if (outcome.kind === 'refused') return failureResult(outcome.refusal);
+    removed = outcome.rows;
+  } else {
+    const refusal = consumeApproval === undefined ? null : await consumeApproval();
+    if (refusal !== null) return failureResult(refusal);
+    removed = await remove(db);
+  }
 
   // Unlinking OpenAI drops the personal delegated ChatGPT credential: it
   // proves the same external identity. An organization connection is a separate

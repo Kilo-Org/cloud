@@ -10258,8 +10258,12 @@ describe('User', () => {
         await withWebAuthorityWriter(async tx => {
           await advanceUserAuthorityVersion(tx, user.id);
         });
+        const consumeApproval = jest.fn(async () => null);
 
-        const result = await unlinkAuthProviderFromUser(user.id, 'github', prepared);
+        const result = await unlinkAuthProviderFromUser(user.id, 'github', {
+          prepared,
+          consumeApproval,
+        });
 
         expect(result).toMatchObject({
           success: false,
@@ -10268,6 +10272,8 @@ describe('User', () => {
             cause: { upstreamCode: 'sign_in_method_copy_pending' },
           },
         });
+        // The refused mirror never spent the caller's approval.
+        expect(consumeApproval).not.toHaveBeenCalled();
         expect(await providersOf(user.id)).toEqual(['github', 'google']);
       } finally {
         env.restore();

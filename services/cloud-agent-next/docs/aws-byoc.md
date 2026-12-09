@@ -133,6 +133,11 @@ deletion during updates.
   Template v2. The manifest is the activation switch: `prepare` returns its `templateVersion`, and
   an older Web build rejects a Template v2 setup intent. A Template v1 draft reports exactly the v1
   connection fields, so an older Web build can finish a v1 setup against a newer Worker.
+- **SCM body field rollout:** Deploy the Worker that accepts the base64 GitHub GraphQL body on an
+  SCM decision before the proxy release that sends it. A proxy release that sends the field to an
+  older Worker fails the message contract and closes the link, which drops the stack's egress until
+  the Worker is current. An older proxy keeps working after the Worker update; its GraphQL requests
+  fail closed at redemption instead of carrying a body.
 - **Rollback floor:** Once disconnect is enabled, never roll the Worker back below the first
   release that honors disconnect markers (this change), for v1 and v2 connections. An older
   Worker's `grant()` calls `configure()` from the allocation, so a rollback would let a

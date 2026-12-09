@@ -13,13 +13,22 @@ export const ACCOUNT_SCOPED_STORE_KEYS = [
 export type AccountScopedStoreKey = (typeof ACCOUNT_SCOPED_STORE_KEYS)[number];
 
 let currentAccount: string | null = null;
+let scopeGeneration = 0;
 
 /** The account the panel in this document is showing; `null` before admission. */
 export const setAccountScope = (subject: string | null): void => {
+  if (subject === currentAccount) return;
   currentAccount = subject;
+  // Every switch invalidates work captured for the previous account: a
+  // pending load-modify-save compares this generation before it persists, so
+  // one account's store can never land under the next account's key.
+  scopeGeneration += 1;
 };
 
 export const accountScope = (): string | null => currentAccount;
+
+/** Monotonic per-document switch counter; capture it before any `await`. */
+export const accountScopeGeneration = (): number => scopeGeneration;
 
 /** The key this document writes for one store: its own account's key once admitted. */
 export const scopedStoreKey = (key: AccountScopedStoreKey): `local:${string}` =>

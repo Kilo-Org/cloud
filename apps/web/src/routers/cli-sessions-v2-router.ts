@@ -100,7 +100,10 @@ import { projectSessionGoal } from '@kilocode/cloud-agent-sdk';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -1736,6 +1739,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         });
       }
 
+      assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
       if (session.organization_id) {
         await ensureOrganizationAccess(ctx, session.organization_id);
       }
@@ -2224,6 +2228,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const { session } = row;
 
       // Re-verify current authorization BEFORE any short-circuit.
+      assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
       if (session.organization_id) {
         await ensureOrganizationAccess(ctx, session.organization_id);
       }

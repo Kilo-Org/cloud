@@ -24,6 +24,11 @@ import {
 } from '@/lib/agent-briefing/store';
 import { estimateBriefingSummary, verifyBriefingEstimate } from '@/lib/agent-briefing/summary';
 import { nextBriefingTime } from '@/lib/agent-briefing/schedule';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
 const timezoneSchema = z
   .string()
@@ -44,6 +49,19 @@ const safeguardInput = {
   maxSpendMicrodollars: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
   maxDurationSeconds: z.number().int().min(1).max(600).optional(),
 };
+/**
+ * A stored briefing answers to its context's tenant in both directions: a
+ * personal delegated grant never reads an organization briefing, and an
+ * organization-bound credential never reads a personal one.
+ */
+async function assertBriefingTenant(
+  ctx: TRPCContext,
+  organizationId: string | null
+): Promise<void> {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+  if (organizationId) await ensureOrganizationAccess(ctx, organizationId);
+}
+
 export const agentBriefingRouter = createTRPCRouter({
   preferences: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
@@ -87,6 +105,8 @@ export const agentBriefingRouter = createTRPCRouter({
     )
     .output(briefingPreferencesSchema)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
       const current = await briefingContextSettings(ctx.user.id, input.organizationId);
       const model = input.model ?? current.model;
       const maxSpendMicrodollars = input.maxSpendMicrodollars ?? current.maxSpendMicrodollars;
@@ -176,7 +196,11 @@ export const agentBriefingRouter = createTRPCRouter({
   estimateSummary: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
     .input(z.object({ organizationId: z.uuid().optional(), ...safeguardInput }))
-    .query(({ ctx, input }) => estimateBriefingSummary(ctx.user, input)),
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
+      return estimateBriefingSummary(ctx.user, input);
+    }),
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
     .input(
@@ -195,17 +219,60 @@ export const agentBriefingRouter = createTRPCRouter({
         .optional()
     )
     .output(z.object({ reports: z.array(briefingReportSchema), nextCursor: z.string().nullable() }))
-    .query(({ ctx, input }) => listBriefings(ctx.user.id, input)),
+    .query(async ({ ctx, input }) => {
+      // The credential's signed tenant narrows the readable scopes in both
+      // directions: a personal grant never lists organization briefings, and
+      // an organization grant never lists personal ones through `all`.
+      const scope = input?.scope ?? 'all';
+      if (ctx.utsPersonalScopeOnly === true) {
+        assertSignedOrganizationScope(
+          ctx,
+          scope === 'personal' ? undefined : input?.organizationId
+        );
+        if (scope === 'organization') {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Organization does not match the credential',
+          });
+        }
+        return listBriefings(ctx.user.id, { ...input, scope: 'personal' });
+      }
+      if (ctx.signedOrganizationId !== undefined) {
+        if (scope === 'personal') {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Organization does not match the credential',
+          });
+        }
+        assertSignedOrganizationScope(ctx, input?.organizationId ?? ctx.signedOrganizationId);
+        await ensureOrganizationAccess(ctx, ctx.signedOrganizationId);
+        return listBriefings(ctx.user.id, {
+          ...input,
+          scope: 'organization',
+          organizationId: ctx.signedOrganizationId,
+        });
+      }
+      assertSignedOrganizationScope(ctx, scope === 'personal' ? undefined : input?.organizationId);
+      if (scope === 'organization' && input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      return listBriefings(ctx.user.id, input);
+    }),
   get: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
     .input(reportInput)
     .output(briefingReportSchema)
-    .query(({ ctx, input }) => getBriefingReport(ctx.user.id, input.reportId)),
+    .query(async ({ ctx, input }) => {
+      const report = await getBriefingReport(ctx.user.id, input.reportId);
+      await assertBriefingTenant(ctx, report.context.organizationId);
+      return report;
+    }),
   read: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(reportInput)
     .mutation(async ({ ctx, input }) => {
-      await getBriefingReport(ctx.user.id, input.reportId);
+      const report = await getBriefingReport(ctx.user.id, input.reportId);
+      await assertBriefingTenant(ctx, report.context.organizationId);
       await db
         .update(agent_briefing_snapshots)
         .set({ read_at: new Date().toISOString() })
@@ -221,7 +288,8 @@ export const agentBriefingRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(reportInput)
     .mutation(async ({ ctx, input }) => {
-      await getBriefingReport(ctx.user.id, input.reportId);
+      const report = await getBriefingReport(ctx.user.id, input.reportId);
+      await assertBriefingTenant(ctx, report.context.organizationId);
       await db
         .update(agent_briefing_snapshots)
         .set({ dismissed_at: new Date().toISOString() })

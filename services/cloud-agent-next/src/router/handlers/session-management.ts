@@ -525,7 +525,11 @@ export function createSessionManagementHandlers() {
               ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
               : utsUserId !== undefined
                 ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
-                : {}),
+                : ctx.hostedTenant !== undefined
+                  ? { expectedOrganizationId: ctx.hostedTenant.organizationId }
+                  : ctx.legacyTokenOrganizationId !== undefined
+                    ? { expectedOrganizationId: ctx.legacyTokenOrganizationId }
+                    : {}),
           });
 
           const budget = createDOReplayBudget(signal);

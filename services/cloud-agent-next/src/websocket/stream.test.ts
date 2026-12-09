@@ -419,6 +419,27 @@ describe('broadcastEvent closed sockets', () => {
       fields.mockRestore();
     }
   });
+
+  it('closes a UTS socket whose grant the feed revoked', async () => {
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        filters: { sessionId: SESSION_ID },
+        connectedAt: 0,
+        utsSid: 'abcdefab-0000-4000-8000-000000000001',
+        utsSub: 'user-1',
+        utsIssuedAt: 1_700_000_000,
+        utsRevocationCheckedAt: 0,
+      }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked: async () => true,
+    });
+
+    handler.broadcastEvent(makeEvent(7));
+    await vi.waitFor(() => expect(open.close).toHaveBeenCalledWith(1008, 'Session revoked'));
+  });
 });
 
 describe('stream handler handleStreamRequest', () => {

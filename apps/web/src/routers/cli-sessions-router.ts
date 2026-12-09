@@ -44,6 +44,7 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { getCodeReviewById } from '@/lib/code-reviews/db/code-reviews';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 
@@ -219,6 +220,7 @@ interface ForkableSession {
   title: string | null;
   session_id: string | null;
   version: number;
+  organization_id: string | null;
 }
 
 async function getForkableSession(
@@ -255,6 +257,7 @@ async function getForkableSession(
       session_id: sharedSession.session_id,
       title: sharedSession.title,
       version: sharedSession.version ?? 0,
+      organization_id: null,
       // fields used for copying blobs
       source_id: sharedSessionCurrentCopyId(sharedSession),
       source_folder: 'shared-sessions' as const,
@@ -267,6 +270,7 @@ async function getForkableSession(
     session_id: session.session_id,
     title: session.title,
     version: session.version,
+    organization_id: session.organization_id,
     // fields used for copying blobs
     source_id: input.share_or_session_id,
     source_folder: 'sessions' as const,
@@ -404,6 +408,7 @@ async function attachForkedSessionCopy(
  * Used by both list and search procedures to ensure consistent filtering.
  */
 function buildScopeConditions(opts: {
+  userId: string;
   createdOnPlatform?: string | string[];
   organizationId?: string | null;
 }): SQL[] {
@@ -430,18 +435,65 @@ function buildScopeConditions(opts: {
     } else {
       conditions.push(eq(cliSessions.organization_id, opts.organizationId));
     }
+  } else {
+    // Unfiltered lists keep only personal rows and rows whose organization
+    // still grants the caller access, so a removed member's organization
+    // sessions disappear instead of staying readable by owner id alone.
+    conditions.push(activeOrganizationAccessSql(cliSessions.organization_id, opts.userId));
   }
 
   return conditions;
 }
 
+type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0];
+
+/**
+ * The stored row's tenant decides: a signed or personal-only delegated
+ * credential acts only in its own tenant, and an organization row also needs
+ * live membership. Ownership (`kilo_user_id`) alone never admits.
+ */
+async function assertCliSessionTenant(
+  ctx: CliSessionTenantContext,
+  session: { organization_id: string | null }
+): Promise<void> {
+  assertSignedOrganizationScope(ctx, session.organization_id ?? undefined);
+  if (session.organization_id) {
+    await ensureOrganizationAccess(ctx, session.organization_id);
+  }
+}
+
+/**
+ * The organization filter a list may use: a personal-only delegated grant
+ * reads personal rows only, a signed organization credential reads its own
+ * organization, and any named organization needs live access.
+ */
+async function resolveCliSessionListScope(
+  ctx: CliSessionTenantContext & { signedOrganizationId?: string; utsPersonalScopeOnly?: true },
+  organizationId: string | null | undefined
+): Promise<string | null | undefined> {
+  if (ctx.utsPersonalScopeOnly === true) {
+    assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+    return null;
+  }
+  if (organizationId) {
+    await ensureOrganizationAccess(ctx, organizationId);
+    return organizationId;
+  }
+  if (organizationId === null) {
+    assertSignedOrganizationScope(ctx, undefined);
+    return null;
+  }
+  return ctx.signedOrganizationId;
+}
+
 export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
-    const { cursor, limit, createdOnPlatform, orderBy, organizationId } = input;
+    const { cursor, limit, createdOnPlatform, orderBy } = input;
+    const organizationId = await resolveCliSessionListScope(ctx, input.organizationId);
 
     const whereConditions: SQL[] = [
       eq(cliSessions.kilo_user_id, ctx.user.id),
-      ...buildScopeConditions({ createdOnPlatform, organizationId }),
+      ...buildScopeConditions({ userId: ctx.user.id, createdOnPlatform, organizationId }),
     ];
 
     const orderColumn = orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
@@ -476,7 +528,8 @@ export const cliSessionsRouter = createTRPCRouter({
   }),
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
-    const { search_string, limit, offset, createdOnPlatform, organizationId } = input;
+    const { search_string, limit, offset, createdOnPlatform } = input;
+    const organizationId = await resolveCliSessionListScope(ctx, input.organizationId);
 
     const whereCondition = and(
       eq(cliSessions.kilo_user_id, ctx.user.id),
@@ -484,7 +537,7 @@ export const cliSessionsRouter = createTRPCRouter({
         ilike(cliSessions.title, `%${search_string}%`),
         sql`${cliSessions.session_id}::text ILIKE ${`%${search_string}%`}`
       ),
-      ...buildScopeConditions({ createdOnPlatform, organizationId })
+      ...buildScopeConditions({ userId: ctx.user.id, createdOnPlatform, organizationId })
     );
 
     const [[countResult], results] = await Promise.all([
@@ -514,6 +567,7 @@ export const cliSessionsRouter = createTRPCRouter({
   // DO NOT UPDATE THIS METHOD
   // TO BE REMOVED: 2026-01-01
   create: baseProcedure.input(CreateSessionInputSchema).mutation(async ({ ctx, input }) => {
+    assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
     if (input.organization_id) {
       await ensureOrganizationAccess(ctx, input.organization_id);
     }
@@ -542,6 +596,7 @@ export const cliSessionsRouter = createTRPCRouter({
   }),
 
   createV2: baseProcedure.input(CreateSessionInputSchema).mutation(async ({ ctx, input }) => {
+    assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
     if (input.organization_id) {
       await ensureOrganizationAccess(ctx, input.organization_id);
     }
@@ -572,7 +627,9 @@ export const cliSessionsRouter = createTRPCRouter({
   get: baseProcedure.input(GetSessionInputSchema).query(async ({ ctx, input }) => {
     const { session_id, include_blob_urls } = input;
 
-    return await getSessionWithExistsCheck(session_id, ctx.user.id, include_blob_urls);
+    const session = await getSessionWithExistsCheck(session_id, ctx.user.id, include_blob_urls);
+    await assertCliSessionTenant(ctx, session);
+    return session;
   }),
 
   update: baseProcedure.input(UpdateSessionInputSchema).mutation(async ({ ctx, input }) => {
@@ -608,7 +665,8 @@ export const cliSessionsRouter = createTRPCRouter({
   delete: baseProcedure.input(DeleteSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id } = input;
 
-    await getSessionWithExistsCheck(session_id, ctx.user.id);
+    const existing = await getSessionWithExistsCheck(session_id, ctx.user.id);
+    await assertCliSessionTenant(ctx, existing);
 
     const shares = await db
       .select({ share_id: sharedCliSessions.share_id })
@@ -640,7 +698,8 @@ export const cliSessionsRouter = createTRPCRouter({
   share: baseProcedure.input(ShareSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id, shared_state } = input;
 
-    await getSessionWithExistsCheck(session_id, ctx.user.id);
+    const existing = await getSessionWithExistsCheck(session_id, ctx.user.id);
+    await assertCliSessionTenant(ctx, existing);
 
     return publishSharedSessionCopy({
       kiloUserId: ctx.user.id,
@@ -651,6 +710,7 @@ export const cliSessionsRouter = createTRPCRouter({
 
   fork: baseProcedure.input(ForkSessionInputSchema).mutation(async ({ ctx, input }) => {
     const forkableSession = await getForkableSession(input, ctx.user.id);
+    await assertCliSessionTenant(ctx, forkableSession);
 
     const title = forkableSession.title
       ? `Forked from "${forkableSession.title}"`
@@ -680,6 +740,8 @@ export const cliSessionsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      const existing = await getSessionWithExistsCheck(input.kilo_session_id, ctx.user.id);
+      await assertCliSessionTenant(ctx, existing);
       const result = await db
         .update(cliSessions)
         .set({
@@ -727,6 +789,7 @@ export const cliSessionsRouter = createTRPCRouter({
         });
       }
 
+      await assertCliSessionTenant(ctx, session);
       return session;
     }),
 
@@ -734,6 +797,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
+      await assertCliSessionTenant(ctx, session);
 
       if (!session.ui_messages_blob_url) {
         return { messages: [] };
@@ -748,6 +812,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
+      await assertCliSessionTenant(ctx, session);
 
       if (!session.git_state_blob_url) {
         return null;
@@ -762,6 +827,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithExistsCheck(input.session_id, ctx.user.id);
+      await assertCliSessionTenant(ctx, session);
 
       if (!session.api_conversation_history_blob_url) {
         return { history: [] };
@@ -800,6 +866,7 @@ export const cliSessionsRouter = createTRPCRouter({
         });
       }
 
+      assertSignedOrganizationScope(ctx, review.owned_by_organization_id ?? undefined);
       if (review.owned_by_organization_id) {
         await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
       } else if (review.owned_by_user_id) {

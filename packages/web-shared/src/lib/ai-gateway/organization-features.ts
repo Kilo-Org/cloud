@@ -28,10 +28,39 @@ export function isOrganizationFeatureEnabled(
   return !!organizationId && features[feature].includes(organizationId.toLowerCase());
 }
 
+/**
+ * The features read failed before any successful fetch, so the value the
+ * cache served is the all-disabled default rather than an authoritative
+ * answer. Callers gating a stored restriction on a feature must fail closed
+ * on this instead of treating the organization as unrestricted.
+ */
+export class OrganizationFeaturesUnavailableError extends Error {
+  constructor() {
+    super('Organization features are temporarily unavailable');
+    this.name = 'OrganizationFeaturesUnavailableError';
+  }
+}
+
+let servedDefaultAfterColdFailure = false;
+
+/** Whether the last features value came from a cold read failure's default. */
+export function organizationFeaturesServedColdDefault(): boolean {
+  return servedDefaultAfterColdFailure;
+}
+
 /** The organization features for the gateway hot path, cached for one minute. */
 export const getRuntimeOrganizationFeatures = createCachedFetch<OrganizationFeatures>(
-  () => readOrganizationFeatures(readDb),
+  async () => {
+    const features = await readOrganizationFeatures(readDb);
+    servedDefaultAfterColdFailure = false;
+    return features;
+  },
   60_000,
   DEFAULT_ORGANIZATION_FEATURES,
-  { name: 'runtimeOrganizationFeatures' }
+  {
+    name: 'runtimeOrganizationFeatures',
+    onRefreshFailure: info => {
+      if (info.served === 'default') servedDefaultAfterColdFailure = true;
+    },
+  }
 );

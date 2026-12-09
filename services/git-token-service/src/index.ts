@@ -2365,8 +2365,8 @@ export default {
       const inactiveGrant = async (
         target: { integrationId: string; workspaceUuid: string; workspaceSlug: string },
         repository?: { repositoryUuid: string; repositoryFullName: string }
-      ) =>
-        (
+      ) => {
+        const inactive =
           admission.kind === 'uts'
             ? admission.grantId === null ||
               !(await isLiveBitbucketCodeReviewGrant(env, {
@@ -2384,10 +2384,15 @@ export default {
                 workspaceUuid: target.workspaceUuid,
                 workspaceSlug: target.workspaceSlug,
                 ...(repository === undefined ? {} : { repository }),
-              }))
-        )
-          ? Response.json({ error: 'grant_inactive' }, { status: 403 })
-          : null;
+              }));
+        // The body read and the stored-grant lookup above can outlive a
+        // short assertion: recheck its expiry immediately before dispatch,
+        // exactly as the GitLab broker does.
+        if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
+          return Response.json({ error: 'unauthorized' }, { status: 401 });
+        }
+        return inactive ? Response.json({ error: 'grant_inactive' }, { status: 403 }) : null;
+      };
 
       try {
         switch (path) {

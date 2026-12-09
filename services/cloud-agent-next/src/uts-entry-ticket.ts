@@ -15,7 +15,9 @@ export async function redeemUtsEntryTicket(
   env: Env,
   ticket: string,
   target: EntryTarget
-): Promise<{ userId: string; organizationId: string | null } | Response> {
+): Promise<
+  { userId: string; organizationId: string | null; sid: string; redeemedAt: number } | Response
+> {
   if (!env.UTS_TICKET_REDEEMER) {
     return new Response('Ticket redemption is unavailable', { status: 503 });
   }
@@ -31,5 +33,10 @@ export async function redeemUtsEntryTicket(
       headers: { 'Retry-After': '2' },
     });
   }
-  return { userId: result.accountId, organizationId: result.organizationId };
+  return {
+    userId: result.accountId,
+    organizationId: result.organizationId,
+    sid: result.sid,
+    redeemedAt: Math.floor(Date.now() / 1000),
+  };
 }

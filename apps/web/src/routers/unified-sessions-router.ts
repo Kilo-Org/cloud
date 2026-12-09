@@ -5,7 +5,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql, type SQL } from 'drizzle-orm';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 
 const PAGE_SIZE = 10;
@@ -194,22 +197,41 @@ function v2Columns(): SQL {
     'v2' AS source`;
 }
 
+type UnifiedScopeContext = Parameters<typeof ensureOrganizationAccess>[0] & {
+  signedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+};
+
+/**
+ * The tenant a unified list may read: a personal-only delegated grant sees
+ * personal rows only, a signed organization credential sees its organization,
+ * and a named organization needs live access. Unscoped ordinary callers keep
+ * the membership-filtered union in `buildScopeFragments`.
+ */
+async function resolveUnifiedScope(
+  ctx: UnifiedScopeContext,
+  organizationId: string | null | undefined
+): Promise<string | null | undefined> {
+  if (ctx.utsPersonalScopeOnly === true) {
+    assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+    return null;
+  }
+  if (organizationId) {
+    await ensureOrganizationAccess(ctx, organizationId);
+    return organizationId;
+  }
+  if (organizationId === null) {
+    assertSignedOrganizationScope(ctx, undefined);
+    return null;
+  }
+  return ctx.signedOrganizationId;
+}
+
 export const unifiedSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
-    const {
-      cursor,
-      limit,
-      createdOnPlatform,
-      orderBy,
-      organizationId,
-      includeSubSessions,
-      gitUrl,
-      updatedSince,
-    } = input;
-
-    if (organizationId) {
-      await ensureOrganizationAccess(ctx, organizationId);
-    }
+    const { cursor, limit, createdOnPlatform, orderBy, includeSubSessions, gitUrl, updatedSince } =
+      input;
+    const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
 
     const scopeOpts = {
       userId: ctx.user.id,
@@ -282,11 +304,8 @@ export const unifiedSessionsRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      const { organizationId, updatedSince } = input;
-
-      if (organizationId) {
-        await ensureOrganizationAccess(ctx, organizationId);
-      }
+      const { updatedSince } = input;
+      const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
 
       const scopeOpts = {
         userId: ctx.user.id,
@@ -332,19 +351,8 @@ export const unifiedSessionsRouter = createTRPCRouter({
     }),
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
-    const {
-      search_string,
-      limit,
-      offset,
-      createdOnPlatform,
-      organizationId,
-      includeSubSessions,
-      gitUrl,
-    } = input;
-
-    if (organizationId) {
-      await ensureOrganizationAccess(ctx, organizationId);
-    }
+    const { search_string, limit, offset, createdOnPlatform, includeSubSessions, gitUrl } = input;
+    const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
 
     const scopeOpts = {
       userId: ctx.user.id,

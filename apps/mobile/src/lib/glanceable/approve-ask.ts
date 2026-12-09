@@ -129,7 +129,22 @@ function isUnauthorizedApproveError(error: unknown): boolean {
   return readTrpcErrorField(error, 'code') === UNAUTHORIZED_CODE;
 }
 
+/**
+ * The stream-ticket route's distinct SSO refusal: a 403 whose body names
+ * `sso_required`. The ask is still waiting behind an organization SSO
+ * sign-in the background context cannot perform, so it is never `gone` and
+ * never acked: a tap after the user signs in with SSO can still answer it.
+ */
+const SSO_REQUIRED_TICKET_ERROR = 'sso_required';
+
 function classifyApproveFailure(error: unknown): GlanceableApproveResult {
+  if (
+    error instanceof StreamTicketHttpError &&
+    error.status === 403 &&
+    error.message === SSO_REQUIRED_TICKET_ERROR
+  ) {
+    return { kind: 'retryable' };
+  }
   if (error instanceof StreamTicketHttpError && GONE_TICKET_STATUSES.has(error.status)) {
     return { kind: 'gone' };
   }

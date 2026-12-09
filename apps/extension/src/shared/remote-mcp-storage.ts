@@ -1,6 +1,6 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
-import { scopedStoreKey } from './account-scope';
+import { accountScopeGeneration, scopedStoreKey } from './account-scope';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
@@ -184,16 +184,28 @@ export const normalizeRemoteMcpStore = (value: unknown): RemoteMcpStore => {
   };
 };
 
+const loadRemoteMcpStoreFromKey = async (
+  storageArea: RemoteMcpStorageArea,
+  key: `local:${string}`
+): Promise<RemoteMcpStore> => normalizeRemoteMcpStore(await storageArea.getItem(key));
+
 export const loadRemoteMcpStore = async (
   storageArea: RemoteMcpStorageArea
-): Promise<RemoteMcpStore> =>
-  normalizeRemoteMcpStore(await storageArea.getItem(scopedStoreKey(REMOTE_MCP_STORAGE_KEY)));
+): Promise<RemoteMcpStore> => {
+  // Capture the account's key before the await: an account switch during the
+  // read must not hand the new account the previous account's servers.
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const store = await loadRemoteMcpStoreFromKey(storageArea, key);
+  return accountScopeGeneration() === generation ? store : { servers: [] };
+};
 
 export const saveRemoteMcpStore = async (
   storageArea: RemoteMcpStorageArea,
   store: RemoteMcpStore
 ): Promise<void> => {
-  await storageArea.setItem(scopedStoreKey(REMOTE_MCP_STORAGE_KEY), normalizeRemoteMcpStore(store));
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  await storageArea.setItem(key, normalizeRemoteMcpStore(store));
 };
 
 const storeUpdateChain = createSerialAsyncChain();
@@ -208,19 +220,27 @@ export interface RemoteMcpStoreUpdate<Result> {
  * no-op update is not rewritten. The callback returns the store to persist next to
  * the value its caller needs, so a caller never reads a snapshot taken outside the
  * chain and never keeps its result in a mutable outer variable.
+ *
+ * The account key and switch generation are captured synchronously, before
+ * the update joins the chain: if the account switches while this update is
+ * queued or in flight, its result is dropped instead of persisting the old
+ * account's servers under the new account's key.
  */
 export const updateRemoteMcpStore = <Result>(
   storageArea: RemoteMcpStorageArea,
   update: (store: RemoteMcpStore) => RemoteMcpStoreUpdate<Result>
-): Promise<Result> =>
-  storeUpdateChain.enqueue(async () => {
-    const store = await loadRemoteMcpStore(storageArea);
+): Promise<Result> => {
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  return storeUpdateChain.enqueue(async () => {
+    const store = await loadRemoteMcpStoreFromKey(storageArea, key);
     const { result, store: next } = update(store);
-    if (next !== store) {
-      await saveRemoteMcpStore(storageArea, next);
+    if (next !== store && accountScopeGeneration() === generation) {
+      await storageArea.setItem(key, normalizeRemoteMcpStore(next));
     }
     return result;
   });
+};
 
 const createId = (): string => crypto.randomUUID();
 

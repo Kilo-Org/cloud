@@ -29,7 +29,10 @@ import {
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { sameGitProject } from '@/lib/todos/git-url-project';
 import { positionBetween } from '@/lib/todos/position';
 
@@ -114,9 +117,35 @@ async function resolveOrganizationScope(
   ctx: ProcedureContext,
   organizationId: string | null | undefined
 ): Promise<string | null> {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === undefined || organizationId === null) return null;
   await ensureOrganizationAccess(ctx, organizationId);
   return organizationId;
+}
+
+/**
+ * A by-id read or write answers to its list's stored tenant: an organization
+ * list needs live membership (and a matching signed tenant), and a personal
+ * list is refused to an organization-bound credential.
+ */
+async function assertTodoListTenant(
+  ctx: ProcedureContext,
+  list: { organization_id: string | null }
+): Promise<void> {
+  assertSignedOrganizationScope(ctx, list.organization_id ?? undefined);
+  if (list.organization_id) {
+    await ensureOrganizationAccess(ctx, list.organization_id);
+  }
+}
+
+async function assertTodoItemTenant(
+  executor: Executor,
+  ctx: ProcedureContext,
+  itemId: string
+): Promise<void> {
+  const item = await requireItemRow(executor, ctx.user.id, itemId);
+  const list = await requireListRow(executor, ctx.user.id, item.list_id);
+  await assertTodoListTenant(ctx, list);
 }
 
 function listScopeCondition(userId: string, organizationId: string | null): SQL | undefined {
@@ -574,6 +603,7 @@ const itemsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.todosRead })
     .input(z.object({ id: idSchema }))
     .query(async ({ ctx, input }) => {
+      await assertTodoItemTenant(db, ctx, input.id);
       const item = await getItem(db, ctx.user.id, input.id);
       return { ...item, list: await getList(db, ctx.user.id, item.listId) };
     }),
@@ -584,7 +614,8 @@ const itemsRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) =>
       db.transaction(async tx => {
         await lockPositions(tx, ctx.user.id);
-        await requireListRow(tx, ctx.user.id, input.listId);
+        const list = await requireListRow(tx, ctx.user.id, input.listId);
+        await assertTodoListTenant(ctx, list);
         const [first] = await tx
           .select({ position: min(todo_items.position) })
           .from(todo_items)
@@ -627,6 +658,7 @@ const itemsRouter = createTRPCRouter({
         )
     )
     .mutation(async ({ ctx, input }) => {
+      await assertTodoItemTenant(db, ctx, input.id);
       const [row] = await db
         .update(todo_items)
         .set({

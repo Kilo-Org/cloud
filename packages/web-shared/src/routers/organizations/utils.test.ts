@@ -2643,6 +2643,22 @@ describe('organization credential binding', () => {
     expect(() => assertSignedOrganizationScope({}, null)).not.toThrow();
   });
 
+  test('a personal MCP grant fails closed on every organization target', () => {
+    const refusal = 'Organization does not match the credential';
+    const ctx = { utsPersonalScopeOnly: true as const };
+    expect(() => assertSignedOrganizationScope(ctx, crypto.randomUUID())).toThrow(refusal);
+    expect(() => assertSignedOrganizationScope(ctx, undefined)).not.toThrow();
+    expect(() => assertSignedOrganizationScope(ctx, null)).not.toThrow();
+  });
+
+  test('a personal MCP grant is refused organization access even as a member', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { utsPersonalScopeOnly: true }), organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   test('refuses a personal bearer on an SSO-required organization in a batch', async () => {
     const user = await insertTestUser({ is_admin: false });
     const organization = await ownedOrganization(user.id);

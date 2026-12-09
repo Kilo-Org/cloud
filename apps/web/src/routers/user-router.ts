@@ -1,4 +1,4 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -1008,6 +1008,23 @@ async function runWithPasskeyManagement(
 // ids.
 const DeviceSessionIdSchema = z.guid();
 
+/**
+ * A delegated MCP caller must never read or replace the account's push
+ * registrations: registering its own token would take over the account's
+ * notifications (and overwrite the row's `uts_sid`), and reading them hands
+ * out live device tokens. First-party delivery grants keep their path.
+ */
+function refuseDelegatedPushAccess(ctx: {
+  utsVerifiedScope?: string;
+  utsPersonalScopeOnly?: true;
+}): void {
+  if (ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE || ctx.utsPersonalScopeOnly === true) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Push registrations are not available to a delegated caller',
+    });
+  }
+}
 export const userRouter = createTRPCRouter({
   getPaidCreditPolicy: baseProcedure.query(() =>
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
@@ -1909,21 +1926,26 @@ export const userRouter = createTRPCRouter({
     .input(AutocompleteMetricsInputSchema)
     .output(AutocompleteMetricsOutputSchema)
     .query(async ({ ctx, input }) => {
-      const { viewType, period } = input;
+      const { period } = input;
       const userId = ctx.user.id;
-
-      if (viewType !== 'personal' && viewType !== 'all') {
+      let viewType = input.viewType;
+      if (viewType === 'personal') {
+        assertSignedOrganizationScope(ctx, undefined);
+      } else if (viewType === 'all') {
+        if (ctx.utsPersonalScopeOnly === true) {
+          viewType = 'personal';
+        } else if (ctx.signedOrganizationId !== undefined) {
+          viewType = ctx.signedOrganizationId;
+          await ensureOrganizationAccess(ctx, viewType);
+        }
+      } else {
         await ensureOrganizationAccess(ctx, viewType);
       }
-
       const dateThreshold = getDateThreshold(period);
-
-      // Build where conditions based on view type, filtering for autocomplete model
       const conditions = [
         eq(microdollar_usage.kilo_user_id, userId),
         eq(microdollar_usage.model, AUTOCOMPLETE_MODEL),
       ];
-
       if (viewType === 'personal') {
         conditions.push(isNull(microdollar_usage.organization_id));
       } else if (viewType !== 'all') {
@@ -2396,6 +2418,7 @@ export const userRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       // A token belongs to the account that registered it. A device that
       // switches accounts releases the token with unregisterPushToken first. A
       // UTS delivery grant may also take over a token whose other row was
@@ -2485,6 +2508,7 @@ export const userRouter = createTRPCRouter({
       ])
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       if (!('registration' in input) && ctx.userBearerFamily === 'uts') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -2823,6 +2847,7 @@ export const userRouter = createTRPCRouter({
   getMyPushTokens: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .query(async ({ ctx }) => {
+      refuseDelegatedPushAccess(ctx);
       return db
         .select({
           token: user_push_tokens.token,

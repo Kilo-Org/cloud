@@ -323,6 +323,14 @@ export const githubAppsRouter = createTRPCRouter({
           code: 'FORBIDDEN',
           message: 'GitHub connection management is not available yet',
         });
+      const existing = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
+      if (existing?.ownerType === 'org') {
+        assertSignedOrganizationTarget(ctx, existing.ownerId);
+        await assertOrganizationSso(ctx, existing.ownerId);
+        await ensureOrganizationAccess(ctx, existing.ownerId, ORGANIZATION_MANAGE_ROLES);
+      } else {
+        assertSignedOrganizationScope(ctx, undefined);
+      }
       const attempt = await selectGitHubConnectionInstallation({ ...input, userId: ctx.user.id });
       if (!attempt)
         throw new TRPCError({
@@ -1068,6 +1076,10 @@ export const githubAppsRouter = createTRPCRouter({
         ctx,
         input
       );
+      if (input.targetOrganizationId !== input.organizationId) {
+        assertSignedOrganizationTarget(ctx, input.targetOrganizationId);
+        await ensureOrganizationAccess(ctx, input.targetOrganizationId, ORGANIZATION_MANAGE_ROLES);
+      }
       if (!family.organizationIds.includes(input.targetOrganizationId)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',

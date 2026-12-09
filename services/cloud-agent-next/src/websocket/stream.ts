@@ -28,6 +28,11 @@ import type {
 import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
 import type { CloudMessageFailedPayload } from '../session/message-settlement-outbox.js';
+import {
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+  utsSocketRecordFromHeaders,
+  type UtsSocketRevocationChecker,
+} from '../uts-socket-revocation.js';
 
 /**
  * Approximate byte budget per replay round.
@@ -107,6 +112,7 @@ export type StreamHandlerOptions = {
   reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
+  checkUtsRevoked?: UtsSocketRevocationChecker;
 };
 
 /**
@@ -185,10 +191,18 @@ export function createStreamHandler(
         const skipReplay = url.searchParams.get('replay') === 'false';
         const bootstrap = url.searchParams.get('bootstrap') === 'true';
 
-        // Store filters in attachment for hibernation-safe access
+        const utsSocket = utsSocketRecordFromHeaders(request.headers);
         const attachment: StreamAttachment = {
           filters,
           connectedAt: Date.now(),
+          ...(utsSocket === null
+            ? {}
+            : {
+                utsSid: utsSocket.sid,
+                utsSub: utsSocket.sub,
+                utsIssuedAt: utsSocket.issuedAt,
+                utsRevocationCheckedAt: Date.now(),
+              }),
         };
 
         // Accept the WebSocket with hibernation support
@@ -540,11 +554,28 @@ export function createStreamHandler(
         }
         try {
           const attachment = ws.deserializeAttachment() as StreamAttachment | null;
-
           if (!attachment) continue;
-
+          if (
+            attachment.utsSid !== undefined &&
+            attachment.utsSub !== undefined &&
+            attachment.utsIssuedAt !== undefined &&
+            options?.checkUtsRevoked !== undefined &&
+            Date.now() - (attachment.utsRevocationCheckedAt ?? 0) >= UTS_SOCKET_RECHECK_INTERVAL_MS
+          ) {
+            const record = {
+              sub: attachment.utsSub,
+              sid: attachment.utsSid,
+              issuedAt: attachment.utsIssuedAt,
+            };
+            ws.serializeAttachment({ ...attachment, utsRevocationCheckedAt: Date.now() });
+            void options.checkUtsRevoked(record).then(
+              revoked => {
+                if (revoked) closeWebSocketQuietly(ws, 1008, 'Session revoked');
+              },
+              () => undefined
+            );
+          }
           const { filters } = attachment;
-
           if (!matchesFilters(event, filters)) continue;
 
           const formatted = formatStreamEvent(event, sessionId);

@@ -170,6 +170,12 @@ export type TRPCContext = {
    */
   signedOrganizationId?: string;
   /**
+   * A delegated MCP call token whose signed tenant is personal (`org: null`). The grant covers
+   * only the caller's personal namespace: organization access checks fail closed for every
+   * organization, however the procedure derives its tenant.
+   */
+  utsPersonalScopeOnly?: true;
+  /**
    * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
    * `userBearerFamily`, and only when the token carries one.
    */
@@ -435,6 +441,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     orgPendingInteractionsGrant,
     organizationId,
     signedOrganizationId,
+    utsPersonalScopeOnly,
     utsInteractiveSso,
     userBearerSid,
     userBearerClientId,
@@ -497,6 +504,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),
+    ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
     ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerClientId !== undefined && { userBearerClientId }),

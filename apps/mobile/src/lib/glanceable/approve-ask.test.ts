@@ -741,6 +741,15 @@ describe('runGlanceableApprove', () => {
     }
   );
 
+  it('is retryable, not gone, when the stream ticket refuses with an SSO 403', async () => {
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    fetchCloudAgentStreamTicket.mockRejectedValue(new StreamTicketHttpError(403, 'sso_required'));
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'retryable' });
+    expect(answerPermissionMutate).not.toHaveBeenCalled();
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+  });
+
   it.each([new Error('network down'), new StreamTicketHttpError(500, 'server exploded')])(
     'is retryable when the stream ticket fails transiently (%s)',
     async rejection => {

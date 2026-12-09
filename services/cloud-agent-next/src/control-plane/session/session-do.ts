@@ -365,6 +365,10 @@ import {
   type WorkspaceArtifactsChanged,
 } from '../sandbox/notifications.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminals } from './terminals.js';
+import {
+  isUtsSocketRevoked,
+  type UtsSocketRevocationChecker,
+} from '../../uts-socket-revocation.js';
 import { createControlPlanePreview, type ControlPlanePreview } from './preview.js';
 import type {
   PreviewSandboxScope,
@@ -1185,6 +1189,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       isRouteReady: () => this.route.state === 'ready',
       getSandboxStatus: () => this.getSandboxStatus(),
       request: (sandboxId, input) => this.terminalRequest(sandboxId, input),
+      checkUtsRevoked: this.utsSocketRevocationChecker(),
     });
     this.preview = createControlPlanePreview({
       getMetadata: () => this.metadata,
@@ -5769,6 +5774,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.terminals.handleError(ws, error);
   }
 
+  private utsSocketRevocationChecker(): UtsSocketRevocationChecker {
+    return record => isUtsSocketRevoked(this.env, promise => this.ctx.waitUntil(promise), record);
+  }
+
   private streamHandler() {
     return createStreamHandler(this.ctx, this.eventQueries, this.sessionId, {
       deriveCloudStatus: async () => this.deriveCloudStatus(),
@@ -5779,6 +5788,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getPreparationSnapshots: async () => getPreparationSnapshots(this.eventQueries),
       getUpdateCursor: () => this.eventQueries.getUpdateCursor(),
       getAncillaryBootstrap: async () => this.eventQueries.readAncillaryBootstrap(),
+      checkUtsRevoked: this.utsSocketRevocationChecker(),
     });
   }
 

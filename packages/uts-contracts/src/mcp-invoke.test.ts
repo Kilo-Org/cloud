@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isGuardedMcpTarget,
   mcpInvokeRequiredOrganizationMatches,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
@@ -62,4 +63,76 @@ describe('MCP invoke tenant binding', () => {
       expect(mcpInvokeTenantMatches(org, { reviewId: 'review-id' }, tenant)).toBe(false);
     }
   );
+
+  describe('guarded MCP targets', () => {
+    it.each([
+      'kiloclaw.startKiloCliRun',
+      'kiloclaw.getKiloCliRunStatus',
+      'kiloclaw.importOpenclawWorkspace',
+      'kiloclaw.patchSecrets',
+      'kiloclaw.approvePairingRequest',
+      'kiloclaw.destroy',
+      'organizations.kiloclaw.startKiloCliRun',
+      'organizations.kiloclaw.patchOpenclawConfig',
+      'organizations.kiloclaw.approveDevicePairingRequest',
+      'githubApps.mintInstallState',
+      'githubApps.beginConnection',
+      'githubApps.selectConnectionInstallation',
+      'byok.create',
+      'byok.createPrivateProvider',
+      'byok.updatePrivateProvider',
+      'gitlab.connectWithPAT',
+      'organizations.bitbucket.connect',
+      'organizations.bitbucket.replaceToken',
+      'webhookTriggers.create',
+      'webhookTriggers.update',
+      'user.requestAccountDeletion',
+      'user.requestAccountDeletionChallenge',
+      'user.signOutBrowserSessions',
+      'user.revokeDeviceSessionById',
+      'user.deletePasskey',
+      'user.renamePasskey',
+      'user.unlinkAuthProvider',
+      'user.linkAuthProvider',
+      'user.requestSignInMethodChangeCode',
+      'user.getMyPushTokens',
+      'user.registerPushToken',
+      'user.unregisterPushToken',
+      'moderation.acceptTerms',
+      'userExports.request',
+      'userExports.requestOrganization',
+      'userExports.createDownload',
+      'organizations.members.invite',
+      'organizations.members.update',
+      'organizations.members.remove',
+      'organizations.members.setChildMemberships',
+      'organizations.autoTopUp.toggle',
+      'organizations.subscription.cancel',
+      'organizations.billingDetails.updateCustomer',
+      'organizations.kiloPass.createCheckout',
+      'organizations.cloudAgentNext.createWorktreeChat',
+    ])('guards %s', path => {
+      expect(isGuardedMcpTarget(path)).toBe(true);
+    });
+
+    it.each(['organizations.list', 'user.getMe', 'codeReviews.get'])(
+      'leaves %s unguarded',
+      path => {
+        expect(isGuardedMcpTarget(path)).toBe(false);
+      }
+    );
+
+    it('binds targetOrganizationId to the signed tenant', () => {
+      const tenant = mcpInvokeTenantForTarget('githubApps.assignReviewRepository', [
+        { properties: { organizationId: {}, targetOrganizationId: {} } },
+      ]);
+      expect(mcpInvokeTenantMatches(null, { targetOrganizationId: org }, tenant)).toBe(false);
+      expect(
+        mcpInvokeTenantMatches(org, { organizationId: org, targetOrganizationId: otherOrg }, tenant)
+      ).toBe(false);
+      expect(
+        mcpInvokeTenantMatches(org, { organizationId: org, targetOrganizationId: org }, tenant)
+      ).toBe(true);
+    });
+  });
 });

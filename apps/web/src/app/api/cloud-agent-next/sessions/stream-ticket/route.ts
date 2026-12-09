@@ -139,10 +139,14 @@ async function postStreamTicketHandler(request: Request) {
         await assertOrganizationSso(auth, organizationId);
       } catch (error) {
         if (!(error instanceof TRPCError)) throw error;
+        const forbidden = error.code === 'FORBIDDEN';
         return NextResponse.json(
-          { error: error.message },
+          // A 403 here is the organization's SSO policy, not a missing
+          // session: name it distinctly so clients never treat a
+          // still-waiting ask as answered or gone.
+          forbidden ? { error: 'sso_required', message: error.message } : { error: error.message },
           {
-            status: error.code === 'FORBIDDEN' ? 403 : 503,
+            status: forbidden ? 403 : 503,
             headers: { 'Cache-Control': 'no-store' },
           }
         );

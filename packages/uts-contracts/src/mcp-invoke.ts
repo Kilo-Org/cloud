@@ -35,18 +35,113 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'organizations.reviewAgent.rotateGitLabWebhookSecret': true,
   'organizations.subscription.getCustomerPortalUrl': true,
   'user.resetAPIKey': true,
+  // KiloClaw workspace write/exec/config/secret/pairing surfaces: a delegated
+  // caller must not run code on, reconfigure, pair with, or destroy a claw.
+  // `readFile`/`writeFile` guards are worthless while these stay open:
+  // a CLI run reads the workspace (and its minted API key) back to the caller.
+  'kiloclaw.startKiloCliRun': true,
+  'kiloclaw.getKiloCliRunStatus': true,
+  'kiloclaw.listKiloCliRuns': true,
+  'kiloclaw.cancelKiloCliRun': true,
+  'kiloclaw.importOpenclawWorkspace': true,
+  'kiloclaw.patchOpenclawConfig': true,
+  'kiloclaw.patchExecPreset': true,
+  'kiloclaw.patchSecrets': true,
+  'kiloclaw.patchChannels': true,
+  'kiloclaw.approvePairingRequest': true,
+  'kiloclaw.approveDevicePairingRequest': true,
+  'kiloclaw.destroy': true,
+  'organizations.kiloclaw.startKiloCliRun': true,
+  'organizations.kiloclaw.getKiloCliRunStatus': true,
+  'organizations.kiloclaw.listKiloCliRuns': true,
+  'organizations.kiloclaw.cancelKiloCliRun': true,
+  'organizations.kiloclaw.importOpenclawWorkspace': true,
+  'organizations.kiloclaw.patchOpenclawConfig': true,
+  'organizations.kiloclaw.patchExecPreset': true,
+  'organizations.kiloclaw.patchSecrets': true,
+  'organizations.kiloclaw.patchChannels': true,
+  'organizations.kiloclaw.approvePairingRequest': true,
+  'organizations.kiloclaw.approveDevicePairingRequest': true,
+  'organizations.kiloclaw.destroy': true,
+  'organizations.kiloclaw.createAgent': true,
+  'organizations.kiloclaw.deleteAgent': true,
+  // Out-of-band credential/state mints and secret writes: each one hands the
+  // caller a credential or an OAuth state usable outside this delegated call.
+  'githubApps.mintInstallState': true,
+  'githubApps.beginConnection': true,
+  'githubApps.selectConnectionInstallation': true,
+  'githubApps.cancelPendingInstallation': true,
+  'byok.create': true,
+  'byok.update': true,
+  'byok.delete': true,
+  'byok.createPrivateProvider': true,
+  'byok.updatePrivateProvider': true,
+  'gitlab.connectWithPAT': true,
+  'organizations.bitbucket.connect': true,
+  'organizations.bitbucket.replaceToken': true,
+  'webhookTriggers.create': true,
+  'webhookTriggers.update': true,
+  // Account-security, push-registration and legal-consent mutations: a
+  // delegated agent must not delete the account, end its sessions, change its
+  // sign-in factors, take over its push tokens, or accept terms for it.
+  'user.requestAccountDeletion': true,
+  'user.requestAccountDeletionChallenge': true,
+  'user.signOutBrowserSessions': true,
+  'user.revokeDeviceSessionById': true,
+  'user.deletePasskey': true,
+  'user.renamePasskey': true,
+  'user.unlinkAuthProvider': true,
+  'user.linkAuthProvider': true,
+  'user.requestSignInMethodChangeCode': true,
+  'user.getMyPushTokens': true,
+  'user.registerPushToken': true,
+  'user.unregisterPushToken': true,
+  'moderation.acceptTerms': true,
+  // Organization membership mutations.
+  'organizations.members.invite': true,
+  'organizations.members.update': true,
+  'organizations.members.remove': true,
+  'organizations.members.setChildMemberships': true,
+  // Billing, checkout and payment mutations (the SUPPORT_NEVER_KEYS payment
+  // subset): a delegated caller never moves money or changes a plan.
+  'organizations.autoTopUp.toggle': true,
+  'organizations.autoTopUp.changePaymentMethod': true,
+  'organizations.autoTopUp.updateAmount': true,
+  'organizations.autoTopUp.updateThreshold': true,
+  'organizations.autoTopUp.removePaymentMethod': true,
+  'organizations.subscription.cancel': true,
+  'organizations.subscription.updateSeatCount': true,
+  'organizations.subscription.changeBillingCycle': true,
+  'organizations.subscription.getSubscriptionStripeUrl': true,
+  'organizations.billingDetails.get': true,
+  'organizations.billingDetails.updateCustomer': true,
+  'organizations.billingDetails.addTaxId': true,
+  'organizations.billingDetails.deleteTaxId': true,
+  'organizations.kiloPass.createCheckout': true,
+  'organizations.kiloPass.cancel': true,
+  'organizations.vercelCompute.add': true,
+  'organizations.vercelCompute.remove': true,
+  'organizations.cloudAgentNext.createWorktreeChat': true,
 };
 
 const GUARDED_MCP_PREFIX = /(?:^|\.)admin|^debug(?:\.|$)/i;
 
 /** Path-only guard for the issuer, which does not have the router or its middleware. */
 export function isGuardedMcpTarget(path: string): boolean {
+  // Every data-export procedure: an export is a full account/organization
+  // disclosure, so the whole family stays behind approval as it grows.
+  if (path.startsWith('userExports.')) return true;
   return GUARDED_MCP_PREFIX.test(path) || Object.hasOwn(GUARDED_MCP_TARGETS, path);
 }
 
 const TenantInputSchema = z.object({ organizationId: z.uuid() });
 
-const ORGANIZATION_SELECTORS = ['organizationId', 'organization_id', 'organizationIds'] as const;
+const ORGANIZATION_SELECTORS = [
+  'organizationId',
+  'organization_id',
+  'organizationIds',
+  'targetOrganizationId',
+] as const;
 type OrganizationSelector = (typeof ORGANIZATION_SELECTORS)[number];
 
 export type McpInvokeTenant =
@@ -125,6 +220,7 @@ const InvokeSelectorsSchema = z.object({
   organizationId: z.uuid().nullish(),
   organization_id: z.uuid().nullish(),
   organizationIds: z.array(z.uuid()).optional(),
+  targetOrganizationId: z.uuid().nullish(),
 });
 
 export function mcpInvokeTenantMatches(
@@ -138,11 +234,12 @@ export function mcpInvokeTenantMatches(
   }
   const parsed = InvokeSelectorsSchema.safeParse(input);
   if (!parsed.success) return false;
-  const { organizationId, organization_id, organizationIds } = parsed.data;
+  const { organizationId, organization_id, organizationIds, targetOrganizationId } = parsed.data;
   if (signedOrg === null) {
     return (
       (organizationId === undefined || organizationId === null) &&
       (organization_id === undefined || organization_id === null) &&
+      (targetOrganizationId === undefined || targetOrganizationId === null) &&
       !organizationIds?.length
     );
   }
@@ -154,6 +251,7 @@ export function mcpInvokeTenantMatches(
   if (
     (organizationId !== undefined && !matches(organizationId)) ||
     (organization_id !== undefined && !matches(organization_id)) ||
+    (targetOrganizationId !== undefined && !matches(targetOrganizationId)) ||
     (organizationIds !== undefined && !organizationIds.every(matches))
   ) {
     return false;

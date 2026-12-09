@@ -5,31 +5,57 @@ import type { Env } from '../env';
 import { clearSessionLocalState } from './session-local-state';
 
 const ERASE_BATCH_SIZE = 8;
+const ERASE_RETRY_MS = 60_000;
+
+/** The caller that observed a failed erase step. */
+export type SessionEraseRoute = 'scheduled_sweep' | 'http_session_delete' | 'rpc_session_delete';
+
+type SessionEraseFailureReason = 'pending_query_failed' | 'local_state_failed' | 'sweep_failed';
+
+/**
+ * Logs the stable record of a failed erase step. The worklist rows and a caught error can quote
+ * the owner and session identifiers, so the record carries only the route and a fixed reason.
+ */
+export function logSessionErasePending(
+  route: SessionEraseRoute,
+  reason: SessionEraseFailureReason
+): void {
+  console.error('session_erase_pending', { route, reason });
+}
 
 export async function drainSessionErases(
   env: Env,
+  route: SessionEraseRoute,
   deadlineAt: number,
   tree?: { kiloUserId: string; rootSessionId: string }
 ): Promise<boolean> {
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const pending = cli_session_retirements;
-  const rows = await db
-    .select({ kiloUserId: pending.kilo_user_id, sessionId: pending.session_id })
-    .from(pending)
-    .where(
-      and(
-        isNotNull(pending.erase_after),
-        tree
-          ? and(
-              eq(pending.kilo_user_id, tree.kiloUserId),
-              eq(pending.erase_root_session_id, tree.rootSessionId)
-            )
-          : lte(pending.erase_after, new Date().toISOString())
+  let rows: { kiloUserId: string; sessionId: string }[] = [];
+  try {
+    rows = await db
+      .select({ kiloUserId: pending.kilo_user_id, sessionId: pending.session_id })
+      .from(pending)
+      .where(
+        and(
+          isNotNull(pending.erase_after),
+          tree
+            ? and(
+                eq(pending.kilo_user_id, tree.kiloUserId),
+                eq(pending.erase_root_session_id, tree.rootSessionId)
+              )
+            : lte(pending.erase_after, new Date().toISOString())
+        )
       )
-    )
-    .orderBy(tree ? pending.session_id : pending.erase_after)
-    .limit(ERASE_BATCH_SIZE + 1)
-    .for('key share');
+      .orderBy(tree ? pending.session_id : pending.erase_after)
+      .limit(ERASE_BATCH_SIZE + 1)
+      .for('key share');
+  } catch {
+    // A caller treats the worklist as pending; a scheduled caller must not receive this failure,
+    // because an uncaught message reaches the platform log pipeline.
+    logSessionErasePending(route, 'pending_query_failed');
+    return false;
+  }
 
   const more = rows.length > ERASE_BATCH_SIZE;
   if (more) rows.pop();
@@ -38,9 +64,9 @@ export async function drainSessionErases(
       let retryAfter: string | null = null;
       try {
         await clearSessionLocalState(env, kiloUserId, sessionId, { deadlineAt });
-      } catch (error) {
-        console.error('Session erase failed', { kiloUserId, sessionId, error });
-        retryAfter = new Date(Date.now() + 60_000).toISOString();
+      } catch {
+        logSessionErasePending(route, 'local_state_failed');
+        retryAfter = new Date(Date.now() + ERASE_RETRY_MS).toISOString();
       }
       await db
         .update(pending)

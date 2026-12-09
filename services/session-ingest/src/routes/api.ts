@@ -281,7 +281,12 @@ async function finishPersonalSessionErase(
 ) {
   try {
     enterStage('erase_worklist');
-    if (await drainSessionErases(c.env, Date.now() + 3_000, { kiloUserId, rootSessionId })) {
+    if (
+      await drainSessionErases(c.env, 'http_session_delete', Date.now() + 3_000, {
+        kiloUserId,
+        rootSessionId,
+      })
+    ) {
       return c.json({ success: true }, 200);
     }
   } catch (error) {

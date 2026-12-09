@@ -81,7 +81,7 @@ strong { color: var(--foreground); font-weight: 600; }
   display: grid;
   gap: 0.75rem;
 }
-.field { display: grid; gap: 0.5rem; }
+.field { display: grid; gap: 0.5rem; container-type: inline-size; }
 .field label, dt { font-size: 0.75rem; font-weight: 500; line-height: 1.4; }
 .providers, .app-list { padding: 0; list-style: none; }
 .providers { gap: 0.75rem; }
@@ -135,6 +135,52 @@ input::selection { background: var(--primary); color: var(--primary-foreground);
 code, #user-code, #email-code, #device-user-code { font-family: var(--font-mono); }
 #user-code, #email-code { letter-spacing: 0.1em; }
 #device-user-code { font-size: 1.125rem; font-weight: 600; letter-spacing: 0.08em; }
+/* The device code's eight boxes: four, a dash, four, on one row from a desktop card down to a
+   320px phone. Each box keeps a touch-sized height and centers one monospace character; the
+   fallback field (#user-code) is hidden as soon as the page script upgrades it. */
+.code-slots {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto repeat(4, minmax(0, 1fr));
+  align-items: center;
+  gap: clamp(0.125rem, 0.8vw, 0.375rem);
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.code-slots .code-slot {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 2.75rem;
+  padding: 0;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  background: var(--input-background);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: clamp(1rem, 4.5vw, 1.25rem);
+  font-weight: 600;
+  line-height: 1;
+  text-align: center;
+  text-transform: uppercase;
+  caret-color: var(--primary);
+}
+.code-slots .code-slot[aria-invalid='true'] { border-color: var(--destructive); }
+.code-slots .code-dash {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 1.25rem;
+  line-height: 1;
+  user-select: none;
+}
+@media (any-pointer: coarse) {
+  .code-slots .code-slot { min-block-size: var(--control-size-touch); }
+}
+/* With an enlarged root font size the card is narrow in ems, so the eight boxes wrap across as
+   many columns as fit and the dash gives its place to them. Each box then keeps a whole character
+   with no clipping, while a 320px-and-wider card at the default size keeps one row. */
+@container (max-width: 15em) {
+  .code-slots { grid-template-columns: repeat(auto-fit, minmax(min(100%, 1.2em), 1fr)); }
+  .code-slots .code-dash { display: none; }
+}
 
 button, .button {
   position: relative;

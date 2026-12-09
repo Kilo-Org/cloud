@@ -800,12 +800,31 @@ export function deviceCodeEntryPage(message: string | null, handoff: string | nu
 <p id="linked-code-note" hidden>Check that this code matches the code on your device.</p>
 <input type="hidden" id="linked-code" name="linked_code" value="">
 <div class="field">
-<label for="user-code">Code shown on your device</label>
+<label for="user-code" id="user-code-label">Code shown on your device</label>
 <input id="user-code" name="user_code" value="" autocomplete="off" autocapitalize="characters" maxlength="16" required${invalid}>
+<div class="code-slots" id="user-code-slots" role="group" aria-labelledby="user-code-label" hidden>${deviceCodeSlots(invalid)}</div>
 </div>
 <button type="submit">Continue</button>
 </form>${deviceCodeHandoff(handoff)}`
   );
+}
+
+/**
+ * The eight boxes of the device code (four, a dash, four), hidden without the page script: the
+ * plain field above posts the code then, and the script hides it and keeps its value in step with
+ * these boxes. The dash is decoration, so a screen reader reads the eight boxes in order.
+ */
+function deviceCodeSlots(invalid: string): string {
+  const boxes = Array.from({ length: 8 }, (_, index) => {
+    const character = index + 1;
+    // The first box accepts a code from a browser's one-time-code autofill; the script spreads
+    // the whole code over the boxes.
+    const autocomplete = index === 0 ? 'one-time-code' : 'off';
+    return `<input class="code-slot" id="user-code-${character}" type="text" inputmode="text" autocomplete="${autocomplete}" autocapitalize="characters" spellcheck="false" aria-label="Code character ${character} of 8"${invalid}>`;
+  });
+  return `${boxes.slice(0, 4).join('\n')}
+<span class="code-dash" aria-hidden="true">-</span>
+${boxes.slice(4).join('\n')}`;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   UTS_SIGNIN_SCRIPT_PATH,
 } from '@kilocode/uts-contracts';
 import { createHash } from 'node:crypto';
+import { USER_CODE_ALPHABET } from './device/user-code';
 import { RANDOM_CREDENTIAL } from '../token/credentials';
 
 /**
@@ -41,6 +42,7 @@ const SCRIPT = `'use strict';
   const CONFIRM_START = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_START_PATH)};
   const CONFIRM_FINISH = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_FINISH_PATH)};
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
+  const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
   const PAGE = document.body.dataset.page;
 
@@ -849,11 +851,261 @@ const SCRIPT = `'use strict';
   if (PAGE === 'device-approval' || PAGE === 'device-retry' || PAGE === 'device-message') {
     keepDeviceCode(null);
   }
+  // The device code's eight boxes (src/signin/pages.ts): four, a dash, four. Without this script
+  // the plain field posts the code. Here that field becomes the hidden value the boxes keep in
+  // step with, so the form still posts what the user typed, and the boxes decide whether Continue
+  // is enabled.
+  const setupDeviceCode = () => {
+    const form = document.getElementById('device-code-form');
+    const field = document.getElementById('user-code');
+    const boxes = document.getElementById('user-code-slots');
+    if (form === null || field === null || boxes === null) return null;
+    const slots = [];
+    for (let index = 1; index <= 8; index += 1) {
+      const slot = document.getElementById('user-code-' + index);
+      if (slot === null) return null;
+      slots.push(slot);
+    }
+    const existing = field.value;
+    const hadFocus = document.activeElement === field;
+    // The script can arrive after the user has typed (a slow or repeated download). Only an
+    // entry the eight boxes can hold exactly is imported; anything else keeps the plain field,
+    // so no character the user typed is lost and the focus stays where it was.
+    if (existing.trim() !== '') {
+      const importable = /^[\\s-]*([BCDFGHJKLMNPQRSTVWXZ][\\s-]*){1,8}$/;
+      if (!importable.test(existing.toUpperCase())) return null;
+    }
+    // The plain field stays in the form as its hidden value, so the server receives the code. It
+    // takes no focus and never blocks the submission that its boxes now decide.
+    field.hidden = true;
+    field.removeAttribute('required');
+    field.setAttribute('aria-hidden', 'true');
+    boxes.hidden = false;
+    // The label now names the first box rather than the hidden field, so a screen reader and a
+    // click both reach a control the user can use.
+    const label = document.getElementById('user-code-label');
+    if (label) label.setAttribute('for', 'user-code-1');
+    const submit = form.querySelector('button');
+    // What each box holds once its entry is accepted, so an invalid keystroke or paste restores
+    // the character it replaced instead of emptying the box.
+    const accepted = slots.map(() => '');
+    const value = () => slots.map(slot => slot.value).join('');
+    const sync = () => {
+      const code = value();
+      field.value = code.length === 8 ? code.slice(0, 4) + '-' + code.slice(4) : code;
+      if (submit !== null) {
+        submit.disabled = code.length !== 8 || form.getAttribute('aria-busy') === 'true';
+      }
+    };
+    const clearInvalid = () => {
+      for (const slot of slots) {
+        if (slot.getAttribute('aria-invalid') === 'true') {
+          slot.removeAttribute('aria-invalid');
+          slot.removeAttribute('aria-describedby');
+        }
+      }
+    };
+    const focusSlot = index => {
+      const slot = slots[Math.min(Math.max(index, 0), slots.length - 1)];
+      if (slot && typeof slot.focus === 'function') slot.focus();
+    };
+    const firstEmpty = () => {
+      for (let index = 0; index < slots.length; index += 1) {
+        if (slots[index].value === '') return index;
+      }
+      return slots.length - 1;
+    };
+    // Every character of the RFC 8628 alphabet in what the user typed or pasted, upper case; a
+    // vowel, a digit or a separator is dropped rather than stored.
+    const alphabet = raw =>
+      [...String(raw).toUpperCase()].filter(character => CODE_ALPHABET.includes(character));
+    const writeOne = (index, raw) => {
+      const characters = alphabet(raw);
+      if (characters.length !== 1) return false;
+      slots[index].value = characters[0];
+      accepted[index] = characters[0];
+      return true;
+    };
+    // A whole code fills from the first box; a partial one from the box it was typed or pasted
+    // into. More characters than boxes is not a code this form holds, so it is refused whole
+    // rather than truncated.
+    const write = (raw, from, focus) => {
+      const characters = alphabet(raw);
+      if (characters.length === 0) return false;
+      const start = characters.length === slots.length ? 0 : from;
+      // A paste that would run past the last box is refused whole rather than truncated.
+      if (start + characters.length > slots.length) return false;
+      for (let offset = 0; offset < characters.length && start + offset < slots.length; offset += 1) {
+        slots[start + offset].value = characters[offset];
+        accepted[start + offset] = characters[offset];
+      }
+      clearInvalid();
+      sync();
+      // The box after the entry, so a partial paste continues from where it ended.
+      if (focus !== false) focusSlot(Math.min(start + characters.length, slots.length - 1));
+      return true;
+    };
+    // One entry, from a keypress, an autofill, a paste or an IME's committed text: a character
+    // replaces the box's character, longer text spreads from the box, and a refused entry leaves
+    // the box as it was.
+    const commit = (index, text) => {
+      if (text.length > 1) {
+        if (!write(text, index)) {
+          slots[index].value = accepted[index];
+          sync();
+        }
+        return;
+      }
+      if (text === '') {
+        accepted[index] = '';
+        sync();
+        return;
+      }
+      if (writeOne(index, text)) {
+        clearInvalid();
+        sync();
+        focusSlot(index + 1);
+      } else {
+        slots[index].value = accepted[index];
+        sync();
+      }
+    };
+    for (let index = 0; index < slots.length; index += 1) {
+      const slot = slots[index];
+      // An IME composes its text inside the box: nothing provisional is accepted or moves the
+      // focus, and a cancelled composition gives the box back its accepted character.
+      let composing = false;
+      slot.addEventListener('compositionstart', () => {
+        composing = true;
+      });
+      slot.addEventListener('compositionend', event => {
+        composing = false;
+        const text = event && typeof event.data === 'string' ? event.data : '';
+        slot.value = accepted[index];
+        if (text === '') sync();
+        else commit(index, text);
+      });
+      // A keypress, an autofill, an IME and a programmatic fill all arrive as an input event. The
+      // events of a composition, and the one that repeats its committed text afterwards, belong
+      // to the IME and change nothing here.
+      slot.addEventListener('input', event => {
+        if (
+          composing ||
+          (event && event.isComposing) ||
+          (event &&
+            typeof event.inputType === 'string' &&
+            event.inputType.endsWith('Composition'))
+        ) {
+          return;
+        }
+        const typed = event && typeof event.data === 'string' ? event.data : null;
+        if (typed !== null && typed.length === 1) {
+          commit(index, typed);
+          return;
+        }
+        const raw = slot.value;
+        slot.value = '';
+        commit(index, typed !== null && typed.length > 1 ? typed : raw);
+      });
+      slot.addEventListener('keydown', event => {
+        // The IME owns the keys of its session, and a browser shortcut belongs to the browser:
+        // Cmd+ArrowLeft is Back on macOS, not a move between boxes.
+        if (event.isComposing || composing || event.key === 'Process' || event.keyCode === 229) {
+          return;
+        }
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        const key = event.key;
+        if (key === 'Backspace') {
+          event.preventDefault();
+          if (slot.value !== '') {
+            slot.value = '';
+            accepted[index] = '';
+          } else if (index > 0) {
+            slots[index - 1].value = '';
+            accepted[index - 1] = '';
+            focusSlot(index - 1);
+          }
+          clearInvalid();
+          sync();
+        } else if (key === 'Delete') {
+          event.preventDefault();
+          slot.value = '';
+          accepted[index] = '';
+          clearInvalid();
+          sync();
+        } else if (key === 'ArrowLeft') {
+          event.preventDefault();
+          focusSlot(index - 1);
+        } else if (key === 'ArrowRight') {
+          event.preventDefault();
+          focusSlot(index + 1);
+        } else if (key === 'Home') {
+          event.preventDefault();
+          focusSlot(0);
+        } else if (key === 'End') {
+          event.preventDefault();
+          focusSlot(slots.length - 1);
+        } else if (key === 'Enter') {
+          if (value().length !== 8) {
+            event.preventDefault();
+            focusSlot(firstEmpty());
+            return;
+          }
+          event.preventDefault();
+          // A post already in flight owns the form: another Enter starts nothing.
+          if (form.getAttribute('aria-busy') === 'true') return;
+          if (typeof form.requestSubmit === 'function') {
+            form.requestSubmit();
+            return;
+          }
+          // Without \`requestSubmit\` the submit event never runs, so the form's own lock takes
+          // the busy state that keeps a second press out.
+          const lock = formLocks.get(form);
+          if (lock) lock();
+          form.submit();
+        } else if (key === '-' || key === ' ') {
+          // The dash is a separator, not a box: after the fourth box it steps over itself.
+          event.preventDefault();
+          if (index === 3) focusSlot(4);
+        }
+      });
+      slot.addEventListener('paste', event => {
+        const text = event.clipboardData ? event.clipboardData.getData('text') : '';
+        if (text === '') return;
+        event.preventDefault();
+        // The box keeps its character unless the paste brings one for it.
+        if (!write(text, index)) {
+          slot.value = accepted[index];
+          sync();
+        }
+      });
+    }
+    // A code typed into the plain field before the script ran is imported here, and the focus
+    // follows it to the box after its last character.
+    if (existing.trim() !== '') {
+      const count = alphabet(existing).length;
+      write(existing, 0, false);
+      if (hadFocus) focusSlot(Math.min(count, slots.length - 1));
+    } else if (hadFocus) {
+      focusSlot(0);
+    }
+    if (label) {
+      label.addEventListener('click', event => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        focusSlot(firstEmpty());
+      });
+    }
+    sync();
+    return { fill: code => write(code, 0, false), sync };
+  };
+  const deviceCodeInput =
+    PAGE === 'device-entry' || PAGE === 'device-retry' ? setupDeviceCode() : null;
   const linkedCode = deviceCode();
   if (PAGE === 'device-entry' && linkedCode !== null) {
     document.getElementById('user-code').value = linkedCode;
     document.getElementById('linked-code').value = linkedCode;
     document.getElementById('linked-code-note').hidden = false;
+    if (deviceCodeInput !== null) deviceCodeInput.fill(linkedCode);
   }
   const emailDeviceCode = document.getElementById('email-device-code');
   if (emailDeviceCode && linkedCode !== null) emailDeviceCode.value = linkedCode;
@@ -1058,6 +1310,13 @@ const SCRIPT = `'use strict';
   window.addEventListener('pageshow', event => {
     if (event && event.persisted === true) for (const reset of restorations) reset();
   });
+  // A restored page releases every button of a form above, and Continue on the device page is
+  // enabled only by a complete code: put the boxes' state back after that release.
+  if (deviceCodeInput !== null) {
+    window.addEventListener('pageshow', event => {
+      if (event && event.persisted === true) deviceCodeInput.sync();
+    });
+  }
 
   // The consent form's controls: allowing writes the consent and leaves for the app, denying
   // answers with \`access_denied\`, so both are one decision. When the session needs the tier B

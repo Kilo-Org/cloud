@@ -32,7 +32,7 @@ import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 const RP_ID = 'app.kilo.ai';
 const ISSUER_HOST = 'uts.kiloapps.io';
 
-type Listener = (event?: FakeEvent | { persisted: boolean }) => Promise<void> | void;
+type Listener = (event?: unknown) => Promise<void> | void;
 
 type FakeEvent = {
   submitter: FakeElement | null;
@@ -282,6 +282,10 @@ type Browser = {
   hash?: string;
   /** The tab's `sessionStorage`: pages loaded with the same map share a tab; `refused` throws. */
   storage?: Map<string, string> | 'refused';
+  /** Values the page holds before the script runs, by element id. */
+  values?: Record<string, string>;
+  /** The element the page has focused before the script runs. */
+  focus?: string;
   capabilities: Capabilities;
   /** What `PublicKeyCredential.isConditionalMediationAvailable()` answers; absent: no method. */
   conditional?: boolean | Promise<boolean>;
@@ -357,6 +361,20 @@ async function load(response: Response, browser: Browser) {
   let visibility = 'visible';
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
+  // What the user did while the script was still downloading: a value and the focus in it.
+  let activeElement: FakeElement | null = null;
+  for (const [id, value] of Object.entries(browser.values ?? {})) {
+    const item = byId.get(id);
+    if (item !== undefined) item.value = value;
+  }
+  if (browser.focus !== undefined) activeElement = byId.get(browser.focus) ?? null;
+  for (const item of elements) {
+    const focus = item.focus;
+    item.focus = () => {
+      focus();
+      activeElement = item;
+    };
+  }
   const requests: { path: string; body: unknown }[] = [];
   const requestHeaders: Record<string, string>[] = [];
   const gets: { mediation?: string; signal?: AbortSignal }[] = [];
@@ -414,6 +432,9 @@ async function load(response: Response, browser: Browser) {
   const context: Record<string, unknown> = {
     document: {
       body,
+      get activeElement() {
+        return activeElement;
+      },
       get visibilityState() {
         return visibility;
       },
@@ -528,9 +549,9 @@ async function load(response: Response, browser: Browser) {
     for (const callback of [...intervals.values()]) callback();
     await settle();
   };
-  /** An `input`, `focus` or other event at `id`. */
-  const fire = async (id: string, type: string) => {
-    for (const listener of element(id).otherListeners.get(type) ?? []) await listener();
+  /** An `input`, `keydown`, `paste`, `focus` or other event at `id`. */
+  const fire = async (id: string, type: string, event?: unknown) => {
+    for (const listener of element(id).otherListeners.get(type) ?? []) await listener(event);
     await settle();
   };
   /** Moves the script's clock on by `ms`. */
@@ -1281,7 +1302,6 @@ describe('one decision per form', () => {
     const pages: [string, Response][] = [
       ['email-form', bothMethods()],
       ['sso-form', addressPage(null)],
-      ['device-code-form', deviceCodeEntryPage(null, null)],
       ['confirm-app-form', confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback')],
       ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
       ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', true, null)],
@@ -1483,7 +1503,8 @@ describe('pages without a passkey ceremony', () => {
       capabilities: { relatedOrigins: false },
     });
     expect(page.passkeyElements).toEqual([]);
-    expect(page.element('user-code').hidden).toBe(false);
+    expect(page.element('user-code').hidden).toBe(true);
+    expect(page.element('user-code-slots').hidden).toBe(false);
   });
 });
 
@@ -1735,6 +1756,400 @@ describe('device code kept per tab', () => {
     });
     expect(page.element('user-code').value).toBe('');
     expect(page.replacements).toEqual([DEVICE, DEVICE]);
+  });
+});
+
+describe('device code boxes', () => {
+  /** What the harness hands back for the device page, as these helpers use it. */
+  type DevicePage = {
+    element: (id: string) => FakeElement;
+    focused: () => string | null;
+    click: (id: string) => Promise<void>;
+    fire: (id: string, type: string, event?: unknown) => Promise<void>;
+    submitForm: (id: string, submitterId?: string) => Promise<FakeEvent>;
+    pageShow: (persisted?: boolean) => Promise<void>;
+  };
+  const atDevice = (message: string | null = null, browser: Partial<Browser> = {}) =>
+    load(deviceCodeEntryPage(message, null), {
+      capabilities: { relatedOrigins: true },
+      pathname: '/device',
+      ...browser,
+    });
+  const boxes = (page: DevicePage) =>
+    Array.from({ length: 8 }, (_, index) => page.element(`user-code-${index + 1}`).value);
+  const type = async (page: DevicePage, box: number, text: string) => {
+    const slot = page.element(`user-code-${box}`);
+    slot.value += text;
+    await page.fire(`user-code-${box}`, 'input', { data: text });
+  };
+  const key = async (
+    page: DevicePage,
+    box: number,
+    value: string,
+    modifiers: Record<string, boolean> = {}
+  ) => {
+    await page.fire(`user-code-${box}`, 'keydown', {
+      key: value,
+      preventDefault: () => undefined,
+      ...modifiers,
+    });
+  };
+  const paste = async (page: DevicePage, box: number, text: string) => {
+    await page.fire(`user-code-${box}`, 'paste', {
+      clipboardData: { getData: () => text },
+      preventDefault: () => undefined,
+    });
+  };
+  const complete = async (page: DevicePage, code = 'BCDFGHJK') => {
+    for (let index = 0; index < code.length; index += 1) {
+      await type(page, index + 1, code[index]);
+    }
+  };
+
+  it('hides the plain field and enables Continue only on a complete code', async () => {
+    const page = await atDevice();
+    const field = page.element('user-code');
+    expect(field.hidden).toBe(true);
+    expect(field.hasAttribute('required')).toBe(false);
+    expect(field.getAttribute('aria-hidden')).toBe('true');
+    expect(page.element('user-code-slots').hidden).toBe(false);
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+    await complete(page, 'BCDFGHJ');
+    expect(field.value).toBe('BCDFGHJ');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+    await type(page, 8, 'K');
+    expect(field.value).toBe('BCDF-GHJK');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(false);
+  });
+
+  it('uppercases a typed character, advances, and rejects anything outside the alphabet', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    expect(boxes(page)[0]).toBe('B');
+    expect(page.focused()).toBe('user-code-2');
+    // A rejected entry leaves a filled box as it was and an empty box empty.
+    for (const invalid of ['a', 'E', 'i', 'o', 'u', 'y', '1', '-', ' ', '@']) {
+      await type(page, 1, invalid);
+      expect(boxes(page)[0]).toBe('B');
+      await type(page, 2, invalid);
+      expect(boxes(page)[1]).toBe('');
+    }
+  });
+
+  it('replaces a box that already holds a character', async () => {
+    const page = await atDevice();
+    await complete(page);
+    await type(page, 3, 'z');
+    expect(boxes(page).join('')).toBe('BCZFGHJK');
+    expect(page.element('user-code').value).toBe('BCZF-GHJK');
+  });
+
+  it('spreads a whole pasted code over the boxes from the first one', async () => {
+    for (const text of ['BCDF-GHJK', 'bcdf-ghjk', '  bcdf ghjk ', 'BCDFGHJK']) {
+      const page = await atDevice();
+      await paste(page, 5, text);
+      expect(boxes(page).join('')).toBe('BCDFGHJK');
+      expect(page.element('user-code').value).toBe('BCDF-GHJK');
+      expect(page.element('device-code-form').buttons[0].disabled).toBe(false);
+      expect(page.focused()).toBe('user-code-8');
+    }
+  });
+
+  it('fills a partial paste from the box it was pasted into', async () => {
+    const page = await atDevice();
+    await paste(page, 5, 'gh');
+    expect(boxes(page).join('')).toBe('GH');
+    expect(boxes(page).slice(4)).toEqual(['G', 'H', '', '']);
+    expect(page.element('user-code').value).toBe('GH');
+  });
+
+  it('spreads a multi-character input event, as autofill and a programmatic fill send', async () => {
+    const page = await atDevice();
+    page.element('user-code-1').value = 'bcdf-ghjk';
+    await page.fire('user-code-1', 'input', { data: 'bcdf-ghjk' });
+    expect(boxes(page).join('')).toBe('BCDFGHJK');
+    expect(page.element('user-code').value).toBe('BCDF-GHJK');
+  });
+
+  it('clears with Backspace and Delete and steps back only from an empty box', async () => {
+    const page = await atDevice();
+    await complete(page);
+    page.element('user-code-4').focus();
+    await key(page, 4, 'Backspace');
+    expect(boxes(page).join('')).toBe('BCDGHJK');
+    expect(page.focused()).toBe('user-code-4');
+    await key(page, 4, 'Backspace');
+    expect(boxes(page)[2]).toBe('');
+    expect(page.focused()).toBe('user-code-3');
+    await key(page, 2, 'Delete');
+    expect(boxes(page)[1]).toBe('');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+  });
+
+  it('moves focus with the arrows, Home and End', async () => {
+    const page = await atDevice();
+    await key(page, 3, 'ArrowRight');
+    expect(page.focused()).toBe('user-code-4');
+    await key(page, 1, 'ArrowLeft');
+    expect(page.focused()).toBe('user-code-1');
+    page.element('user-code-6').focus();
+    await key(page, 6, 'Home');
+    expect(page.focused()).toBe('user-code-1');
+    await key(page, 2, 'End');
+    expect(page.focused()).toBe('user-code-8');
+  });
+
+  it('submits on Enter only when complete, and otherwise focuses the first empty box', async () => {
+    const page = await atDevice();
+    await complete(page, 'BCDF');
+    page.element('user-code-8').focus();
+    await key(page, 8, 'Enter');
+    expect(page.focused()).toBe('user-code-5');
+    expect(page.element('device-code-form').requestedSubmits).toBe(0);
+    await complete(page);
+    await key(page, 8, 'Enter');
+    expect(page.element('device-code-form').requestedSubmits).toBe(1);
+  });
+
+  it('ignores the Enter a WebKit IME sends to confirm a composition', async () => {
+    const page = await atDevice();
+    await complete(page);
+    await page.fire('user-code-8', 'compositionstart', {});
+    await page.fire('user-code-8', 'compositionend', { data: '' });
+    await page.fire('user-code-8', 'keydown', {
+      key: 'Enter',
+      keyCode: 229,
+      isComposing: false,
+      preventDefault: () => undefined,
+    });
+    expect(page.element('device-code-form').requestedSubmits).toBe(0);
+    expect(page.element('device-code-form').submits).toBe(0);
+  });
+
+  it('steps over the dash rather than storing it', async () => {
+    const page = await atDevice();
+    await complete(page, 'BCDF');
+    page.element('user-code-4').focus();
+    let prevented = false;
+    await page.fire('user-code-4', 'keydown', {
+      key: '-',
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(page.focused()).toBe('user-code-5');
+    expect(boxes(page).join('')).toBe('BCDF');
+  });
+
+  it("keeps a box's character when the entry carries none of the alphabet", async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    expect(boxes(page)[0]).toBe('B');
+    for (const invalid of ['a', '1', '@']) {
+      await type(page, 1, invalid);
+      expect(boxes(page)[0]).toBe('B');
+    }
+    for (const text of ['1234', 'AEIOU', 'aeiou-1234']) {
+      await paste(page, 1, text);
+      expect(boxes(page)[0]).toBe('B');
+    }
+  });
+
+  it('focuses the box after a partial paste and the last box after a whole one', async () => {
+    const page = await atDevice();
+    await complete(page);
+    await paste(page, 3, 'ZX');
+    expect(boxes(page).join('')).toBe('BCZXGHJK');
+    expect(page.focused()).toBe('user-code-5');
+    await paste(page, 1, 'WXV');
+    expect(page.focused()).toBe('user-code-4');
+    await paste(page, 6, 'BCDF-GHJK');
+    expect(page.focused()).toBe('user-code-8');
+  });
+
+  it('leaves modifier shortcuts to the browser', async () => {
+    const page = await atDevice();
+    await complete(page);
+    page.element('user-code-4').focus();
+    await key(page, 4, 'ArrowLeft', { metaKey: true });
+    expect(page.focused()).toBe('user-code-4');
+    await key(page, 4, 'Backspace', { ctrlKey: true });
+    expect(boxes(page)[3]).toBe('F');
+    await key(page, 4, 'Delete', { altKey: true });
+    expect(boxes(page)[3]).toBe('F');
+    await key(page, 4, 'ArrowRight', { altKey: true });
+    expect(page.focused()).toBe('user-code-4');
+  });
+
+  it('points the label at the first box once the plain field is hidden', async () => {
+    const page = await atDevice();
+    expect(page.element('user-code-label').getAttribute('for')).toBe('user-code-1');
+    expect(page.element('user-code').hidden).toBe(true);
+    await page.click('user-code-label');
+    expect(page.focused()).toBe('user-code-1');
+  });
+
+  it('waits for an IME commit and restores a cancelled composition', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    page.element('user-code-1').focus();
+    await page.fire('user-code-1', 'compositionstart', {});
+    page.element('user-code-1').value = 'A';
+    await page.fire('user-code-1', 'input', { data: 'A', isComposing: true });
+    // The provisional text is the IME's: nothing accepted, nothing moved.
+    expect(page.element('user-code').value).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
+    // The keys of the session belong to the IME, not the boxes.
+    await key(page, 1, 'Backspace', { isComposing: true });
+    expect(page.focused()).toBe('user-code-1');
+    await page.fire('user-code-1', 'compositionend', { data: '' });
+    expect(boxes(page)[0]).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
+    expect(page.element('user-code').value).toBe('B');
+  });
+
+  it('accepts a committed composition once and advances', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    page.element('user-code-1').focus();
+    await page.fire('user-code-1', 'compositionstart', {});
+    page.element('user-code-1').value = 'k';
+    await page.fire('user-code-1', 'input', { data: 'k', isComposing: true });
+    expect(page.element('user-code').value).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
+    await page.fire('user-code-1', 'compositionend', { data: 'k' });
+    expect(boxes(page)[0]).toBe('K');
+    expect(page.focused()).toBe('user-code-2');
+    // The input event a browser repeats for the committed text changes nothing more.
+    await page.fire('user-code-1', 'input', { data: 'k', inputType: 'insertFromComposition' });
+    expect(boxes(page).join('')).toBe('K');
+    expect(page.focused()).toBe('user-code-2');
+  });
+
+  it('refuses a paste with more characters than boxes', async () => {
+    const empty = await atDevice();
+    await paste(empty, 1, 'BCDFGHJKM');
+    expect(boxes(empty).join('')).toBe('');
+    expect(empty.element('user-code').value).toBe('');
+    expect(empty.element('device-code-form').buttons[0].disabled).toBe(true);
+    const filled = await atDevice();
+    await complete(filled);
+    await paste(filled, 1, 'BCDF-GHJK-M');
+    expect(boxes(filled).join('')).toBe('BCDFGHJK');
+    expect(filled.element('user-code').value).toBe('BCDF-GHJK');
+  });
+
+  it('refuses a partial paste that would run past the last box', async () => {
+    const page = await atDevice();
+    await complete(page, 'BCDFGH');
+    await paste(page, 7, 'JKM');
+    expect(boxes(page).join('')).toBe('BCDFGH');
+    expect(page.element('user-code').value).toBe('BCDFGH');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+  });
+
+  it('submits on Enter when the form has no requestSubmit', async () => {
+    const page = await atDevice();
+    await complete(page);
+    const form = page.element('device-code-form');
+    Reflect.deleteProperty(form, 'requestSubmit');
+    await key(page, 8, 'Enter');
+    // A second Enter while the post is in flight starts nothing.
+    await key(page, 8, 'Enter');
+    expect(form.submits).toBe(1);
+    expect(form.buttons[0].disabled).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    // Editing a box while busy must not re-enable Continue.
+    await type(page, 1, 'z');
+    expect(form.buttons[0].disabled).toBe(true);
+    await page.pageShow();
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(form.buttons[0].disabled).toBe(false);
+  });
+
+  it('imports a code typed into the plain field before the script ran', async () => {
+    const page = await atDevice(null, { values: { 'user-code': 'bcdf' }, focus: 'user-code' });
+    expect(page.element('user-code').hidden).toBe(true);
+    expect(page.element('user-code-slots').hidden).toBe(false);
+    expect(boxes(page).join('')).toBe('BCDF');
+    expect(page.element('user-code').value).toBe('BCDF');
+    expect(page.focused()).toBe('user-code-5');
+    const completePage = await atDevice(null, {
+      values: { 'user-code': 'BCDF-GHJK' },
+      focus: 'user-code',
+    });
+    expect(completePage.element('user-code').value).toBe('BCDF-GHJK');
+    expect(completePage.element('device-code-form').buttons[0].disabled).toBe(false);
+    expect(completePage.focused()).toBe('user-code-8');
+  });
+
+  it('keeps the plain field when a pre-script entry is not a code', async () => {
+    for (const value of ['A1', 'BCDFGHJKM', 'bcdf ghjk x']) {
+      const page = await atDevice(null, { values: { 'user-code': value }, focus: 'user-code' });
+      expect(page.element('user-code').hidden).toBe(false);
+      expect(page.element('user-code-slots').hidden).toBe(true);
+      expect(page.element('user-code').value).toBe(value);
+      expect(page.element('user-code').hasAttribute('required')).toBe(true);
+      expect(page.focused()).toBeNull();
+    }
+  });
+
+  it('focuses the first box when the empty plain field had the focus', async () => {
+    const page = await atDevice(null, { focus: 'user-code' });
+    expect(page.focused()).toBe('user-code-1');
+  });
+
+  it('focuses the first empty box when the label is clicked', async () => {
+    const page = await atDevice();
+    await page.click('user-code-label');
+    expect(page.focused()).toBe('user-code-1');
+    await complete(page);
+    await page.click('user-code-label');
+    expect(page.focused()).toBe('user-code-8');
+  });
+
+  it('shows the retry error on every box and clears it on the next entry', async () => {
+    const page = await atDevice('That code is unknown or has expired.');
+    for (let box = 1; box <= 8; box += 1) {
+      const slot = page.element(`user-code-${box}`);
+      expect(slot.getAttribute('aria-invalid')).toBe('true');
+      expect(slot.getAttribute('aria-describedby')).toBe('device-code-error');
+    }
+    await type(page, 1, 'b');
+    for (let box = 1; box <= 8; box += 1) {
+      expect(page.element(`user-code-${box}`).getAttribute('aria-invalid')).toBeNull();
+      expect(page.element(`user-code-${box}`).getAttribute('aria-describedby')).toBeNull();
+    }
+  });
+
+  it('fills the boxes from the tab code and keeps the linked code', async () => {
+    const page = await atDevice(null, {
+      storage: new Map<string, string>(),
+      hash: '#user_code=BCDF-GHJK',
+    });
+    expect(boxes(page).join('')).toBe('BCDFGHJK');
+    expect(page.element('user-code').value).toBe('BCDF-GHJK');
+    expect(page.element('linked-code').value).toBe('BCDF-GHJK');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(false);
+  });
+
+  it('locks the form while it posts and keeps Continue by completeness after a restore', async () => {
+    const page = await atDevice();
+    const form = page.element('device-code-form');
+    await complete(page);
+    expect((await page.submitForm('device-code-form')).defaultPrevented).toBe(false);
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    expect((await page.submitForm('device-code-form')).defaultPrevented).toBe(true);
+    await page.pageShow();
+    // The restored page releases the form, and an incomplete code disables Continue again.
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(form.buttons[0].disabled).toBe(false);
+    await key(page, 8, 'Backspace');
+    expect(form.buttons[0].disabled).toBe(true);
+    await page.pageShow();
+    expect(form.buttons[0].disabled).toBe(true);
   });
 });
 

@@ -18,7 +18,7 @@ import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
-import { type SignInMethods } from '../../src/signin/flows';
+import { returnPathOf, type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type {
   BrowserSession,
@@ -71,6 +71,18 @@ const ssoMethods = (ssoStartAvailable: (domain: string) => Promise<boolean>): Si
   },
   email: { status: 'off' },
   ssoStartAvailable,
+});
+
+describe('returnPathOf for the apps page', () => {
+  it('keeps only a valid account parameter', () => {
+    expect(returnPathOf('/signin/apps?account=account-a&foo=bar&return_to=/evil')).toBe(
+      '/signin/apps?account=account-a'
+    );
+    expect(returnPathOf('/signin/apps?account=account-a&account=account-b')).toBe('/signin/apps');
+    expect(returnPathOf(`/signin/apps?account=${'a'.repeat(129)}`)).toBe('/signin/apps');
+    expect(returnPathOf('/signin/apps?account=account%20a')).toBe('/signin/apps');
+    expect(returnPathOf('/signin/apps')).toBe('/signin/apps');
+  });
 });
 
 function pending(

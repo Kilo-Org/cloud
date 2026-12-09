@@ -120,7 +120,7 @@ export async function handleRuntimeDelegation(
     if (authorized === null) {
       return !deps.botRenewalEnabled || deps.botRuntime === undefined
         ? oauthError('invalid_grant', 400)
-        : await renewBotRuntime(deps.botRuntime, id, pepper, now);
+        : await renewBotRuntime(deps.botRuntime, id, pepper, deps.now);
     }
     if (authorized.outcome === 'pepper_unavailable') return temporarilyUnavailable();
     const claims = UtsAccessTokenClaimsSchema.parse({

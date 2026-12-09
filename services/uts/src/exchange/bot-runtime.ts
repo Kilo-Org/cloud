@@ -417,10 +417,11 @@ async function botRuntimeToken(
   runtime: BotRuntime,
   id: string,
   pepper: PepperProof,
-  now: number,
+  clock: () => number,
   first: boolean,
   link: RuntimeLink
 ) {
+  const now = Math.floor(clock() / 1000);
   const row = await runtime.store.issue({
     environment: runtime.config.environment,
     id,
@@ -465,7 +466,7 @@ async function botRuntimeToken(
   const signed = await runtime.sign(id, [claims]);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);
-  const expiresIn = Math.floor((claims.exp * 1000 - Date.now()) / 1000);
+  const expiresIn = Math.floor((claims.exp * 1000 - clock()) / 1000);
   if (expiresIn <= 0) return temporarilyUnavailable();
   const response = TokenExchangeResponseSchema.parse({
     access_token: signed.tokens[0],
@@ -482,7 +483,7 @@ export async function renewBotRuntime(
   runtime: BotRuntime,
   id: string,
   pepper: PepperProof,
-  now: number
+  clock: () => number
 ) {
   const link = await runtime.store.read({ environment: runtime.config.environment, id });
   if (link === null) return invalidGrant();
@@ -492,7 +493,7 @@ export async function renewBotRuntime(
       : await runtime.validateLink(link);
   if (current === 'unavailable') return temporarilyUnavailable();
   if (current !== 'valid') return invalidGrant();
-  return botRuntimeToken(runtime, id, pepper, now, false, link);
+  return botRuntimeToken(runtime, id, pepper, clock, false, link);
 }
 
 export async function issueBotRuntime(
@@ -613,7 +614,7 @@ export async function issueBotRuntime(
     if (registered === null || registered.status === 'pepper_unavailable')
       return temporarilyUnavailable();
     if (registered.status !== 'registered') return invalidGrant();
-    return botRuntimeToken(runtime, id, pepper, now, true, link);
+    return botRuntimeToken(runtime, id, pepper, deps.now, true, link);
   } catch (error) {
     return failureResponse(error, 'bot_runtime_issue');
   }

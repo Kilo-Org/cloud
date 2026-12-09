@@ -450,7 +450,7 @@ export async function handleTokenExchange(
   const signed = await deps.sign(claims.sid, [issued]);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);
-  const expiresIn = Math.floor((expiresAt * 1000 - Date.now()) / 1000);
+  const expiresIn = Math.floor((expiresAt * 1000 - exchange.now()) / 1000);
   if (expiresIn <= 0) return temporarilyUnavailable();
   const body: TokenExchangeResponse = {
     access_token: signed.tokens[0],

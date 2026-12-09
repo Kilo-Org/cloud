@@ -308,11 +308,14 @@ export function identityStoreThirdParty(
     },
 
     async extendClient(clientId, cacheSeconds, expectedEtag) {
-      const window = cacheWindow(cacheSeconds);
+      const { cacheExpiresAt } = cacheWindow(cacheSeconds);
       return store.transaction(async tx => {
         const [extended] = await tx
           .update(thirdPartyClients)
-          .set(window)
+          // A 304 says the document is the one the row already holds: the cache window moves, and
+          // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
+          // that started from it still replaces this row.
+          .set({ cacheExpiresAt })
           .where(
             and(
               eq(thirdPartyClients.clientId, clientId),

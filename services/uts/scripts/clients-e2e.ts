@@ -257,6 +257,8 @@ async function main() {
     check(screen.status === 200, `consent screen answered ${screen.status}`);
     check(html.includes(KILO_MCP_CATALOG_CONSENT_TEXT.replace("'", '&#39;')), 'the consent line');
     check(html.includes(CLIENT_ID), 'the metadata URL');
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(html)?.[1];
+    check(confirmation !== undefined, 'the consent page binds the form');
     log('1 consent screen', {
       status: screen.status,
       shows: ['E2E MCP client', 'metadata URL', 'consent line'],
@@ -270,7 +272,11 @@ async function main() {
         Origin: origin,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
-      body: new URLSearchParams({ decision: 'allow', consent: KILO_MCP_CATALOG_READ_SCOPE }),
+      body: new URLSearchParams({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        confirmation,
+      }),
     });
     const location = new URL(allowed.headers.get('Location') ?? 'about:blank');
     const code = location.searchParams.get('code');

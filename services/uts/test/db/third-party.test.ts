@@ -182,8 +182,8 @@ describe('third-party device approval and redemption', () => {
         source: 'typed' as const,
         clientIp: null,
         approve: true,
+        deviceCodeId: pending.deviceCodeId,
         thirdParty: {
-          deviceCodeId: pending.deviceCodeId,
           orgId: null,
           consent: [SCOPE],
           scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
@@ -192,7 +192,7 @@ describe('third-party device approval and redemption', () => {
       expect(
         await signIn.decideDeviceCode({
           ...approve,
-          thirdParty: { ...approve.thirdParty, deviceCodeId: randomUUID() },
+          deviceCodeId: randomUUID(),
         })
       ).toBe('unknown_code');
       expect(await signIn.decideDeviceCode({ ...approve, source: 'link' })).toBe('gate_required');
@@ -341,8 +341,8 @@ describe('third-party device approval and redemption', () => {
       source: 'typed' as const,
       clientIp: null,
       approve: true,
+      deviceCodeId: pending.deviceCodeId,
       thirdParty: {
-        deviceCodeId: pending.deviceCodeId,
         orgId: null,
         consent: [SCOPE],
         scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
@@ -439,8 +439,8 @@ describe('third-party device approval and redemption', () => {
             source: 'typed',
             clientIp: null,
             approve: true,
+            deviceCodeId: pending.deviceCodeId,
             thirdParty: {
-              deviceCodeId: pending.deviceCodeId,
               orgId,
               consent: [SCOPE],
               scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,

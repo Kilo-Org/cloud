@@ -717,10 +717,12 @@ describe('device authorization', () => {
 });
 
 describe('device verification page', () => {
+  const DEVICE_CODE_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000001';
   const pageUrl = (code?: string) =>
     `${config.endpoints.issuer}/device${code === undefined ? '' : `?user_code=${code}`}`;
-  const pendingDevice: DeviceCodeRead = {
+  const pendingDevice = {
     outcome: 'pending',
+    deviceCodeId: DEVICE_CODE_ID,
     accountEmail: 'issuer-account@example.test',
     clientId: 'kilo-cli',
     scopes: ['gateway:models.read'],
@@ -729,7 +731,7 @@ describe('device verification page', () => {
     userAgent: '<script>alert(1)</script>',
     country: 'DE',
     city: 'Berlin',
-  };
+  } satisfies DeviceCodeRead;
   const approvalPage = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
     const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
     const page = await handleDevicePage(
@@ -1166,6 +1168,7 @@ describe('device verification page', () => {
           source: 'link',
           approval_session: binding,
           approval_binding: linkBinding,
+          device_code_id: DEVICE_CODE_ID,
           approve: true,
         }),
         deviceDeps(store.deps)
@@ -1210,6 +1213,7 @@ describe('device verification page', () => {
         source: 'typed',
         approval_session: binding,
         approval_binding: linkBinding,
+        device_code_id: DEVICE_CODE_ID,
         approve: true,
       }),
       deviceDeps(store.deps)
@@ -1222,6 +1226,7 @@ describe('device verification page', () => {
         user_code: 'BCDF-GHJK',
         source: 'link',
         approval_session: binding,
+        device_code_id: DEVICE_CODE_ID,
         approve: true,
       }),
       deviceDeps(store.deps)
@@ -1235,6 +1240,7 @@ describe('device verification page', () => {
         source: 'link',
         approval_session: binding,
         approval_binding: linkBinding,
+        device_code_id: DEVICE_CODE_ID,
         approve: true,
       }),
       deviceDeps(store.deps)
@@ -1260,6 +1266,7 @@ describe('device verification page', () => {
           source,
           approval_session: binding,
           approval_binding: proof,
+          device_code_id: DEVICE_CODE_ID,
           approve: true,
         }),
         deviceDeps(store.deps)
@@ -1275,12 +1282,84 @@ describe('device verification page', () => {
         source: 'link',
         approval_session: binding,
         approval_binding: typedBinding,
+        device_code_id: DEVICE_CODE_ID,
         approve: true,
       }),
       deviceDeps(store.deps)
     );
     expect(swapped.status).toBe(404);
     expect(store.calls).toEqual([]);
+  });
+
+  it('cannot approve or deny a newer row that reused the short code from an older page', async () => {
+    const OLD_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000002';
+    const NEW_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000003';
+    let current = OLD_ID;
+    const store = fakeSignIn({
+      readDeviceCode: async () => ({ ...pendingDevice, deviceCodeId: current }),
+      decideDeviceCode: async input =>
+        input.deviceCodeId === current ? 'approved' : 'unknown_code',
+    });
+    const oldHtml = await (
+      await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    const approvalSession = /data-approval-session="([^"]+)"/.exec(oldHtml)?.[1];
+    const oldBinding = /data-approval-binding="([^"]+)"/.exec(oldHtml)?.[1];
+    expect(/data-device-code-id="([^"]+)"/.exec(oldHtml)?.[1]).toBe(OLD_ID);
+    // The old row expired or was cleaned up, and a newer request reused the same short code.
+    current = NEW_ID;
+    for (const approve of [true, false]) {
+      const response = await handleDeviceDecision(
+        decisionRequest(COOKIE, {
+          user_code: 'BCDF-GHJK',
+          source: 'typed',
+          approval_session: approvalSession,
+          approval_binding: oldBinding,
+          device_code_id: OLD_ID,
+          approve,
+        }),
+        deviceDeps(store.deps)
+      );
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'unknown_code' });
+    }
+    // The old page's proof names the old row, so claiming the new row fails before the store.
+    const claimed = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'typed',
+        approval_session: approvalSession,
+        approval_binding: oldBinding,
+        device_code_id: NEW_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(claimed.status).toBe(404);
+    expect(await claimed.json()).toEqual({ error: 'client_denied' });
+    // The page rendered for the new row decides it.
+    const newHtml = await (
+      await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    const decided = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'typed',
+        approval_session: approvalSession,
+        approval_binding: /data-approval-binding="([^"]+)"/.exec(newHtml)?.[1],
+        device_code_id: NEW_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(decided.status).toBe(200);
+    expect(await decided.json()).toEqual({ outcome: 'approved' });
   });
 });
 

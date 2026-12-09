@@ -69,6 +69,42 @@ describe('client metadata revalidation', () => {
     });
   });
 
+  it('keeps the document generation across a 304, so a fetch from it still replaces the row', async () => {
+    const clientId = await stored();
+    const previous = await thirdParty.readClient(clientId);
+    if (previous?.status !== 'active') throw new Error('expected an active row');
+    // The 304 moves only the cache window; `fetched_at` stays the generation the fetch that
+    // carries V2 started from.
+    expect(await thirdParty.extendClient(clientId, 900, '"v1"')).toMatchObject({
+      status: 'active',
+      etag: '"v1"',
+      fresh: true,
+    });
+    const replaced = ['https://client.example.com/v2-callback'];
+    const saved = await thirdParty.saveClient({
+      clientId,
+      metadata: {
+        client_id: clientId,
+        client_name: 'Example MCP client',
+        redirect_uris: replaced,
+        grant_types: [UTS_GRANT_TYPES.authorizationCode],
+      },
+      etag: '"v2"',
+      cacheSeconds: 600,
+      expectedFetchedAt: previous.fetchedAt,
+    });
+    expect(saved).toMatchObject({
+      status: 'active',
+      etag: '"v2"',
+      record: { redirectUris: replaced },
+    });
+    expect(await thirdParty.readClient(clientId)).toMatchObject({
+      status: 'active',
+      etag: '"v2"',
+      record: { redirectUris: replaced },
+    });
+  });
+
   it('refuses a client blocked while the 304 was in flight instead of serving the stale copy', async () => {
     const clientId = await stored();
     await owner.query(

@@ -326,16 +326,19 @@ async function main() {
     dpop_jkt: cli.jkt,
   });
   const cliGet = await context.request.get(cliUrl, { maxRedirects: 0 });
-  const cliPage = /<title>([^<]*)<\/title>/.exec(await cliGet.text())?.[1];
+  const cliHtml = await cliGet.text();
+  const cliPage = /<title>([^<]*)<\/title>/.exec(cliHtml)?.[1];
   check(
     cliGet.status() === 200 && cliPage === 'Continue to the app',
     'a CLI GET shows the confirm page, not a code'
   );
-  // The confirm page's Continue is a same-origin form POST of the same URL; the browser click on
-  // it is step 2's mobile request, so here the request context sends that POST itself.
+  // The confirm page's Continue is a same-origin form POST of the same URL, carrying the page's
+  // binding of this request and session; the browser click on it is step 2's mobile request, so
+  // here the request context sends that POST itself.
+  const confirmation = z.string().parse(/name="confirmation" value="([^"]+)"/.exec(cliHtml)?.[1]);
   const confirmed = await context.request.post(cliUrl, {
     headers: { Origin: base.origin, 'Content-Type': 'application/x-www-form-urlencoded' },
-    data: '',
+    form: { confirmation },
     maxRedirects: 0,
   });
   const cliRedirect = new URL(z.string().parse(confirmed.headers().location));

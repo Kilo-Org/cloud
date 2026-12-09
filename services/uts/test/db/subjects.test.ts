@@ -1986,6 +1986,12 @@ async function approvedDeviceCode(
       },
     })
   ).toMatchObject({ outcome: 'created' });
+  const {
+    rows: [{ id: deviceCodeId }],
+  } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+    [sha256(code)]
+  );
   const cookie = token();
   await owner.query(
     `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
@@ -1996,6 +2002,7 @@ async function approvedDeviceCode(
     await signIn.decideDeviceCode({
       environment,
       userCodeHash,
+      deviceCodeId,
       sessionTokenHash: sha256(cookie),
       clientIp: '192.0.2.10',
       source: 'typed',

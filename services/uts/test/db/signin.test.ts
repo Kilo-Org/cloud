@@ -244,8 +244,8 @@ describe('browser sessions', () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
     const other = await browserSession(accountId);
-    const { userCodeHash } = await deviceCode();
-    const entry = { userCodeHash, sessionTokenHash: session.hash, clientIp: null };
+    const { userCodeHash, deviceCodeId } = await deviceCode();
+    const entry = { userCodeHash, deviceCodeId, sessionTokenHash: session.hash, clientIp: null };
     expect(await signIn.readDeviceCode(entry)).toMatchObject({ outcome: 'pending' });
 
     const feed = await signIn.endSession(environment, session.hash);
@@ -890,7 +890,13 @@ async function deviceCode(scopes = ['gateway:models.read', 'kilo-chat:messages.r
     network: { ...network, clientIp: `10.${randomBytes(3).join('.')}` },
   });
   expect(created).toMatchObject({ outcome: 'created', interval: 5 });
-  return { code, userCodeHash };
+  const {
+    rows: [{ id: deviceCodeId }],
+  } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+    [sha256(code)]
+  );
+  return { code, userCodeHash, deviceCodeId };
 }
 
 /** An address on a client network of its own, an IPv4 /24 no other test uses. */
@@ -1002,7 +1008,7 @@ describe('device grant', () => {
     );
     const first = await browserSession(accountId);
     const second = await browserSession(accountId);
-    const { userCodeHash } = await deviceCode();
+    const { userCodeHash, deviceCodeId } = await deviceCode();
     const read = (sessionHash: Buffer, clientIp: string | null = ownNetwork()(1)) =>
       signIn.readDeviceCode({ userCodeHash, sessionTokenHash: sessionHash, clientIp });
     expect(await read(randomBytes(32))).toEqual({ outcome: 'no_session' });
@@ -1030,6 +1036,7 @@ describe('device grant', () => {
       await signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: third.hash,
         clientIp: ownNetwork()(1),
         source: 'typed',
@@ -1189,11 +1196,12 @@ describe('device grant', () => {
   it('takes the shared subject lock before the code row, so a reset wins without a deadlock', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
-    const { code, userCodeHash } = await deviceCode();
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
     expect(
       await signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: session.hash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1205,6 +1213,7 @@ describe('device grant', () => {
       await signIn.decideDeviceCode({
         environment,
         userCodeHash: stale.userCodeHash,
+        deviceCodeId: stale.deviceCodeId,
         sessionTokenHash: session.hash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1266,11 +1275,12 @@ describe('device grant', () => {
   it('approves only with a recent sign-in or a passkey step-up of the session (tier B)', async () => {
     const accountId = await insertAccount(owner);
     const stale = await browserSession(accountId, 20);
-    const { code, userCodeHash } = await deviceCode();
-    const decide = (sessionHash: Buffer, hash = userCodeHash) =>
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    const decide = (sessionHash: Buffer, hash = userCodeHash, id = deviceCodeId) =>
       signIn.decideDeviceCode({
         environment,
         userCodeHash: hash,
+        deviceCodeId: id,
         sessionTokenHash: sessionHash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1322,7 +1332,7 @@ describe('device grant', () => {
 
     const fresh = await browserSession(accountId);
     const second = await deviceCode();
-    expect(await decide(fresh.hash, second.userCodeHash)).toBe('approved');
+    expect(await decide(fresh.hash, second.userCodeHash, second.deviceCodeId)).toBe('approved');
     const pass = await owner.query<{ satisfied_by: string }>(
       `SELECT pass.satisfied_by::text FROM uts.device_codes AS code
        JOIN uts.gate_passes AS pass ON pass.id = code.gate_pass_id WHERE code.device_code_hash = $1`,
@@ -1334,11 +1344,12 @@ describe('device grant', () => {
   it('needs a passkey step-up for a code that came in a link, whatever the sign-in age', async () => {
     const accountId = await insertAccount(owner);
     const fresh = await browserSession(accountId);
-    const { code, userCodeHash } = await deviceCode();
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
     const decideLinked = () =>
       signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: fresh.hash,
         clientIp: network.clientIp,
         source: 'link',
@@ -1371,14 +1382,61 @@ describe('device grant', () => {
     expect(pass.rows[0].satisfied_by).toBe('{passkey}');
   });
 
+  it('decides only the pending row the approval page named when a short code is reused', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const userCodeHash = randomBytes(32);
+    const create = async (code: string) => {
+      expect(
+        await signIn.createDeviceCode({
+          deviceCodeHash: sha256(code),
+          userCodeHash,
+          clientId: 'kilo-cli',
+          scopes: ['gateway:models.read'],
+          network: { ...network, clientIp: `10.${randomBytes(3).join('.')}` },
+        })
+      ).toMatchObject({ outcome: 'created' });
+      const {
+        rows: [{ id }],
+      } = await owner.query<{ id: string }>(
+        'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+        [sha256(code)]
+      );
+      return id;
+    };
+    const decide = (deviceCodeId: string, approve: boolean) =>
+      signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve,
+      });
+    const oldCode = await create(token());
+    // The maintenance sweep drops the expired row; a later request reuses the short code.
+    await owner.query('DELETE FROM uts.device_codes WHERE id = $1', [oldCode]);
+    const currentCode = await create(token());
+    expect(await decide(oldCode, true)).toBe('unknown_code');
+    expect(await decide(oldCode, false)).toBe('unknown_code');
+    const pending = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.device_codes WHERE id = $1',
+      [currentCode]
+    );
+    expect(pending.rows).toEqual([{ status: 'pending' }]);
+    expect(await decide(currentCode, true)).toBe('approved');
+  });
+
   it('issues a DPoP-bound desktop grant once, lets the same poll retry, and revokes on any other reuse', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
-    const { code, userCodeHash } = await deviceCode();
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
     expect(
       await signIn.decideDeviceCode({
         environment,
         userCodeHash,
+        deviceCodeId,
         sessionTokenHash: session.hash,
         clientIp: network.clientIp,
         source: 'typed',
@@ -1463,6 +1521,7 @@ describe('device grant', () => {
       await signIn.decideDeviceCode({
         environment,
         userCodeHash: denied.userCodeHash,
+        deviceCodeId: denied.deviceCodeId,
         sessionTokenHash: session.hash,
         clientIp: network.clientIp,
         source: 'typed',

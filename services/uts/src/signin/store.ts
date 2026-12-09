@@ -198,6 +198,8 @@ export type DeviceCodeCreated =
 
 /** What the approval page shows of a pending device sign-in (design 5.4). */
 export type PendingDevice = {
+  /** The row this page names; its decision must match this id and the user code. */
+  deviceCodeId: string;
   accountEmail: string;
   clientId: string;
   scopes: string[];
@@ -210,7 +212,7 @@ export type PendingDevice = {
 
 export type DeviceCodeRead =
   | ({ outcome: 'pending' } & PendingDevice)
-  | ({ outcome: 'pending_third_party'; accountId: string; deviceCodeId: string } & PendingDevice)
+  | ({ outcome: 'pending_third_party'; accountId: string } & PendingDevice)
   | { outcome: 'no_session' | 'unknown_code' | 'too_many_attempts' };
 
 /**
@@ -231,8 +233,9 @@ export type DeviceDecisionInput = UserCodeEntry & {
   environment: UtsEnvironment;
   source: UserCodeSource;
   approve: boolean;
+  /** The pending row the approval page named; the decision matches it and the user code. */
+  deviceCodeId: string;
   thirdParty?: {
-    deviceCodeId: string;
     orgId: string | null;
     consent: readonly string[];
     scopes: ScopeRegistry;

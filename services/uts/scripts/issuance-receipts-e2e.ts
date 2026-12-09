@@ -425,8 +425,10 @@ try {
   const approvalHtml = await approval.text();
   const binding = /data-approval-session="([^"]+)"/.exec(approvalHtml)?.[1];
   const approvalBinding = /data-approval-binding="([^"]+)"/.exec(approvalHtml)?.[1];
+  const deviceCodeId = /data-device-code-id="([^"]+)"/.exec(approvalHtml)?.[1];
   assert.ok(binding);
   assert.ok(approvalBinding);
+  assert.ok(deviceCodeId);
   const approve = await request('/device/decision', {
     method: 'POST',
     headers: {
@@ -439,6 +441,7 @@ try {
       source: 'typed',
       approval_session: binding,
       approval_binding: approvalBinding,
+      device_code_id: deviceCodeId,
       approve: true,
     }),
   });
@@ -458,11 +461,8 @@ try {
   await refuse(await form('/token', device, { DPoP: redeemProof }), 400, 'invalid_dpop_proof');
   await expectReceipts('same proof replay', 'device_code', []);
   const deviceRotated = await tokens(await form('/token', device, { DPoP: await proof() }));
-  assert.ok(
-    deviceRotated.refresh_token !== undefined &&
-      deviceRotated.refresh_token !== redeemed.refresh_token
-  );
-  await expectReceipts('fresh device retry rotates the returned credential', 'device_code', [
+  assert.ok(deviceRotated.refresh_token === redeemed.refresh_token);
+  await expectReceipts('fresh device retry returns the same credential', 'device_code', [
     created(profile),
     newRefresh,
   ]);

@@ -54,6 +54,8 @@ const DecisionSchema = z.strictObject({
   approval_session: z.string().length(43),
   /** The first-party page's own proof of the source and code it showed. */
   approval_binding: BindingSchema.optional(),
+  /** The first-party pending row the page showed, which its decision must match. */
+  device_code_id: z.uuid().optional(),
   approve: z.boolean(),
   third_party: z
     .strictObject({
@@ -80,12 +82,12 @@ async function approvalSession(cookie: string): Promise<string> {
  * link could approve it as typed and skip the passkey tier B check the link requires. The value
  * rides in the page that rendered it, so two pending approvals in one browser, or the same code
  * opened twice with another source, never overwrite each other. A first-party decision finds its
- * code by its `user_code_hash`, so binding the normalized code binds the same row the statement
- * will decide.
+ * code by its `user_code_hash` and the row id the page showed, so binding both decides the same
+ * row the statement will decide: a short code reused by a newer row never accepts an older page.
  */
 async function firstPartyApprovalBinding(
   key: UserCodeKey,
-  context: Pick<ApprovalContext, 'cookie' | 'code' | 'source'>
+  context: Pick<ApprovalContext, 'cookie' | 'code' | 'source' | 'deviceCodeId'>
 ): Promise<string> {
   return base64url(
     await userCodeHash(key, JSON.stringify(['uts-first-party-device-approval', context]))
@@ -222,7 +224,12 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
           undefined,
-          await firstPartyApprovalBinding(key, { cookie, code: normalized, source })
+          await firstPartyApprovalBinding(key, {
+            cookie,
+            code: normalized,
+            source,
+            deviceCodeId: read.deviceCodeId,
+          })
         );
       }
       case 'pending_third_party': {
@@ -354,22 +361,28 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
     const thirdParty = body.third_party;
     const key = await importUserCodeKey(deps.userCodeSecret);
     const codeHash = await userCodeHash(key, normalized);
+    let deviceCodeId: string;
     let expected: string;
     if (thirdParty === undefined) {
-      // The page's own proof names the source it showed: a link page cannot approve as typed and
-      // skip the passkey check the link requires.
+      // The page's own proof names the source and the pending row it showed: a link page cannot
+      // approve as typed and skip the passkey check the link requires, and an older page cannot
+      // decide a newer row that reused its short code.
+      if (body.device_code_id === undefined) return jsonResponse({ error: 'client_denied' }, 404);
+      deviceCodeId = body.device_code_id;
       expected = await firstPartyApprovalBinding(key, {
         cookie,
         code: normalized,
         source: body.source,
+        deviceCodeId,
       });
     } else {
       if (deps.thirdParty === undefined) return jsonResponse({ error: 'client_denied' }, 404);
+      deviceCodeId = thirdParty.device_code_id;
       const context = {
         cookie,
         code: normalized,
         source: body.source,
-        deviceCodeId: thirdParty.device_code_id,
+        deviceCodeId,
       };
       expected = await approvalBinding(
         key,
@@ -397,9 +410,9 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
         clientIp: requestNetwork(request).clientIp,
         source: body.source,
         approve: body.approve,
+        deviceCodeId,
         ...(thirdParty !== undefined && {
           thirdParty: {
-            deviceCodeId: thirdParty.device_code_id,
             orgId: thirdParty.organization,
             consent: thirdParty.consent,
             scopes: deps.scopes,

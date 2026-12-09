@@ -275,6 +275,7 @@ const SCRIPT = `'use strict';
       source: element.dataset.codeSource,
       approval_session: element.dataset.approvalSession,
       approval_binding: element.dataset.approvalBinding,
+      device_code_id: element.dataset.deviceCodeId,
       approve,
     };
     const consent = document.getElementById('device-consent');

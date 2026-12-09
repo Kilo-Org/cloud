@@ -425,9 +425,9 @@ it('allows device authorization only for declared clients when enabled and discl
       country: null,
       city: null,
     }),
-    decideDeviceCode: async ({ thirdParty }) =>
-      thirdParty?.deviceCodeId === deviceCodeId &&
-      (thirdParty.orgId === null || organizations.some(org => org.id === thirdParty.orgId))
+    decideDeviceCode: async ({ deviceCodeId: submittedDeviceCodeId, thirdParty }) =>
+      submittedDeviceCodeId === deviceCodeId &&
+      (thirdParty?.orgId === null || organizations.some(org => org.id === thirdParty?.orgId))
         ? 'approved'
         : 'org_denied',
     exchangeDeviceCode: async () => ({

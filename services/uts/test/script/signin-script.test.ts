@@ -584,7 +584,9 @@ const signIn = () =>
     lastUsed: null,
   });
 
+const DEVICE_CODE_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000001';
 const device: PendingDevice = {
+  deviceCodeId: DEVICE_CODE_ID,
   accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
@@ -799,6 +801,7 @@ describe('device approval on the issuer host', () => {
           source: 'link',
           approval_session: APPROVAL_SESSION,
           approval_binding: APPROVAL_BINDING,
+          device_code_id: DEVICE_CODE_ID,
           approve: false,
         },
       },

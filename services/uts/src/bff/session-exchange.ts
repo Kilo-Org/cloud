@@ -160,6 +160,18 @@ export async function exchangeWebCode(
     )
     .for('update');
   if (!session) return { outcome: 'invalid_grant' };
+  // A step-up that completed after this code was issued already moved the session's proof
+  // forward. Exchanging the older code would mint a token from the stale proof, so the code is
+  // refused before it is consumed or the stepped-up handle is rotated; its timestamp and its
+  // methods stay one pair. Postgres compares both sides, so neither loses its microseconds to a
+  // JavaScript `Date`.
+  const [proof] = await tx
+    .select({
+      handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
+    })
+    .from(browserSessions)
+    .where(eq(browserSessions.id, session.id));
+  if (proof?.handleNewerThanCode === true) return { outcome: 'invalid_grant' };
   if (
     !(await subjectIsActive(tx, code.accountId)) ||
     !browserSessionSatisfiesOrgSso(authority, session)
@@ -183,20 +195,11 @@ export async function exchangeWebCode(
         )
       );
     const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`;
-    const candidateAuthTimeMs = Math.max(
-      new Date(code.authTime).getTime(),
-      step.at === null ? 0 : new Date(step.at).getTime()
-    );
-    // A passkey step-up that completed after this code was issued already moved the session's
-    // proof forward. Exchanging the older code would mint a token from the stale proof, so the
-    // code is refused before it is consumed or the stepped-up handle is rotated; its timestamp
-    // and its methods stay one pair.
-    if (
-      session.handleAuthTime !== null &&
-      new Date(session.handleAuthTime).getTime() > candidateAuthTimeMs
-    ) {
-      return { outcome: 'invalid_grant' };
-    }
+    // The confirmation that completed the step-up writes the session's proof in another
+    // transaction, which can land after the step-up's own `completed_at`. A proof newer than the
+    // folded step-up stays as the one pair: replacing its timestamp with the older candidate
+    // would drop the passkey it proved.
+    const keepHandleProof = sql`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${candidateAuthTime}`;
     await tx
       .update(authorizationCodes)
       .set({ status: 'consumed', consumedAt: sql`now()`, grantId: session.id })
@@ -208,8 +211,8 @@ export async function exchangeWebCode(
       .set({
         handleHash,
         handleIssuedAt: sql`now()`,
-        handleAuthTime: candidateAuthTime,
-        handleAmr: sql`${sql.param(candidateAmr)}::uts.auth_method[]`,
+        handleAuthTime: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAuthTime} ELSE ${candidateAuthTime} END`,
+        handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${sql.param(candidateAmr)}::uts.auth_method[] END`,
         lastSeenAt: sql`now()`,
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })

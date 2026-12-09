@@ -108,12 +108,13 @@ export async function readDeviceCode(tx: UtsDb, entry: UserCodeEntry): Promise<D
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
   const view = {
     ...code,
+    deviceCodeId,
     accountEmail: code.accountEmail,
     createdAt: new Date(code.createdAt),
     expiresAt: new Date(code.expiresAt),
   };
   return identifyClient(code.clientId).kind === 'third_party'
-    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId, deviceCodeId }
+    ? { ...view, outcome: 'pending_third_party', accountId: live.accountId }
     : { ...view, outcome: 'pending' };
 }
 
@@ -124,11 +125,9 @@ export async function decideDeviceCode(
 ): Promise<DeviceDecision> {
   const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
   requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
-  const pending = pendingUserCode(userCodeHash);
-  const expected =
-    input.thirdParty === undefined
-      ? pending
-      : and(pending, eq(c.id, input.thirdParty.deviceCodeId));
+  // The page names the row it rendered: the hash alone would decide a newer row that reused the
+  // same short code after this one expired or was cleaned up.
+  const expected = and(pendingUserCode(userCodeHash), eq(c.id, input.deviceCodeId));
   const initial = await liveBrowserSession(tx, sessionTokenHash);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);
@@ -164,7 +163,7 @@ export async function decideDeviceCode(
   const [code] = await tx
     .select({ id: c.id, clientId: c.clientId, scopes: c.scopes, country: c.country, city: c.city })
     .from(c)
-    .where(and(pending, eq(c.id, checked.row.id)))
+    .where(and(pendingUserCode(userCodeHash), eq(c.id, checked.row.id)))
     .for('update');
   if (!code) return 'unknown_code';
   const thirdParty = identifyClient(code.clientId).kind === 'third_party';

@@ -517,7 +517,7 @@ export async function reconcileWebAccount(
   if (
     unblockDeferred !== null &&
     account?.blockedAt != null &&
-    account.blockedAt.getTime() > Date.now() - 60_000
+    Date.parse(account.blockedAt) > Date.now() - 60_000
   )
     return { outcome: 'unavailable' };
   if (account && account.status !== request.status && request.status === 'blocked') {

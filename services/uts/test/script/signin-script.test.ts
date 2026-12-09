@@ -1115,7 +1115,7 @@ describe('device approval on the issuer host', () => {
       { path: '/device/decision', body: expect.anything() },
       {
         path: '/signin/passkey/options',
-        body: { ceremony: 'step_up', expectedSessionId: DEVICE_SESSION_ID },
+        body: { ceremony: 'step_up', device: true, expectedSessionId: DEVICE_SESSION_ID },
       },
     ]);
   });
@@ -1140,7 +1140,7 @@ describe('device approval on the issuer host', () => {
     });
     expect(options).toEqual({
       path: '/signin/passkey/options',
-      body: { ceremony: 'step_up', expectedSessionId: DEVICE_SESSION_ID },
+      body: { ceremony: 'step_up', device: true, expectedSessionId: DEVICE_SESSION_ID },
     });
     expect(verify).toEqual({
       path: '/signin/passkey/verify',
@@ -1337,6 +1337,11 @@ describe('one decision per form', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
+    // The consent page ignores `sso`: its step-up asks for no live SSO answer.
+    expect(page.requests[0]).toEqual({
+      path: '/signin/passkey/options',
+      body: { ceremony: 'step_up' },
+    });
     expect(page.element('consent-form').submits).toBe(1);
     expect(page.element('consent-allow').disabled).toBe(true);
     expect(page.element('consent-deny').disabled).toBe(true);
@@ -1438,6 +1443,14 @@ describe('passkey step-up page', () => {
       }
     );
     await page.click('passkey-step-up-button');
+    // The step-up page ignores `sso` too: it binds the session but asks for no live SSO answer.
+    expect(page.requests[0]).toEqual({
+      path: '/signin/passkey/options',
+      body: {
+        ceremony: 'step_up',
+        expectedSessionId: '5f0a1f5e-6f5e-4f5e-8f5e-000000000001',
+      },
+    });
     expect(page.element('status').textContent).toBe(
       'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
     );

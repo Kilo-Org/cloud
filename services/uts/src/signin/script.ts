@@ -205,6 +205,7 @@ const SCRIPT = `'use strict';
     const options = await post(OPTIONS, {
       ceremony,
       ...(request.mediation === 'conditional' ? { autofill: true } : {}),
+      ...(request.device === true ? { device: true } : {}),
       ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
     });
     if (!options.ok) throw failure(options.data);
@@ -305,12 +306,13 @@ const SCRIPT = `'use strict';
     if (!result.ok && result.data.error === 'gate_required') {
       status('Confirm with your passkey.');
       // The step-up belongs to the session this page showed: another tab's cookie never
-      // completes it for the account named here.
+      // completes it for the account named here. The device flag names the one page whose
+      // refusal offers the SSO recovery, so only it asks for the live SSO answer.
       const expectedSessionId = element.dataset.sessionId;
-      await assertion(
-        'step_up',
-        typeof expectedSessionId === 'string' ? { expectedSessionId } : {}
-      );
+      await assertion('step_up', {
+        device: true,
+        ...(typeof expectedSessionId === 'string' ? { expectedSessionId } : {}),
+      });
       result = await post(DECISION, decision);
     }
     if (!result.ok) throw decisionFailure(result.data);

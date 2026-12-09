@@ -1334,6 +1334,39 @@ describe('SSO routes', () => {
     expect(html).toContain('id="device-sign-in-again-form"');
   });
 
+  it('keeps the device sign-in again when SSO was turned off', async () => {
+    const approval = await approvalSession(DEVICE_COOKIE);
+    const { methods: configured } = methodsWith({});
+    const methods: SignInMethods = {
+      ...configured,
+      settings: { ...configured.settings, sso: { status: 'off' } },
+    };
+    const response = await handleSsoRequest(
+      deviceSsoStart(approval, { cookie: DEVICE_COOKIE }),
+      '/signin/sso/start',
+      methods
+    );
+    // The page rendered while SSO was on still ends its session and signs in afresh.
+    expect(response?.status).toBe(404);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('Single sign-on is not available.');
+    expect(html).toContain('id="device-sign-in-again-form"');
+    expect(html).toContain(`name="approval_session" value="${approval}"`);
+    // Every other request answers as an unhandled route while SSO is off.
+    for (const request of [
+      deviceSsoStart(approval),
+      deviceSsoStart('x'.repeat(43), { cookie: DEVICE_COOKIE }),
+      deviceSsoStart(approval, { cookie: DEVICE_COOKIE, returnTo: '/signin/done' }),
+      new Request(`${ISSUER}/signin/sso/start`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'email=a%40corp.example',
+      }),
+    ]) {
+      expect(await handleSsoRequest(request, '/signin/sso/start', methods)).toBeNull();
+    }
+  });
+
   it('renders no device sign-in for a binding the session never showed', async () => {
     const approval = await approvalSession(DEVICE_COOKIE);
     const { methods } = methodsWith({

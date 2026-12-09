@@ -88,6 +88,11 @@ const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({
     ceremony: z.literal('step_up'),
     expectedSessionId: z.uuid().optional(),
+    /**
+     * The device approval's own step-up: the one page whose refusal offers the SSO recovery, so
+     * the only one that asks this route for the live answer.
+     */
+    device: z.boolean().optional(),
   }),
 ]);
 
@@ -199,12 +204,15 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
     );
     // A step-up for an account without a passkey names what the device page can offer: only a
     // live read tells whether its address's domain can still start SSO, and that read runs only
-    // here, when a user actually reaches the recovery. Every other refusal stays reason-only, and
-    // the address itself never leaves the Worker.
+    // here, for the device page's own step-up, when a user actually reaches the recovery. The
+    // consent and passkey step-up pages ignore `sso`, so they never pay for it. Every other
+    // refusal stays reason-only, and the address itself never leaves the Worker.
     if (created.outcome === 'no_passkey') {
       let ssoStartable = false;
       const ssoStartAvailable = deps.methods.ssoStartAvailable;
       if (
+        body.ceremony === 'step_up' &&
+        body.device === true &&
         !created.recent &&
         created.sso &&
         deps.methods.settings.sso.status === 'on' &&

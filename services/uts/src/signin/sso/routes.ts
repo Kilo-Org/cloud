@@ -130,7 +130,25 @@ export async function handleSsoRequest(
 ): Promise<Response | null> {
   if (pathname !== UTS_SSO_START_PATH && pathname !== UTS_SSO_CALLBACK_PATH) return null;
   const sso = methods.settings.sso;
-  if (sso.status === 'off') return null;
+  if (sso.status === 'off') {
+    // A device approval rendered while SSO was on keeps its session-bound sign-in if SSO was
+    // turned off since; every other request still answers as an unhandled route.
+    if (pathname !== UTS_SSO_START_PATH || request.method !== 'POST') return null;
+    if (!isSameOriginPost(request)) return null;
+    const form = await readForm(request);
+    const approval =
+      returnPathOf(form?.get('return_to') ?? null) === UTS_DEVICE_VERIFICATION_PATH
+        ? await deviceApprovalOf(request, form?.get('approval_session') ?? null)
+        : null;
+    if (approval === null) return null;
+    return messagePage(
+      'Sign in to Kilo',
+      'Single sign-on is not available.',
+      404,
+      UTS_DEVICE_VERIFICATION_PATH,
+      approval
+    );
+  }
   if (pathname === UTS_SSO_START_PATH) return await ssoStart(request, methods, sso);
   if (request.method !== 'GET') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });

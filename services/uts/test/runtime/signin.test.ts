@@ -540,12 +540,16 @@ describe('passkey ceremonies', () => {
     expect(await response.json()).toEqual({ error: 'no_passkey', recent: false, sso: false });
   });
 
-  it('reads the SSO authority only for a stale SSO session', async () => {
+  it("reads the SSO authority only for the device page's stale SSO step-up", async () => {
     const asked: string[] = [];
-    const decide = async (created: ChallengeResult) => {
+    const decide = async (created: ChallengeResult, device = true) => {
       const store = fakeSignIn({ createChallenge: async () => created });
       const response = await handlePasskeyOptions(
-        pageJson('/signin/passkey/options', { ceremony: 'step_up' }, { cookie: COOKIE }),
+        pageJson(
+          '/signin/passkey/options',
+          { ceremony: 'step_up', ...(device ? { device: true } : {}) },
+          { cookie: COOKIE }
+        ),
         {
           ...store.deps,
           methods: ssoMethods(async domain => {
@@ -556,15 +560,20 @@ describe('passkey ceremonies', () => {
       );
       return await response.json();
     };
-    expect(
-      await decide({
-        outcome: 'no_passkey',
-        recent: false,
-        sso: true,
-        email: 'Person@Corp.Example',
-      })
-    ).toEqual({ error: 'no_passkey', recent: false, sso: true });
-    // A recent session, a session that never used SSO, and one with no address never read.
+    const stale = {
+      outcome: 'no_passkey',
+      recent: false,
+      sso: true,
+      email: 'Person@Corp.Example',
+    } as const;
+    expect(await decide(stale)).toEqual({ error: 'no_passkey', recent: false, sso: true });
+    // The consent and passkey step-up pages ignore `sso`, so their step-up never reads, and the
+    // other session states cannot start SSO either.
+    expect(await decide(stale, false)).toEqual({
+      error: 'no_passkey',
+      recent: false,
+      sso: false,
+    });
     for (const created of [
       { outcome: 'no_passkey', recent: true, sso: true, email: 'Person@Corp.Example' },
       { outcome: 'no_passkey', recent: false, sso: false, email: 'Person@Corp.Example' },
@@ -1158,14 +1167,18 @@ describe('device verification page', () => {
   it('offers the typed code to a recent link page without an SSO read', async () => {
     const asked: string[] = [];
     const html = await approvalHtml(
-      { ...pendingDevice, sso: true },
+      { ...pendingDevice, sso: true, hasPasskey: false },
       ssoMethods(async domain => {
         asked.push(domain);
         return true;
       }),
       'link'
     );
+    // A link page that signed in recently approves by typing the code; it has no Approve, so no
+    // SSO recovery either.
     expect(html).toContain('id="device-no-passkey-type-code"');
+    expect(html).toContain('href="/device">Type the code instead</a>');
+    expect(html).not.toContain('id="device-approve"');
     expect(html).not.toContain('device-no-passkey-sso-form');
     expect(asked).toEqual([]);
   });

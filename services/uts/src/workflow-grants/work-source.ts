@@ -171,6 +171,7 @@ export async function handleWorkSourceDerive(
 export async function exchangeWorkSource(input: {
   config: UtsConfig;
   now: number;
+  clock: () => number;
   maximumLifetime: number;
   actor: string;
   rule: WorkGrantExchangeRule;
@@ -240,11 +241,13 @@ export async function exchangeWorkSource(input: {
     const signed = await input.sign(grantId, [claims]);
     if (signed.status === 'unavailable') return temporarilyUnavailable();
     if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+    const expiresIn = Math.floor((claims.exp * 1000 - input.clock()) / 1000);
+    if (expiresIn <= 0) return temporarilyUnavailable();
     const response: TokenExchangeResponse = {
       access_token: signed.tokens[0],
       issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
       token_type: 'Bearer',
-      expires_in: lifetime,
+      expires_in: expiresIn,
       scope,
     };
     return jsonResponse(response, 200, { Pragma: 'no-cache' });

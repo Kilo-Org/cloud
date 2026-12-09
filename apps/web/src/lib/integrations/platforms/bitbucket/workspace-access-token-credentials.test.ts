@@ -1029,6 +1029,49 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     ).rejects.toThrow('audit write failed again');
   });
 
+  it('never blindly retires on an ambiguous rotation: the bound grant stays, the new one settles by intent', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization('Ambiguous Rotation Organization', actor.id, 0);
+    const previousGrantId = 'c6e1599e-4917-4290-8545-53eb8599f17f';
+    const createdGrantId = 'd6e1599e-4917-4290-8545-53eb8599f17f';
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => previousGrantId,
+    });
+    mockSuccessfulProviderValidation();
+    mockCreateAuditLog.mockRejectedValueOnce(new Error('audit write failed'));
+    await expect(
+      rotateBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: actor.id,
+        integrationId: connected.integrationId,
+        accessToken: 'ATCT-ambiguous-rotation-secret',
+        createWorkflowGrant: async () => createdGrantId,
+      })
+    ).rejects.toThrow('audit write failed');
+    // The transaction error does not prove rollback, so nothing is retired blindly: the row
+    // still binds the previous grant, no retirement intent names it, and the unbound new grant
+    // stands as a durable intent for binding-aware settlement.
+    const [integration] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    expect(integration?.metadata).toMatchObject({ workflowGrantId: previousGrantId });
+    await expect(
+      db.query.bitbucket_grant_retirement_intents.findFirst({
+        where: eq(bitbucket_grant_retirement_intents.grant_id, previousGrantId),
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      db.query.bitbucket_grant_retirement_intents.findFirst({
+        where: eq(bitbucket_grant_retirement_intents.grant_id, createdGrantId),
+      })
+    ).resolves.toMatchObject({ grant_id: createdGrantId });
+  });
+
   it('rolls back credential, cache, invalidation, and audit when rotation audit writing fails', async () => {
     const actor = await insertTestUser();
     const organization = await createTestOrganization('Audit Rollback Organization', actor.id, 0);

@@ -369,7 +369,7 @@ export type AppsPageDeps = ConsentDeps & {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The `cursor` query value: base64url of `<grantedAt ISO>|<consentId>`, both revalidated here. */
+/** The `cursor` query value: base64url of `<grantedAt text>|<consentId>`, both revalidated here. The timestamp text is carried verbatim, so its microsecond precision survives. */
 const CursorSchema = z.string().transform((value, context) => {
   let decoded: string;
   try {
@@ -384,16 +384,17 @@ const CursorSchema = z.string().transform((value, context) => {
     rest.length !== 0 ||
     consentId === undefined ||
     !UUID.test(consentId) ||
+    grantedAt === undefined ||
     !Number.isFinite(time)
   ) {
     context.addIssue({ code: 'custom', message: 'cursor is malformed' });
     return z.NEVER;
   }
-  return { grantedAt: new Date(time), consentId } satisfies ConsentCursor;
+  return { grantedAt, consentId } satisfies ConsentCursor;
 });
 
 function encodeCursor(cursor: ConsentCursor): string {
-  return btoa(`${cursor.grantedAt.toISOString()}|${cursor.consentId}`)
+  return btoa(`${cursor.grantedAt}|${cursor.consentId}`)
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');
@@ -475,7 +476,7 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
         );
       }
       if (withdrawn.outcome === 'not_found') {
-        message = 'That app had no access left.';
+        message = 'That access was already withdrawn.';
       } else if ((await deps.publish(withdrawn.feedEntries)) === 'published') {
         message =
           withdrawn.remainingForClient > 0

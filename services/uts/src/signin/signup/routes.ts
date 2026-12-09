@@ -50,6 +50,16 @@ function siteKeyOf(methods: SignInMethods): string | null {
   return mail.status === 'on' ? mail.turnstile.siteKey : null;
 }
 
+/**
+ * Whether this card must pass Turnstile before the create: every OAuth identity, and an email
+ * identity whose start ran no Turnstile of its own (a native start proves the device instead).
+ * The render and the submission read this one predicate, so a card that must verify always
+ * renders the widget and a verifier that disappears keeps the card retryable, never skips.
+ */
+function requiresVerification(pending: PendingSignUp): boolean {
+  return pending.provider !== 'email' || !pending.turnstilePassed;
+}
+
 function expiredPage(): Response {
   return messagePage(
     'Create your Kilo account',
@@ -145,10 +155,10 @@ function cardPage(
   const origin = new URL(methods.config.endpoints.issuer).origin;
   const returnTo = safeReturnTo(pending.returnTo, origin);
   if (returnTo === null) return expiredPage();
-  const siteKey = pending.provider === 'email' ? null : siteKeyOf(methods);
-  // An OAuth card whose check cannot render has no usable submit. Keep the row and send the
-  // browser back to the same card instead of showing an enabled button with no widget.
-  if (pending.provider !== 'email' && siteKey === null) {
+  const siteKey = requiresVerification(pending) ? siteKeyOf(methods) : null;
+  // A card whose check cannot render has no usable submit. Keep the row and send the browser
+  // back to the same card instead of showing an enabled button with no widget.
+  if (requiresVerification(pending) && siteKey === null) {
     return unavailablePage(true, cardPath(pending));
   }
   return signUpCardPage({
@@ -233,15 +243,14 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     );
   }
 
-  // An OAuth card always passes Turnstile here; an email card already passed it at the start (the
-  // Mailgun start), so only a start that ran without one (the development recording port) asks
-  // again, and then only where Turnstile is configured.
-  if (pending.provider !== 'email' || !pending.turnstilePassed) {
+  // A card that must verify passes Turnstile here; only an email start's own passed check,
+  // stored on the row, exempts it.
+  if (requiresVerification(pending)) {
     const check = methods.turnstile ?? null;
     if (check === null) {
-      // An OAuth card whose check disappeared since its GET has no usable submit: keep the row
-      // and the binder, and send the browser back to the same card.
-      if (pending.provider !== 'email') return upstreamFailurePage(true, retry);
+      // The check this card rendered with is gone: keep the row and the binder, and send the
+      // browser back to the same card instead of silently skipping verification.
+      return upstreamFailurePage(true, retry);
     } else {
       const checked = await check(
         form.get(TURNSTILE_RESPONSE_FIELD),

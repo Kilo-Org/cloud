@@ -309,6 +309,7 @@ export async function handleTokenExchange(
     return await exchangeWorkSource({
       config,
       now: nowSeconds,
+      clock: exchange.now,
       maximumLifetime: scopeEntry.maxLifetimeSeconds,
       actor,
       rule: policy,

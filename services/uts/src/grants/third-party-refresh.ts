@@ -21,7 +21,6 @@ import {
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
-import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -59,7 +58,7 @@ export async function selectedOrgMcpGrantIsCurrent(
     .from(family)
     .innerJoin(client, eq(client.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
-    .innerJoin(token, eq(token.familyId, family.id))
+    .leftJoin(token, eq(token.familyId, family.id))
     .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
     .where(
       and(
@@ -69,7 +68,8 @@ export async function selectedOrgMcpGrantIsCurrent(
         eq(family.orgId, orgId),
         eq(family.scopes, scopes),
         eq(family.status, 'active'),
-        sql`now() < least(${family.expiresAt}, ${token.idleExpiresAt})`,
+        sql`now() < ${family.expiresAt}`,
+        sql`(${token.familyId} is null or now() < ${token.idleExpiresAt})`,
         eq(client.status, 'active'),
         eq(consent.status, 'active'),
         eq(consent.accountId, accountId),
@@ -221,13 +221,6 @@ export async function refreshThirdParty(
     return { outcome: 'invalid_grant', feedEntries: [] };
   if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority)))
     return { outcome: 'invalid_grant', feedEntries: [] };
-  const [client] = await tx
-    .select({
-      refreshToken: allowsRefreshGrant,
-    })
-    .from(thirdPartyClients)
-    .where(eq(thirdPartyClients.clientId, input.clientId));
-  if (!client?.refreshToken) return { outcome: 'invalid_grant', feedEntries: [] };
   const role = orgAuthorityRole(authority);
   const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };

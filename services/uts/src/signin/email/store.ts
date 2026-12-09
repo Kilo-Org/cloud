@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, lte, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { emailCodeLimits, emailCodes } from '../../db/schema';
@@ -134,6 +134,28 @@ export async function settleEmailStart(
     .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, hash)))
     .for('update');
   const c = emailCodes;
+  if (!input.delivered) {
+    await tx
+      .update(c)
+      .set({ status: 'exhausted', attempts: 5 })
+      .where(
+        and(
+          eq(c.purpose, 'sign_in'),
+          eq(c.emailHash, hash),
+          eq(c.status, 'pending'),
+          sql`${c.codeHash} is not null`,
+          eq(c.id, input.id)
+        )
+      );
+    return;
+  }
+  const [settled] = await tx
+    .select({ createdAt: c.createdAt, id: c.id })
+    .from(c)
+    .where(eq(c.id, input.id));
+  if (!settled) return;
+  // Only rows strictly older than the settled start are superseded: two delivered starts whose
+  // settlements overlap must never exhaust each other, whatever order they land in.
   await tx
     .update(c)
     .set({ status: 'exhausted', attempts: 5 })
@@ -143,7 +165,7 @@ export async function settleEmailStart(
         eq(c.emailHash, hash),
         eq(c.status, 'pending'),
         sql`${c.codeHash} is not null`,
-        input.delivered ? ne(c.id, input.id) : eq(c.id, input.id)
+        sql`(${c.createdAt}, ${c.id}) < (${settled.createdAt}::timestamptz, ${settled.id}::uuid)`
       )
     );
 }

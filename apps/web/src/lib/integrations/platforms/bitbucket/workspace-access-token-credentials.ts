@@ -89,11 +89,6 @@ export type ConnectBitbucketWorkspaceAccessTokenInput = {
   actorUserId: string;
   accessToken: string;
   createWorkflowGrant?: (organizationId: string) => Promise<string>;
-  /**
-   * Last-resort retirement for a grant whose settlement could not be recorded anywhere: the
-   * binding-aware settlement runs first and only an `unrecorded` outcome reaches this.
-   */
-  retireWorkflowGrant?: (grantId: string) => Promise<void>;
 };
 
 export type RotateBitbucketWorkspaceAccessTokenInput = {
@@ -103,8 +98,6 @@ export type RotateBitbucketWorkspaceAccessTokenInput = {
   accessToken: string;
   /** Fresh consent for the replacement token; the previous grant is ended after it commits. */
   createWorkflowGrant?: (organizationId: string) => Promise<string>;
-  /** See `ConnectBitbucketWorkspaceAccessTokenInput.retireWorkflowGrant`. */
-  retireWorkflowGrant?: (grantId: string) => Promise<void>;
 };
 
 export type DisconnectBitbucketWorkspaceAccessTokenInput = {
@@ -608,15 +601,12 @@ export async function rotateBitbucketWorkspaceAccessToken(
     // A transaction error does not prove rollback: settle checks for a committed binding
     // before retiring, and records a durable intent when it cannot tell.
     if (createdWorkflowGrantId !== undefined) {
-      const settled = await settleBitbucketAutoEnrollMint({
+      await settleBitbucketAutoEnrollMint({
         platform: 'bitbucketWorkspace',
         organizationId,
         integrationId: observed.integrationId,
         grantId: createdWorkflowGrantId,
       });
-      if (settled === 'unrecorded') {
-        await input.retireWorkflowGrant?.(createdWorkflowGrantId).catch(() => undefined);
-      }
     }
     throw error;
   }
@@ -748,15 +738,12 @@ export async function connectBitbucketWorkspaceAccessToken(
     // A transaction error does not prove rollback: settle checks for a committed binding
     // before retiring, and records a durable intent when it cannot tell.
     if (createdWorkflowGrantId !== undefined) {
-      const settled = await settleBitbucketAutoEnrollMint({
+      await settleBitbucketAutoEnrollMint({
         platform: 'bitbucketWorkspace',
         organizationId,
         integrationId,
         grantId: createdWorkflowGrantId,
       });
-      if (settled === 'unrecorded') {
-        await input.retireWorkflowGrant?.(createdWorkflowGrantId).catch(() => undefined);
-      }
     }
     throw error;
   }

@@ -717,10 +717,10 @@ describe('token endpoint: refresh_token', () => {
       thirdParty(),
       oauthDeps(issued.access, { sign: async () => ({ status: 'unavailable' }) })
     );
-    expect(unsigned.status).toBe(503);
-    // The third-party refresh token was already rotated by the statement: a Retry-After would
-    // invite replaying the spent token into reuse revocation, so the 503 carries none.
-    expect(unsigned.headers.get('Retry-After')).toBeNull();
+    // The refresh token was already rotated by the statement: this credential is spent, so the
+    // answer is terminal and the client reauthorizes instead of replaying into revocation.
+    expect(unsigned.status).toBe(400);
+    expect(await errorOf(unsigned)).toBe('invalid_grant');
   });
 
   it('answers 500 for a permanent store failure and a misconfigured signer', async () => {
@@ -1444,7 +1444,6 @@ describe('authorization endpoint', () => {
             name: 'Example',
             redirectUris: ['https://client.example.com/callback'],
             authorizationCode: true,
-            refreshToken: true,
             deviceGrant: false,
           },
         }),
@@ -1503,7 +1502,6 @@ describe('authorization endpoint', () => {
       name: 'Example',
       redirectUris: ['https://client.example.com/callback'],
       authorizationCode: true,
-      refreshToken: true,
       deviceGrant: false,
     },
   });
@@ -1629,7 +1627,6 @@ describe('authorization endpoint', () => {
               name: 'Example',
               redirectUris: [uri],
               authorizationCode: true,
-              refreshToken: true,
               deviceGrant: false,
             },
           }),
@@ -1655,7 +1652,6 @@ describe('authorization endpoint', () => {
             name: 'Example',
             redirectUris: [uri],
             authorizationCode: true,
-            refreshToken: true,
             deviceGrant: false,
           },
         }),

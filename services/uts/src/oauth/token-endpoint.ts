@@ -469,12 +469,12 @@ export async function completeMint(
 
 /**
  * A third-party code or refresh token is spent by the statement before the signer runs, and
- * replaying it is reuse: the family ends. A signer failure after that commit must not carry
- * `Retry-After`, which invites the client to replay the spent credential into revocation.
+ * replaying it is reuse: the family ends. A signer failure after that commit is terminal for
+ * this credential, so it answers `invalid_grant` and the client reauthorizes, exactly as the
+ * device grant does, instead of a retryable 503 that invites replay into revocation.
  */
-function withoutRetryAfter(response: Response): Response {
-  if (response.status === 503) response.headers.delete('Retry-After');
-  return response;
+function spentCredentialFailure(response: Response, description: string): Response {
+  return response.status >= 500 ? oauthError('invalid_grant', 400, description) : response;
 }
 
 async function exchangeCode(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -574,7 +574,12 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
       : { token: refreshToken, expiresAt: result.refreshExpiresAt },
     'authorization_code'
   );
-  return identity.kind === 'first_party' ? minted : withoutRetryAfter(minted);
+  return identity.kind === 'first_party'
+    ? minted
+    : spentCredentialFailure(
+        minted,
+        'the authorization code was spent but its tokens could not be issued; start the sign-in again'
+      );
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -626,7 +631,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
-  return withoutRetryAfter(
+  return spentCredentialFailure(
     await completeMint(
       deps,
       client,
@@ -634,7 +639,8 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       result,
       { token: rotated, expiresAt: result.refreshExpiresAt },
       'refresh_token'
-    )
+    ),
+    'the refresh token was rotated but its tokens could not be issued; sign in again'
   );
 }
 

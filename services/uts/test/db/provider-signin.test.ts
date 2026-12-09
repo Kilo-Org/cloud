@@ -1959,6 +1959,28 @@ describe('email sign-in', () => {
     expect((await enter(delivered, '444444')).result).toMatchObject({ outcome: 'signed_in' });
   });
 
+  it('never exhausts a newer delivered start when an older settlement lands after it', async () => {
+    const email = address();
+    const accountId = await accountWithEmail(email);
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [accountId, email, email]
+    );
+    const first = await sendEmail(email, '111111');
+    const second = await sendEmail(email, '222222');
+    if (first.result.outcome !== 'stored' || second.result.outcome !== 'stored') {
+      throw new Error('expected both starts stored');
+    }
+    const settle = (id: string) =>
+      store.settleEmailStart?.({ emailHash: keyed('kilo-uts-email', email), id, delivered: true });
+    // The newer start settles first, then the older start's late settlement lands: the newer
+    // code must survive, because a settlement supersedes only starts older than itself.
+    await settle(second.result.id);
+    await settle(first.result.id);
+    expect((await enter(email, '222222')).result).toMatchObject({ outcome: 'signed_in' });
+  });
+
   it('carries the start Turnstile proof of the redeemed challenge, not the mail transport', async () => {
     for (const turnstilePassed of [true, false]) {
       const email = address();

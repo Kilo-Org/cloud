@@ -36,7 +36,6 @@ export type ThirdPartyClientRecord = {
   name: string;
   redirectUris: string[];
   authorizationCode: boolean;
-  refreshToken: boolean;
   deviceGrant: boolean;
 };
 
@@ -106,8 +105,8 @@ export type WithdrawConsentInput = {
   expectedAccountId?: string;
 };
 
-/** One keyset page boundary of the apps listing: the last consent of the page before it. */
-export type ConsentCursor = { grantedAt: Date; consentId: string };
+/** One keyset page boundary of the apps listing: the last consent of the page before it. `grantedAt` is the exact PostgreSQL timestamp text, so microsecond precision survives the round trip. */
+export type ConsentCursor = { grantedAt: string; consentId: string };
 
 export type AccountConsents = {
   accountId: string;
@@ -201,7 +200,6 @@ const clientFields = {
   etag: thirdPartyClients.etag,
   fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
-  refreshToken: allowsRefreshGrant,
   deviceGrant: declaresDeviceGrant,
 };
 
@@ -248,7 +246,6 @@ function cachedClient(
     name: string;
     fresh: boolean;
     authorizationCode: boolean;
-    refreshToken: boolean;
     deviceGrant: boolean;
   }
 ): CachedClient {
@@ -260,7 +257,6 @@ function cachedClient(
       name: row.name,
       redirectUris: row.redirectUris,
       authorizationCode: row.authorizationCode,
-      refreshToken: row.refreshToken,
       deviceGrant: row.deviceGrant,
     },
     etag: row.etag,
@@ -339,7 +335,6 @@ export function identityStoreThirdParty(
             redirectUris: metadata.redirect_uris,
             authorizationCode:
               metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
-            refreshToken: metadata.grant_types?.includes(UTS_GRANT_TYPES.refreshToken) ?? true,
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
             fetchedAt: written.rows[0].fetched_at,
@@ -553,19 +548,24 @@ export function identityStoreThirdParty(
           })
           .from(browserSessions)
           .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-          .leftJoin(consents, eq(consents.accountId, browserSessions.accountId))
+          .leftJoin(
+            consents,
+            and(
+              eq(consents.accountId, browserSessions.accountId),
+              ...(cursor === null || cursor === undefined
+                ? []
+                : [
+                    sql`(${consents.grantedAt} < ${cursor.grantedAt}::timestamptz OR (${consents.grantedAt} = ${cursor.grantedAt}::timestamptz AND ${consents.consentId} > ${cursor.consentId}::uuid))`,
+                  ])
+            )
+          )
           .where(
             and(
               sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
               eq(browserSessions.status, 'active'),
               gt(browserSessions.idleExpiresAt, sql`now()`),
               gt(browserSessions.expiresAt, sql`now()`),
-              eq(accounts.status, 'active'),
-              ...(cursor === null || cursor === undefined
-                ? []
-                : [
-                    sql`(${consents.grantedAt} < ${cursor.grantedAt.toISOString()}::timestamptz OR (${consents.grantedAt} = ${cursor.grantedAt.toISOString()}::timestamptz AND ${consents.consentId} > ${cursor.consentId}::uuid))`,
-                  ])
+              eq(accounts.status, 'active')
             )
           )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
@@ -577,7 +577,10 @@ export function identityStoreThirdParty(
         }
         const nextCursor =
           listings.length > 200
-            ? { grantedAt: listings[199].grantedAt, consentId: listings[199].consentId }
+            ? {
+                grantedAt: rows[199].consent.grantedAt,
+                consentId: listings[199].consentId,
+              }
             : null;
         return {
           accountId: rows[0].accountId,

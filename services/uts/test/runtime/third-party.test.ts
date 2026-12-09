@@ -113,7 +113,6 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
     name: 'Example',
     redirectUris: [REDIRECT],
     authorizationCode: true,
-    refreshToken: true,
     deviceGrant: false,
   },
   etag: '"v1"',
@@ -164,7 +163,6 @@ describe('the third-party client resolver', () => {
         name: 'Example',
         redirectUris: [REDIRECT],
         authorizationCode: true,
-        refreshToken: true,
         deviceGrant: false,
       },
     });
@@ -1651,7 +1649,7 @@ describe('the apps page', () => {
     consents = [listing],
     accountId = ACCOUNT_A,
     primaryEmail = EMAIL_A,
-    nextCursor: { grantedAt: Date; consentId: string } | null = null
+    nextCursor: { grantedAt: string; consentId: string } | null = null
   ) => ({
     accountId,
     primaryEmail,
@@ -1859,17 +1857,17 @@ describe('the apps page', () => {
       listConsents: async () => accountConsents([]),
     });
     const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
-    expect(await page.text()).toContain('no access left');
+    expect(await page.text()).toContain('That access was already withdrawn.');
     expect(publisher.batches).toEqual([]);
   });
 
   it('links to older apps by keyset cursor, passes the decoded cursor to the store, and refuses a malformed one', async () => {
-    const encode = (grantedAt: Date, consentId: string) =>
-      btoa(`${grantedAt.toISOString()}|${consentId}`)
+    const encode = (grantedAt: string, consentId: string) =>
+      btoa(`${grantedAt}|${consentId}`)
         .replace(/\+/g, '-')
         .replace(/\//g, '_')
         .replace(/=+$/, '');
-    const boundary = { grantedAt: listing.grantedAt, consentId: CONSENT_ID };
+    const boundary = { grantedAt: '2026-11-26 10:00:00.123456+00', consentId: CONSENT_ID };
     const seen: unknown[] = [];
     const store = fakeStore({
       listConsents: async (_hash, cursor) => {

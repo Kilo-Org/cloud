@@ -241,11 +241,8 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     try {
       await updateOrganizationSettings.mutateAsync({
         organizationId,
-        // The server applies only the models this page changed; the deny list is for servers
-        // that predate `model_changes`.
-        ...(modelChanges
-          ? { model_changes: modelChanges, model_deny_list: state.draftModelDenyList }
-          : {}),
+        // The server applies only the models this page changed.
+        ...(modelChanges ? { model_changes: modelChanges } : {}),
         provider_allow_list: state.draftProviderAllowList,
       });
 

@@ -1915,13 +1915,6 @@ const OrganizationSettingsSchema = z.object({
   // both. See `evaluateEffectiveModelAccessPolicy` in
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
-  // Obsolete: the provider deny list that `provider_allow_list` replaced in #2826; nothing reads it.
-  // Kept in the schema so that settings writes, which parse through this schema, do not drop the
-  // values organizations still carry.
-  provider_deny_list: z.array(z.string()).optional(),
-  // Obsolete: the migration marker #2826 used to trust `provider_allow_list`, removed in #2861;
-  // nothing reads it. Kept for the same reason as `provider_deny_list`.
-  provider_policy_mode: z.literal('allow').optional(),
 
   // Obsolete: replaced by `model_allow_list`, which is authoritative. Writers still keep it derived
   // from that list (the catalog models the organization has seen that are not on it, plus older

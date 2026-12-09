@@ -122,7 +122,6 @@ export async function GET(
   if (!defaultModel) {
     if (
       policy.memberGrant.mode === 'unrestricted' &&
-      policy.organizationModelDenyList.length === 0 &&
       !policy.organizationProviderCeiling &&
       !policy.requireModelInCurrentSnapshot
     ) {

@@ -148,7 +148,10 @@ const LowercaseUuid = z.uuid().regex(/^[0-9a-f-]{36}$/);
 /**
  * The session fields of a code exchange and a `read`. `subject` is the account id and every access
  * token's `sub`. `auth_time` is the last sign-in or step-up; `issued_at` is when the current
- * handle was issued (a sign-in or a step-up) and never moves on `read` or `token`.
+ * handle was issued, at the code exchange that minted it, and never moves on `read` or `token`.
+ * An in-place step-up (passkey or secret-CRUD confirmation) advances `auth_time` without rotating
+ * the handle, so `auth_time` may be after `issued_at`; `issued_at` remains the handle's issuance
+ * time and the subject-revocation fence.
  * `sso_connection` and `sso_organization` are the WorkOS ids of a verified SSO profile, present
  * only when `amr` includes `sso`.
  */

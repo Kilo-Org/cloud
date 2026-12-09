@@ -431,6 +431,9 @@ async function resolveUtsBrowserSession(
           : auth
       );
     }
+    const authTimeFromStepUp =
+      session.auth_time > session.issued_at ||
+      (session.amr.includes('passkey') && session.amr.length > 1);
     const auth = await validateUserAuthorization({
       kiloUserId: user.id,
       user,
@@ -442,6 +445,7 @@ async function resolveUtsBrowserSession(
         id: session.session_id,
         pepper,
         authenticatedAt: session.auth_time,
+        authTimeFromStepUp,
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
@@ -896,6 +900,7 @@ type GetAuthResponse =
       webSessionId?: undefined;
       webSessionPepper?: undefined;
       authenticatedAt?: undefined;
+      authTimeFromStepUp?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
        * Set when the request's browser session could not be checked: the request is neither
@@ -958,6 +963,8 @@ type GetAuthResponse =
       webSessionPepper?: string | null;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
+      /** True when `authenticatedAt` reflects a UTS passkey step-up rather than sign-in. */
+      authTimeFromStepUp?: boolean;
       /**
        * The WorkOS organization this browser session authenticated through,
        * recorded only when the session signed in through SSO. Server-only: it
@@ -2348,6 +2355,7 @@ type UserAuthorizationRequest = {
     id?: string;
     pepper?: string | null;
     authenticatedAt?: number;
+    authTimeFromStepUp?: boolean;
     ssoSourceOrganizationId?: string;
   };
 };
@@ -2476,6 +2484,7 @@ async function validateUserAuthorization({
     webSessionId: webSession?.id,
     webSessionPepper: webSession?.pepper,
     authenticatedAt: webSession?.authenticatedAt,
+    authTimeFromStepUp: webSession?.authTimeFromStepUp,
     ssoSourceOrganizationId: webSession?.ssoSourceOrganizationId,
   };
 }

@@ -121,6 +121,21 @@ describe('evaluatePasskeyManagementApproval', () => {
     expect(state).toEqual({ status: 'stale' });
   });
 
+  it('refuses a session whose fresh authenticatedAt came from a passkey step-up', async () => {
+    const user = await insertTestUser();
+    const requestId = await startRequest(user.id);
+
+    const state = await evaluatePasskeyManagementApproval({
+      requestId,
+      session: {
+        ...freshSession(user.id, user.google_user_email, ORGANIZATION_ID),
+        authTimeFromStepUp: true,
+      },
+    });
+
+    expect(state).toEqual({ status: 'stale' });
+  });
+
   it('refuses a fresh session that did not sign in through the required SSO', async () => {
     const user = await insertTestUser();
     const requestId = await startRequest(user.id);

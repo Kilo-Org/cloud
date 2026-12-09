@@ -273,11 +273,17 @@ export type KiloWebClient = {
 
 const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
 
-/** The clock-free order of a session's times, and its liveness by this server's clock. */
+/**
+ * The order of a session's times, and its liveness by this server's clock. `auth_time` may be
+ * after `issued_at`: an in-place passkey step-up or secret-CRUD confirmation advances it without
+ * rotating the handle, whose issuance `issued_at` stays the revocation fence. Bound it instead
+ * by this server's clock (skew aside) and by the idle deadline.
+ */
 function isUsableSession(session: BrowserSession): boolean {
   const now = Math.floor(Date.now() / 1000);
   return (
-    session.auth_time <= session.issued_at &&
+    session.auth_time <= now + CLOCK_SKEW_SECONDS &&
+    session.auth_time <= session.idle_expires_at &&
     session.issued_at <= session.idle_expires_at &&
     session.idle_expires_at <= session.expires_at &&
     session.issued_at <= now + CLOCK_SKEW_SECONDS &&

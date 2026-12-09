@@ -744,6 +744,70 @@ describe('account and SSO policy', () => {
     expect(result.user?.id).toBe(member.id);
     expect(result.ssoSourceOrganizationId).toBe(organization.id);
   });
+
+  test('marks stepped-up sessions without hiding authenticatedAt', async () => {
+    const owner = await insertTestUser();
+    const domain = `sso-${randomUUID().slice(0, 8)}.example`;
+    const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
+    const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
+    await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
+    await db
+      .update(organizations)
+      .set({ external_org_id: workOsOrganization })
+      .where(eq(organizations.id, organization.id));
+    const member = await insertTestUser({ google_user_email: `person@${domain}` });
+    const sso = { amr: ['sso'], sso_connection: 'conn_1', sso_organization: workOsOrganization };
+    const cookie = await signInThroughUts(member, sso);
+    const session = [...uts.sessions.values()].find(candidate => candidate.subject === member.id);
+    if (session === undefined) throw new Error('expected the member session');
+    const { auth_time: signedInAt, issued_at: issuedAt } = session;
+
+    requestWith(cookie);
+    const fresh = await getUserFromAuth({ adminOnly: false });
+    expect(fresh.user?.id).toBe(member.id);
+    expect(fresh.authenticatedAt).toBe(signedInAt);
+    expect(fresh.authTimeFromStepUp).toBe(false);
+    expect(fresh.ssoSourceOrganizationId).toBe(organization.id);
+
+    // In-place passkey step-up (`auth_time` newer than a recently issued handle's `issued_at`).
+    session.issued_at = issuedAt - 60;
+    session.amr = ['sso', 'passkey'];
+    resetBrowserSessionReadCacheForTest();
+    const inPlace = await getUserFromAuth({ adminOnly: false });
+    expect(inPlace.user?.id).toBe(member.id);
+    expect(inPlace.authenticatedAt).toBe(signedInAt);
+    expect(inPlace.authTimeFromStepUp).toBe(true);
+    expect(inPlace.ssoSourceOrganizationId).toBe(organization.id);
+
+    // Passkey step-up folded at code exchange (`auth_time === issued_at`, `amr` includes passkey).
+    session.issued_at = issuedAt;
+    session.auth_time = issuedAt;
+    session.amr = ['sso', 'passkey'];
+    resetBrowserSessionReadCacheForTest();
+    const folded = await getUserFromAuth({ adminOnly: false });
+    expect(folded.user?.id).toBe(member.id);
+    expect(folded.authenticatedAt).toBe(issuedAt);
+    expect(folded.authTimeFromStepUp).toBe(true);
+    expect(folded.ssoSourceOrganizationId).toBe(organization.id);
+
+    // Direct passkey sign-in without a second method is not marked as a step-up.
+    const passkeyUser = await insertTestUser();
+    requestWith(await signInThroughUts(passkeyUser, { amr: ['passkey'] }));
+    const passkeySession = [...uts.sessions.values()].find(item => item.subject === passkeyUser.id);
+    if (passkeySession === undefined) throw new Error('expected the passkey session');
+    const directPasskey = await getUserFromAuth({ adminOnly: false });
+    expect(directPasskey.user?.id).toBe(passkeyUser.id);
+    expect(directPasskey.authenticatedAt).toBe(passkeySession.auth_time);
+    expect(directPasskey.authTimeFromStepUp).toBe(false);
+
+    // Passkey-only session stepped up in place isolates the `auth_time > issued_at` check.
+    passkeySession.issued_at = passkeySession.auth_time - 60;
+    resetBrowserSessionReadCacheForTest();
+    const passkeySteppedUp = await getUserFromAuth({ adminOnly: false });
+    expect(passkeySteppedUp.user?.id).toBe(passkeyUser.id);
+    expect(passkeySteppedUp.authenticatedAt).toBe(passkeySession.auth_time);
+    expect(passkeySteppedUp.authTimeFromStepUp).toBe(true);
+  });
 });
 
 test('a verified UTS session retries a replica account miss without a second issuer read', async () => {

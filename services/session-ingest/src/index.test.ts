@@ -899,6 +899,30 @@ describe('public session route', () => {
     expect((await app.request(`${path}/metadata`, {}, defaultEnv)).status).toBe(404);
   });
 
+  it('serves no public metadata or content once a native share row is revoked', async () => {
+    const { db, selectResult, selectCondition } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    // Both the legacy resolver and the share table return no live row: the generation was revoked.
+    selectResult.mockResolvedValue([]);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId: '11111111-1111-4111-8111-111111111111',
+      include_new_messages: true,
+      nativePublication: true,
+    });
+    const path = `/session/${encodeURIComponent(token)}`;
+
+    const metadata = await app.request(`${path}/metadata`, {}, defaultEnv);
+    expect(metadata.status).toBe(404);
+    expect(await metadata.json()).toEqual({ success: false, error: 'session_not_found' });
+    expect((await app.request(path, {}, defaultEnv)).status).toBe(404);
+    // The mounted public route resolves a native token through the share table, where a revoked
+    // generation has no live row.
+    const condition = selectCondition();
+    if (!(condition instanceof SQL)) throw new Error('Expected a share-row predicate');
+    expect(new PgDialect().sqlToQuery(condition).sql).toContain('revoked_at');
+  });
+
   it('answers a share-table database failure as an unavailable lookup without logging it', async () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);

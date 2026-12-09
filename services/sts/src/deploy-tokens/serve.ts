@@ -43,11 +43,10 @@ export function recordDeployTokenDenial(
 
 /**
  * A Cloudflare deploy token for a verified GitHub job (design 4.4, 4.5, 6.1 job 3): the policy must
- * list a `cloudflare-deploy` grant (default deny; the loader admits one only on a GitHub policy
- * bound to a protected environment, and a production one only on `refs/heads/main`). Then one
- * deploy-token object hop, bounded by `DEPLOY_TOKEN_OBJECT_DEADLINE_MS` and never retried (a
- * creation has a side effect at Cloudflare), which enforces the workload's limits, mints the
- * token and commits its audit row.
+ * list a `cloudflare-deploy` grant. The loader checks the environment name and production ref,
+ * not GitHub's environment protection settings. The deploy-token object enforces the workload's
+ * limits, mints the token and commits its audit row. The hop is bounded by
+ * `DEPLOY_TOKEN_OBJECT_DEADLINE_MS` and never retried because token creation has a side effect.
  */
 export async function serveDeployToken(
   env: Env,
@@ -77,9 +76,11 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
-  // A policy that maps scripts grants only per-Worker tokens. A request that names none must
-  // never fall back to the account-wide `Workers Scripts Write` set.
-  if (grant.scriptTags !== undefined && parsed.data.script === undefined) {
+  const { script } = parsed.data;
+  if (
+    grant.scriptTags !== undefined &&
+    (script === undefined || !Object.hasOwn(grant.scriptTags, script))
+  ) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };
   }
@@ -93,7 +94,7 @@ export async function serveDeployToken(
         environment: config.environment,
         caller: auditCaller,
         grant,
-        ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
+        ...(script === undefined ? {} : { script }),
         requestedAt,
       }),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,

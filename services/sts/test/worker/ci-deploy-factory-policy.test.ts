@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH } from '@kilocode/sts-contracts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
+import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
+import { handleRequest } from '../../src/http';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
+import { bundleFolder, cloudflareDeployGrant, policyFileProblems } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
+import { env } from './test-env';
 
 const STS_ISSUER = 'https://sts.test';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -11,6 +17,8 @@ const REPOSITORY_ID = '1469363086';
 const OWNER_ID = '201822503';
 const ENVIRONMENT = 'production';
 const WORKFLOW = 'Kilo-Org/factory/.github/workflows/deploy.yml@refs/heads/main';
+
+afterEach(() => vi.unstubAllGlobals());
 
 function claims(overrides: { environment?: string; event?: string; ref?: string } = {}) {
   const ref = overrides.ref ?? 'refs/heads/main';
@@ -44,7 +52,7 @@ async function fixture(environment: 'production' | 'staging'): Promise<{
 }
 
 describe('shipped ci-deploy-factory policy', () => {
-  it('loads production only, with the exact deploy grant and no secret bundle', () => {
+  it('loads production only, with the deploy grant blocked until Worker tags are pinned', () => {
     const policy = policyIndex.get('production', DEPLOY_WORKLOAD);
     expect(policy).toMatchObject({
       workload: DEPLOY_WORKLOAD,
@@ -73,14 +81,8 @@ describe('shipped ci-deploy-factory policy', () => {
               name: 'Workers Scripts Write',
               scope: 'account',
             },
-            {
-              id: '28f4b596e7d643029c524985477ae49a',
-              name: 'Workers Routes Write',
-              scope: 'zone',
-            },
-            { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
           ],
-          zones: ['9f7103cbcadbe93a052c120f231e8507'],
+          zones: [],
           intendedScripts: ['factory', 'factory-vault'],
           intendedRoutes: [],
           ttlSeconds: 900,
@@ -90,9 +92,31 @@ describe('shipped ci-deploy-factory policy', () => {
       ],
     });
     if (policy === null) throw new Error(`${DEPLOY_WORKLOAD} is not served in production`);
+    expect(policy.dynamic[0]).toHaveProperty('scriptTags', {});
     expect(policyFileProblems(policy)).toEqual([]);
     expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${DEPLOY_WORKLOAD}` });
     expect(policyIndex.get('staging', DEPLOY_WORKLOAD)).toBeNull();
+  });
+
+  it('uses only the named Worker resource when constructing a scoped token', () => {
+    const policy = policyIndex.get('production', DEPLOY_WORKLOAD);
+    const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
+    if (grant === undefined) throw new Error('Factory deploy grant not loaded');
+    const account = '1'.repeat(32);
+    const scriptTag = '2'.repeat(32);
+    expect(
+      deployTokenPolicies(account, grant, { scriptTag, pins: CLOUDFLARE_DEPLOY_PINS })
+    ).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
+        resources: {
+          [`com.cloudflare.api.account.${account}`]: {
+            [`com.cloudflare.edge.worker.script.${scriptTag}`]: '*',
+          },
+        },
+      },
+    ]);
   });
 
   it.each(['push', 'workflow_dispatch'])('issues it to the deploy job on %s', async event => {
@@ -136,20 +160,47 @@ describe('shipped ci-deploy-factory policy', () => {
       reason: 'environment_mismatch',
     });
   });
+
+  it('rejects legacy and unscoped requests, and refuses named mints before bootstrap', async () => {
+    const github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
+    vi.stubGlobal('fetch', providerFetch([github]).fetch);
+    const token = await signToken(github, claims());
+    const ctx = createExecutionContext();
+    const bindings = { ...env, STS_ENVIRONMENT: ENVIRONMENT, STS_ISSUER };
+    for (const [body, status, result] of [
+      [{ permissionSet: 'factory-workers-deploy' }, 400, { status: 'invalid_request' }],
+      ...[{}, { script: 'factory' }, { script: 'factory-vault' }, { script: 'unlisted' }].map(
+        body => [body, 403, { status: 'denied', reason: 'script_not_allowed' }] as const
+      ),
+    ] as const) {
+      const response = await handleRequest(
+        new Request(`${STS_ISSUER}${STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+          body: JSON.stringify(body),
+        }),
+        bindings,
+        ctx
+      );
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual(result);
+    }
+    await waitOnExecutionContext(ctx);
+  });
 });
 
 describe('shipped factory worker-binding policies', () => {
   it.each([
     {
       workload: 'factory',
-      secrets: ['FACTORY_CSRF_KEY', 'FACTORY_REVIEW_SIGNING_KEY'],
+      secrets: ['FACTORY_CSRF_KEY'],
     },
     {
       workload: 'factory-vault',
       secrets: ['FACTORY_VAULT_MASTER_KEY'],
     },
   ])(
-    'loads $workload in production only with isolated worker-binding secrets',
+    'loads $workload in production only with its exact secret allowlist',
     ({ workload, secrets }) => {
       const policy = policyIndex.get('production', workload);
       expect(policy).toMatchObject({

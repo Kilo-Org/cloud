@@ -3241,6 +3241,7 @@ export const adminRouter = createTRPCRouter({
               }
             } catch (error) {
               console.error('[SessionTraces] Failed to fetch v2 session history', {
+                event: 'admin_session_trace_ingest_history_failed',
                 sessionId: input.session_id,
                 error,
               });

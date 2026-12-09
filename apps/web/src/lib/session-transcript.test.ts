@@ -344,6 +344,31 @@ it('replays a typed retryable page failure once', async () => {
   );
 });
 
+it('keeps a page at two reads when a thrown read was already replayed', async () => {
+  jest
+    .mocked(fetchSessionMessagesPage)
+    .mockRejectedValueOnce(
+      new Error('Session ingest messages page failed: 503 Service Unavailable')
+    )
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: { kind: 'retryable_failure', phase: 'message_scan' },
+    } as never)
+    .mockResolvedValueOnce({
+      kiloSessionId: session.sessionId,
+      history: {
+        messages: [{ info: { id: 'msg_third_read' }, parts: [] }],
+        nextCursor: null,
+        omittedItemCount: 0,
+      },
+    } as never);
+
+  await expect(fetchSessionIngestHistory(session.sessionId, session.userId)).rejects.toThrow(
+    'Session Ingest history read failed: retryable_failure'
+  );
+  expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(2);
+});
+
 it('reports a missing mirror separately from a deleted session', async () => {
   fetchMock
     .mockResolvedValueOnce(

@@ -151,21 +151,26 @@ export async function fetchSessionIngestHistory(
   for (let pageIndex = 0; pageIndex < INGEST_HISTORY_MAX_PAGES; pageIndex += 1) {
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error('Session Ingest history exceeded the admin read budget');
-    const readPage = (limit: number) =>
-      fetchSessionMessagesPage(sessionId, userId, {
+    let pageReads = 0;
+    const readPage = (limit: number) => {
+      pageReads += 1;
+      return fetchSessionMessagesPage(sessionId, userId, {
         limit,
         budgetMs: Math.max(0, deadlineAt - Date.now()),
         ...(before === undefined ? {} : { before }),
       });
-    let result = await readPageWithRetry(() => readPage(pageLimit), deadlineAt);
+    };
+    let result = await readPageWithRetry(() => readPage(pageLimit), deadlineAt, 'session-ingest');
     // A typed retryable answer is the worker's own single-observation refusal,
     // not a verdict on the stored page; replay it once while the deadline holds.
     // The page read ran over the DO's budget, so a smaller page is the retry
-    // that can actually succeed.
+    // that can actually succeed. One page gets one replay: when the thrown read
+    // already used it, this answer must not buy a third read.
     if (
       result?.history != null &&
       'kind' in result.history &&
       result.history.kind === 'retryable_failure' &&
+      pageReads === 1 &&
       (await pauseBeforeReplay(deadlineAt))
     ) {
       pageLimit = Math.max(INGEST_HISTORY_MIN_PAGE_LIMIT, Math.floor(pageLimit / 2));

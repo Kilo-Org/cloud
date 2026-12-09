@@ -83,7 +83,8 @@ export async function fetchCloudAgentSessionHistory(input: {
           input.organizationId ?? undefined,
           { deadlineAt }
         ),
-      deadlineAt
+      deadlineAt,
+      'cloud-agent'
     );
     if (wirePage === null) {
       if (pageIndex === 0) return null;

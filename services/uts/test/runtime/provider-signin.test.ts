@@ -2,7 +2,7 @@ import { createExecutionContext } from 'cloudflare:test';
 import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
-import { sealedReturnPath } from '../../src/signin/device/continuation';
+import { newContinuation, sealedReturnPath } from '../../src/signin/device/continuation';
 import { approvalSession, handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
@@ -2971,6 +2971,118 @@ describe('email routes', () => {
       }),
       deviceDeps(device.deps)
     );
+    expect(await page.text()).toContain(
+      '<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>'
+    );
+  });
+
+  it('recovers the device flow after an unverified OAuth callback in a cookie-free browser', async () => {
+    const deviceFlow = newContinuation('BCDFGHJK');
+    const otherFlow = newContinuation('GHJKBCDF');
+    const deviceCookies = `${cookiePair(otherFlow.cookie)}; ${cookiePair(deviceFlow.cookie)}`;
+    const email = 'person@example.test';
+    const mail: SignInEmail[] = [];
+    const session = signedIn();
+    let stored = '';
+    const { methods } = methodsWith(
+      {
+        readFlow: async () => ({
+          intent: 'sign_in',
+          returnTo: deviceFlow.location,
+          connection: null,
+          organization: null,
+          appOrganizationId: null,
+        }),
+        localSignInOwner: async () => undefined,
+        startEmail: async input => {
+          stored = input.returnTo;
+          return { outcome: 'stored', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+        },
+        completeEmailLink: async input =>
+          input.binderHash === null && input.otherBrowser
+            ? { outcome: 'signed_in', returnTo: stored, signedIn: session }
+            : { outcome: 'invalid_link' },
+      },
+      mail
+    );
+
+    const state = 'S'.repeat(43);
+    const binderName = flowCookieName(await sha256(state));
+    const callback = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${binderName}=${'B'.repeat(43)}; ${deviceCookies}` },
+      }),
+      { ...methods, resolve: async () => ({ outcome: 'mailbox_unverified' }) },
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'g-1',
+          email: null,
+          emailProven: false,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(callback.status).toBe(409);
+    expect(callback.headers.get('Location')).toBeNull();
+    const recovery = await callback.text();
+    expect(recovery).toContain('action="/signin/email/start"');
+    expect(recovery).not.toMatch(/BCDF-?GHJK|continuation=/i);
+    const returnTo = /name="return_to" value="([^"]+)"/.exec(recovery)?.[1] ?? '';
+    expect(returnTo).toBe(deviceFlow.location);
+
+    const startPath = '/signin/email/start';
+    const start = post(
+      startPath,
+      new URLSearchParams({
+        email,
+        route: 'email',
+        return_to: returnTo,
+        device_code: '',
+      }).toString(),
+      ISSUER,
+      '192.0.2.12'
+    );
+    start.headers.set('Cookie', deviceCookies);
+    expect((await handleEmailRequest(start, startPath, methods))?.status).toBe(200);
+    expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(stored).not.toMatch(/BCDF-?GHJK/i);
+    const linkPath = '/signin/email/link';
+    const link = new URL(mail[0].link);
+    const token = new URLSearchParams(link.hash.slice(1)).get('t') ?? '';
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(link.href).toBe(`${ISSUER}${linkPath}#t=${token}`);
+
+    const confirmed = await handleEmailRequest(
+      post(
+        linkPath,
+        new URLSearchParams({ step: 'confirm', token, other_browser: 'confirmed' }).toString()
+      ),
+      linkPath,
+      methods
+    );
+    expect(confirmed?.status).toBe(303);
+    const location = confirmed?.headers.get('Location') ?? '';
+    expect(location).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+    expect(location).not.toBe(deviceFlow.location);
+    const page = await handleDevicePage(
+      new Request(`${ISSUER}${location}`, {
+        headers: {
+          Cookie: setCookies(confirmed ?? new Response())
+            .map(cookiePair)
+            .join('; '),
+        },
+      }),
+      deviceDeps(
+        fakeSignIn({
+          readSession: async () => ({ ...session, authTime: new Date(), amr: ['email_link'] }),
+        }).deps
+      )
+    );
+    expect(page.status).toBe(200);
     expect(await page.text()).toContain(
       '<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>'
     );

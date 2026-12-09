@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Xa existe unha conta con este enderezo de correo que usa outro método de inicio de sesión. Proba outro método ou usa «$t(login.moreSignInOptions)».",
+    "emailUnverified": "Para rematar de transferir a túa conta, confirma o seu enderezo de correo iniciando sesión por correo electrónico ou no navegador.",
     "ssoError": "A túa organización require SSO. Usa \"$t(login.moreSignInOptions)\".",
     "blocked": "Esta conta bloqueouse. Contacta co servizo de asistencia.",
     "signupRateLimited": "Demasiados intentos. Téntao de novo máis tarde.",

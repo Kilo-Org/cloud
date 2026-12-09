@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Det finns redan ett konto med den här e-postadressen som använder en annan inloggningsmetod. Prova en annan metod eller välj ”$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Bekräfta kontots e-postadress genom att logga in med e-post eller i din webbläsare för att slutföra flytten av ditt konto.",
     "ssoError": "Din organisation kräver SSO. Välj ”$t(login.moreSignInOptions)”.",
     "blocked": "Det här kontot har blockerats. Kontakta supporten.",
     "signupRateLimited": "För många försök. Försök igen senare.",

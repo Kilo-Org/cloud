@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Bu e-posta adresiyle farklı bir yöntemle oturum açılan bir hesap zaten var. Başka bir yöntem dene veya '$t(login.moreSignInOptions)' seçeneğini kullan.",
+    "emailUnverified": "Hesabını taşıma işlemini tamamlamak için e-postayla veya tarayıcından oturum açarak hesabının e-posta adresini doğrula.",
     "ssoError": "Kuruluşun SSO gerektiriyor. '$t(login.moreSignInOptions)' seçeneğini kullan.",
     "blocked": "Bu hesap engellendi. Lütfen destek ekibiyle iletişime geç.",
     "signupRateLimited": "Çok fazla deneme yapıldı. Lütfen daha sonra tekrar dene.",

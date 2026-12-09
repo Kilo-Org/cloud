@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Akaunti yenye barua pepe hii tayari ipo kwa njia nyingine ya kuingia. Jaribu njia nyingine au tumia '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Ili ukamilishe uhamishaji wa akaunti yako, thibitisha anwani ya barua pepe ya akaunti kwa kuingia kwa barua pepe au kupitia kivinjari chako.",
     "ssoError": "Shirika lako linahitaji SSO. Tumia '$t(login.moreSignInOptions)'.",
     "blocked": "Akaunti hii imezuiwa. Tafadhali wasiliana na huduma kwa wateja.",
     "signupRateLimited": "Majaribio mengi mno. Tafadhali jaribu tena baadaye.",

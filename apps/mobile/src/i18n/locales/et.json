@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Selle e-posti aadressiga konto on juba olemas, kuid kasutab teist sisselogimisviisi. Proovi teist viisi või kasuta valikut „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Konto üleviimise lõpuleviimiseks kinnita oma konto e-posti aadress, logides sisse e-posti teel või brauseris.",
     "ssoError": "Sinu organisatsioon nõuab SSO-d. Kasuta valikut „$t(login.moreSignInOptions)“.",
     "blocked": "See konto on blokeeritud. Võta ühendust toega.",
     "signupRateLimited": "Liiga palju katseid. Proovi hiljem uuesti.",

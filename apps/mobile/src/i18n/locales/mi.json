@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "He pūkete kē mō tēnei wāhitau īmēra e whakamahi ana i tētahi atu tikanga takiuru. Whakamātauhia tētahi atu tikanga, whakamahia rānei '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Hei whakaoti i te whakawhiti i tō pūkete, takiuru mā te īmēra, mā tō pūtirotiro rānei hei whakaū i te wāhitau īmēra o tō pūkete.",
     "ssoError": "Me whakamahi i te SSO mō tō whakahaere. Whakamahia '$t(login.moreSignInOptions)'.",
     "blocked": "Kua āraia tēnei pūkete. Whakapā atu ki te rōpū tautoko.",
     "signupRateLimited": "He nui rawa ngā whakamātau. Whakamātau anō ā muri ake.",

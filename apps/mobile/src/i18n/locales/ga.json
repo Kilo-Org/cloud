@@ -4085,6 +4085,7 @@
   },
   "authErrors": {
     "differentOauth": "Tá cuntas ann cheana leis an seoladh ríomhphoist seo agus modh eile sínithe isteach in úsáid aige. Bain triail as modh eile nó úsáid '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Chun aistriú do chuntais a chríochnú, sínigh isteach trí ríomhphost nó i do bhrabhsálaí chun seoladh ríomhphoist do chuntais a dheimhniú.",
     "ssoError": "Éilíonn d'eagraíocht SSO. Úsáid '$t(login.moreSignInOptions)'.",
     "blocked": "Cuireadh bac ar an gcuntas seo. Déan teagmháil leis an bhfoireann tacaíochta.",
     "signupRateLimited": "An iomarca iarrachtaí. Bain triail as arís níos déanaí le do thoil.",

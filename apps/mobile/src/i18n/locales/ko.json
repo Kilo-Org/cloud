@@ -3810,6 +3810,7 @@
   },
   "authErrors": {
     "differentOauth": "이 이메일 주소로 다른 로그인 방식을 사용하는 계정이 이미 있습니다. 다른 방식을 시도하거나 '$t(login.moreSignInOptions)' 항목을 선택하세요.",
+    "emailUnverified": "계정 이전을 완료하려면 이메일로 로그인하거나 브라우저에서 로그인해 계정의 이메일 주소를 확인하세요.",
     "ssoError": "소속 조직에서는 SSO 로그인을 사용해야 합니다. '$t(login.moreSignInOptions)' 항목을 선택하세요.",
     "blocked": "이 계정은 차단되었습니다. 지원팀에 문의하세요.",
     "signupRateLimited": "시도 횟수가 너무 많습니다. 잠시 후 다시 시도하세요.",

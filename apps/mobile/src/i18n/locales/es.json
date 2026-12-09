@@ -3945,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "Ya existe una cuenta con esta dirección de correo, pero con otro método de inicio de sesión. Prueba otro método o usa «$t(login.moreSignInOptions)».",
+    "emailUnverified": "Para completar la migración de tu cuenta, confirma su dirección de correo iniciando sesión por correo electrónico o desde el navegador.",
     "ssoError": "Tu organización exige el inicio de sesión único (SSO). Usa «$t(login.moreSignInOptions)».",
     "blocked": "Esta cuenta está bloqueada. Contacta con el equipo de asistencia.",
     "signupRateLimited": "Demasiados intentos. Inténtalo de nuevo más tarde.",

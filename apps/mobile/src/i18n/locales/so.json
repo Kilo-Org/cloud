@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Akoon leh cinwaankan iimaylka ayaa hore u jiray, wuxuuna isticmaalaa hab kale oo soo gelitaan ah. Isku day hab kale ama isticmaal '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Si aad u dhammaystirto wareejinta akoonkaaga, ku soo gal iimayl ama biraawsarkaaga si aad u xaqiijiso cinwaanka iimaylka ee akoonkaaga.",
     "ssoError": "Ururkaaga waxa uu u baahan yahay SSO. Isticmaal '$t(login.moreSignInOptions)'.",
     "blocked": "Akoonkan waa la xannibay. Fadlan la xiriir taageerada.",
     "signupRateLimited": "Isku dayo aad u badan. Fadlan mar kale isku day waqti dambe.",

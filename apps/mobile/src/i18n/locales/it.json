@@ -3945,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "Esiste già un account con questa email e un metodo di accesso diverso. Prova un altro metodo oppure usa \"$t(login.moreSignInOptions)\".",
+    "emailUnverified": "Per completare il trasferimento dell’account, conferma il suo indirizzo email accedendo via email o dal browser.",
     "ssoError": "La tua organizzazione richiede l'accesso tramite SSO. Usa «$t(login.moreSignInOptions)».",
     "blocked": "Questo account è stato bloccato. Contatta l'assistenza.",
     "signupRateLimited": "Troppi tentativi. Riprova più tardi.",

@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Herregni teessoo imeelii kana qabu mala seensaa biraatiin duraan jira. Mala biraa yaali ykn '$t(login.moreSignInOptions)' fayyadami.",
+    "emailUnverified": "Herrega kee dabarsuu xumuruuf, imeeliin yookaan biraawzarii kee keessatti seeniitii teessoo imeelii herrega keetii mirkaneessi.",
     "ssoError": "Dhaabbanni kee SSO barbaada. '$t(login.moreSignInOptions)' fayyadami.",
     "blocked": "Herregni kun dhorkameera. Garee gargaarsaa qunnami.",
     "signupRateLimited": "Yaallii baay'ee godhame. Booda irra deebi'ii yaali.",

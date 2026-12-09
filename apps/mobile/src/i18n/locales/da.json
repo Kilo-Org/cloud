@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Der findes allerede en konto med denne e-mailadresse, som bruger en anden loginmetode. Prøv en anden metode, eller vælg '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Bekræft din kontos e-mailadresse ved at logge ind med e-mail eller i din browser for at færdiggøre flytningen af din konto.",
     "ssoError": "Din organisation kræver SSO. Brug '$t(login.moreSignInOptions)'.",
     "blocked": "Denne konto er blokeret. Kontakt support.",
     "signupRateLimited": "For mange forsøg. Prøv igen senere.",

@@ -3945,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "Ar šo e-pasta adresi jau ir izveidots konts, kurā izmanto citu pierakstīšanās veidu. Izmēģini citu veidu vai izvēlies “$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Lai pabeigtu konta pārcelšanu, pieraksties ar e-pastu vai pārlūkprogrammā un apstiprini sava konta e-pasta adresi.",
     "ssoError": "Tava organizācija pieprasa SSO. Izvēlies “$t(login.moreSignInOptions)”.",
     "blocked": "Šis konts ir bloķēts. Sazinies ar atbalsta dienestu.",
     "signupRateLimited": "Pārāk daudz mēģinājumu. Mēģini vēlreiz vēlāk.",

@@ -3818,6 +3818,7 @@
   },
   "authErrors": {
     "differentOauth": "Àkọọ́lẹ̀ kan tó ní iméèlì yìí ti wà tẹ́lẹ̀ pẹ̀lú ọ̀nà ìwọlé tó yàtọ̀. Gbìyànjú ọ̀nà mìíràn tàbí lo '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Láti parí gbígbé àkọọ́lẹ̀ rẹ lọ, wọlé pẹ̀lú iméèlì tàbí nínú ẹ̀rọ aṣàwákiri rẹ láti fi ìdí àdírẹ́sì iméèlì àkọọ́lẹ̀ rẹ múlẹ̀.",
     "ssoError": "Àjọ rẹ gbọ́dọ̀ lo SSO. Lo '$t(login.moreSignInOptions)'.",
     "blocked": "A ti dènà àkọọ́lẹ̀ yìí. Jọ̀wọ́ kàn sí ẹgbẹ́ ìrànlọ́wọ́.",
     "signupRateLimited": "Àwọn ìgbìyànjú pọ̀ jù. Jọ̀wọ́ tún gbìyànjú nígbà mìíràn.",

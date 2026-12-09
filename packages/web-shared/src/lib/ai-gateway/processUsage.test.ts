@@ -1955,6 +1955,53 @@ describe('logMicrodollarUsage', () => {
     });
   });
 
+  test('stores client_request_id when the client sent x-kilo-request', async () => {
+    const user = await insertTestUser({
+      id: 'test-log-user-client-request',
+      microdollars_used: 0,
+      google_user_email: 'client-request-test@example.com',
+    });
+
+    const usageStats: MicrodollarUsageStats = {
+      ...BASE_USAGE_STATS,
+      messageId: 'test-msg-client-request',
+    };
+
+    const usageContext: MicrodollarUsageContext = {
+      ...createBaseUsageContext(user),
+      clientRequestId: 'req-abc-123',
+    };
+
+    await logMicrodollarUsage(usageStats, usageContext);
+
+    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
+      where: eq(microdollar_usage_metadata.message_id, 'test-msg-client-request'),
+    });
+    expect(metadataRecord).toBeTruthy();
+    expect(metadataRecord?.client_request_id).toBe('req-abc-123');
+  });
+
+  test('leaves client_request_id null when the client sent no x-kilo-request', async () => {
+    const user = await insertTestUser({
+      id: 'test-log-user-no-client-request',
+      microdollars_used: 0,
+      google_user_email: 'no-client-request-test@example.com',
+    });
+
+    const usageStats: MicrodollarUsageStats = {
+      ...BASE_USAGE_STATS,
+      messageId: 'test-msg-no-client-request',
+    };
+
+    await logMicrodollarUsage(usageStats, createBaseUsageContext(user));
+
+    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
+      where: eq(microdollar_usage_metadata.message_id, 'test-msg-no-client-request'),
+    });
+    expect(metadataRecord).toBeTruthy();
+    expect(metadataRecord?.client_request_id).toBeNull();
+  });
+
   test('stores the usage and metadata rows under the id chosen before the request', async () => {
     const user = await insertTestUser({ microdollars_used: 0 });
     const usageId = crypto.randomUUID();

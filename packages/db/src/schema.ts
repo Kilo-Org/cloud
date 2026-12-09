@@ -3250,6 +3250,7 @@ export const microdollar_usage_metadata = pgTable(
     machine_id: text(),
     feature_id: integer(),
     session_id: text(),
+    client_request_id: text(),
     mode_id: integer(),
     auto_model_id: integer(),
     reasoning_setting_id: integer(),

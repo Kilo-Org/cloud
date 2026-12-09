@@ -97,6 +97,9 @@ const UsageMetadataSchema = z.object({
   machine_id: z.string().nullable(),
   feature: z.string().nullable(),
   session_id: z.string().nullable(),
+  // Additive like system_prompt_kind: older senders omit it. The client's
+  // per-message id from `x-kilo-request`, joinable to PostHog parentMessageID.
+  client_request_id: z.string().nullable().default(null),
   mode: z.string().nullable(),
   auto_model: z.string().nullable(),
   // Like bouncer_usage_event, older gateway senders omit this additive field.

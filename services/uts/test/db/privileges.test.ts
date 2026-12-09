@@ -1458,17 +1458,32 @@ describe('relation privileges', () => {
 
   it('lets the import role clear a device organization proof', async () => {
     const admin = await db.connect();
-    const result = await admin.query<{
-      importer: boolean;
-      app: boolean;
-    }>(
-      `SELECT
-         bool_and(has_column_privilege('uts_import', 'uts.device_codes', column_name, 'UPDATE')) AS importer,
-         bool_and(has_column_privilege('uts_app', 'uts.device_codes', column_name, 'UPDATE')) AS app
-       FROM unnest(ARRAY['selected_sso_connection', 'selected_sso_organization',
-         'selected_sso_activation']) AS column_name`
+    const result = await admin.query<{ grantee: string; column_name: string }>(
+      `SELECT grantee.rolname::text AS grantee, attribute.attname::text AS column_name
+       FROM pg_attribute AS attribute
+       JOIN pg_class AS class ON class.oid = attribute.attrelid
+       JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
+       CROSS JOIN LATERAL aclexplode(attribute.attacl) AS acl
+       JOIN pg_roles AS grantee ON grantee.oid = acl.grantee
+       WHERE namespace.nspname = 'uts'
+         AND class.relname = 'device_codes'
+         AND attribute.attname IN (
+           'selected_sso_connection',
+           'selected_sso_organization',
+           'selected_sso_activation'
+         )
+         AND acl.privilege_type = 'UPDATE'
+         AND grantee.rolname IN ('uts_import', 'uts_app')
+       ORDER BY grantee, column_name`
     );
-    expect(result.rows).toEqual([{ importer: true, app: true }]);
+    expect(result.rows).toEqual([
+      { grantee: 'uts_app', column_name: 'selected_sso_activation' },
+      { grantee: 'uts_app', column_name: 'selected_sso_connection' },
+      { grantee: 'uts_app', column_name: 'selected_sso_organization' },
+      { grantee: 'uts_import', column_name: 'selected_sso_activation' },
+      { grantee: 'uts_import', column_name: 'selected_sso_connection' },
+      { grantee: 'uts_import', column_name: 'selected_sso_organization' },
+    ]);
   });
 });
 

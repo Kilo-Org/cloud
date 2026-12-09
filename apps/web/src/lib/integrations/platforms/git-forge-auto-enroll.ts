@@ -186,7 +186,7 @@ function orphanField(record: OrphanRecord): string {
 
 async function recordOrphan(redis: Redis, record: OrphanRecord): Promise<void> {
   try {
-    await redis.hset(ORPHANS_KEY, orphanField(record), JSON.stringify(record));
+    await redis.hset(ORPHANS_KEY, { [orphanField(record)]: JSON.stringify(record) });
     await redis.expire(ORPHANS_KEY, ORPHAN_TTL_SECONDS);
   } catch {
     logAutoEnrollEvent('git_forge_auto_enroll.orphan_unrecorded', {
@@ -258,7 +258,7 @@ async function drainOrphans(redis: Redis, deadlineAt: number): Promise<void> {
   for (const field of fields.slice(0, MAX_ORPHANS_PER_PASS)) {
     if (Date.now() >= deadlineAt) return;
     try {
-      const raw = await redis.hget(ORPHANS_KEY, field);
+      const raw = await redis.hget<string>(ORPHANS_KEY, field);
       if (raw === null) continue;
       let parsed: unknown;
       try {

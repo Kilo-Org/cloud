@@ -43,7 +43,8 @@ const mockEndCodeReviewGrant =
 const mockRedisSet =
   jestGlobals.fn<(key: string, value: string, options: unknown) => Promise<'OK' | null>>();
 const mockRedisGet = jestGlobals.fn<(key: string) => Promise<string | null>>();
-const mockHset = jestGlobals.fn<(key: string, field: string, value: string) => Promise<number>>();
+const mockHset =
+  jestGlobals.fn<(key: string, kv: Record<string, string>) => Promise<number>>();
 const mockExpire = jestGlobals.fn<(key: string, seconds: number) => Promise<number>>();
 const mockHkeys = jestGlobals.fn<(key: string) => Promise<string[]>>();
 const mockHget = jestGlobals.fn<(key: string, field: string) => Promise<string | null>>();
@@ -424,8 +425,9 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     await scheduleGitForgeAutoEnroll({ user: manager, headersList: headers() });
 
     const field = `bitbucketWorkspace:${organizationId}:${minted}`;
-    expect(mockHset).toHaveBeenCalledWith(ORPHANS_KEY, field, expect.any(String));
-    expect(JSON.parse(mockHset.mock.calls[0][2])).toMatchObject({
+    expect(mockHset).toHaveBeenCalledWith(ORPHANS_KEY, { [field]: expect.any(String) });
+    const orphanValue = mockHset.mock.calls[0][1][field];
+    expect(JSON.parse(orphanValue)).toMatchObject({
       platform: 'bitbucketWorkspace',
       organizationId,
       integrationId,
@@ -434,7 +436,7 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     });
 
     mockHkeys.mockResolvedValue([field]);
-    mockHget.mockResolvedValue(mockHset.mock.calls[0][2]);
+    mockHget.mockResolvedValue(orphanValue);
     const other = await insertTestUser();
     await scheduleGitForgeAutoEnroll({ user: other, headersList: headers() });
 

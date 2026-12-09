@@ -391,25 +391,82 @@ function describeUnservableReason(reason: RequestLogKiloCreditsFallbackReason): 
 }
 
 /**
- * The clause that says why falling back to Kilo credits was allowed, for "because ...". Records
- * written before auto models were exempt carry no source and read as the organization's setting.
+ * The same details render for organization and personal request logs, so the setting is named after
+ * the record's owner; a record without a readable owner type gets neutral wording.
  */
-export function kiloCreditsFallbackBecause(source: string | undefined): string {
+function fallbackOwnerWording(ownerType: string | null | undefined): {
+  scope: string;
+  allows: string;
+} {
+  switch (ownerType) {
+    case 'organization':
+      return { scope: 'for this organization', allows: 'The organization allows' };
+    case 'user':
+      return { scope: 'for your account', allows: 'Your account allows' };
+    default:
+      return { scope: "in the owner's settings", allows: "The owner's setting allows" };
+  }
+}
+
+/** Where the fall-back-to-Kilo-credits setting lives, such as "for this organization". */
+export function kiloCreditsFallbackScope(ownerType: string | null | undefined): string {
+  return fallbackOwnerWording(ownerType).scope;
+}
+
+/**
+ * The clause that says why falling back to Kilo credits was allowed, for "because ...". Records
+ * written before auto models were exempt carry no source and read as the owner's setting.
+ */
+export function kiloCreditsFallbackBecause(
+  source: string | undefined,
+  ownerType?: string | null
+): string {
   return source === 'auto-model'
     ? 'auto models always fall back to Kilo credits'
-    : 'falling back is on for this organization';
+    : `falling back is on ${kiloCreditsFallbackScope(ownerType)}`;
+}
+
+/** What a failover attempt ran on, which is not a BYOK key for a ChatGPT or Claude billing attempt. */
+export function attemptRouteNoun(attempt: Pick<RequestLogByokFailoverAttempt, 'provider_type'>): {
+  singular: string;
+  plural: string;
+} {
+  switch (attempt.provider_type) {
+    case 'openai-chatgpt':
+      return { singular: 'ChatGPT connection', plural: 'ChatGPT connections' };
+    case 'claude-billing':
+      return { singular: 'Claude organization link', plural: 'Claude organization links' };
+    default:
+      return { singular: 'BYOK key', plural: 'BYOK keys' };
+  }
+}
+
+/** "The BYOK key failed", "2 BYOK keys failed", or "2 routes failed" for a mix, before the fallback. */
+export function failedRoutesBeforeFallback(
+  attempts: readonly RequestLogByokFailoverAttempt[]
+): string {
+  const failed = attempts.filter(
+    attempt => attempt.outcome !== 'served' && !isKiloCreditsFallbackAttempt(attempt)
+  );
+  const nouns = new Set(failed.map(attempt => attemptRouteNoun(attempt).singular));
+  const [first] = failed;
+  if (failed.length === 1 && first) return `The ${attemptRouteNoun(first).singular} failed`;
+  if (nouns.size === 1 && first) return `${failed.length} ${attemptRouteNoun(first).plural} failed`;
+  return `${failed.length} routes failed`;
 }
 
 function describeKiloCreditsFallback(
   step: RequestLogRoutingStep,
-  fallbackSource: string | undefined
+  fallbackSource: string | undefined,
+  ownerType: string | null | undefined
 ): DescribedStep {
+  const owner = fallbackOwnerWording(ownerType);
   const reasons = (step.reasons ?? []).map(describeUnservableReason);
   const cause = `BYOK could not serve this request${reasons.length > 0 ? `: ${reasons.join('; ')}` : ''}.`;
   if (step.outcome === 'refused') {
     return {
       title: 'Kilo credits fallback',
-      detail: `${cause} Falling back to Kilo credits is off for this organization, so the request failed and Kilo credits were not used.`,
+      detail: `${cause} Falling back to Kilo credits is off ${owner.scope}, so the request failed and Kilo credits were not used.`,
       tone: 'rejected',
     };
   }
@@ -418,7 +475,7 @@ function describeKiloCreditsFallback(
     detail:
       fallbackSource === 'auto-model'
         ? `${cause} The request names an auto model, which always falls back to Kilo credits, so it continued on Kilo's route.`
-        : `${cause} The organization allows falling back to Kilo credits, so it continued on Kilo's route.`,
+        : `${cause} ${owner.allows} falling back to Kilo credits, so it continued on Kilo's route.`,
     tone: 'info',
   };
 }
@@ -469,10 +526,13 @@ export function describeStep(
   {
     failedOver = false,
     fallbackSource,
+    ownerType,
   }: {
     failedOver?: FailedOver;
     /** Why falling back to Kilo credits was allowed, from the routing record. */
     fallbackSource?: string;
+    /** The record's `owner_type`, which decides whose setting the fallback wording names. */
+    ownerType?: string | null;
   } = {}
 ): DescribedStep {
   const tone = toneOf(step.outcome);
@@ -523,7 +583,7 @@ export function describeStep(
     case 'partner':
       return { title: 'Direct provider', detail: describePartnerSkip(step), tone };
     case 'kilo-credits-fallback':
-      return describeKiloCreditsFallback(step, fallbackSource);
+      return describeKiloCreditsFallback(step, fallbackSource, ownerType);
     case 'kilo':
       return { title: 'Kilo credits', detail: describeKilo(step), tone };
     default:

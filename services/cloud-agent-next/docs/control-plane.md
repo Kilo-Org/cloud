@@ -1960,7 +1960,9 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 The EC2 host redirects workload HTTP and TLS traffic to its proxy. The proxy requests policy with
 proof tied to the current AWS instance and allocation. The Worker rechecks the owner connection
 and durable allocation before returning policy or allowing managed SCM. The Worker route owns
-credential redemption and request forwarding. See [AWS network access](aws-network-access.md).
+credential redemption and request forwarding. A GitHub GraphQL `POST` sends its JSON body, up to
+6 MiB, with the SCM decision because the `kgh2` policy inspects that body; every other SCM body
+stays on the proxy's upstream path. See [AWS network access](aws-network-access.md).
 
 **Intentionally denied**
 

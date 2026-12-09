@@ -60,6 +60,7 @@ function worktree(values: Partial<CloudAgentWorktree> = {}): CloudAgentWorktree 
   return {
     worktree_id: worktreeId,
     kilo_user_id: userId,
+    version: 1,
     organization_id: null,
     parent_worktree_id: null,
     base_branch: null,

@@ -558,4 +558,70 @@ describe('readSession refusals', () => {
       retryAfterSeconds: null,
     });
   });
+
+  function readAnswer(now: number, overrides: Record<string, number | string[]> = {}) {
+    return Response.json(
+      {
+        status: 'active',
+        session_id: '11111111-1111-4111-8111-111111111111',
+        subject: 'user-1',
+        auth_time: now - 60,
+        amr: ['sso', 'passkey'],
+        issued_at: now - 3600,
+        idle_expires_at: now + 3600,
+        expires_at: now + 7200,
+        ...overrides,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+
+  it('accepts a session whose in-place step-up moved auth_time past issued_at', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const fetchImpl = jest.fn(async () =>
+      readAnswer(now, { auth_time: now - 60, issued_at: now - 3600 })
+    );
+    await expect(clientWith('production', fetchImpl).readSession(HANDLE)).resolves.toEqual({
+      kind: 'ok',
+      value: {
+        session_id: '11111111-1111-4111-8111-111111111111',
+        subject: 'user-1',
+        auth_time: now - 60,
+        amr: ['sso', 'passkey'],
+        issued_at: now - 3600,
+        idle_expires_at: now + 3600,
+        expires_at: now + 7200,
+      },
+    });
+  });
+
+  it('rejects a session whose auth_time is past this clock beyond the skew', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const fetchImpl = jest.fn(async () =>
+      readAnswer(now, {
+        auth_time: now + 3600,
+        idle_expires_at: now + 7200,
+        expires_at: now + 10_800,
+      })
+    );
+    await expect(clientWith('production', fetchImpl).readSession(HANDLE)).resolves.toEqual({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+  });
+
+  it('rejects a session whose auth_time is past its idle deadline', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const fetchImpl = jest.fn(async () =>
+      readAnswer(now, { auth_time: now + 30, idle_expires_at: now, expires_at: now + 3600 })
+    );
+    await expect(clientWith('production', fetchImpl).readSession(HANDLE)).resolves.toEqual({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+  });
 });

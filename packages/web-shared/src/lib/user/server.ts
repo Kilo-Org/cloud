@@ -431,6 +431,9 @@ async function resolveUtsBrowserSession(
           : auth
       );
     }
+    const authTimeFromStepUp =
+      session.auth_time > session.issued_at ||
+      (session.amr.includes('passkey') && session.amr.length > 1);
     const auth = await validateUserAuthorization({
       kiloUserId: user.id,
       user,
@@ -442,6 +445,7 @@ async function resolveUtsBrowserSession(
         id: session.session_id,
         pepper,
         authenticatedAt: session.auth_time,
+        authTimeFromStepUp,
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
@@ -896,6 +900,7 @@ type GetAuthResponse =
       webSessionId?: undefined;
       webSessionPepper?: undefined;
       authenticatedAt?: undefined;
+      authTimeFromStepUp?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
        * Set when the request's browser session could not be checked: the request is neither
@@ -958,6 +963,8 @@ type GetAuthResponse =
       webSessionPepper?: string | null;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
+      /** True when `authenticatedAt` reflects a UTS passkey step-up rather than sign-in. */
+      authTimeFromStepUp?: boolean;
       /**
        * The WorkOS organization this browser session authenticated through,
        * recorded only when the session signed in through SSO. Server-only: it
@@ -986,9 +993,11 @@ type GetAuthResponse =
       /**
        * A verified interactive UTS user bearer's `amr`, for a receiver that resolves the target
        * organization after the gate: a personal token carries no organization, so the procedure
-       * that names one applies that organization's live SSO policy.
+       * that names one applies that organization's live SSO policy. `ssoOrganizationId` is the
+       * WorkOS organization the token signed through (`sso_org`), absent on a token minted
+       * before that provenance was recorded.
        */
-      utsInteractiveSso?: { amr: readonly string[] | undefined };
+      utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
       /** The organization the credential itself signs, in canonical spelling. */
       signedOrganizationId?: string;
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
@@ -1806,6 +1815,7 @@ async function resolveKiloApiBearer(
         organizationId,
         amr: claims.amr,
         tokenOrganizationId: organizationId,
+        ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
       }))
     ) {
       return bearerGateRefusal(403, 'sso_required', { error: 'access_denied' }, {});
@@ -1852,7 +1862,10 @@ async function resolveKiloApiBearer(
     userBearerFamily: 'uts',
     ...(actor === null &&
       isInteractiveUserUtsGrant(claims) && {
-        utsInteractiveSso: { amr: claims.amr },
+        utsInteractiveSso: {
+          amr: claims.amr,
+          ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+        },
       }),
     ...(organizationId !== null && { signedOrganizationId: organizationId }),
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
@@ -2342,6 +2355,7 @@ type UserAuthorizationRequest = {
     id?: string;
     pepper?: string | null;
     authenticatedAt?: number;
+    authTimeFromStepUp?: boolean;
     ssoSourceOrganizationId?: string;
   };
 };
@@ -2470,6 +2484,7 @@ async function validateUserAuthorization({
     webSessionId: webSession?.id,
     webSessionPepper: webSession?.pepper,
     authenticatedAt: webSession?.authenticatedAt,
+    authTimeFromStepUp: webSession?.authTimeFromStepUp,
     ssoSourceOrganizationId: webSession?.ssoSourceOrganizationId,
   };
 }

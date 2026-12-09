@@ -17,6 +17,7 @@ import {
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
+import { getOrganizationPaymentTrustMetadata } from './organization-billing';
 
 export async function isOrgAutoTopUpFeatureEnabled(organizationId: string): Promise<boolean> {
   return (
@@ -57,6 +58,7 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
   const amountLabel = formatCents(amountCents);
   const thresholdLabel = formatCents(thresholdCents);
   const client = await getStripeClient();
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId);
   const feeDeps = createOrgAutoTopUpFeeDeps(client);
   const prepared = await prepareTopUpCheckoutFee({
     flow: 'organization_auto_top_up_setup',
@@ -115,6 +117,7 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
           kiloUserId,
           organizationId,
           paid_credit_policy: paidCreditTerms,
+          ...trustMetadata,
         },
         prepared.commercialMetadata
       ),
@@ -127,6 +130,7 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
             amountCents: String(amountCents),
             paid_credit_policy: paidCreditTerms,
             thresholdCents: String(thresholdCents),
+            ...trustMetadata,
           },
           prepared.commercialMetadata
         ),

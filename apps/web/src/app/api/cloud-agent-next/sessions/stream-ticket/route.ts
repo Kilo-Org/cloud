@@ -13,6 +13,7 @@ import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 const streamTicketSchema = z.object({
   cloudAgentSessionId: z.string().min(1),
@@ -126,6 +127,26 @@ async function postStreamTicketHandler(request: Request) {
         },
         { status: 403 }
       );
+    }
+
+    // Ownership and current membership come first, so a caller outside the organization learns
+    // only that the session is not theirs and never reads the organization's SSO policy. Only a
+    // caller the organization already admitted answers to its live SSO policy before either a
+    // UTS entry ticket or a legacy stream ticket is minted. A policy read that fails is
+    // retryable, never open.
+    if (organizationId !== undefined) {
+      try {
+        await assertOrganizationSso(auth, organizationId);
+      } catch (error) {
+        if (!(error instanceof TRPCError)) throw error;
+        return NextResponse.json(
+          { error: error.message },
+          {
+            status: error.code === 'FORBIDDEN' ? 403 : 503,
+            headers: { 'Cache-Control': 'no-store' },
+          }
+        );
+      }
     }
 
     try {

@@ -1,5 +1,6 @@
 import { GET, maxDuration } from './route';
 import { runGitForgeGrantsBackfill } from '@/lib/backfills/git-forge-grants';
+import { drainBitbucketAutoEnrollOrphans } from '@/lib/integrations/platforms/bitbucket/auto-enroll-orphans';
 
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
   readServerSecret: jest.fn(async () => 'synthetic-cron-secret'),
@@ -7,6 +8,10 @@ jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
 
 jest.mock('@/lib/backfills/git-forge-grants', () => ({
   runGitForgeGrantsBackfill: jest.fn(),
+}));
+
+jest.mock('@/lib/integrations/platforms/bitbucket/auto-enroll-orphans', () => ({
+  drainBitbucketAutoEnrollOrphans: jest.fn(),
 }));
 
 const validAuthorization = ['Bearer', 'synthetic-cron-secret'].join(' ');
@@ -27,6 +32,11 @@ const originalFlag = process.env.UTS_FORGE_GRANT_BACKFILL;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(drainBitbucketAutoEnrollOrphans).mockResolvedValue({
+    scanned: 0,
+    retired: 0,
+    skipped: 0,
+  });
   delete process.env.UTS_FORGE_GRANT_BACKFILL;
 });
 
@@ -58,6 +68,8 @@ it('answers a skipped run while the flag is off', async () => {
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ skipped: true, reason: 'disabled' });
   expect(runGitForgeGrantsBackfill).not.toHaveBeenCalled();
+  // Orphan cleanup is independent of the backfill switch.
+  expect(drainBitbucketAutoEnrollOrphans).toHaveBeenCalledTimes(1);
 });
 
 it('runs the backfill and returns its per-forge summary while the flag is on', async () => {
@@ -70,6 +82,7 @@ it('runs the backfill and returns its per-forge summary while the flag is on', a
   expect(response.headers.get('Cache-Control')).toBe('no-store');
   expect(await response.json()).toEqual({ skipped: false, summary });
   expect(runGitForgeGrantsBackfill).toHaveBeenCalledTimes(1);
+  expect(drainBitbucketAutoEnrollOrphans).toHaveBeenCalledTimes(1);
 });
 
 it('reports a failed pass without leaking the error', async () => {

@@ -4,11 +4,16 @@ import {
   UTS_SSO_START_PATH,
 } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
-import { approvalSession } from '../device/verification';
+import {
+  type DeviceRenewalBinding,
+  approvalSession,
+  deviceRenewalReturnTo,
+} from '../device/continuation';
 import {
   type SignInMethods,
   beginFlow,
   cancelledFlowPage,
+  deviceRecoveryOfRequest,
   finishFlow,
   readForm,
   returnPathOf,
@@ -33,7 +38,11 @@ export async function startSso(
   email: string,
   returnTo: string,
   /** The device approval's binding, when this start came from its always-offered SSO recovery. */
-  deviceRecoveryApprovalSession: string | null = null
+  deviceRecoveryApprovalSession: string | null = null,
+  /** The initiating account and session of an automatic device renewal; null for a form's start. */
+  deviceRenewal: DeviceRenewalBinding | null = null,
+  /** The page a failed start returns to when the stored path would keep no device continuation. */
+  failureReturnTo: string | null = null
 ): Promise<Response> {
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
   return await beginFlow(
@@ -41,12 +50,15 @@ export async function startSso(
     methods,
     'workos',
     {
-      returnTo,
+      // The binding lives only in the flow row, so no browser cookie can drop it.
+      returnTo: deviceRenewal === null ? returnTo : deviceRenewalReturnTo(returnTo, deviceRenewal),
       intent: form.get('intent'),
       gatePass: form.get('gate_pass'),
       ssoDomain: email.split('@')[1],
       answer: 'page',
       deviceRecoveryApprovalSession,
+      clearDeviceCode: deviceRenewal !== null,
+      failureReturnTo,
     },
     ({ state }, connection) =>
       connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)
@@ -164,7 +176,13 @@ export async function handleSsoRequest(
     return finishFlow(request, methods, 'workos', params.get('state'), null);
   }
   if (params.get('error') !== null || code === null) {
-    return await cancelledFlowPage(params.get('state'), 'The single sign-on was not completed.');
+    const recovery = await deviceRecoveryOfRequest(request, methods, params.get('state'));
+    return await cancelledFlowPage(
+      params.get('state'),
+      'The single sign-on was not completed.',
+      null,
+      recovery
+    );
   }
   return await finishFlow(request, methods, 'workos', params.get('state'), () =>
     workosIdentity(sso.endpoints.token, sso.clientId, sso.apiKey, code)

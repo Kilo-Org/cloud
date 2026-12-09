@@ -87,6 +87,7 @@ beforeAll(async () => {
       claimed_until timestamptz
     );
     CREATE TABLE cloud_agent_worktrees (
+      version integer NOT NULL DEFAULT 1,
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
       organization_id uuid,

@@ -110,6 +110,57 @@ export async function queryAccessibleCloudAgentSession(
     : null;
 }
 
+export type AccessibleWorktree = {
+  worktreeId: string;
+  kiloUserId: string;
+  organizationId: string | null;
+};
+
+/**
+ * Authorizes one workspace from its own row, without a chat. The caller must be
+ * the exact owner in the exact personal or organization scope, with a live
+ * organization membership where the workspace is organization-scoped. Another
+ * member of the same organization is not the owner of this workspace. A
+ * workspace whose deletion has started is not accessible.
+ */
+export async function resolveWorktreeAccess(
+  db: SessionAccessDb,
+  query: { kiloUserId: string; worktreeId: string; organizationId: string | null }
+): Promise<AccessibleWorktree | null> {
+  const membershipJoin = organizationMembershipJoinCondition({
+    kiloUserId: query.kiloUserId,
+    organizationIdColumn: cloud_agent_worktrees.organization_id,
+  });
+  const [row] = await db
+    .select({
+      worktreeId: cloud_agent_worktrees.worktree_id,
+      kiloUserId: cloud_agent_worktrees.kilo_user_id,
+      organizationId: cloud_agent_worktrees.organization_id,
+    })
+    .from(cloud_agent_worktrees)
+    .leftJoin(organization_memberships, membershipJoin)
+    .leftJoin(organizations, activeOrganizationJoinCondition(cloud_agent_worktrees.organization_id))
+    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .leftJoin(
+      parentOrganizationMembershipsTable,
+      parentOrganizationMembershipJoinCondition(query.kiloUserId)
+    )
+    .where(
+      and(
+        eq(cloud_agent_worktrees.worktree_id, query.worktreeId),
+        eq(cloud_agent_worktrees.kilo_user_id, query.kiloUserId),
+        query.organizationId === null
+          ? isNull(cloud_agent_worktrees.organization_id)
+          : eq(cloud_agent_worktrees.organization_id, query.organizationId),
+        personalOrInheritedOrganizationCondition(cloud_agent_worktrees.organization_id),
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        isNull(cloud_agent_worktrees.deletion_completed_at)
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function queryPersonalRuntimeControlTarget(
   db: SessionAccessDb,
   kiloUserId: string,

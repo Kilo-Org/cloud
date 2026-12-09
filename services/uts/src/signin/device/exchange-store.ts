@@ -1,4 +1,8 @@
-import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsOrgRole,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -7,21 +11,28 @@ import { subjectNotRevoked } from '../../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../../db/client';
 import {
   accounts,
+  browserSessions,
   deviceCodes,
   deviceSessions,
+  gatePasses,
   refreshGrants,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
+import { deviceSessionSsoOrganization } from '../../grants/codes';
 import { endGrant } from '../../grants/end';
 import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
+import { orgScopeRefusal } from '../../scopes/policy';
 import {
   browserSessionSatisfiesOrgSsoById,
+  cliOrgAuthorityIsCurrent,
+  isCliOrgPermissionPolicy,
+  selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../../subjects/selected-sso';
@@ -70,6 +81,24 @@ async function subjectIsUnrevoked(tx: UtsDb, accountId: string, issued: SQL): Pr
 }
 
 /**
+ * The WorkOS organization the browser session behind the approving gate pass proved through SSO,
+ * or null. The device session the exchange writes inherits it, so the issued token and every
+ * refresh can carry `sso_org`.
+ */
+async function gatePassSsoOrganization(
+  tx: UtsDb,
+  gatePassId: string | null
+): Promise<string | null> {
+  if (gatePassId === null) return null;
+  const [row] = await tx
+    .select({ ssoOrganizationId: browserSessions.ssoOrganizationId })
+    .from(gatePasses)
+    .innerJoin(browserSessions, eq(browserSessions.id, gatePasses.browserSessionId))
+    .where(eq(gatePasses.id, gatePassId));
+  return row?.ssoOrganizationId ?? null;
+}
+
+/**
  * The device-exchange statement found an organization the pre-read could not answer for: the
  * approval committed after it. The caller rolls back, resolves the authority outside the
  * transaction and retries once, so a missing pre-read is never read as a personal grant.
@@ -110,6 +139,10 @@ export async function exchangeDeviceCode(
       accountId: code.accountId,
       gatePassId: code.gatePassId,
       scopes: code.scopes,
+      orgId: code.orgId,
+      selectedSsoConnection: code.selectedSsoConnection,
+      selectedSsoOrganization: code.selectedSsoOrganization,
+      selectedSsoActivation: code.selectedSsoActivation,
       authTime: code.authTime,
       amr: code.amr,
       grantId: code.grantId,
@@ -194,8 +227,6 @@ export async function exchangeDeviceCode(
   }
 
   if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
-  const chosen = selectTokenScopes(stored.scopes, input);
-  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses
   // the exchange even where the reset's sweep of approved codes is not visible on this row.
@@ -207,8 +238,42 @@ export async function exchangeDeviceCode(
     .where(eq(accounts.id, accountId));
   if (account?.status !== 'active') return { outcome: 'invalid_grant', feedEntries: [] };
 
+  const orgId = stored.orgId;
+  let orgRole: UtsOrgRole | null = null;
+  if (orgId !== null) {
+    // The approval committed after the authority pre-read: roll back and resolve it again, so an
+    // organization-bound code is never redeemed as a personal grant.
+    if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, orgId, false);
+    const granted = await grantAuthority(tx, accountId, authority);
+    if (!granted.active) return { outcome: 'invalid_grant', feedEntries: [] };
+    orgRole = granted.role;
+    // A member whose role the requested scopes do not admit never mints, before the code is
+    // consumed or any grant or audit row is written.
+    if (orgScopeRefusal(stored.scopes, orgId, orgRole, utsScopeEntry) !== null)
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    const orgProof = {
+      connection: stored.selectedSsoConnection,
+      organization: stored.selectedSsoOrganization,
+    };
+    if (selectedOrgSsoRequirement(authority) === 'not_member')
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    // A CLI permission-policy grant keeps the strict single-connection predicate `/authorize`
+    // issues it under; every other organization grant needs the proof its policy requires.
+    const current = isCliOrgPermissionPolicy(clientId, orgId, stored.scopes)
+      ? cliOrgAuthorityIsCurrent(authority, orgProof)
+      : selectedOrgAuthorityIsCurrent(authority, orgProof);
+    if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
+  }
+  const chosen = selectTokenScopes(stored.scopes, input);
+  if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
+
   let refreshExpiresAt: string;
   let previous: Buffer | undefined;
+  // A retry reads the organization its device session recorded; the first exchange inherits it
+  // from the approving browser session through the gate pass.
+  const ssoOrganizationId = retry
+    ? await deviceSessionSsoOrganization(tx, grantId)
+    : await gatePassSsoOrganization(tx, stored.gatePassId);
   if (!retry) {
     await tx
       .update(code)
@@ -219,9 +284,11 @@ export async function exchangeDeviceCode(
       rows: [session],
     } = await tx.execute<{ id: string }>(sql`
       insert into ${s} (${col(s.accountId)}, ${col(s.clientClass)}, ${col(s.deviceLabel)}, ${col(s.platform)},
-        ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)})
+        ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)},
+        ${col(s.ssoOrganizationId)})
       values (${accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${authTime}, ${sql.param(amr)}::uts.auth_method[],
-        ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city}) returning ${s.id}
+        ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
+        ${ssoOrganizationId}) returning ${s.id}
     `);
     const idle = clientClass === 'desktop' ? sql`interval '30 days'` : sql`interval '60 days'`;
     const absolute =
@@ -231,9 +298,12 @@ export async function exchangeDeviceCode(
     } = await tx.execute<{ idle_expires_at: string }>(sql`
       insert into ${grant} (${col(grant.id)}, ${col(grant.accountId)}, ${col(grant.deviceSessionId)}, ${col(grant.clientId)},
         ${col(grant.clientClass)}, ${col(grant.tokenHash)}, ${col(grant.dpopJkt)}, ${col(grant.allowedScopes)},
-        ${col(grant.idleExpiresAt)}, ${col(grant.expiresAt)})
+        ${col(grant.orgId)}, ${col(grant.idleExpiresAt)}, ${col(grant.expiresAt)},
+        ${col(grant.selectedSsoConnection)}, ${col(grant.selectedSsoOrganization)}, ${col(grant.selectedSsoActivation)})
       values (${grantId}, ${accountId}, ${session.id}, ${clientId}, ${clientClass}, ${refresh}, ${jkt},
-        ${sql.param(stored.scopes)}::uts.scope_set, now() + ${idle}, now() + ${absolute}) returning ${grant.idleExpiresAt}
+        ${sql.param(stored.scopes)}::uts.scope_set, ${orgId}, now() + ${idle}, now() + ${absolute},
+        ${stored.selectedSsoConnection}, ${stored.selectedSsoOrganization}, ${stored.selectedSsoActivation})
+      returning ${grant.idleExpiresAt}
     `);
     await recordDeviceSignIn(tx, {
       accountId,
@@ -290,14 +360,16 @@ export async function exchangeDeviceCode(
       scopes: chosen.scopes,
       audiences: chosen.audiences,
       tokenLifetimeSeconds: 600,
+      org: orgId,
     }
   );
   return {
     outcome: 'issued',
     subjectId: accountId,
     grantId,
-    orgRole: null,
-    orgId: null,
+    orgRole,
+    orgId,
+    ssoOrganizationId,
     authTime: new Date(authTime),
     amr,
     tokenIds,
@@ -456,6 +528,8 @@ async function exchangeThirdPartyDeviceCode(
     subjectId: accountId,
     orgId,
     orgRole: role,
+    // The organization the approving browser session proved, which the family carries.
+    ssoOrganizationId: family.organization,
     authTime: new Date(authTime),
     amr,
     tokenIds,

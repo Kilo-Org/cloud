@@ -5,7 +5,7 @@ import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight'
 import type { GatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { admitEnkryptGuardrail } from './admission';
 
@@ -94,7 +94,7 @@ describe('admitEnkryptGuardrail', () => {
   );
 
   it('rejects when every input detector is log-only', async () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     const settings: OrganizationSettings = {
       kilo_encrypt: true,
       enkrypt: { input_guardrail: { enabled: true, detectors } },

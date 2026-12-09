@@ -207,6 +207,8 @@ export function createAuthMiddleware(
         c.set('token_pepper', undefined);
         c.set('uts_amr', decision.claims.amr);
         c.set('uts_interactive', isInteractiveUserUtsGrant(decision.claims));
+        c.set('uts_token_org', decision.claims.org);
+        c.set('uts_sso_org', decision.claims.sso_org);
         if (presented !== null) c.set('token', presented);
 
         logger.info('Request authenticated', {
@@ -268,6 +270,8 @@ export function createIdentityMiddleware(
             organizationId,
             amr: c.get('uts_amr'),
             interactive: c.get('uts_interactive') === true,
+            tokenOrganizationId: c.get('uts_token_org'),
+            ssoOrganizationId: c.get('uts_sso_org'),
           }
         : {
             credential,

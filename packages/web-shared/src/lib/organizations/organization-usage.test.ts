@@ -8,6 +8,7 @@ import {
   organizations,
   organization_memberships,
   organization_user_limits,
+  organization_seats_purchases,
   organization_user_usage,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1517,6 +1518,160 @@ describe('microdollars_used tracking', () => {
       await addUserToOrganization(child.id, member.id, 'member');
       return { member, parent, child };
     }
+
+    const TRIAL_ENDED = '2025-01-01T00:00:00.000Z';
+    const TRIAL_RUNNING = '2999-01-01T00:00:00.000Z';
+
+    // A child whose parent's trial end, paid purchases and SSO domain decide the family's trust.
+    async function familyChildOfParent(facts: {
+      freeTrialEndAt: string | null;
+      createdAt?: string;
+      paidMicrodollars?: number;
+      paidSeat?: { amountUsd: number; status: 'active' | 'trialing' | 'incomplete' };
+      ssoDomain?: string;
+    }) {
+      const owner = await insertTestUser();
+      const member = await insertTestUser();
+      const parent = await createTestOrganization('Parent Org', owner.id, 100_000);
+      const child = await createTestOrganization('Child Org', owner.id, 5_000, undefined, false);
+      await db
+        .update(organizations)
+        .set({
+          free_trial_end_at: facts.freeTrialEndAt,
+          ...(facts.createdAt ? { created_at: facts.createdAt } : {}),
+          ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
+        })
+        .where(eq(organizations.id, parent.id));
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      if (facts.paidMicrodollars) {
+        await db.insert(credit_transactions).values({
+          kilo_user_id: owner.id,
+          organization_id: parent.id,
+          amount_microdollars: facts.paidMicrodollars,
+          is_free: false,
+          description: 'Organization top-up',
+        });
+      }
+      if (facts.paidSeat) {
+        await db.insert(organization_seats_purchases).values({
+          organization_id: parent.id,
+          subscription_stripe_id: `sub_${crypto.randomUUID()}`,
+          seat_count: 3,
+          amount_usd: facts.paidSeat.amountUsd,
+          subscription_status: facts.paidSeat.status,
+          starts_at: TRIAL_ENDED,
+          expires_at: TRIAL_RUNNING,
+        });
+      }
+      await addUserToOrganization(child.id, member.id, 'member');
+      return { member, parent, child };
+    }
+
+    test('trusts a sub-organization of a parent that paid for credits', async () => {
+      const { member, parent, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        paidMicrodollars: 100_000,
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer).toMatchObject({
+        rootOrganizationId: parent.id,
+        trustedOrganization: true,
+      });
+    });
+
+    test('trusts a sub-organization of a parent that paid for seats', async () => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        paidSeat: { amountUsd: 180, status: 'active' },
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test('trusts a parent that bought seats during its trial', async () => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_RUNNING,
+        paidSeat: { amountUsd: 180, status: 'trialing' },
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test.each([
+      ['no charge', { amountUsd: 0, status: 'active' }],
+      ['an unpaid subscription', { amountUsd: 180, status: 'incomplete' }],
+    ] as const)('does not count a seat row with %s as payment', async (_name, paidSeat) => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        paidSeat: { ...paidSeat },
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(false);
+    });
+
+    test('reads an unset trial end as the standard trial length from creation', async () => {
+      const expired = await familyChildOfParent({
+        freeTrialEndAt: null,
+        createdAt: TRIAL_ENDED,
+        paidMicrodollars: 100_000,
+      });
+      const running = await familyChildOfParent({
+        freeTrialEndAt: null,
+        createdAt: new Date().toISOString(),
+        paidMicrodollars: 100_000,
+      });
+
+      const expiredResult = await getBalanceForOrganizationUser(
+        expired.child.id,
+        expired.member.id
+      );
+      const runningResult = await getBalanceForOrganizationUser(
+        running.child.id,
+        running.member.id
+      );
+
+      expect(expiredResult.payer?.bouncer?.trustedOrganization).toBe(true);
+      expect(runningResult.payer?.bouncer?.trustedOrganization).toBe(false);
+    });
+
+    test('trusts a parent that proved its domain with SSO without paid purchases', async () => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        ssoDomain: 'parent.example.com',
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test.each([
+      [
+        'a paid parent still in its trial',
+        { freeTrialEndAt: TRIAL_RUNNING, paidMicrodollars: 100_000 },
+      ],
+      ['a parent that has never paid and has no SSO domain', { freeTrialEndAt: TRIAL_ENDED }],
+    ] as const)('does not trust a sub-organization of %s', async (_name, facts) => {
+      const { member, parent, child } = await familyChildOfParent(facts);
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer).toMatchObject({
+        rootOrganizationId: parent.id,
+        trustedOrganization: false,
+      });
+    });
 
     test('reports a child organization as its parent with the family totals', async () => {
       const { member, parent, child } = await familyChild();

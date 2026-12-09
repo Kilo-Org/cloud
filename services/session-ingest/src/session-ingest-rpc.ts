@@ -16,7 +16,7 @@ import {
   sql,
   type SQL,
 } from 'drizzle-orm';
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
@@ -92,6 +92,8 @@ import {
   type CloudAgentWorkspacesPage,
   type CreateSessionForCloudAgentParams,
   type CreateSessionForCloudAgentResult,
+  type RegisterCloudAgentWorkspaceParams,
+  type RegisterCloudAgentWorkspaceResult,
   type DeleteSessionForCloudAgentParams,
   type GetCloudAgentRootSessionMessagesParams,
   type GetCloudAgentRootSessionMessagesResult,
@@ -137,6 +139,7 @@ import {
   isWorktreeSessionDeleting,
   WORKTREE_DELETING,
 } from './services/worktree-deletion';
+import { registerCloudAgentWorkspace } from './services/workspace-registration';
 import {
   assertHostedWorkspaceSessionDeletable as checkHostedWorkspaceSessionDeletable,
   deleteHostedWorkspaceSessionRows,
@@ -208,6 +211,24 @@ function worktreePersonalOrAccessibleOrganizationCondition() {
 
 /** A hosted caller's tenant; `undefined` for callers that may read every accessible tenant. */
 type Tenant = string | null | undefined;
+
+/** One workspace page entry with the exact timestamp its cursor is built from. */
+type WorkspaceListEntry = {
+  updatedAt: string;
+  updatedAtMicros: bigint;
+  item: CloudAgentWorkspaceSummary;
+};
+
+/**
+ * The exact microsecond key both list queries order by. The mapping uses the
+ * database value when present; a fixture without it falls back to the
+ * millisecond timestamp, which only affects tests.
+ */
+function workspaceUpdatedAtMicros(row: { updatedAtMicros?: string; updatedAt: string }): bigint {
+  return row.updatedAtMicros === undefined
+    ? BigInt(new Date(row.updatedAt).getTime()) * 1000n
+    : BigInt(row.updatedAtMicros);
+}
 
 /** Narrows a read to the caller's hosted tenant; `undefined` leaves every accessible tenant. */
 function tenantCondition(
@@ -391,6 +412,18 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   // binding can `.fetch()` against this entrypoint (not just call RPC methods).
   fetch(request: Request): Response | Promise<Response> {
     return app.fetch(request, this.env, this.ctx);
+  }
+
+  /**
+   * RPC method: register a workspace before its first chat. The worktree row
+   * and its initial placed runtime location are written in one transaction, so
+   * a zero-chat workspace can be deleted without missing runtime history.
+   */
+  async registerCloudAgentWorkspace(
+    params: RegisterCloudAgentWorkspaceParams
+  ): Promise<RegisterCloudAgentWorkspaceResult> {
+    this.#authorize();
+    return registerCloudAgentWorkspace(this.env, params);
   }
 
   /**
@@ -1106,6 +1139,20 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   ): Promise<CloudAgentWorkspacesPage> {
     const cursor = parsed.cursor ? decodeCloudAgentWorkspacesCursor(parsed.cursor) : undefined;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    // The first chat can attach between the two projections. Both must see the
+    // same snapshot so the workspace appears in exactly one of them.
+    return db.transaction(tx => this.#readWorkspacePage(tx, parsed, tenant, cursor), {
+      isolationLevel: 'repeatable read',
+      accessMode: 'read only',
+    });
+  }
+
+  async #readWorkspacePage(
+    db: Pick<WorkerDb, 'select'>,
+    parsed: z.output<typeof listCloudAgentWorkspacesSchema>,
+    tenant: Tenant,
+    cursor: ReturnType<typeof decodeCloudAgentWorkspacesCursor> | undefined
+  ): Promise<CloudAgentWorkspacesPage> {
     const workspaceUpdatedAt = sql<string>`greatest(
       max(${cli_sessions_v2.updated_at}),
       coalesce(${cloud_agent_worktrees.updated_at}, '-infinity'::timestamptz)
@@ -1159,6 +1206,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           min(${cli_sessions_v2.created_at})
         )`,
         updatedAt: workspaceUpdatedAt,
+        updatedAtMicros: sql<string>`(extract(epoch from ${workspaceUpdatedAt}) * 1000000)::bigint`,
         lastActivityAt: sql<string>`max(coalesce(
           ${cli_sessions_v2.last_activity_at},
           ${cli_sessions_v2.updated_at}
@@ -1195,50 +1243,148 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       .orderBy(desc(workspaceUpdatedAt), desc(cli_sessions_v2.cloud_agent_worktree_id))
       .limit(parsed.limit + 1);
 
-    const visibleRows = rows
-      .slice(0, parsed.limit)
-      .filter(
-        (row): row is typeof row & { workspaceId: NonNullable<typeof row.workspaceId> } =>
-          row.workspaceId !== null
-      );
+    const visibleRows = rows.filter(
+      (row): row is typeof row & { workspaceId: NonNullable<typeof row.workspaceId> } =>
+        row.workspaceId !== null
+    );
     const parsedRows = visibleRows.map(row => ({
       ...row,
       workspaceId: cloudAgentWorktreeIdSchema.parse(row.workspaceId),
     }));
-    const sessionsByWorkspace = await this.#listWorkspaceRootSessions({
+    const sessionsByWorkspace = await this.#listWorkspaceRootSessions(db, {
       kiloUserId: parsed.kiloUserId,
       workspaceIds: parsedRows.map(row => row.workspaceId),
       limit: parsed.sessionLimit,
       tenant,
     });
-    const items: CloudAgentWorkspaceSummary[] = parsedRows.map(row => {
+    const entries: WorkspaceListEntry[] = parsedRows.map(row => {
       const sessionPage = sessionsByWorkspace.get(row.workspaceId);
       if (!sessionPage) throw new Error('Missing Cloud Agent workspace session page');
       return {
-        workspaceId: row.workspaceId,
-        userId: row.userId,
-        organizationId: row.organizationId,
-        name: row.name,
-        repositoryProvider: repositoryProvider(row.gitUrl),
-        gitUrl: safeGitUrl(row.gitUrl),
-        gitBranch: safeGitBranch(row.worktreeGitBranch) ?? safeGitBranch(row.rootSessionGitBranch),
-        profileId: row.profileId,
-        deletionState: row.deletionStartedAt === null ? 'active' : 'deleting',
-        created: databaseTimestampToMilliseconds(row.createdAt),
-        updated: databaseTimestampToMilliseconds(row.updatedAt),
-        lastActivity: databaseTimestampToMilliseconds(row.lastActivityAt),
-        ...sessionPage,
+        updatedAt: row.updatedAt,
+        updatedAtMicros: workspaceUpdatedAtMicros(row),
+        item: {
+          workspaceId: row.workspaceId,
+          userId: row.userId,
+          organizationId: row.organizationId,
+          name: row.name,
+          repositoryProvider: repositoryProvider(row.gitUrl),
+          gitUrl: safeGitUrl(row.gitUrl),
+          gitBranch:
+            safeGitBranch(row.worktreeGitBranch) ?? safeGitBranch(row.rootSessionGitBranch),
+          profileId: row.profileId,
+          deletionState: row.deletionStartedAt === null ? 'active' : 'deleting',
+          created: databaseTimestampToMilliseconds(row.createdAt),
+          updated: databaseTimestampToMilliseconds(row.updatedAt),
+          lastActivity: databaseTimestampToMilliseconds(row.lastActivityAt),
+          ...sessionPage,
+        },
       };
     });
-    const lastRow = rows[Math.min(rows.length, parsed.limit) - 1];
 
+    // A sandbox-v1 workspace exists before its first chat, so it has no root
+    // row to group. Read those worktrees directly and merge them into the same
+    // `(updatedAt, workspaceId)` order. Legacy roots keep their projection.
+    const zeroChatRows = await db
+      .select({
+        workspaceId: cloud_agent_worktrees.worktree_id,
+        userId: cloud_agent_worktrees.kilo_user_id,
+        organizationId: cloud_agent_worktrees.organization_id,
+        name: cloud_agent_worktrees.name,
+        gitUrl: cloud_agent_worktrees.git_url,
+        gitBranch: cloud_agent_worktrees.git_branch,
+        deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+        createdAt: cloud_agent_worktrees.created_at,
+        updatedAt: cloud_agent_worktrees.updated_at,
+        updatedAtMicros: sql<string>`(extract(epoch from ${cloud_agent_worktrees.updated_at}) * 1000000)::bigint`,
+      })
+      .from(cloud_agent_worktrees)
+      .leftJoin(organization_memberships, worktreeOrganizationMembershipJoin(parsed.kiloUserId))
+      .leftJoin(organizations, worktreeOrganizationJoin())
+      .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+      .leftJoin(
+        parentOrganizationMembershipsTable,
+        parentOrganizationMembershipJoinCondition(parsed.kiloUserId)
+      )
+      .where(
+        and(
+          eq(cloud_agent_worktrees.kilo_user_id, parsed.kiloUserId),
+          worktreePersonalOrAccessibleOrganizationCondition(),
+          tenantCondition(cloud_agent_worktrees.organization_id, tenant),
+          eq(cloud_agent_worktrees.version, 2),
+          isNull(cloud_agent_worktrees.deletion_completed_at),
+          // A workspace with any chat is projected from its root above.
+          sql`not exists (
+            select 1 from ${cli_sessions_v2}
+            where ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
+              and ${cli_sessions_v2.kilo_user_id} = ${cloud_agent_worktrees.kilo_user_id}
+              and ${cli_sessions_v2.organization_id} is not distinct from ${cloud_agent_worktrees.organization_id}
+          )`,
+          parsed.workspaceId === undefined
+            ? undefined
+            : eq(cloud_agent_worktrees.worktree_id, parsed.workspaceId),
+          parsed.repositoryUrl === undefined
+            ? undefined
+            : eq(cloud_agent_worktrees.git_url, normalizeGitUrl(parsed.repositoryUrl)),
+          cursor === undefined
+            ? undefined
+            : or(
+                lt(cloud_agent_worktrees.updated_at, cursor.updatedAt),
+                and(
+                  eq(cloud_agent_worktrees.updated_at, cursor.updatedAt),
+                  lt(cloud_agent_worktrees.worktree_id, cursor.workspaceId)
+                )
+              )
+        )
+      )
+      .orderBy(desc(cloud_agent_worktrees.updated_at), desc(cloud_agent_worktrees.worktree_id))
+      .limit(parsed.limit + 1);
+
+    const grouped = new Set(entries.map(entry => entry.item.workspaceId));
+    for (const row of zeroChatRows) {
+      const workspaceId = cloudAgentWorktreeIdSchema.parse(row.workspaceId);
+      if (grouped.has(workspaceId)) continue;
+      entries.push({
+        updatedAt: row.updatedAt,
+        updatedAtMicros: workspaceUpdatedAtMicros(row),
+        item: {
+          workspaceId,
+          userId: row.userId,
+          organizationId: row.organizationId,
+          name: row.name,
+          repositoryProvider: repositoryProvider(row.gitUrl),
+          gitUrl: safeGitUrl(row.gitUrl),
+          gitBranch: safeGitBranch(row.gitBranch),
+          profileId: null,
+          deletionState: row.deletionStartedAt === null ? 'active' : 'deleting',
+          created: databaseTimestampToMilliseconds(row.createdAt),
+          updated: databaseTimestampToMilliseconds(row.updatedAt),
+          lastActivity: databaseTimestampToMilliseconds(row.updatedAt),
+          sessions: [],
+          nextSessionCursor: null,
+        },
+      });
+    }
+
+    entries.sort((left, right) => {
+      if (left.updatedAtMicros !== right.updatedAtMicros) {
+        return left.updatedAtMicros < right.updatedAtMicros ? 1 : -1;
+      }
+      return left.item.workspaceId < right.item.workspaceId
+        ? 1
+        : left.item.workspaceId > right.item.workspaceId
+          ? -1
+          : 0;
+    });
+    const page = entries.slice(0, parsed.limit);
+    const last = page.at(-1);
     return {
-      items,
+      items: page.map(entry => entry.item),
       nextCursor:
-        rows.length > parsed.limit && lastRow?.workspaceId
+        entries.length > parsed.limit && last
           ? encodeCloudAgentWorkspacesCursor({
-              updatedAt: lastRow.updatedAt,
-              workspaceId: cloudAgentWorktreeIdSchema.parse(lastRow.workspaceId),
+              updatedAt: last.updatedAt,
+              workspaceId: last.item.workspaceId,
             })
           : null,
     };
@@ -1445,19 +1591,16 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     };
   }
 
-  async #listWorkspaceRootSessions(params: {
-    kiloUserId: string;
-    workspaceIds: string[];
-    limit: number;
-    tenant: Tenant;
-  }): Promise<Map<string, Pick<CloudAgentWorkspaceSummary, 'sessions' | 'nextSessionCursor'>>> {
+  async #listWorkspaceRootSessions(
+    db: Pick<WorkerDb, 'select'>,
+    params: { kiloUserId: string; workspaceIds: string[]; limit: number; tenant: Tenant }
+  ): Promise<Map<string, Pick<CloudAgentWorkspaceSummary, 'sessions' | 'nextSessionCursor'>>> {
     const output = new Map<
       string,
       Pick<CloudAgentWorkspaceSummary, 'sessions' | 'nextSessionCursor'>
     >();
     if (params.workspaceIds.length === 0) return output;
 
-    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const rankedRoots = db
       .select({
         kiloSessionId: cli_sessions_v2.session_id,

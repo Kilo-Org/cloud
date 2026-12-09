@@ -11,7 +11,7 @@ import {
 import {
   blockingEnkryptDetectorIds,
   buildEnkryptDetectRequestDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
   enabledEnkryptDetectorIds,
   enforcedEnkryptInputDetectors,
   type EnkryptDetectRequestDetectors,
@@ -103,7 +103,7 @@ function resolveInputGuardrailSettings(
 /**
  * The organization's input guardrail, or null when Kilo admins have not granted the feature
  * (`kilo_encrypt`), or the guardrail is absent, disabled, invalid in settings, or selects no
- * detector. Organizations that never saved detectors get Kilo Default.
+ * detector. Organizations that never saved detectors get `createDefaultEnkryptInputDetectors`.
  * Only the configurable detectors run, as saved; see `enforcedEnkryptInputDetectors`. Every input
  * is checked, including tool results. It applies only to members of `enkryptInputGuardrailGroupId`,
  * when that is set.
@@ -117,7 +117,7 @@ export function resolveEnkryptInputGuardrail(
   const stored = readStoredEnkryptDetectors(organizationId, resolved.detectors);
   if (stored.status === 'invalid') return { status: 'invalid' };
   const detectors = enforcedEnkryptInputDetectors(
-    stored.status === 'found' ? stored.detectors : createKiloDefaultEnkryptInputDetectors()
+    stored.status === 'found' ? stored.detectors : createDefaultEnkryptInputDetectors()
   );
   if (enabledEnkryptDetectorIds(detectors).length === 0) return null;
   return {

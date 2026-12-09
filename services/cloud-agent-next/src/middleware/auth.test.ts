@@ -75,6 +75,7 @@ vi.mock('../logger.js', () => {
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { appRouter } = await import('../router.js');
 const { createTrpcContext } = await import('../trpc-context.js');
+const { currentInteractiveSessionSso } = await import('../interactive-session-sso.js');
 
 // One fixture for the whole file: the module-scope gates cache the verifier for an environment,
 // and a second fixture would sign with keys that verifier never learned.
@@ -418,6 +419,58 @@ describe('UTS session-reader admission', () => {
       if (status === 200) expect(internalToken).toBeDefined();
       else expect(internalToken).toBeUndefined();
     }
+  });
+
+  it('refuses a hosted CLI organization token whose sso_org does not match, admits a match and legacy', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const headers = { 'x-kilocode-organizationid': organization };
+    admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+    const mintOrganization = (ssoOrg?: string) =>
+      mint({
+        client_id: 'kilo-cli',
+        org: organization,
+        amr: ['sso'],
+        ...(ssoOrg === undefined ? {} : { sso_org: ssoOrg }),
+      });
+
+    const mismatched = await request(await mintOrganization('org_other'), {
+      path: '/trpc/listHostedWorkspaces',
+      headers,
+    });
+    expect(mismatched.response.status).toBe(403);
+    expect(mismatched.internalToken).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+      ssoOrganizationId: 'org_other',
+    });
+
+    const matching = await request(await mintOrganization('org_target'), {
+      path: '/trpc/listHostedWorkspaces',
+      headers,
+    });
+    expect(matching.response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+      ssoOrganizationId: 'org_target',
+    });
+
+    const legacy = await request(await mintOrganization(), {
+      path: '/trpc/listHostedWorkspaces',
+      headers,
+    });
+    expect(legacy.response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+    });
   });
 
   it('refuses an organization request on the personal send and turn-result routes', async () => {
@@ -887,6 +940,7 @@ describe('UTS session-reader admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: undefined,
+      tokenOrganizationId: organization,
     });
   });
 
@@ -905,6 +959,7 @@ describe('UTS session-reader admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
+      tokenOrganizationId: organization,
     });
   });
 
@@ -936,6 +991,7 @@ describe('UTS session-reader admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: undefined,
+      tokenOrganizationId: organization,
     });
 
     admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
@@ -964,6 +1020,7 @@ describe('UTS session-reader admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
+      tokenOrganizationId: organization,
     });
   });
 
@@ -1750,6 +1807,107 @@ describe('scoped preview options over the real Worker HTTP route', () => {
   });
 });
 
+describe('header-selected listPreviewServices SSO deferral', () => {
+  const fixture = utsFixture;
+  const ssoOrg = '11111111-1111-4111-8111-111111111111';
+  const openOrg = '22222222-2222-4222-8222-222222222222';
+  const worktreeId = 'worktree_22345678-1234-4234-8234-123456789abc';
+  const memberId = 'current-app-user';
+
+  beforeEach(() => {
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { organizationId: string }) => params.organizationId !== ssoOrg
+    );
+  });
+
+  function workspaceFor(organizationId: string, userId: string) {
+    return {
+      workspaceId: worktreeId,
+      userId,
+      organizationId,
+      name: null,
+      repositoryProvider: 'github',
+      gitUrl: 'https://github.com/Kilo-Org/cloud',
+      gitBranch: 'main',
+      profileId: null,
+      deletionState: 'active',
+      created: 1,
+      updated: 1,
+      lastActivity: 1,
+      sessions: [],
+      nextSessionCursor: null,
+    };
+  }
+
+  async function mintPersonal() {
+    return (await fixture).mint({
+      aud: 'kilo-api',
+      scope: 'kilo-api:cloud-agent.sessions.read',
+      sub: memberId,
+      client_id: 'kilo-extension',
+    });
+  }
+
+  async function requestList(token: string, organizationId: string, workspaceUserId: string) {
+    const server = new Hono<HonoContext>();
+    server.use('/trpc/*', authMiddleware);
+    server.use(
+      '/trpc/*',
+      trpcServer({
+        router: appRouter,
+        endpoint: '/trpc',
+        createContext: createTrpcContext,
+      })
+    );
+    const url = new URL('https://worker.test/trpc/listPreviewServices');
+    url.searchParams.set('input', JSON.stringify({ worktreeId, organizationId }));
+    return server.fetch(
+      new Request(url, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-kilocode-organizationid': organizationId,
+        },
+      }),
+      {
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        SESSION_INGEST: {
+          getCloudAgentWorkspace: async () => workspaceFor(organizationId, workspaceUserId),
+        } as unknown as Env['SESSION_INGEST'],
+      } as unknown as Env
+    );
+  }
+
+  it('gives an outsider the same workspace-denied 403 for an SSO-required and an open organization', async () => {
+    const token = await mintPersonal();
+    const messages: string[] = [];
+    for (const organizationId of [ssoOrg, openOrg]) {
+      const res = await requestList(token, organizationId, 'user_other');
+      expect(res.status).toBe(403);
+      const body = (await res.json()) as { error: { message: string } };
+      messages.push(body.error.message);
+    }
+    expect(messages).toEqual(['Workspace access denied', 'Workspace access denied']);
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('tells an authorized member lacking SSO that the organization requires SSO sign-in', async () => {
+    const res = await requestList(await mintPersonal(), ssoOrg, memberId);
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: { message: string } };
+    expect(body.error.message).toBe('This organization requires SSO sign-in');
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: ssoOrg })
+    );
+  });
+});
+
 describe('UTS worktree-chat browser admission', () => {
   const fixture = utsFixture;
   const organization = '11111111-1111-4111-8111-111111111111';
@@ -1920,6 +2078,7 @@ describe('UTS worktree-chat browser admission', () => {
     expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
+      tokenOrganizationId: organization,
     });
   });
 
@@ -1931,5 +2090,84 @@ describe('UTS worktree-chat browser admission', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(body.admission).toBeUndefined();
+  });
+});
+
+describe('interactive session SSO context', () => {
+  const fixture = utsFixture;
+  const organization = '11111111-1111-4111-8111-111111111111';
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: 'current-app-user',
+      client_id: 'kilo-web',
+      ...overrides,
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  /** The SSO facts the request's admission left for the handler that resolves a session. */
+  async function readContext(token: string, headers: Record<string, string> = {}) {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/getSession', c => c.json({ sso: currentInteractiveSessionSso() ?? null }));
+    const response = await app.request(
+      '/trpc/getSession',
+      { method: 'GET', headers: { authorization: `Bearer ${token}`, ...headers } },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env,
+      { waitUntil: () => {}, props: {}, passThroughOnException: () => {} }
+    );
+    return { status: response.status, body: (await response.json()) as { sso: unknown } };
+  }
+
+  it('carries a personal token SSO method and provenance to the handler', async () => {
+    const token = await mint({ amr: ['sso'], sso_org: 'org_target' });
+
+    const { status, body } = await readContext(token);
+
+    expect(status).toBe(200);
+    expect(body.sso).toEqual({ amr: ['sso'], ssoOrganizationId: 'org_target' });
+  });
+
+  it('refuses an organization-bound token whose SSO session signed elsewhere', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const token = await mint({ org: organization, amr: ['sso'], sso_org: 'org_other' });
+
+    const { status } = await readContext(token, { 'x-kilocode-organizationid': organization });
+
+    expect(status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+      ssoOrganizationId: 'org_other',
+    });
+  });
+
+  it('carries the organization the admission already proved', async () => {
+    const token = await mint({ org: organization, amr: ['sso'], sso_org: 'org_target' });
+
+    const { status, body } = await readContext(token, {
+      'x-kilocode-organizationid': organization,
+    });
+
+    expect(status).toBe(200);
+    expect(body.sso).toEqual({
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+      ssoOrganizationId: 'org_target',
+      admittedOrganizationId: organization,
+    });
   });
 });

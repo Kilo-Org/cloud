@@ -18,15 +18,17 @@ import {
   user_auth_provider as methods,
   uts_auth_import_handoffs,
   uts_mailbox_proof_corrections,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInResolveRequestSchema,
+  type UtsOAuthProvider,
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -52,6 +54,8 @@ import {
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import {
+  MAILBOX_OBSERVATION_WINDOW_MS,
+  utsAuthMethodObservationSchema,
   utsAuthMethodProofSchema,
   WORKOS_PROOF_ISSUER,
   type UtsAuthMethodProof,
@@ -62,7 +66,7 @@ import {
   readUserAuthorityVersion,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, eq, gt, ne, or, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, ne, or, sql } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -71,6 +75,31 @@ const refused = { outcome: 'refused' } as const;
 const retry = { outcome: 'retry' } as const;
 const emailInUse = { outcome: 'email_in_use' } as const;
 const ssoRequired = { outcome: 'sso_required' } as const;
+const mailboxUnverified = { outcome: 'mailbox_unverified' } as const;
+
+/**
+ * The answer carries `mailbox_unverified` only to a caller that names it. A Worker deployed before
+ * the answer existed would parse it as invalid and answer a retry, so an older caller keeps the
+ * refusal it knows.
+ */
+const RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
+const MAILBOX_UNVERIFIED_CAPABILITY = 'mailbox_unverified';
+/** The OAuth client UTS authenticated the provider sign-in with, for the proof it may record. */
+const PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
+/** When UTS's provider exchange completed: the proof records that instant, not Web's lock time. */
+const PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
+
+/**
+ * The instant UTS's provider exchange completed, from its header. A value more than a minute ahead
+ * or ten minutes old cannot order a receipt window, so the resolve records nothing instead.
+ */
+function observedAtOf(value: string | null): string | undefined {
+  if (value === null) return undefined;
+  const parsed = Date.parse(value);
+  const now = Date.now();
+  if (!Number.isFinite(parsed) || parsed > now + 60_000 || parsed < now - 600_000) return undefined;
+  return new Date(parsed).toISOString();
+}
 
 function primaryMailboxIndex(email: string) {
   return or(
@@ -86,6 +115,26 @@ async function collisionOutcome(email: string) {
   });
   if (!existing) return missing;
   return (await ssoRequiredFor(existing.id)) ? ssoRequired : emailInUse;
+}
+
+async function mailboxWriteFence(
+  executor: DrizzleConnection,
+  accountId: string
+): Promise<'refused' | 'retry' | null> {
+  const version = await executor.query.uts_web_authority_versions.findFirst({
+    where: and(
+      eq(uts_web_authority_versions.stream, 'user'),
+      eq(uts_web_authority_versions.subject, accountId)
+    ),
+    columns: { deleted: true, mailbox_unconfirmed: true, hold_required: true },
+  });
+  if (version?.deleted || version?.mailbox_unconfirmed || version?.hold_required) return 'refused';
+  const correction = await executor.query.uts_mailbox_proof_corrections.findFirst({
+    where: eq(uts_mailbox_proof_corrections.user_id, accountId),
+    columns: { id: true },
+  });
+  if (correction) return 'refused';
+  return (await pendingAuthority(executor, accountId)) ? 'retry' : null;
 }
 
 async function enrollMailbox(
@@ -489,14 +538,140 @@ async function reconcileWorkosSignIn(
   }
 }
 
+/**
+ * The providers whose legacy rows never prove the mailbox they were linked with. A live sign-in
+ * can: UTS names the provider-verified address in `emailHint`. Google is not one of them: a Google
+ * row proves its own address through Web's `googleEmailIsAuthoritative` rule, and an address Google
+ * is not authoritative for is never a proof here either.
+ */
+const LIVE_PROOF_ISSUERS: Partial<Record<UtsOAuthProvider, string>> = {
+  github: 'https://github.com/login/oauth',
+  discord: 'https://discord.com/oauth2',
+};
+
+/**
+ * Records the proof this OAuth sign-in just gave for its own legacy method, so the mirror reads
+ * the row as proving the account's primary address. The write keeps one source version for the
+ * snapshot: this resolve and the background drain read the same row and publish the same mirror.
+ *
+ * Only a row with no proof, or one from another environment, is written. A production observation
+ * stays authoritative whatever it says, including a negative one.
+ */
+async function persistLiveMailboxProof(
+  accountId: string,
+  provider: UtsOAuthProvider,
+  subject: string,
+  emailHint: string,
+  providerClientId: string | undefined,
+  providerObservedAt: string | undefined,
+  environment: WebStsDeployment['environment']
+): Promise<'recorded' | 'skipped' | 'retry' | 'refused'> {
+  // Only these two are legacy providers whose row proves its subject but never its mailbox.
+  if (provider !== 'github' && provider !== 'discord') return 'skipped';
+  const issuer = LIVE_PROOF_ISSUERS[provider];
+  // A proof records when the provider said so; without that instant there is nothing to record.
+  if (issuer === undefined || providerClientId === undefined || providerObservedAt === undefined)
+    return 'skipped';
+  const mailbox = getDeliveredEmailAddress(emailHint);
+  return await withWebAuthorityWriter(async tx => {
+    const [account] = await tx
+      .select({
+        email: users.google_user_email,
+        blocked_at: users.blocked_at,
+        blocked_reason: users.blocked_reason,
+        account_deletion_requested_at: users.account_deletion_requested_at,
+      })
+      .from(users)
+      .where(eq(users.id, accountId))
+      .for('update');
+    if (!account || isBlockedAccount(account) || hasPendingDeletionRequest(account))
+      return 'refused';
+    const fence = await mailboxWriteFence(tx, accountId);
+    if (fence !== null) return fence;
+    if (getDeliveredEmailAddress(account.email) !== mailbox) return 'skipped';
+    // Use the same receipt scope and observation window as the mirror.
+    const [handoff] = await tx
+      .select({
+        pending: sql<boolean | null>`bool_or(${uts_auth_import_handoffs.hold_until} > now())`,
+        observedAt: sql<string | null>`max(${uts_auth_import_handoffs.receipt_at})::text`,
+      })
+      .from(uts_auth_import_handoffs)
+      .where(
+        and(
+          eq(uts_auth_import_handoffs.user_id, accountId),
+          eq(uts_auth_import_handoffs.receipt_provider, provider),
+          eq(uts_auth_import_handoffs.receipt_method, subject),
+          eq(uts_auth_import_handoffs.cancelled, false),
+          isNotNull(uts_auth_import_handoffs.receipt_at)
+        )
+      );
+    if (handoff.pending) return 'retry';
+    if (
+      handoff.observedAt !== null &&
+      Date.parse(providerObservedAt) <=
+        Date.parse(handoff.observedAt) + MAILBOX_OBSERVATION_WINDOW_MS
+    )
+      return 'skipped';
+    const [method] = await tx
+      .select({
+        providerAccountId: methods.provider_account_id,
+        email: methods.email,
+        proof: methods.uts_import_proof,
+      })
+      .from(methods)
+      .where(and(eq(methods.kilo_user_id, accountId), exactProviderKey(provider, subject)))
+      .limit(1)
+      .for('update');
+    if (!method || getDeliveredEmailAddress(method.email) !== mailbox) return 'skipped';
+    // A production observation of this method is authoritative, whatever shape it has: a full
+    // proof, a negative one, or a receipt-only withdrawal. Refreshing any would rewrite what
+    // production saw.
+    if (
+      utsAuthMethodObservationSchema.safeParse(method.proof).data?.sourceEnvironment ===
+      'production'
+    )
+      return 'skipped';
+    await persistUtsSignInProof(
+      tx,
+      accountId,
+      { provider, provider_account_id: method.providerAccountId },
+      utsAuthMethodProofSchema.parse({
+        provider,
+        providerAccountId: method.providerAccountId,
+        subject: method.providerAccountId,
+        issuer,
+        clientId: providerClientId,
+        verifiedEmail: mailbox,
+        observedAt: providerObservedAt,
+        sourceEnvironment: environment,
+      })
+    );
+    await advanceUserAuthorityVersion(tx, accountId);
+    return 'recorded';
+  });
+}
+
 async function resolve(
   input: UtsSignInResolveRequest,
-  environment: WebStsDeployment['environment']
+  environment: WebStsDeployment['environment'],
+  capabilities: ReadonlySet<string>,
+  providerClientId: string | undefined,
+  providerObservedAt: string | undefined
 ): Promise<UtsSignInResolveResponse> {
   // The reason names no account or credential, only which check refused the copy.
-  const refuse = (reason: string, outcome: typeof refused | typeof ssoRequired = refused) => {
+  const refuse = (
+    reason: string,
+    outcome: typeof refused | typeof ssoRequired | typeof mailboxUnverified = refused
+  ) => {
     console.warn(
-      JSON.stringify({ event: 'uts.sign_in_resolve.refused', provider: input.provider, reason })
+      JSON.stringify({
+        event:
+          outcome === mailboxUnverified
+            ? 'uts.sign_in_resolve.mailbox_unverified'
+            : 'uts.sign_in_resolve.refused',
+        provider: input.provider,
+        reason,
+      })
     );
     return outcome;
   };
@@ -554,13 +729,54 @@ async function resolve(
     (await ssoRequiredFor(subject))
   )
     return refuse('sso_required', ssoRequired);
-  const source = await loadWebAccountMirror(subject);
+  let source = await loadWebAccountMirror(subject);
+  // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
+  // refusal this live sign-in can improve is worth the write and the second read.
+  if (
+    input.provider !== 'email' &&
+    input.provider !== 'passkey' &&
+    input.provider !== 'workos' &&
+    input.emailHint !== undefined &&
+    (source.outcome === 'unverified_primary_email' ||
+      (source.outcome === 'unsupported_snapshot' &&
+        source.reason === 'mailbox_proof_refresh_required'))
+  ) {
+    const proof = await persistLiveMailboxProof(
+      subject,
+      input.provider,
+      input.subject,
+      input.emailHint,
+      providerClientId,
+      providerObservedAt,
+      environment
+    );
+    if (proof === 'retry') return retry;
+    if (proof === 'refused') return refused;
+    if (proof === 'recorded') source = await loadWebAccountMirror(subject);
+  }
   if (source.outcome === 'temporarily_unavailable') return retry;
   if (source.outcome === 'budget_exhausted') return retry;
   // An undelivered session end defers the copy; the drain publishes once that effect settles.
   if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
     return retry;
-  if (source.outcome !== 'snapshot') return refuse(source.reason);
+  if (source.outcome !== 'snapshot') {
+    // This sign-in proves the identity but not the account's primary mailbox: one email
+    // confirmation finishes the move, so it is a step, not a refusal. Only a caller that names
+    // the answer gets it, and only the primary-mailbox reason is worth confirming: a proof the
+    // continuity rules want refreshed cannot be finished by an email sign-in.
+    if (
+      source.outcome === 'unverified_primary_email' &&
+      capabilities.has(MAILBOX_UNVERIFIED_CAPABILITY) &&
+      input.provider !== 'email' &&
+      input.provider !== 'passkey' &&
+      input.provider !== 'workos'
+    ) {
+      const fence = await mailboxWriteFence(db, subject);
+      if (fence === 'retry') return retry;
+      if (fence === null) return refuse(source.reason, mailboxUnverified);
+    }
+    return refuse(source.reason);
+  }
   // The authority version can mark the account deleted before its row carries the reason.
   if (source.snapshot.status !== 'active') return refuse(`account_${source.snapshot.status}`);
   const snapshot = source.snapshot;
@@ -614,8 +830,25 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = UtsSignInResolveRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
+  const capabilities = new Set(
+    (request.headers.get(RESOLVE_CAPABILITIES_HEADER) ?? '')
+      .split(',')
+      .map(entry => entry.trim())
+      .filter(entry => entry !== '')
+  );
+  const providerClientId = request.headers.get(PROVIDER_CLIENT_HEADER) ?? undefined;
+  const providerObservedAt = observedAtOf(request.headers.get(PROVIDER_OBSERVED_AT_HEADER));
   try {
-    return Response.json(await resolve(parsed.data, deployment.environment), { headers });
+    return Response.json(
+      await resolve(
+        parsed.data,
+        deployment.environment,
+        capabilities,
+        providerClientId,
+        providerObservedAt
+      ),
+      { headers }
+    );
   } catch {
     return Response.json(retry, { status: 503, headers });
   }

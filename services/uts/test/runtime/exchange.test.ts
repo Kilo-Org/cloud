@@ -343,15 +343,15 @@ describe('the broker exchange', () => {
     expect(grants.calls).toHaveLength(1);
   });
 
-  it('issues a target-bound kilo-api:mcp.call for an invoke consent and signs the target', async () => {
+  it.each([
+    ['codeReviews.retrigger', undefined],
+    ['user.listDeviceSessions', 'aaaa0000-0000-4000-8000-000000000001'],
+  ])('signs the exact call target %s and preserves the grant tenant', async (target, org) => {
     const sid = crypto.randomUUID();
-    const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, sid });
+    const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, sid, org });
     const grants = issuedStore();
     const response = await call(
-      await exchangeRequest(subject, {
-        scope: KILO_API_MCP_CALL_SCOPE,
-        target: 'models.preferred',
-      }),
+      await exchangeRequest(subject, { scope: KILO_API_MCP_CALL_SCOPE, target }),
       grants
     );
     expect(response.status).toBe(200);
@@ -364,15 +364,17 @@ describe('the broker exchange', () => {
       sub: ACCOUNT,
       sid,
       scope: KILO_API_MCP_CALL_SCOPE,
-      target: 'models.preferred',
+      target,
       act: { sub: 'kilo-mcp' },
       req: 'kilo-mcp',
     });
-    const input = grants.calls[0]?.input as DelegatedExchangeInput;
-    expect(input).toMatchObject({
+    expect(claims.org).toBe(org);
+    expect(claims.exp - claims.iat).toBe(300);
+    expect(grants.calls[0]?.input).toMatchObject({
       subjectScope: KILO_MCP_CATALOG_INVOKE_SCOPE,
       scope: KILO_API_MCP_CALL_SCOPE,
       actor: 'kilo-mcp',
+      orgId: org ?? null,
       lifetimeSeconds: 300,
     });
   });
@@ -386,37 +388,45 @@ describe('the broker exchange', () => {
     expect(grants.calls).toEqual([]);
   });
 
-  it.each([
-    [
-      'org grant for a personal target',
-      'user.getMe',
-      { org: crypto.randomUUID() },
-      'invalid_target',
-    ],
-    ['personal grant for an org target', 'organizations.usageStats', {}, 'invalid_target'],
-    ['first-party invoke subject', 'models.preferred', { client_id: 'kilo-cli' }, 'invalid_grant'],
-  ] as const)(
-    'refuses %s before the exchange statement',
-    async (_label, target, overrides, error) => {
-      const grants = issuedStore();
-      const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, ...overrides });
-      const response = await call(
-        await exchangeRequest(subject, { scope: KILO_API_MCP_CALL_SCOPE, target }),
-        grants
-      );
-      expect(response.status).toBe(400);
-      expect(await errorOf(response)).toBe(error);
-      expect(grants.calls).toEqual([]);
-    }
-  );
+  it('refuses an ineligible first-party invoke subject', async () => {
+    const grants = issuedStore();
+    const subject = await subjectToken({
+      scope: KILO_MCP_CATALOG_INVOKE_SCOPE,
+      client_id: 'kilo-cli',
+    });
+    const request = await exchangeRequest(subject, {
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'models.preferred',
+    });
+    const response = await call(request, grants);
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_grant');
+    expect(grants.calls).toEqual([]);
+  });
 
   it.each<[string, Record<string, string>, string]>([
     ['the call scope without a target', { scope: KILO_API_MCP_CALL_SCOPE }, 'invalid_request'],
     ...[
-      'kiloChat.getToken',
+      'admin.users.list',
+      'debug.badInputError',
       'organizations.seatPurchases',
-      'user.getAutocompleteMetrics',
-      'models.newQuery',
+      'activeSessions.createWebTicket',
+      'kiloChat.getToken',
+      'kiloclaw.getGoogleSetupCommand',
+      'organizations.kiloclaw.getGoogleSetupCommand',
+      'dolthub.getInstallationCredentials',
+      'gitlab.regenerateWebhookSecret',
+      'organizations.reviewAgent.rotateGitLabWebhookSecret',
+      'kiloPass.getChurnkeyAuthHash',
+      'kiloPass.getCustomerPortalUrl',
+      'kiloclaw.createBillingPortalSession',
+      'kiloclaw.getCustomerPortalUrl',
+      'organizations.subscription.getCustomerPortalUrl',
+      'kiloclaw.readFile',
+      'kiloclaw.writeFile',
+      'organizations.kiloclaw.readFile',
+      'organizations.kiloclaw.writeFile',
+      'user.resetAPIKey',
     ].map((target): [string, Record<string, string>, string] => [
       target,
       { scope: KILO_API_MCP_CALL_SCOPE, target },

@@ -13,10 +13,12 @@ import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { paramsOf } from '../../src/oauth/params';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { handleDeviceAuthorization } from '../../src/signin/device/authorization';
+import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { PERSONAL_ORG_VALUE } from '../../src/signin/pages';
 import { readSignInConfig } from '../../src/signin/providers/config';
+import type { StartFlowInput } from '../../src/signin/providers/store';
 import { authorizationFormBinding } from '../../src/signin/requests';
 import type { BrowserSession } from '../../src/signin/store';
 import type { ScopeRegistry } from '../../src/scopes/policy';
@@ -36,7 +38,14 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/
 import { signerAccess } from '../../src/token/mint';
 import { signInInput } from '../secrets-support';
 import { recordingPublisher, storeFailure, testScopes } from './oauth-support';
-import { ORIGIN, deviceDeps, fakeSignIn, pageForm, pageJson } from './signin-support';
+import {
+  ORIGIN,
+  deviceDeps,
+  fakeSignIn,
+  pageForm,
+  pageJson,
+  ssoStartMethods,
+} from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
 
 /**
@@ -83,6 +92,12 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
       implementation.consentOrganizations
     ),
     findConsent: recorded('findConsent', calls, implementation.findConsent),
+    exactConsentedOrganizations: recorded(
+      'exactConsentedOrganizations',
+      calls,
+      implementation.exactConsentedOrganizations
+    ),
+    hasFreshGateStepUp: recorded('hasFreshGateStepUp', calls, implementation.hasFreshGateStepUp),
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
     withdrawConsent: recorded('withdrawConsent', calls, implementation.withdrawConsent),
@@ -444,6 +459,7 @@ it('allows device authorization only for declared clients when enabled and discl
       subjectId: session.accountId,
       orgId: null,
       orgRole: null,
+      ssoOrganizationId: null,
       authTime: session.authTime,
       amr: ['passkey', 'device_grant'],
       tokenIds: [crypto.randomUUID()],
@@ -480,6 +496,16 @@ it('allows device authorization only for declared clients when enabled and discl
     await (await handleDeviceAuthorization(start(), fixture(metadataDocument))).json()
   ).toMatchObject({ error: 'unauthorized_client' });
   const deps = fixture(deviceClient);
+  const withOrganization = await handleDeviceAuthorization(
+    pageForm('/device_authorization', {
+      client_id: CLIENT_ID,
+      scope: KILO_MCP_CATALOG_READ_SCOPE,
+      org: crypto.randomUUID(),
+    }),
+    deps
+  );
+  expect(withOrganization.status).toBe(400);
+  expect(await withOrganization.json()).toMatchObject({ error: 'invalid_request' });
   const issued = DeviceAuthorizationResponseSchema.parse(
     await (await handleDeviceAuthorization(start(), deps)).json()
   );
@@ -671,6 +697,82 @@ it('reads no SSO authority for a device page with no organization to approve', a
   expect(asked).toBe(0);
 });
 
+it('starts the domain SSO for a stale third-party device sign-in with no passkey', async () => {
+  const deviceClient = {
+    ...metadataDocument,
+    client_name: 'Terminal',
+    grant_types: [UTS_GRANT_TYPES.deviceCode],
+    redirect_uris: [],
+  };
+  const deviceSessionId = crypto.randomUUID();
+  const signIn = fakeSignIn({
+    readDeviceCode: async () => ({
+      outcome: 'pending_third_party',
+      accountId: session.accountId,
+      deviceCodeId: crypto.randomUUID(),
+      accountEmail: 'device-user@example.test',
+      clientId: CLIENT_ID,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+      createdAt: new Date(),
+      expiresAt: new Date(),
+      userAgent: null,
+      country: null,
+      city: null,
+      recent: false,
+      sso: true,
+      hasPasskey: false,
+      hasFreshStepUp: false,
+      sessionId: deviceSessionId,
+    }),
+  });
+  const store = fakeStore({
+    readClient: async () => null,
+    saveClient: async ({ metadata }) => ({
+      ...activeClient(true),
+      record: {
+        ...activeClient(true).record,
+        name: metadata.client_name,
+        deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
+      },
+    }),
+    consentOrganizations: async () => [],
+  });
+  const starts: StartFlowInput[] = [];
+  const deps = {
+    ...deviceDeps(signIn.deps),
+    methods: ssoStartMethods(
+      async () => true,
+      async input => {
+        starts.push(input);
+        return { outcome: 'started', workosConnectionId: 'conn_1' };
+      }
+    ),
+    thirdParty: {
+      clients: thirdPartyClients(
+        resolverDeps(store.access, async () => Response.json(deviceClient))
+      ),
+      store: store.access,
+    },
+  };
+  const html = await (
+    await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+      deps
+    )
+  ).text();
+  expect(html).toContain('data-page="continue"');
+  expect(html).not.toContain('device-no-passkey-notice');
+  expect(html).not.toContain('id="device-no-organization"');
+  const start = starts[0];
+  expect(start).toMatchObject({ provider: 'workos', ssoDomain: 'example.test' });
+  const returnTo = start?.returnTo ?? '';
+  expect(readDeviceRenewal(returnTo)).toMatchObject({
+    kind: 'bound',
+    binding: { accountId: session.accountId, sessionId: deviceSessionId },
+  });
+  expect(plainReturnPath(returnTo)).toBe('/device');
+});
+
 const authorizeUrl = `${config.endpoints.issuer}/authorize?client_id=${encodeURIComponent(CLIENT_ID)}`;
 const pending: PendingAuthorization = {
   client: {
@@ -714,8 +816,17 @@ function confirmationOf(html: string): string {
 }
 
 describe('the consent screen', () => {
-  const step = (store: ThirdPartyAccess) =>
-    consentStep({ config, thirdParty: store, scopes: testScopes }, noSignInMethods);
+  const NOW = Date.parse('2026-12-09T12:00:00.000Z');
+  const step = (store: ThirdPartyAccess, nowMs?: number) =>
+    consentStep(
+      {
+        config,
+        thirdParty: store,
+        scopes: testScopes,
+        ...(nowMs === undefined ? {} : { now: () => nowMs }),
+      },
+      noSignInMethods
+    );
 
   it('shows a private-use-scheme client with a consent the confirm page on GET, and approves only its same-origin POST', async () => {
     const store = fakeStore({ findConsent: async () => CONSENT_ID });
@@ -829,6 +940,83 @@ describe('the consent screen', () => {
     expect(result.response.headers.get('Cache-Control')).toBe('no-store');
     expect(result.response.headers.get('X-Frame-Options')).toBe('DENY');
   });
+
+  it('keeps a plain one-click Allow for a sign-in within 10 minutes', async () => {
+    const store = fakeStore({ findConsent: async () => null });
+    const recent = { ...session, authTime: new Date(NOW - 9 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, recent);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-step-up');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).not.toContain('<noscript>');
+    // The common fresh-session path reads no gate step-up.
+    expect(store.calls.map(call => call.method)).toEqual(['findConsent']);
+  });
+
+  it('pre-arms the passkey step-up for a stale sign-in without a fresh gate step-up', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, stale);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    // The page is an ordinary prompt, not a refusal: status 200 even with the step-up armed.
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" data-passkey>You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>'
+    );
+    expect(html).toContain(
+      '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
+    );
+    // The step-up is pre-armed, but the user still ticks the box before the one click.
+    expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_READ_SCOPE}" required`);
+    expect(store.calls.at(-1)).toEqual({
+      method: 'hasFreshGateStepUp',
+      input: [session.accountId, session.sessionId],
+    });
+  });
+
+  it('leaves a stale sign-in alone when its session already passed a gate step-up', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => true,
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, stale);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    // The store's gate accepts the fresh step-up, so the page asks for no second one.
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-step-up');
+    expect(html).not.toContain('<noscript>');
+    expect(html).not.toContain('You signed in more than 10 minutes ago.');
+  });
+
+  it('pre-arms the step-up at exactly 10 minutes and for a future-dated sign-in', async () => {
+    for (const authTime of [new Date(NOW - 10 * 60_000), new Date(NOW + 1_000)]) {
+      const store = fakeStore({
+        findConsent: async () => null,
+        hasFreshGateStepUp: async () => false,
+      });
+      const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, {
+        ...session,
+        authTime,
+      });
+      if (result.status !== 'interaction') throw new Error('expected the consent page');
+      expect(result.response.status).toBe(200);
+      expect(await result.response.text()).toContain('data-step-up data-passkey');
+    }
+  });
+
   it('hides the organization picker without memberships and preselects the last consent otherwise', async () => {
     const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const alternate = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -872,6 +1060,178 @@ describe('the consent screen', () => {
         session
       )
     ).toMatchObject({ status: 'approved', approval: { orgId: alternate } });
+  });
+
+  it('asks for no passkey when the preselected organization already holds this exact consent', async () => {
+    const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const alternate = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const organizations = [
+      { id: prior, name: 'Prior Org', lastConsented: true },
+      { id: alternate, name: 'Alternate Org', lastConsented: false },
+    ];
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      consentOrganizations: async () => organizations,
+      exactConsentedOrganizations: async () => new Set<string | null>([prior]),
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const deps = {
+      config,
+      thirdParty: store.access,
+      scopes: testScopes,
+      organizationPickerEnabled: true,
+      now: () => NOW,
+    };
+    const handoff = consentStep(deps, noSignInMethods);
+    const shown = await handoff(new Request(authorizeUrl), pending, stale);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    // An ordinary prompt: submitting the organization whose consent the store reuses needs no
+    // passkey, so the page starts plain and only the other options demand one.
+    expect(shown.response.status).toBe(200);
+    const html = await shown.response.text();
+    expect(html).toContain(`<option value="${prior}" selected>Prior Org</option>`);
+    expect(html).toContain(
+      `<option value="${alternate}" data-step-up="true">Alternate Org</option>`
+    );
+    expect(html).toContain(
+      `<option value="${PERSONAL_ORG_VALUE}" data-step-up="true">Personal account</option>`
+    );
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).not.toContain('<noscript>');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+    expect(store.calls.map(call => call.method)).toEqual([
+      'findConsent',
+      'consentOrganizations',
+      'hasFreshGateStepUp',
+      'exactConsentedOrganizations',
+    ]);
+    expect(store.calls.at(-1)).toEqual({
+      method: 'exactConsentedOrganizations',
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+    });
+    const approved = await handoff(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: prior,
+        confirmation: confirmationOf(html),
+      }),
+      pending,
+      stale
+    );
+    expect(approved).toMatchObject({ status: 'approved', approval: { orgId: prior } });
+    expect(store.calls.at(-1)).toMatchObject({ method: 'grantConsent', input: { orgId: prior } });
+
+    // A recent sign-in reuses the same consent behind the store's own gate: it reads neither a
+    // fresh step-up nor the consenting organizations.
+    const fresh = fakeStore({
+      findConsent: async () => null,
+      consentOrganizations: async () => organizations,
+    });
+    const freshShown = await consentStep({ ...deps, thirdParty: fresh.access }, noSignInMethods)(
+      new Request(authorizeUrl),
+      pending,
+      { ...session, authTime: new Date(NOW - 60_000) }
+    );
+    if (freshShown.status !== 'interaction') throw new Error('expected the consent page');
+    expect(await freshShown.response.text()).toContain('id="consent-allow">Allow</button>');
+    expect(fresh.calls.map(call => call.method)).toEqual(['findConsent', 'consentOrganizations']);
+  });
+
+  it('keeps a plain Allow when the hidden picker posts a personal choice already consented', async () => {
+    const former = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      consentOrganizations: async () => [],
+      exactConsentedOrganizations: async () => new Set<string | null>([null]),
+    });
+    const shown = await consentStep(
+      {
+        config,
+        thirdParty: store.access,
+        scopes: testScopes,
+        organizationPickerEnabled: true,
+        now: () => NOW,
+      },
+      noSignInMethods
+    )(new Request(authorizeUrl), { ...pending, orgHint: former }, stale);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    expect(shown.response.status).toBe(200);
+    const html = await shown.response.text();
+    // The picker lists no organization, so its hidden field posts the personal choice; the stale
+    // organization hint never decides the button.
+    expect(html).toContain(
+      `<input type="hidden" name="organization" value="${PERSONAL_ORG_VALUE}">`
+    );
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+    expect(store.calls.at(-1)).toEqual({
+      method: 'exactConsentedOrganizations',
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+    });
+  });
+
+  it('keeps a consented alternate option plain on the gate it re-rendered for another one', async () => {
+    const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const refused = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const store = fakeStore({
+      consentOrganizations: async () => [
+        { id: prior, name: 'Prior Org', lastConsented: false },
+        { id: refused, name: 'Refused Org', lastConsented: true },
+      ],
+      exactConsentedOrganizations: async () => new Set<string | null>([prior]),
+      grantConsent: async () => ({ outcome: 'gate_required' }),
+    });
+    const result = await consentStep(
+      {
+        config,
+        thirdParty: store.access,
+        scopes: testScopes,
+        organizationPickerEnabled: true,
+        now: () => NOW,
+      },
+      noSignInMethods
+    )(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: refused,
+        confirmation: await confirmationFor(stale),
+      }),
+      pending,
+      stale
+    );
+    if (result.status !== 'interaction') throw new Error('expected the gate page');
+    expect(result.response.status).toBe(403);
+    const html = await result.response.text();
+    // The refused organization stays armed, while the alternate one the store would reuse allows
+    // without a passkey when the user switches to it.
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>You signed in more than 10 minutes ago. Select Allow with passkey to confirm.</p>'
+    );
+    expect(html).toContain(`<option value="${prior}">Prior Org</option>`);
+    expect(html).toContain(
+      `<option value="${refused}" selected data-step-up="true">Refused Org</option>`
+    );
+    expect(html).toContain(
+      `<option value="${PERSONAL_ORG_VALUE}" data-step-up="true">Personal account</option>`
+    );
+    expect(store.calls.at(-1)).toEqual({
+      method: 'exactConsentedOrganizations',
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+    });
   });
 
   it('keeps an explicit personal choice personal under the request organization hint', async () => {
@@ -1012,7 +1372,8 @@ describe('the consent screen', () => {
     const page = await handoff(new Request(authorizeUrl), invoke, session);
     if (page.status !== 'interaction') throw new Error('expected new write consent');
     const html = await page.response.text();
-    expect(html).toContain('change your profile, agent profiles, and model preferences');
+    expect(html).toContain('Let this app use the full Kilo API through Kilo MCP');
+    expect(html).toContain('Admin and debug actions are excluded.');
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" required`);
     const confirmation = confirmationOf(html);
     const readOnly = await handoff(
@@ -1135,6 +1496,52 @@ describe('the consent screen', () => {
     expect(store.calls).toEqual([]);
   });
 
+  it('keeps the box the user ticked checked when another one is missing', async () => {
+    const store = fakeStore();
+    const twoScopes = {
+      ...pending,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE],
+    };
+    const result = await step(store.access)(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        confirmation: await confirmationFor(session),
+      }),
+      twoScopes,
+      session
+    );
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    expect(result.response.status).toBe(400);
+    const html = await result.response.text();
+    expect(html).toContain(`value="${KILO_MCP_CATALOG_READ_SCOPE}" checked required`);
+    expect(html).toContain(`value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" required`);
+    expect(html).not.toContain(`value="${KILO_MCP_CATALOG_INVOKE_SCOPE}" checked`);
+    // A recent sign-in needs no step-up on the retry either.
+    expect(html).not.toContain('data-step-up');
+    expect(store.calls).toEqual([]);
+  });
+
+  it('pre-arms the step-up on an untick page for a stale sign-in too', async () => {
+    const store = fakeStore({ hasFreshGateStepUp: async () => false });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(
+      consentPost({ decision: 'allow', confirmation: await confirmationFor(stale) }),
+      pending,
+      stale
+    );
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    expect(result.response.status).toBe(400);
+    const html = await result.response.text();
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain('Tick each box to allow this access, or deny it.');
+    // The retry still says what is missing; the stale notice belongs to the first view.
+    expect(html).not.toContain('Confirm with your passkey to allow this app.');
+    expect(html).toContain('<noscript>');
+  });
+
   it('refuses a POST from another origin before any statement', async () => {
     const store = fakeStore();
     const result = await step(store.access)(
@@ -1150,7 +1557,7 @@ describe('the consent screen', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('asks for the passkey check when the sign-in is older than 10 minutes', async () => {
+  it('asks for the passkey check when the sign-in is older than 10 minutes, keeping the box ticked', async () => {
     const store = fakeStore({ grantConsent: async () => ({ outcome: 'gate_required' }) });
     const result = await step(store.access)(
       consentPost({
@@ -1163,7 +1570,15 @@ describe('the consent screen', () => {
     );
     if (result.status !== 'interaction') throw new Error('expected the consent page');
     expect(result.response.status).toBe(403);
-    expect(await result.response.text()).toContain('data-step-up data-passkey');
+    const html = await result.response.text();
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      'You signed in more than 10 minutes ago. Select Allow with passkey to confirm.'
+    );
+    // The next click is the passkey check, not a retick of the box the user just ticked.
+    expect(html).toContain(`value="${KILO_MCP_CATALOG_READ_SCOPE}" checked required`);
   });
 
   it.each(['unknown_client', 'org_denied'] as const)('denies on %s', async outcome => {
@@ -1208,6 +1623,10 @@ describe('the consent screen', () => {
 
 describe('the apps page', () => {
   const APPS_URL = `${config.endpoints.issuer}/signin/apps`;
+  const ACCOUNT_A = 'account-a';
+  const ACCOUNT_B = 'account-b';
+  const EMAIL_A = 'a@example.com';
+  const EMAIL_B = 'b@example.com';
   const entry = (): FeedEntry => {
     const now = Date.now();
     return {
@@ -1226,10 +1645,26 @@ describe('the apps page', () => {
     orgId: null,
     grantedAt: new Date('2026-11-26T10:00:00Z'),
   };
-  const withdrawPost = (consentId: string, origin = ORIGIN) =>
+  const accountConsents = (
+    consents = [listing],
+    accountId = ACCOUNT_A,
+    primaryEmail = EMAIL_A
+  ) => ({
+    accountId,
+    primaryEmail,
+    consents,
+  });
+  const withdrawPost = (
+    consentId: string,
+    origin = ORIGIN,
+    expectedAccount: string | null = ACCOUNT_A
+  ) =>
     new Request(APPS_URL, {
       method: 'POST',
-      body: new URLSearchParams({ consent_id: consentId }).toString(),
+      body: new URLSearchParams({
+        consent_id: consentId,
+        ...(expectedAccount === null ? {} : { expected_account: expectedAccount }),
+      }).toString(),
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         Origin: origin,
@@ -1243,20 +1678,84 @@ describe('the apps page', () => {
     methods: noSignInMethods,
     publish: publish.publish,
   });
+  const getApps = (url: string) =>
+    new Request(url, { headers: { Cookie: `__Host-uts_session=${COOKIE}` } });
 
-  it('lists the apps with their consent lines, and shows sign-in without a session', async () => {
-    const store = fakeStore({ listConsents: async () => [listing] });
-    const page = await handleAppsPage(
-      new Request(APPS_URL, { headers: { Cookie: `__Host-uts_session=${COOKIE}` } }),
-      deps(store.access)
-    );
+  it('lists the apps with their consent lines, identifies the signed-in account, and shows sign-in without a session', async () => {
+    const store = fakeStore({ listConsents: async () => accountConsents() });
+    const page = await handleAppsPage(getApps(APPS_URL), deps(store.access));
     expect(page.status).toBe(200);
     const html = await page.text();
     expect(html).toContain('Example');
     expect(html).toContain(`value="${CONSENT_ID}"`);
     expect(html).toContain('Withdraw access');
+    expect(html).toContain(`Signed in as <strong>${EMAIL_A}</strong>`);
+    expect(html).toContain(`action="/signin/apps?account=${ACCOUNT_A}"`);
+    expect(html).toContain(`name="expected_account" value="${ACCOUNT_A}"`);
     const signedOut = await handleAppsPage(new Request(APPS_URL), deps(fakeStore().access));
     expect(await signedOut.text()).toContain('Sign in');
+    // Submitting a rendered Withdraw form after signing out in another tab keeps the account binding.
+    const signedOutWithdraw = await handleAppsPage(
+      new Request(`${APPS_URL}?account=${ACCOUNT_A}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: ORIGIN },
+        body: new URLSearchParams({ consent_id: CONSENT_ID, expected_account: ACCOUNT_A }),
+      }),
+      deps(fakeStore().access)
+    );
+    expect(await signedOutWithdraw.text()).toContain(`/signin/apps?account=${ACCOUNT_A}`);
+  });
+
+  it('does not list another account apps when the account parameter names a different account', async () => {
+    const store = fakeStore({
+      listConsents: async () => accountConsents([listing], ACCOUNT_B, EMAIL_B),
+    });
+    const page = await handleAppsPage(
+      getApps(`${APPS_URL}?account=${ACCOUNT_A}`),
+      deps(store.access)
+    );
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).not.toContain('Example');
+    expect(html).not.toContain('Withdraw access');
+    expect(html).toContain(`You are signed in as ${EMAIL_B}, which is a different account.`);
+    expect(html).toContain(`/signin/apps?account=${ACCOUNT_A}`);
+  });
+
+  it('refuses an invalid or repeated account parameter before any statement', async () => {
+    const store = fakeStore();
+    expect(
+      (await handleAppsPage(getApps(`${APPS_URL}?account=a&account=b`), deps(store.access))).status
+    ).toBe(400);
+    expect(
+      (await handleAppsPage(getApps(`${APPS_URL}?account=${'a'.repeat(256)}`), deps(store.access)))
+        .status
+    ).toBe(400);
+    expect(store.calls).toEqual([]);
+  });
+
+  it('accepts valid UTS subject IDs up to 255 characters on GET and POST', async () => {
+    const longSubject = 'u'.repeat(200);
+    const store = fakeStore({
+      listConsents: async () => accountConsents([listing], longSubject, EMAIL_A),
+      withdrawConsent: async () => ({
+        outcome: 'withdrawn',
+        endedFamilies: 1,
+        feedEntries: [entry()],
+      }),
+    });
+    const shown = await handleAppsPage(
+      getApps(`${APPS_URL}?account=${longSubject}`),
+      deps(store.access)
+    );
+    expect(shown.status).toBe(200);
+    expect(await shown.text()).toContain(`name="expected_account" value="${longSubject}"`);
+    const post = await handleAppsPage(
+      withdrawPost(CONSENT_ID, ORIGIN, longSubject),
+      deps(store.access)
+    );
+    expect(post.status).toBe(200);
+    expect(await post.text()).toContain('Access withdrawn');
   });
 
   it('withdraws a consent, publishes its families feed entries, then lists the rest', async () => {
@@ -1268,13 +1767,54 @@ describe('the apps page', () => {
         endedFamilies: 2,
         feedEntries: entries,
       }),
-      listConsents: async () => [],
+      listConsents: async () => accountConsents([]),
     });
     const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
     expect(page.status).toBe(200);
     expect(await page.text()).toContain('Access withdrawn');
     expect(publisher.batches).toEqual([entries]);
     expect(store.calls.map(call => call.method)).toEqual(['withdrawConsent', 'listConsents']);
+    expect(store.calls[0].input).toMatchObject({ expectedAccountId: ACCOUNT_A });
+  });
+
+  it('refuses a withdrawal bound to another account without revoking, and prompts to sign in', async () => {
+    const publisher = recordingPublisher();
+    const store = fakeStore({
+      withdrawConsent: async () => ({ outcome: 'wrong_account', primaryEmail: EMAIL_B }),
+    });
+    const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).not.toContain('Access withdrawn');
+    expect(html).toContain(`You are signed in as ${EMAIL_B}, which is a different account.`);
+    expect(html).toContain(`/signin/apps?account=${ACCOUNT_A}`);
+    expect(publisher.batches).toEqual([]);
+    expect(store.calls.map(call => call.method)).toEqual(['withdrawConsent']);
+  });
+
+  it('preserves the withdrawal confirmation and account binding if another tab switched sessions before reload', async () => {
+    const publisher = recordingPublisher();
+    const store = fakeStore({
+      withdrawConsent: async () => ({
+        outcome: 'withdrawn',
+        endedFamilies: 1,
+        feedEntries: [entry()],
+      }),
+      listConsents: async () => accountConsents([], ACCOUNT_B, EMAIL_B),
+    });
+    const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('Access withdrawn. The app can no longer act for you.');
+    expect(html).toContain(`You are signed in as ${EMAIL_B}, which is a different account.`);
+    expect(html).toContain(`/signin/apps?account=${ACCOUNT_A}`);
+  });
+
+  it('refuses a withdrawal without an expected account, before any statement', async () => {
+    const store = fakeStore();
+    const page = await handleAppsPage(withdrawPost(CONSENT_ID, ORIGIN, null), deps(store.access));
+    expect(page.status).toBe(400);
+    expect(store.calls).toEqual([]);
   });
 
   it('says so when no vouching feed object took the entries, and the withdrawal stands', async () => {
@@ -1284,7 +1824,7 @@ describe('the apps page', () => {
         endedFamilies: 1,
         feedEntries: [entry()],
       }),
-      listConsents: async () => [],
+      listConsents: async () => accountConsents([]),
     });
     const page = await handleAppsPage(
       withdrawPost(CONSENT_ID),
@@ -1308,7 +1848,7 @@ describe('the apps page', () => {
     const publisher = recordingPublisher();
     const store = fakeStore({
       withdrawConsent: async () => ({ outcome: 'not_found' }),
-      listConsents: async () => [],
+      listConsents: async () => accountConsents([]),
     });
     const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
     expect(await page.text()).toContain('no access left');

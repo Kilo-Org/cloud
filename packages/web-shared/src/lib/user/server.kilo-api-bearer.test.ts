@@ -52,9 +52,14 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 });
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
-import { DrizzleQueryError } from 'drizzle-orm';
+import { DrizzleQueryError, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { createPatString } from '@kilocode/verify';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  mcpInvokeTenantForTarget,
+  mcpInvokeTenantMatches,
+} from '@kilocode/uts-contracts';
 import { getUserFromAuth, type RequiredPermissions } from './server';
 import { KILO_API_UTS_MIXED_SCOPES, KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import {
@@ -62,7 +67,7 @@ import {
   type KiloApiUserVerifier,
 } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import type { User } from '@kilocode/db/schema';
-import { organization_sso_domains } from '@kilocode/db/schema';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -108,11 +113,11 @@ let feed: UtsFixtureFeed;
 
 beforeAll(async () => {
   // The owner registry keeps the session-bound scopes out of a long-lived credential:
-  // `kilo-api:credits.redeem` needs a session and `kilo-api:mcp.read` is delegated only.
+  // Credits redemption needs a session; MCP scopes use the delegated bearer path.
   fixture = await createUtsFixture(
-    [PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ],
+    [PROFILE_READ, OTHER_READ, CREDITS_REDEEM, MCP_READ, KILO_API_MCP_CALL_SCOPE],
     undefined,
-    [CREDITS_REDEEM, MCP_READ]
+    [CREDITS_REDEEM, MCP_READ, KILO_API_MCP_CALL_SCOPE]
   );
 });
 
@@ -273,6 +278,85 @@ describe('UTS bearer admission', () => {
     expect(result.utsInteractiveSso).toEqual({ amr: undefined });
   });
 
+  test('carries the token WorkOS provenance into the interactive SSO marker', async () => {
+    const user = await insertTestUser();
+    bearer(await utsToken({ sub: user.id, amr: ['sso'], sso_org: 'org_target' }));
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.utsInteractiveSso).toEqual({ amr: ['sso'], ssoOrganizationId: 'org_target' });
+  });
+
+  test('refuses an organization-bound token whose SSO session signed through another organization', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(
+      `uts-provenance-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-provenance-${crypto.randomUUID()}.example.test`,
+    });
+    // Each organization carries its own WorkOS id: the column is unique.
+    const ssoOrganizationId = `org_${crypto.randomUUID()}`;
+    await db
+      .update(organizations)
+      .set({ external_org_id: ssoOrganizationId })
+      .where(eq(organizations.id, organization.id));
+    bearer(
+      await utsToken({ sub: user.id, org: organization.id, amr: ['sso'], sso_org: 'org_other' })
+    );
+
+    const result = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(403);
+    expect(result.utsRefusal).toEqual({ error: 'access_denied' });
+  });
+
+  test('admits an organization-bound token whose SSO session signed through it', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(
+      `uts-provenance-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-provenance-${crypto.randomUUID()}.example.test`,
+    });
+    const ssoOrganizationId = `org_${crypto.randomUUID()}`;
+    await db
+      .update(organizations)
+      .set({ external_org_id: ssoOrganizationId })
+      .where(eq(organizations.id, organization.id));
+    bearer(
+      await utsToken({
+        sub: user.id,
+        org: organization.id,
+        amr: ['sso'],
+        sso_org: ssoOrganizationId,
+      })
+    );
+
+    const result = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    });
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.user?.id).toBe(user.id);
+    expect(result.utsInteractiveSso).toEqual({
+      amr: ['sso'],
+      ssoOrganizationId,
+    });
+  });
+
   test('a UTS caller carries no Kilo staff permission', async () => {
     const admin = await insertTestUser({
       is_admin: true,
@@ -424,6 +508,80 @@ describe('UTS bearer admission', () => {
   });
 
   describe('delegated actor', () => {
+    function delegatedCallToken(subject: string, target: string, organizationId?: string) {
+      return utsToken({
+        sub: subject,
+        client_id: 'https://client.example.com/oauth/client.json',
+        sid: crypto.randomUUID(),
+        scope: KILO_API_MCP_CALL_SCOPE,
+        target,
+        org: organizationId,
+        act: { sub: 'kilo-mcp' },
+        req: 'kilo-mcp',
+        exp: Math.floor(Date.now() / 1000) + 300,
+      });
+    }
+
+    function callPolicy(target: string, input: unknown): RequiredPermissions {
+      const schema =
+        target === 'organizations.usageStats'
+          ? { properties: { organizationId: {} } }
+          : { properties: { reviewId: {} } };
+      const tenant = mcpInvokeTenantForTarget(target, [schema]);
+      return {
+        adminOnly: false,
+        uts: {
+          scope: KILO_API_MCP_CALL_SCOPE,
+          requiresSession: true,
+          target,
+          acceptsOrganization: org => mcpInvokeTenantMatches(org, input, tenant),
+        },
+      };
+    }
+
+    test('a personal call token authenticates its exact resource-keyed target', async () => {
+      const user = await insertTestUser();
+      const target = 'codeReviews.retrigger';
+      const input = { reviewId: crypto.randomUUID() };
+      bearer(await delegatedCallToken(user.id, target));
+
+      const result = await getUserFromAuth(callPolicy(target, input));
+      expect(result.user?.id).toBe(user.id);
+      expect(result.signedOrganizationId).toBeUndefined();
+
+      const organizationId = crypto.randomUUID();
+      const refusedOrg = await getUserFromAuth(callPolicy(target, { ...input, organizationId }));
+      expect(refusedOrg.utsRefusal).toEqual({ error: 'org_mismatch' });
+
+      const refused = await getUserFromAuth(callPolicy('codeReviews.cancel', input));
+      expect(refused.user).toBeNull();
+      expect(refused.utsRefusal).toEqual({
+        error: 'insufficient_scope',
+        scope: KILO_API_MCP_CALL_SCOPE,
+      });
+    });
+
+    test('an organization call token binds both the request input and header', async () => {
+      const user = await insertTestUser();
+      const org = await createTestOrganization(`mcp-${crypto.randomUUID()}`, user.id, 0);
+      const target = 'organizations.usageStats';
+      const token = await delegatedCallToken(user.id, target, org.id);
+      const foreignOrg = crypto.randomUUID();
+      const policy = callPolicy(target, { organizationId: org.id.toUpperCase() });
+      bearer(token, { [ORGANIZATION_ID_HEADER]: org.id.toUpperCase() });
+
+      const result = await getUserFromAuth(policy);
+      expect(result.user?.id).toBe(user.id);
+      expect(result.signedOrganizationId).toBe(org.id);
+
+      const badInput = await getUserFromAuth(callPolicy(target, { organizationId: foreignOrg }));
+      expect(badInput.utsRefusal).toEqual({ error: 'org_mismatch' });
+
+      bearer(token, { [ORGANIZATION_ID_HEADER]: foreignOrg });
+      const badHeader = await getUserFromAuth(policy);
+      expect(badHeader.utsRefusal).toEqual({ error: 'org_mismatch' });
+    });
+
     test.each([
       ['kilo-mcp in one hop', { sub: 'kilo-mcp' }],
       ['another actor', { sub: 'kilo-chat' }],

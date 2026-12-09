@@ -96,6 +96,11 @@ const EnvVarsSchema = z
       .pipe(z.array(z.string().min(1).max(255)).max(100))
       .optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
+    /**
+     * Emits the SSO sign-in's WorkOS organization as the `sso_org` access-token claim. Off unless
+     * `on`, so a rollout never hands an older `@kilocode/verify` a claim it would refuse.
+     */
+    UTS_EMIT_SSO_ORG_CLAIM: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
       .string()
@@ -179,6 +184,11 @@ export type UtsConfig = {
   accountImportCanaryId?: string;
   /** The platform-admin staff accounts the emergency key removal admits; absent refuses all. */
   staffAccountIds?: ReadonlySet<string>;
+  /**
+   * Emits an SSO sign-in's `sso_org` claim on interactive access tokens. Absent keeps it off, so
+   * the deploy order cannot hand an older verifier a claim it refuses.
+   */
+  emitSsoOrgClaim?: true;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -219,6 +229,8 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
+  /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
+  UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `on` admits third-party device-code grants; absent keeps them refused. */
@@ -339,6 +351,7 @@ export function readConfig(env: Env): UtsConfig {
       ? {}
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
+    ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:
       vars.LOGIN_ROTATION === 'on'

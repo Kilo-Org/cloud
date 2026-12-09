@@ -126,6 +126,44 @@ export const cloudAgentWorktreeLocationSchema = z
   .strict();
 export type CloudAgentWorktreeLocation = z.infer<typeof cloudAgentWorktreeLocationSchema>;
 
+/**
+ * Registers a workspace before its first chat. The row and its initial runtime
+ * location are written together so deletion can find the sandbox. A retry must
+ * match the stored owner, tenant, workspace version, initial location and checkout.
+ */
+export const registerCloudAgentWorkspaceSchema = z
+  .object({
+    worktreeId: cloudAgentWorktreeIdSchema,
+    kiloUserId: z.string().min(1),
+    organizationId: z.uuid().optional(),
+    sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
+    sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
+    name: z.string().min(1).max(200).optional(),
+    gitUrl: z.string().min(1).max(2048).optional(),
+    gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+    baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
+    baseSha: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
+      .optional(),
+    parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
+  })
+  .strict();
+export type RegisterCloudAgentWorkspaceParams = z.input<typeof registerCloudAgentWorkspaceSchema>;
+
+export const registerCloudAgentWorkspaceRejectionSchema = z.enum([
+  'organization_access_denied',
+  'workspace_identity_conflict',
+  'workspace_deleting',
+]);
+export type RegisterCloudAgentWorkspaceRejection = z.infer<
+  typeof registerCloudAgentWorkspaceRejectionSchema
+>;
+
+export type RegisterCloudAgentWorkspaceResult =
+  | { status: 'ready'; created: boolean }
+  | { status: 'rejected'; code: RegisterCloudAgentWorkspaceRejection };
+
 /** Keep the Session Ingest provider value stable across independent Worker deployments. */
 export function cloudAgentWorktreeProvider(
   provider: CloudAgentWorktreeLocation['provider'] | 'aws-ec2'
@@ -1626,6 +1664,9 @@ export type SessionIngestRpcMethods = {
   createSessionForCloudAgent: (
     params: CreateSessionForCloudAgentParams
   ) => Promise<CreateSessionForCloudAgentResult>;
+  registerCloudAgentWorkspace: (
+    params: RegisterCloudAgentWorkspaceParams
+  ) => Promise<RegisterCloudAgentWorkspaceResult>;
   setGeneratedTitleForCloudAgent: (
     params: SetGeneratedTitleForCloudAgentParams
   ) => Promise<{ applied: boolean }>;

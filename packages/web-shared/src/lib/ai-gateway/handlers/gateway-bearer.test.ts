@@ -184,6 +184,41 @@ describe('gateway payer pinning', () => {
     });
   });
 
+  test('carries the token WorkOS provenance into the policy decision', async () => {
+    admits.mockImplementation(async (_db, params) => params.ssoOrganizationId === 'org_target');
+
+    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      interactiveSso: { amr: ['sso'], ssoOrganizationId: 'org_target' },
+    });
+
+    expect(auth.user?.id).toBe(SUBJECT);
+    expect(admits).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG,
+      amr: ['sso'],
+      ssoOrganizationId: 'org_target',
+    });
+  });
+
+  test('refuses a token whose provenance names another WorkOS organization', async () => {
+    admits.mockImplementation(async (_db, params) => params.ssoOrganizationId === 'org_target');
+
+    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      interactiveSso: { amr: ['sso'], ssoOrganizationId: 'org_other' },
+    });
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+    expect(admits).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG,
+      amr: ['sso'],
+      ssoOrganizationId: 'org_other',
+    });
+  });
+
   test('admits a personal PAT to an organization without an SSO policy', async () => {
     admits.mockResolvedValue(true);
 

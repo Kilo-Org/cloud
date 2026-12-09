@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
+import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { ssoConnectionOf } from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
@@ -348,6 +349,31 @@ describe('provider sign-in', () => {
   });
 });
 
+it('reads a renewal session without advancing its activity', async () => {
+  const accountId = await accountWithEmail(address());
+  const session = await browserSession(accountId);
+  await owner.query(
+    `UPDATE uts.browser_sessions
+     SET last_seen_at = now() - interval '1 hour',
+         idle_expires_at = now() + interval '13 days 23 hours'
+     WHERE id = $1`,
+    [session.id]
+  );
+  const activity = async () =>
+    (
+      await owner.query<{ last_seen_at: Date; idle_expires_at: Date }>(
+        'SELECT last_seen_at, idle_expires_at FROM uts.browser_sessions WHERE id = $1',
+        [session.id]
+      )
+    ).rows;
+  const before = await activity();
+  expect(await store.readRenewalSession?.(sha256(session.token))).toEqual({
+    sessionId: session.id,
+    accountId,
+  });
+  expect(await activity()).toEqual(before);
+});
+
 describe('linking inside a session', () => {
   async function linkFlow(provider: FlowProvider, session: { token: string }, gatePassId: string) {
     return await startFlow(provider, {
@@ -591,6 +617,99 @@ describe('WorkOS SSO', () => {
         })
       ).result
     ).toEqual({ outcome: 'sso_changed' });
+  });
+
+  it('binds a device renewal to its stored return path and its live initiating session', async () => {
+    const boundId = await accountWithEmail(`bound-${randomUUID()}@${domain}`);
+    const otherId = await accountWithEmail(`other-${randomUUID()}@${domain}`);
+    const [boundSubject, otherSubject] = [randomUUID(), randomUUID()];
+    await seedMethod(boundId, 'workos', boundSubject, undefined, connection);
+    await seedMethod(otherId, 'workos', otherSubject, undefined, connection);
+    const initiating = await browserSession(boundId);
+    const identity = (subject: string) => ({
+      subject,
+      email: `verified-${randomUUID()}@${domain}`,
+      emailProven: false,
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+
+    // Every attempt starts its own flow, whose return path names the initiating session.
+    const renewalFlow = async () => {
+      const marked = deviceRenewalReturnTo('/device', {
+        accountId: boundId,
+        sessionId: initiating.id,
+      });
+      return (await startFlow('workos', { ssoDomain: domain, returnTo: marked })).flow;
+    };
+    const complete = async (subject: string, currentSessionTokenHash?: Buffer) => {
+      const flow = await renewalFlow();
+      const sessionToken = token();
+      const result = await store.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(flow.state),
+        binderHash: sha256(flow.binder),
+        identity: identity(subject),
+        ...(currentSessionTokenHash === undefined ? {} : { currentSessionTokenHash }),
+        sessionTokenHash: sha256(sessionToken),
+        network,
+      });
+      return { result, sessionToken };
+    };
+
+    // The callback without the initiating session refuses, and opens no session.
+    const omitted = await complete(boundSubject);
+    expect(omitted.result).toEqual({ outcome: 'invalid_state' });
+    expect(await sessionRow(omitted.sessionToken)).toBeUndefined();
+    // A replaced session (another account) refuses too.
+    const replacement = await browserSession(otherId);
+    const replaced = await complete(boundSubject, sha256(replacement.token));
+    expect(replaced.result).toMatchObject({ outcome: 'invalid_state' });
+    expect(await sessionRow(replaced.sessionToken)).toBeUndefined();
+    // Another account of the same connection with the live initiating session is refused.
+    const other = await complete(otherSubject, sha256(initiating.token));
+    expect(other.result).toMatchObject({ outcome: 'link_required', returnTo: '/device' });
+    expect(await sessionRow(other.sessionToken)).toBeUndefined();
+
+    // The bound account with its live initiating session signs in, to the plain device page.
+    const flow = await renewalFlow();
+    const sessionToken = token();
+    const signedIn = await store.completeFlow({
+      environment,
+      provider: 'workos',
+      stateHash: sha256(flow.state),
+      binderHash: sha256(flow.binder),
+      identity: identity(boundSubject),
+      currentSessionTokenHash: sha256(initiating.token),
+      sessionTokenHash: sha256(sessionToken),
+      network,
+    });
+    expect(signedIn).toMatchObject({
+      outcome: 'signed_in',
+      returnTo: '/device',
+      signedIn: { accountId: boundId },
+    });
+    const entry = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso, {
+      freshOrgs: authorityFixture.orgs,
+    });
+    expect(await entry.readDeviceEntrySession(sha256(sessionToken), 'localhost')).toMatchObject({
+      accountId: boundId,
+      recent: true,
+    });
+
+    // A signed-out initiating session cancels the renewal without undoing the sign-out.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out' WHERE id = $1`,
+      [initiating.id]
+    );
+    const revoked = await complete(boundSubject, sha256(initiating.token));
+    expect(revoked.result).toMatchObject({ outcome: 'invalid_state' });
+    expect(await sessionRow(revoked.sessionToken)).toBeUndefined();
+    expect(
+      (await owner.query('SELECT status FROM uts.browser_sessions WHERE id = $1', [initiating.id]))
+        .rows
+    ).toEqual([{ status: 'revoked' }]);
   });
 
   it('answers a failed live authority read retryably and leaves the flow issued', async () => {

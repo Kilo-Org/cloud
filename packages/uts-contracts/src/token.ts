@@ -95,6 +95,12 @@ export const UtsAccessTokenClaimsSchema = z
     jti: z.uuid(),
     scope: UtsScopeSchema,
     org: z.uuid().optional(),
+    /**
+     * The WorkOS organization an SSO sign-in proved, when UTS emits it (its
+     * `UTS_EMIT_SSO_ORG_CLAIM` switch). A verifier passes it to the interactive-organization
+     * admission checks, which match it against the credential's `org` authority.
+     */
+    sso_org: z.string().min(1).max(255).optional(),
     act: ActorSchema.optional(),
     req: z.string().min(1).optional(),
     sid: z.uuid().optional(),

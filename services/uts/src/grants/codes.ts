@@ -242,6 +242,34 @@ export async function issueCode(
   return { outcome: 'issued', orgRole: role };
 }
 
+/**
+ * The organization the browser session behind an authorization code proved through SSO, or null.
+ * The device session the code creates inherits it, so a later refresh can emit `sso_org`.
+ */
+async function browserSessionSsoOrganization(
+  tx: UtsDb,
+  browserSessionId: string
+): Promise<string | null> {
+  const [session] = await tx
+    .select({ ssoOrganizationId: browserSessions.ssoOrganizationId })
+    .from(browserSessions)
+    .where(eq(browserSessions.id, browserSessionId));
+  return session?.ssoOrganizationId ?? null;
+}
+
+/** The organization the device session behind `grantId` recorded, for a retried code exchange. */
+export async function deviceSessionSsoOrganization(
+  tx: UtsDb,
+  grantId: string
+): Promise<string | null> {
+  const [session] = await tx
+    .select({ ssoOrganizationId: deviceSessions.ssoOrganizationId })
+    .from(refreshGrants)
+    .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
+    .where(eq(refreshGrants.id, grantId));
+  return session?.ssoOrganizationId ?? null;
+}
+
 export async function exchangeCode(
   tx: UtsDb,
   input: ExchangeCodeInput,
@@ -385,15 +413,23 @@ export async function exchangeCode(
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
 
   let deadline: string;
+  /** The SSO organization the interactive sign-in proved; null for any other grant. */
+  let ssoOrganizationId: string | null = null;
   if (!retry) {
     if (binding.kind === 'first_party') {
       const { clientClass, device } = binding;
       const idleDays = clientClass === 'desktop' ? 30 : 60;
       const maxDays = clientClass === 'desktop' ? 180 : 365;
+      ssoOrganizationId =
+        code.browserSessionId === null
+          ? null
+          : await browserSessionSsoOrganization(tx, code.browserSessionId);
       const { rows } = await tx.execute(sql`INSERT INTO ${deviceSessions} (
-        account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city
+        account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city,
+        sso_organization_id
       ) VALUES (${code.accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${code.authTime},
-        ${sql.param(code.amr)}::uts.auth_method[], ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city})
+        ${sql.param(code.amr)}::uts.auth_method[], ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
+        ${ssoOrganizationId})
       RETURNING id`);
       const sessionId: unknown = rows[0]?.id;
       if (typeof sessionId !== 'string') throw new Error('device session insert returned no ID');
@@ -471,6 +507,9 @@ export async function exchangeCode(
       );
     if (!grant) return { outcome: 'invalid_grant', feedEntries: [] };
     deadline = grant.deadline;
+    if (binding.kind === 'first_party') {
+      ssoOrganizationId = await deviceSessionSsoOrganization(tx, grantId);
+    }
   }
 
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
@@ -501,6 +540,7 @@ export async function exchangeCode(
     refreshExpiresAt: new Date(deadline),
     subjectId: code.accountId,
     orgId: code.orgId,
+    ssoOrganizationId,
     orgRole: role,
     authTime: new Date(code.authTime),
     amr: code.amr,

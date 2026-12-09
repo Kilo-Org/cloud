@@ -46,6 +46,7 @@ beforeAll(async () => {
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
   await client.db.execute(sql`
     CREATE TEMP TABLE cloud_agent_worktrees (
+      version integer NOT NULL DEFAULT 1,
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
       organization_id uuid,

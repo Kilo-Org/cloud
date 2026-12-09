@@ -149,7 +149,8 @@ describe('the last good set while the issuer is unreachable', () => {
     await verifyUts();
     advance(JWKS_TTL_MS);
     // The issuer answers with a set that no longer holds the key: the stale set is not consulted.
-    h.utsJwks.keys = [h.feedSigner.jwk];
+    const replacement = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    h.utsJwks.keys = [replacement.jwk, h.feedSigner.jwk];
     expect(await verifyUts()).toMatchObject({ ok: false, status: 401, reason: 'unknown_kid' });
   });
 
@@ -446,6 +447,7 @@ describe('the HTTPS key-set source', () => {
       body: { keys: [] },
       age: null,
       oldestAge: null,
+      incompleteSigners: null,
     });
     expect(seen).toEqual(['https://sts.test/.well-known/jwks.json']);
   });
@@ -484,15 +486,16 @@ describe('the HTTPS key-set source', () => {
   it('never follows a redirect: the cache keeps the last good set', async () => {
     const issuer = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
     const elsewhere = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
     const ages = { age: '0', [KEY_SET_OLDEST_AGE_HEADER]: '0' };
     let moved = false;
     const modes: string[] = [];
     // Once moved, a manual request gets the 302 and a followed one the other origin's valid set.
     const source = httpJwksSource(UTS_ISSUER, async (_url, init) => {
       modes.push(init.redirect);
-      if (!moved) return Response.json({ keys: [issuer.jwk] }, { headers: ages });
+      if (!moved) return Response.json({ keys: [issuer.jwk, feed.jwk] }, { headers: ages });
       if (init.redirect === 'manual') return redirect();
-      return Response.json({ keys: [elsewhere.jwk] }, { headers: ages });
+      return Response.json({ keys: [elsewhere.jwk, feed.jwk] }, { headers: ages });
     });
     const keySet = createKeySetCache(source, 'uts');
     expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({ status: 'key' });
@@ -583,5 +586,53 @@ describe('key-set validation', () => {
     ['keys that are not an array', () => ({ keys: {} })],
   ])('refuses %s', async (_name, build) => {
     await expect(importKeySet(build(h.sts.jwk), 'sts')).rejects.toThrow();
+  });
+
+  it('refuses a UTS set with no token key or no feed key, so a degraded answer never lands', async () => {
+    const token = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    await expect(importKeySet({ keys: [feed.jwk] }, 'uts')).rejects.toThrow();
+    await expect(importKeySet({ keys: [token.jwk] }, 'uts')).rejects.toThrow();
+    await expect(importKeySet({ keys: [token.jwk, feed.jwk] }, 'uts')).resolves.toBeDefined();
+  });
+});
+
+describe('incomplete signers', () => {
+  it('keeps the working cached set when a degraded answer carries no feed keys', async () => {
+    expect(
+      await h.verifier.verify(
+        bearer(await sign(h.uts, utsClaims())),
+        { issuer: 'uts', scope: SCOPE },
+        h.ctx
+      )
+    ).toMatchObject({ ok: true });
+    // A later answer lists token keys only: it must not replace the set that verifies both kinds.
+    h.utsJwks.keys = [h.uts.jwk];
+    advance(JWKS_TTL_MS);
+    expect(
+      await h.verifier.verify(
+        bearer(await sign(h.uts, utsClaims())),
+        { issuer: 'uts', scope: SCOPE },
+        h.ctx
+      )
+    ).toMatchObject({ ok: true });
+  });
+
+  it('answers a kid of an incomplete signer as retryable, and a complete signer as unknown', async () => {
+    h.utsJwks.incompleteSigners = [3];
+    const incomplete = await createIssuer(UTS_ISSUER, 'uts-token-03-');
+    const complete = await createIssuer(UTS_ISSUER, 'uts-token-05-');
+    const result = await h.verifier.verify(
+      bearer(await sign(incomplete, utsClaims())),
+      { issuer: 'uts', scope: SCOPE },
+      h.ctx
+    );
+    expect(result).toMatchObject({ ok: false, status: 503, reason: 'jwks_unavailable' });
+    const absent = await h.verifier.verify(
+      bearer(await sign(complete, utsClaims())),
+      { issuer: 'uts', scope: SCOPE },
+      h.ctx
+    );
+    expect(absent).toMatchObject({ ok: false, status: 401, reason: 'unknown_kid' });
   });
 });

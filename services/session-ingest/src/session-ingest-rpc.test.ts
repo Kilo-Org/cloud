@@ -177,7 +177,7 @@ describe('SessionIngestRPC caller authorization', () => {
         { props } as ExecutionContext,
         { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
       );
-      expect(methods).toHaveLength(29);
+      expect(methods).toHaveLength(30);
       for (const method of methods) {
         await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
           'Session Ingest RPC caller refused'
@@ -415,14 +415,19 @@ function makeCanGenerateTitleDbFakes(params: {
   };
 }
 
-function makeWorkspaceDbFakes(results: unknown[][]) {
+function makeWorkspaceDbFakes(results: unknown[][], zeroChatResults: unknown[][] = []) {
   const queuedResults = [...results];
+  const queuedZeroChat = [...zeroChatResults];
   const whereConditions: SQL[] = [];
   const havingConditions: Array<SQL | undefined> = [];
   const builders: Array<Record<string, ReturnType<typeof vi.fn>>> = [];
-  const db = {
-    select: vi.fn(() => {
-      const rows = queuedResults.shift() ?? [];
+  const queryDb = {
+    select: vi.fn((columns?: Record<string, unknown>) => {
+      // The zero-chat workspace query is the only select that projects a
+      // worktree `gitUrl`, `gitBranch` and `name` without a session aggregate.
+      const zeroChat =
+        columns !== undefined && 'gitUrl' in columns && 'gitBranch' in columns && 'name' in columns;
+      const rows = zeroChat ? (queuedZeroChat.shift() ?? []) : (queuedResults.shift() ?? []);
       const builder = {
         from: vi.fn(() => builder),
         leftJoin: vi.fn(() => builder),
@@ -446,6 +451,10 @@ function makeWorkspaceDbFakes(results: unknown[][]) {
       builders.push(builder);
       return builder;
     }),
+  };
+  const db = {
+    ...queryDb,
+    transaction: vi.fn((run: (tx: typeof queryDb) => unknown) => run(queryDb)),
   };
   return { db, builders, havingConditions, whereConditions };
 }
@@ -4357,6 +4366,13 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
 
     expect(page.items).toEqual([
       expect.objectContaining({
+        workspaceId: secondWorkspaceId,
+        repositoryProvider: 'gitlab',
+        gitBranch: 'feature/second',
+        deletionState: 'deleting',
+        sessions: [expect.objectContaining({ workspaceId: secondWorkspaceId })],
+      }),
+      expect.objectContaining({
         workspaceId: firstWorkspaceId,
         repositoryProvider: 'github',
         gitUrl: 'https://github.com/acme/repo',
@@ -4365,13 +4381,6 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
         sessions: [
           expect.objectContaining({ workspaceId: firstWorkspaceId, gitBranch: 'feature/first' }),
         ],
-      }),
-      expect.objectContaining({
-        workspaceId: secondWorkspaceId,
-        repositoryProvider: 'gitlab',
-        gitBranch: 'feature/second',
-        deletionState: 'deleting',
-        sessions: [expect.objectContaining({ workspaceId: secondWorkspaceId })],
       }),
     ]);
     expect(page.nextCursor).toBeNull();
@@ -4385,6 +4394,34 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
     expect(havingQuery.params).toContain('https://github.com/acme/repo');
     expect(builders[0]!.limit).toHaveBeenCalledWith(51);
     expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('projects a worktree-only workspace without a chat profile', async () => {
+    const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+    const timestamp = '2026-05-28 09:13:37.651263+00';
+    const { db } = makeWorkspaceDbFakes(
+      [[], [], []],
+      [
+        [
+          {
+            workspaceId,
+            userId: 'user-1',
+            organizationId: null,
+            name: 'Blank workspace',
+            gitUrl: null,
+            gitBranch: null,
+            deletionStartedAt: null,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          },
+        ],
+      ]
+    );
+
+    const rpc = makeRpc(db);
+    await expect(
+      rpc.getCloudAgentWorkspace({ kiloUserId: 'user-1', workspaceId })
+    ).resolves.toMatchObject({ workspaceId, sessions: [], profileId: null });
   });
 
   it('uses a stable workspace cursor and rejects guessed owner/cursor input before IO', async () => {
@@ -4412,7 +4449,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
     expect(decodeCloudAgentWorkspacesCursor(page.nextCursor!)).toEqual({
       version: 1,
       updatedAt,
-      workspaceId,
+      workspaceId: 'worktree_22222222-2222-4222-8222-222222222222',
     });
 
     vi.mocked(getWorkerDb).mockClear();

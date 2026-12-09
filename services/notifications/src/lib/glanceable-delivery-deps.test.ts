@@ -417,7 +417,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
     expect(fakeDb.retired).toEqual([]);
   });
 
-  it('treats an answer without held as the earlier behaviour: revoked-only, live grants deliver', async () => {
+  it('treats an answer without held as unavailable: grant rows are skipped without being retired', async () => {
     fakeDb.rows = [
       widgetRow({
         id: 'row-old-producer',
@@ -432,9 +432,9 @@ describe('glanceableDeliveryDeps widget targets', () => {
         updated_at: '2026-11-28T00:00:02.000Z',
       }),
     ];
-    // A feed Worker of an earlier release omits `held` even though delivery asks for it: it
-    // cannot name a masked grant, so the base behaviour stands. A live grant delivers as before,
-    // and a revoked one is still retired.
+    // The producer this deployment negotiates with always answers `held`. An answer without it
+    // is unconfirmed, so no grant row wakes and none is retired: the registration stays and a
+    // later hint delivers it once the answer is whole.
     vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
       status: 'ok',
       revoked: ['grant-revoked'],
@@ -445,9 +445,43 @@ describe('glanceableDeliveryDeps widget targets', () => {
 
     try {
       await deps.sendIosWidgetHints?.('user-1', null);
-      expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['live-token']);
-      expect(fakeDb.retired).toEqual([{ retired_at: expect.anything() }]);
-      expect(warn).not.toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
+      expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([]);
+      expect(fakeDb.retired).toEqual([]);
+      expect(warn).toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
+    } finally {
+      fakeDb.rows = [];
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps a legacy widget row waking when a grant answer omits held', async () => {
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-grant',
+        token: 'grant-token',
+        grant_id: 'grant-live',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+      widgetRow({
+        id: 'row-legacy',
+        token: 'legacy-token',
+        grant_id: null,
+        updated_at: '2026-11-28T00:00:00.000Z',
+      }),
+    ];
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: [],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+      expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['legacy-token']);
+      expect(fakeDb.retired).toEqual([]);
+      expect(warn).toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
     } finally {
       fakeDb.rows = [];
       warn.mockRestore();

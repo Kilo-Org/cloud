@@ -27,7 +27,8 @@ sandbox serves one workspace; revised 2026-11-04 to add environment start
 commands and skip setup in a workspace started from an environment snapshot;
 revised 2026-11-05 to add shared workspace artifacts; revised 2026-11-12 to
 define organization-connection repository access without requiring a personal
-provider identity and retain GitHub-triggered actor write checks.
+provider identity and retain GitHub-triggered actor write checks; revised
+2026-12-08 to define the version 2 lifecycle for workspace-first sandboxes.
 
 ## Conventions
 
@@ -38,7 +39,21 @@ they appear in all capitals, as shown here.
 
 ## Definitions
 
-- **Session**: one chat bound to one repository and one environment.
+- **Session**: one chat. A version 1 workspace chat is bound to one repository
+  and one environment before it starts. A version 2 workspace chat MAY run
+  in a blank workspace.
+- **Workspace**: one sandbox and the files it holds. A workspace can exist with
+  zero chats.
+- **Workspace version** is the immutable value in `cloud_agent_worktrees.version`.
+  Version 1 describes a legacy chat-owned workspace. SessionDO owns its
+  placement. Version 2 describes a workspace-first sandbox. It can be blank,
+  repository-backed, or environment-backed and survives deleting its last chat.
+  PostgreSQL owns its identity, ownership and tenant scope, runtime locations,
+  repository checkout fields, and deletion lifecycle. The PostgreSQL row
+  MUST exist before SandboxControl adopts the workspace. SandboxControl Durable
+  Object SQLite `workspace_spec` alone owns its configuration and metadata.
+  This includes `mode`, `providerBinding`, `allocation`, `origin`, `idleTimeoutMs`,
+  `label`, `environmentId`, and `profileId`.
 - **Environment**: the isolated workspace where the agent runs.
 - **Sandbox**: the compute that hosts one Environment. One sandbox serves one
   workspace only: the sibling chats of that workspace share it, and no other
@@ -116,8 +131,9 @@ repository.
 
 ### Start
 
-1. A session MUST have a connected git provider and a selected repository before
-   it can start.
+1. A chat in a version 1 workspace MUST have a connected git provider and a
+   selected repository before it can start. A chat in a version 2 workspace
+   MAY start without a repository, including in a blank workspace.
 2. Paid use MUST require a balance of at least $1. Below that, the user MAY
    start only with a free or bring-your-own-key model.
 3. Submitting the first prompt MUST open the chat with that prompt already
@@ -577,7 +593,7 @@ Deleting the chat or workspace cancels its wakeup. If the organization is remove
    the user-set worktree name, otherwise the first surviving chat's non-default
    title, otherwise the repository and branch. This fallback MUST NOT depend on
    which chats are visible in the current search or recent-session page.
-   Selecting the worktree MUST open its latest open chat; when all its listed
+   Selecting the worktree MUST open its latest open chat; when all its
    chats are closed, it MUST open the worktree without reopening any of them.
    The row MUST remain visibly
    selected while any sibling is active and MUST reflect busy, question, or
@@ -638,10 +654,13 @@ Deleting the chat or workspace cancels its wakeup. If the organization is remove
    Rebuilt worktrees MUST restore their pushed working branch rather than restart
    from the repository's default branch. An agent MAY still perform explicit Git
    operations during its chat.
-8. Deleting one chat MUST leave its siblings usable. Deleting the final chat
-   MUST require explicit confirmation that the workspace and its files will also
-   be deleted, then delete the worktree. The server MUST reject that conditional
-   workspace deletion if another root chat was created before deletion began.
+8. Deleting one chat MUST leave its siblings usable. In a
+   version 1 workspace, deleting the final chat MUST require explicit
+   confirmation that the workspace and its files will also be deleted, then
+   delete the worktree. The server MUST reject that conditional workspace
+   deletion if another root chat was created before deletion began. In a
+   version 2 workspace, deleting the final chat MUST keep the workspace and
+   its sandbox; only an explicit workspace deletion removes them.
 9. Existing ungrouped and legacy chats MUST remain individual sidebar rows and
    retain their current behavior. Worktree grouping MUST NOT change
    native-mobile chat behavior.
@@ -975,6 +994,13 @@ The following use SHOULD and are not enforced today:
    under Start rule 9.)
 
 ## Changelog
+
+### 2026-12-08 -- Workspace-first sandbox contract
+
+- Defined the workspace version and lifecycle. A version 2 workspace can be blank,
+  repository-backed, or environment-backed, exists with zero chats, and keeps
+  its sandbox when the final chat is deleted. Version 1 workspace rules,
+  including deleting the workspace with its last chat, are unchanged.
 
 ### 2026-11-13 -- Multi-repository environments on Vercel
 

@@ -38,6 +38,11 @@ export type UtsBootstrapAnswer = {
   head: string;
   /** The list bytes that head covers, as `RevocationFeedSource.list` returns them. */
   list: Uint8Array<ArrayBuffer>;
+  /**
+   * The signers whose keys this set carries no fresh answer for. Optional: an endpoint of an
+   * earlier release omits it, which means every signer answered.
+   */
+  incompleteSigners?: readonly number[] | null;
 };
 
 /** The UTS bootstrap endpoint (phase 3 implements the call). Any rejection is a failed call. */
@@ -102,7 +107,7 @@ export function createBootstrap(
         if (!feed.install({ head, list }, now)) {
           throw new Error('bootstrap head does not count');
         }
-        keySet.install(keys, keyAges, started.startedAt, now);
+        keySet.install(keys, keyAges, started.startedAt, now, answer.incompleteSigners);
         if (attempt?.id === started.id) attempt = null;
         // Clears only this attempt's failure or an older one, never a later attempt's.
         if (failure !== null && failure.attemptId <= started.id) failure = null;

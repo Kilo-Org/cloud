@@ -1,0 +1,46 @@
+# sts' production deploy through its own workflow (deploy-sts.yml) and therefore its own verified
+# GitHub OIDC identity, so no other Worker's deploy job can mint this token. Staged (Phase 1
+# expand): deploy-workers.yml still deploys sts inline under ci-deploy-cloud until this policy is
+# live in production; the follow-up cutover switches sts to deploy-sts.yml. The policy maps the
+# `sts` script tag, so the mint carries `Individual Workers Editor` on that one script instead of
+# the account-wide Workers Scripts Write group. The remaining groups are exactly what
+# services/sts/wrangler.jsonc applies: the sts.kiloapps.io custom domain and its kilo-audit queue
+# producer. Script tag from `GET /accounts/<account>/workers/scripts` on 2026-12-08, the same
+# value ci-deploy-cloud.yaml maps while sts deploys inline.
+workload: ci-deploy-sts
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  # The one workflow whose job may mint this token: deploy-sts.yml. Phase 2 cutover points
+  # deploy-workers.yml's ordered job and worker-version-deploy.yml's pin at it; until then no
+  # shipped workflow calls it.
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main]
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: cloud-sts-deploy
+    permissionGroups:
+      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
+      - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
+      - { id: 366f57075ffc42689627bcf8242a1b6d, name: Queues Write, scope: account }
+    zones:
+      - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io; sts.kiloapps.io is its custom domain
+    intendedScripts: [sts]
+    scriptTags: { sts: '1c85818c62ee49379f27b2592db9330a' }
+    # sts.kiloapps.io is a Custom Domain, not a route pattern: the deploy attaches no route.
+    intendedRoutes: []
+    ttlSeconds: 3600
+    maxActive: 1
+    maxPerHour: 6
+    maxPerRun: 2

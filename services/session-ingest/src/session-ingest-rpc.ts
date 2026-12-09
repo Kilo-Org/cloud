@@ -2127,10 +2127,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         .from(cli_sessions_v2)
         .where(owned)
         .limit(1);
-      await lockWorktreeManifests(
-        tx,
-        candidate?.worktreeId === null || candidate === undefined ? [] : [candidate.worktreeId]
-      );
+      await lockWorktreeManifests(tx, candidate?.worktreeId == null ? [] : [candidate.worktreeId]);
       const [row] = await tx.select().from(cli_sessions_v2).where(owned).limit(1).for('update');
       if (!row) return undefined;
       await removeWorkspaceSessionTabs(tx, parsed.kiloUserId, row);

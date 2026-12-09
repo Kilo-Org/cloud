@@ -776,7 +776,7 @@ async function deleteOwnedLeafSession(
 
       await lockWorktreeManifests(
         tx,
-        leaf.cloud_agent_worktree_id === null ? [] : [leaf.cloud_agent_worktree_id]
+        leaf.cloud_agent_worktree_id == null ? [] : [leaf.cloud_agent_worktree_id]
       );
       await tx.delete(cli_sessions_v2).where(ownedSession);
       if (leaf.cloud_agent_worktree_id != null) {
@@ -1239,7 +1239,7 @@ api.delete('/session/:sessionId', async c => {
       await lockWorktreeManifests(
         tx,
         deletedRows.flatMap(row =>
-          row.cloud_agent_worktree_id === null ? [] : [row.cloud_agent_worktree_id]
+          row.cloud_agent_worktree_id == null ? [] : [row.cloud_agent_worktree_id]
         )
       );
       for (const sessionId of orderedSessionIds) {

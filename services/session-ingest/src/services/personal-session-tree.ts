@@ -318,7 +318,7 @@ export function commitPersonalSessionErase(
       .where(owned);
     await lockWorktreeManifests(
       tx,
-      worktrees.flatMap(row => (row.worktreeId === null ? [] : [row.worktreeId]))
+      worktrees.flatMap(row => (row.worktreeId == null ? [] : [row.worktreeId]))
     );
     const rows = await tx.delete(cli_sessions_v2).where(owned).returning({
       session_id: cli_sessions_v2.session_id,

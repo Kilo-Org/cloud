@@ -6,7 +6,7 @@ import {
   uts_web_authority_outbox,
 } from '@kilocode/db/schema';
 import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -26,14 +26,14 @@ export type MirrorSettlement =
   | { outcome: 'retry' }
   | { outcome: 'refused'; reason: string };
 
-export async function pendingAuthority(tx: DrizzleTransaction, subject: string) {
-  const intent = await tx.query.uts_web_authority_intents.findFirst({
+export async function pendingAuthority(executor: DrizzleConnection, subject: string) {
+  const intent = await executor.query.uts_web_authority_intents.findFirst({
     where: eq(uts_web_authority_intents.subject, subject),
     columns: { intent_id: true },
   });
   if (intent) return true;
   const effects = uts_web_authority_outbox;
-  const pending = await tx.query.uts_web_authority_outbox.findFirst({
+  const pending = await executor.query.uts_web_authority_outbox.findFirst({
     where: and(
       eq(effects.stream, 'user'),
       eq(effects.subject, subject),

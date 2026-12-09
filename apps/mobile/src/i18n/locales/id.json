@@ -3815,6 +3815,7 @@
   },
   "authErrors": {
     "differentOauth": "Alamat email ini sudah digunakan oleh akun dengan metode masuk lain. Coba metode lain atau gunakan '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Untuk menyelesaikan pemindahan akun, konfirmasi alamat email akunmu dengan masuk menggunakan email atau melalui browser.",
     "ssoError": "Organisasimu mewajibkan SSO. Gunakan '$t(login.moreSignInOptions)'.",
     "blocked": "Akun ini telah diblokir. Hubungi tim bantuan.",
     "signupRateLimited": "Terlalu banyak percobaan. Silakan coba lagi nanti.",

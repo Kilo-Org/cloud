@@ -4155,6 +4155,7 @@
   },
   "authErrors": {
     "differentOauth": "Mae cyfrif eisoes yn defnyddio'r cyfeiriad e-bost hwn gyda dull mewngofnodi gwahanol. Rhowch gynnig ar ddull arall neu dewiswch '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "I orffen trosglwyddo eich cyfrif, mewngofnodwch drwy e-bost neu yn eich porwr i gadarnhau cyfeiriad e-bost eich cyfrif.",
     "ssoError": "Mae'ch sefydliad yn mynnu SSO. Defnyddiwch '$t(login.moreSignInOptions)'.",
     "blocked": "Mae'r cyfrif hwn wedi'i flocio. Cysylltwch â'r tîm cymorth.",
     "signupRateLimited": "Rydych wedi rhoi cynnig gormod o weithiau. Rhowch gynnig eto yn nes ymlaen.",

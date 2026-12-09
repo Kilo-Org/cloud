@@ -15,7 +15,21 @@ import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { Env, UtsConfig } from '../env';
 import type { PrincipalMintBinding } from '../workflow-grants/security-principal';
 
-export type SignInResolver = (input: UtsSignInResolveRequest) => Promise<UtsSignInResolveResponse>;
+/**
+ * What this Worker can tell Web about the sign-in it just completed, beside the strict request
+ * body: the OAuth client it authenticated with (for a proof Web may record) and the answers this
+ * Worker understands.
+ */
+export type SignInResolveContext = {
+  providerClientId?: string;
+  /** When UTS's provider exchange completed, so Web records the real observation instant. */
+  observedAt?: string;
+};
+
+export type SignInResolver = (
+  input: UtsSignInResolveRequest,
+  context?: SignInResolveContext
+) => Promise<UtsSignInResolveResponse>;
 
 /** The Web create's caller: UTS asks Web to make the account a proven identity signs in to. */
 export type SignInCreator = (input: UtsSignInCreateRequest) => Promise<UtsSignInCreateResponse>;
@@ -68,7 +82,7 @@ export function signInResolver(
   context: ExecutionContext
 ): SignInResolver {
   const origin = resourceOriginOf(config.environment, 'kilo-api');
-  return async input => {
+  return async (input, signIn) => {
     const startedAt = Date.now();
     const elapsed = () => Date.now() - startedAt;
     if (origin === null || !canMint(binding)) {
@@ -109,7 +123,19 @@ export function signInResolver(
       response = await fetch(new URL(UTS_SIGN_IN_RESOLVE_PATH, origin), {
         method: 'POST',
         body: JSON.stringify(input),
-        headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${read.token}`,
+          'content-type': 'application/json',
+          // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
+          // before that answer would parse it as invalid and retry.
+          'x-uts-resolve-capabilities': 'mailbox_unverified',
+          ...(signIn?.providerClientId === undefined
+            ? {}
+            : { 'x-uts-provider-client': signIn.providerClientId }),
+          ...(signIn?.observedAt === undefined
+            ? {}
+            : { 'x-uts-provider-observed-at': signIn.observedAt }),
+        },
         redirect: 'manual',
         signal: AbortSignal.timeout(8_000),
       });

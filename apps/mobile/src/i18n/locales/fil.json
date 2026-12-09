@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "May account nang gumagamit ng email na ito sa ibang paraan ng pag-sign in. Subukan ang ibang paraan o gamitin ang '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Para matapos ang paglipat ng account mo, kumpirmahin ang email address nito sa pamamagitan ng pag-sign in gamit ang email o sa browser mo.",
     "ssoError": "Nangangailangan ng SSO ang iyong organisasyon. Gamitin ang '$t(login.moreSignInOptions)'.",
     "blocked": "Na-block ang account na ito. Makipag-ugnayan sa support team.",
     "signupRateLimited": "Masyado nang maraming pagsubok. Pakisubukan muli mamaya.",

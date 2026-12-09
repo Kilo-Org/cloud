@@ -31,6 +31,7 @@ import {
   isDeviceFlow,
   plainReturnPath,
   readDeviceRenewal,
+  ssoReturnPath,
 } from './device/continuation';
 import { clientReturnOrigin } from './form-action';
 import { anonymousWriteRetryAfter, type AnonymousWrite } from './limits';
@@ -41,6 +42,7 @@ import {
   continuePage,
   emailRecoveryPage,
   messagePage,
+  ssoContinuationPage,
   unavailablePage,
 } from './pages';
 import type { SignInCreator, SignInResolver } from './lazy-import';
@@ -410,16 +412,45 @@ export type LazyImportMissingReason = 'unverified_email' | 'signup_unavailable';
  * sign-up never share one message.
  */
 export function lazyImportRefusal(
-  outcome: 'missing' | 'email_in_use' | 'refused' | 'sso_required' | 'retry' | 'credential',
+  outcome:
+    | 'missing'
+    | 'email_in_use'
+    | 'refused'
+    | 'mailbox_unverified'
+    | 'sso_required'
+    | 'retry'
+    | 'credential',
   returnTo: string,
   email?: string | null,
   emailRecovery = false,
-  missingReason: LazyImportMissingReason = 'signup_unavailable'
+  missingReason: LazyImportMissingReason = 'signup_unavailable',
+  /** Whether this server runs the WorkOS SSO start the continuation page posts to. */
+  ssoEnabled = false
 ): Response {
   const back = plainReturnPath(returnTo);
   const address = mailAddress(email ?? null);
   if (outcome === 'retry') return unavailablePage(true, back);
-  if (outcome === 'sso_required') return refusalPage('sso_required', back);
+  if (outcome === 'sso_required') {
+    // UTS holds the address this sign-in proved, so the organization's page opens prefilled
+    // instead of sending the user back to type it again. Without SSO on this server there is no
+    // start to post to, so the refusal keeps its copy.
+    return address === null || !ssoEnabled
+      ? refusalPage('sso_required', back)
+      : ssoContinuationPage({ email: address, returnTo: ssoReturnPath(returnTo) });
+  }
+  if (outcome === 'mailbox_unverified') {
+    if (!emailRecovery)
+      return messagePage(
+        'Sign in to Kilo',
+        'This sign-in does not prove the email address of your Kilo account, and email sign-in is unavailable on this server. Sign in with another method the account already uses.',
+        409,
+        back
+      );
+    return emailRecoveryPage(
+      'This sign-in does not prove the email address of your Kilo account. Enter the address your account uses once to finish signing in; we email you a link, and the account moves over.',
+      ssoReturnPath(returnTo)
+    );
+  }
   if (outcome === 'email_in_use') {
     const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
@@ -1053,6 +1084,8 @@ export async function finishFlow(
   // needs no resolver and may not create or link an account.
   let expectedAccount: string | undefined;
   const proved = identity.identity;
+  // The provider answered now: a proof Web records carries this instant, not its own lock time.
+  const observedAt = new Date().toISOString();
   const email = proved.emailProven ? (proved.email ?? undefined) : undefined;
   if (
     renewal?.kind !== 'bound' &&
@@ -1095,7 +1128,10 @@ export async function finishFlow(
             clientIp: requestNetwork(request).clientIp ?? undefined,
           });
         } else {
-          result = await resolve({ provider, subject: proved.subject, emailHint: email });
+          result = await resolve(
+            { provider, subject: proved.subject, emailHint: email },
+            { providerClientId: proved.profile?.clientId, observedAt }
+          );
         }
         if (result.outcome !== 'ready') {
           const profile = proved.profile;
@@ -1136,7 +1172,10 @@ export async function finishFlow(
               storedReturnTo,
               email,
               methods.email.status === 'on',
-              !proved.emailProven || email === undefined ? 'unverified_email' : 'signup_unavailable'
+              !proved.emailProven || email === undefined
+                ? 'unverified_email'
+                : 'signup_unavailable',
+              methods.settings.sso.status === 'on'
             )
           );
         }

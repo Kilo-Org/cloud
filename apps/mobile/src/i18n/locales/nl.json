@@ -3875,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Er bestaat al een account met dit e-mailadres dat een andere aanmeldmethode gebruikt. Probeer een andere methode of gebruik '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Bevestig het e-mailadres van je account door je aan te melden via e-mail of in je browser om de verhuizing van je account af te ronden.",
     "ssoError": "Je organisatie vereist SSO. Gebruik '$t(login.moreSignInOptions)'.",
     "blocked": "Dit account is geblokkeerd. Neem contact op met de klantenservice.",
     "signupRateLimited": "Te veel pogingen. Probeer het later opnieuw.",

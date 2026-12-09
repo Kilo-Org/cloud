@@ -1894,10 +1894,7 @@ describe('the apps page', () => {
 
   it('redirects an empty continuation page to the first page and refuses malformed cursor timestamps', async () => {
     const encode = (grantedAt: string, consentId: string) =>
-      btoa(`${grantedAt}|${consentId}`)
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
+      btoa(`${grantedAt}|${consentId}`).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const store = fakeStore({ listConsents: async () => accountConsents([]) });
     const stale = encode('2020-01-01 00:00:00+00', CONSENT_ID);
     const page = await handleAppsPage(

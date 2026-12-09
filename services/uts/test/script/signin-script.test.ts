@@ -1625,11 +1625,12 @@ describe('device code boxes', () => {
     await page.fire('user-code-1', 'compositionstart', {});
     page.element('user-code-1').value = 'A';
     await page.fire('user-code-1', 'input', { data: 'A', isComposing: true });
-    expect(boxes(page)[0]).toBe('B');
+    // The provisional text is the IME's: nothing accepted, nothing moved.
+    expect(page.element('user-code').value).toBe('B');
     expect(page.focused()).toBe('user-code-1');
     // The keys of the session belong to the IME, not the boxes.
     await key(page, 1, 'Backspace', { isComposing: true });
-    expect(boxes(page)[0]).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
     await page.fire('user-code-1', 'compositionend', { data: '' });
     expect(boxes(page)[0]).toBe('B');
     expect(page.focused()).toBe('user-code-1');
@@ -1643,7 +1644,8 @@ describe('device code boxes', () => {
     await page.fire('user-code-1', 'compositionstart', {});
     page.element('user-code-1').value = 'k';
     await page.fire('user-code-1', 'input', { data: 'k', isComposing: true });
-    expect(boxes(page)[0]).toBe('B');
+    expect(page.element('user-code').value).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
     await page.fire('user-code-1', 'compositionend', { data: 'k' });
     expect(boxes(page)[0]).toBe('K');
     expect(page.focused()).toBe('user-code-2');

@@ -349,6 +349,28 @@ describe('provider sign-in', () => {
   });
 });
 
+it('reads a renewal session without advancing its activity', async () => {
+  const accountId = await accountWithEmail(address());
+  const session = await browserSession(accountId);
+  await owner.query(
+    `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '1 hour' WHERE id = $1`,
+    [session.id]
+  );
+  const activity = async () =>
+    (
+      await owner.query<{ last_seen_at: Date }>(
+        'SELECT last_seen_at FROM uts.browser_sessions WHERE id = $1',
+        [session.id]
+      )
+    ).rows;
+  const before = await activity();
+  expect(await store.readRenewalSession?.(sha256(session.token))).toEqual({
+    sessionId: session.id,
+    accountId,
+  });
+  expect(await activity()).toEqual(before);
+});
+
 describe('linking inside a session', () => {
   async function linkFlow(provider: FlowProvider, session: { token: string }, gatePassId: string) {
     return await startFlow(provider, {

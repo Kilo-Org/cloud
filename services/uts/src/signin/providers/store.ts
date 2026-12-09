@@ -21,7 +21,7 @@ import {
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
-import { readIssuerBrowserSession } from '../../bff/issuer-session';
+import { liveBrowserSession } from '../passkey/store';
 import { sessionAccountIdByToken } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
@@ -497,10 +497,11 @@ export function identityStoreProviderSignIn(
       freshSso === null ? null : await ssoAuthorityForConnection(freshSso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
-    readRenewalSession: async tokenHash => {
-      const live = await store.drizzle(db => readIssuerBrowserSession(db, tokenHash));
-      return live === null ? null : { sessionId: live.sessionId, accountId: live.accountId };
-    },
+    readRenewalSession: async tokenHash =>
+      await store.transaction(async tx => {
+        const live = await liveBrowserSession(tx, tokenHash);
+        return live === undefined ? null : { sessionId: live.id, accountId: live.accountId };
+      }),
     completeFlow: async input => {
       const authority =
         input.provider === 'workos' &&

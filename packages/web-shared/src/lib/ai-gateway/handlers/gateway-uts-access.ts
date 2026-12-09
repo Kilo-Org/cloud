@@ -20,7 +20,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
-import type { GatewayInteractiveSso } from './gateway-bearer';
+import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;

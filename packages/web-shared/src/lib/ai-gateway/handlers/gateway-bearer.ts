@@ -23,21 +23,10 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
+import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import type { GatewayUtsBearerContext } from './gateway-uts-verifier';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
-
-/**
- * The interactive user credential's SSO facts, which the organization's live policy decides.
- * `tokenOrganizationId` is the payer the credential binds, passed only when it binds one.
- * `ssoOrganizationId` is the WorkOS organization the token signed through (`sso_org`), absent on
- * a token minted before that provenance was recorded.
- */
-export type GatewayInteractiveSso = {
-  amr: readonly string[] | undefined;
-  tokenOrganizationId?: string | null;
-  ssoOrganizationId?: string;
-};
 
 type RefusedAuth = {
   user: null;

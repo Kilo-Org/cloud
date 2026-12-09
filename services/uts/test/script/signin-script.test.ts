@@ -1414,8 +1414,17 @@ describe('device code boxes', () => {
     slot.value += text;
     await page.fire(`user-code-${box}`, 'input', { data: text });
   };
-  const key = async (page: DevicePage, box: number, value: string) => {
-    await page.fire(`user-code-${box}`, 'keydown', { key: value, preventDefault: () => undefined });
+  const key = async (
+    page: DevicePage,
+    box: number,
+    value: string,
+    modifiers: Record<string, boolean> = {}
+  ) => {
+    await page.fire(`user-code-${box}`, 'keydown', {
+      key: value,
+      preventDefault: () => undefined,
+      ...modifiers,
+    });
   };
   const paste = async (page: DevicePage, box: number, text: string) => {
     await page.fire(`user-code-${box}`, 'paste', {
@@ -1535,6 +1544,54 @@ describe('device code boxes', () => {
     await key(page, 4, '-');
     expect(page.focused()).toBe('user-code-5');
     expect(boxes(page).join('')).toBe('BCDF');
+  });
+
+  it('keeps a box\'s character when the entry carries none of the alphabet', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    expect(boxes(page)[0]).toBe('B');
+    for (const invalid of ['a', '1', '@']) {
+      await type(page, 1, invalid);
+      expect(boxes(page)[0]).toBe('B');
+    }
+    for (const text of ['1234', 'AEIOU', 'aeiou-1234']) {
+      await paste(page, 1, text);
+      expect(boxes(page)[0]).toBe('B');
+    }
+  });
+
+  it('focuses the box after a partial paste and the last box after a whole one', async () => {
+    const page = await atDevice();
+    await complete(page);
+    await paste(page, 3, 'ZX');
+    expect(boxes(page).join('')).toBe('BCZXGHJK');
+    expect(page.focused()).toBe('user-code-5');
+    await paste(page, 1, 'WXY');
+    expect(page.focused()).toBe('user-code-4');
+    await paste(page, 6, 'BCDF-GHJK');
+    expect(page.focused()).toBe('user-code-8');
+  });
+
+  it('leaves modifier shortcuts to the browser', async () => {
+    const page = await atDevice();
+    await complete(page);
+    page.element('user-code-4').focus();
+    await key(page, 4, 'ArrowLeft', { metaKey: true });
+    expect(page.focused()).toBe('user-code-4');
+    await key(page, 4, 'Backspace', { ctrlKey: true });
+    expect(boxes(page)[3]).toBe('F');
+    await key(page, 4, 'Delete', { altKey: true });
+    expect(boxes(page)[3]).toBe('F');
+    await key(page, 4, 'ArrowRight', { altKey: true });
+    expect(page.focused()).toBe('user-code-4');
+  });
+
+  it('points the label at the first box once the plain field is hidden', async () => {
+    const page = await atDevice();
+    expect(page.element('user-code-label').getAttribute('for')).toBe('user-code-1');
+    expect(page.element('user-code').hidden).toBe(true);
+    await page.click('user-code-label');
+    expect(page.focused()).toBe('user-code-1');
   });
 
   it('focuses the first empty box when the label is clicked', async () => {

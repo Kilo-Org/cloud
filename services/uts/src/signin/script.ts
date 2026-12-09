@@ -742,7 +742,14 @@ const SCRIPT = `'use strict';
     field.removeAttribute('required');
     field.setAttribute('aria-hidden', 'true');
     boxes.hidden = false;
+    // The label now names the first box rather than the hidden field, so a screen reader and a
+    // click both reach a control the user can use.
+    const label = document.getElementById('user-code-label');
+    if (label) label.setAttribute('for', 'user-code-1');
     const submit = form.querySelector('button');
+    // What each box holds once its entry is accepted, so an invalid keystroke or paste restores
+    // the character it replaced instead of emptying the box.
+    const accepted = slots.map(() => '');
     const value = () => slots.map(slot => slot.value).join('');
     const sync = () => {
       const code = value();
@@ -775,6 +782,7 @@ const SCRIPT = `'use strict';
       const characters = alphabet(raw);
       if (characters.length !== 1) return false;
       slots[index].value = characters[0];
+      accepted[index] = characters[0];
       return true;
     };
     // A whole code fills from the first box; a partial one from the box it was typed or pasted
@@ -785,10 +793,12 @@ const SCRIPT = `'use strict';
       const start = characters.length >= 8 ? 0 : from;
       for (let offset = 0; offset < characters.length && start + offset < slots.length; offset += 1) {
         slots[start + offset].value = characters[offset];
+        accepted[start + offset] = characters[offset];
       }
       clearInvalid();
       sync();
-      if (focus !== false) focusSlot(firstEmpty());
+      // The box after the entry, so a partial paste continues from where it ended.
+      if (focus !== false) focusSlot(Math.min(start + characters.length, slots.length - 1));
       return true;
     };
     for (let index = 0; index < slots.length; index += 1) {
@@ -803,7 +813,7 @@ const SCRIPT = `'use strict';
             sync();
             focusSlot(index + 1);
           } else {
-            slot.value = '';
+            slot.value = accepted[index];
             sync();
           }
           return;
@@ -812,24 +822,35 @@ const SCRIPT = `'use strict';
         slot.value = '';
         const text = typed !== null && typed.length > 1 ? typed : raw;
         if (text.length > 1) {
-          if (!write(text, index)) sync();
+          if (!write(text, index)) {
+            slot.value = accepted[index];
+            sync();
+          }
         } else if (text === '') {
+          accepted[index] = '';
           sync();
         } else if (writeOne(index, text)) {
           clearInvalid();
           sync();
           focusSlot(index + 1);
         } else {
+          slot.value = accepted[index];
           sync();
         }
       });
       slot.addEventListener('keydown', event => {
+        // A browser shortcut belongs to the browser: Cmd+ArrowLeft is Back on macOS, not a move
+        // between boxes.
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
         const key = event.key;
         if (key === 'Backspace') {
           event.preventDefault();
-          if (slot.value !== '') slot.value = '';
-          else if (index > 0) {
+          if (slot.value !== '') {
+            slot.value = '';
+            accepted[index] = '';
+          } else if (index > 0) {
             slots[index - 1].value = '';
+            accepted[index - 1] = '';
             focusSlot(index - 1);
           }
           clearInvalid();
@@ -837,6 +858,7 @@ const SCRIPT = `'use strict';
         } else if (key === 'Delete') {
           event.preventDefault();
           slot.value = '';
+          accepted[index] = '';
           clearInvalid();
           sync();
         } else if (key === 'ArrowLeft') {
@@ -865,11 +887,13 @@ const SCRIPT = `'use strict';
         const text = event.clipboardData ? event.clipboardData.getData('text') : '';
         if (text === '') return;
         event.preventDefault();
-        slot.value = '';
-        if (!write(text, index)) sync();
+        // The box keeps its character unless the paste brings one for it.
+        if (!write(text, index)) {
+          slot.value = accepted[index];
+          sync();
+        }
       });
     }
-    const label = document.getElementById('user-code-label');
     if (label) {
       label.addEventListener('click', event => {
         if (event && typeof event.preventDefault === 'function') event.preventDefault();

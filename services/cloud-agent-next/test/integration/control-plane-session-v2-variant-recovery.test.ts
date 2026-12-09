@@ -14,32 +14,33 @@ async function setup(agent: { mode?: string; model?: string; variant?: string } 
   const sessionId = `workspace_${crypto.randomUUID()}`;
   const stub = sessions.getByName(sessionId);
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+  const metadata = parseSessionMetadata({
+    metadataSchemaVersion: 2,
+    identity: {
+      sessionId,
+      userId: 'user_variant',
+      createdOnPlatform: 'cloud-agent-web',
+    },
+    auth: { kiloSessionId, kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN },
+    agent: { mode: 'code', model: 'kilo/test-model', variant: 'instant', ...agent },
+    repository: {
+      type: 'github',
+      repo: 'acme/widgets',
+      upstreamBranch: 'main',
+    },
+    workspace: {
+      sandboxId: await generateSandboxId(sessionId),
+      sandboxProvider: 'cloudflare-containers',
+      branchName: 'kilo/test',
+    },
+    lifecycle: { version: 1, timestamp: 1 },
+  });
   const registered = await stub.registerSessionFromMetadata({
-    metadata: parseSessionMetadata({
-      metadataSchemaVersion: 2,
-      identity: {
-        sessionId,
-        userId: 'user_variant',
-        createdOnPlatform: 'cloud-agent-web',
-      },
-      auth: { kiloSessionId, kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN },
-      agent: { mode: 'code', model: 'kilo/test-model', variant: 'instant', ...agent },
-      repository: {
-        type: 'github',
-        repo: 'acme/widgets',
-        upstreamBranch: 'main',
-      },
-      workspace: {
-        sandboxId: await generateSandboxId(sessionId),
-        sandboxProvider: 'cloudflare-containers',
-        branchName: 'kilo/test',
-      },
-      lifecycle: { version: 1, timestamp: 1 },
-    }),
+    metadata,
     sandboxSelection: { provider: 'cloudflare-containers' },
   });
   expect(registered).toEqual({ success: true });
-  return { stub };
+  return { stub, metadata };
 }
 
 async function sendEvent(
@@ -140,13 +141,144 @@ describe('session variant recovery', () => {
     expect((await stub.getMetadata())?.agent?.variant).toBe('instant');
   });
 
-  it('does not clear when the session has no stored variant', async () => {
+  it('records the pair when the session has no stored variant', async () => {
     const { stub } = await setup({ variant: undefined });
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      await sendEvent(stub, {
+        model: 'test-model',
+        variant: 'instant',
+        outcome: 'rejected_cleared',
+      });
+      expect(
+        fields.mock.calls
+          .map(([record]) => record)
+          .filter(record => record.metric === 'agent_variant_recovery')
+      ).toEqual([
+        {
+          metric: 'agent_variant_recovery',
+          model: 'test-model',
+          variant: 'instant',
+          outcome: 'no_stored_variant',
+        },
+      ]);
+    } finally {
+      fields.mockRestore();
+    }
+    expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
+  });
+
+  it('redacts a non-catalog variant before logging while still clearing it', async () => {
+    const { stub } = await setup({ variant: 'user@example.com' });
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      await sendEvent(stub, {
+        model: 'test-model',
+        variant: 'user@example.com',
+        outcome: 'preflight_dropped',
+      });
+      expect(
+        fields.mock.calls
+          .map(([record]) => record)
+          .filter(record => record.metric === 'agent_variant_recovery')
+      ).toEqual([
+        {
+          metric: 'agent_variant_recovery',
+          model: 'test-model',
+          variant: '<redacted>',
+          outcome: 'preflight_dropped',
+        },
+      ]);
+    } finally {
+      fields.mockRestore();
+    }
+    expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
+  });
+
+  it('accepts an exact registration replay after recovery without restoring the variant', async () => {
+    const { stub, metadata } = await setup();
     await sendEvent(stub, {
       model: 'test-model',
       variant: 'instant',
-      outcome: 'rejected_cleared',
+      outcome: 'preflight_dropped',
     });
     expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
+
+    const replayed = await stub.registerSessionFromMetadata({
+      metadata,
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+
+    expect(replayed).toEqual({ success: true });
+    expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
+  });
+
+  it('keeps exact replay for a registration stored before the intent field', async () => {
+    const { stub, metadata } = await setup();
+    await runInDurableObject(stub, async instance => {
+      const registration = instance.registration;
+      if (registration === null) throw new Error('registration missing');
+      const legacy = { ...registration };
+      delete legacy.agent;
+      instance.registration = legacy;
+      await instance.ctx.storage.put('control_plane_session', legacy);
+    });
+
+    await sendEvent(stub, {
+      model: 'test-model',
+      variant: 'instant',
+      outcome: 'preflight_dropped',
+    });
+
+    const replayed = await stub.registerSessionFromMetadata({
+      metadata,
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+    expect(replayed).toEqual({ success: true });
+    expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
+  });
+
+  it('distinguishes a failed write from a stale selection', async () => {
+    const { stub } = await setup();
+    const fields = vi.spyOn(logger, 'withFields');
+    await runInDurableObject(stub, async instance => {
+      const put = instance.ctx.storage.put;
+      instance.ctx.storage.put = async () => {
+        throw new Error('storage unavailable');
+      };
+      try {
+        await instance.onEvents({
+          events: [
+            {
+              type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
+              properties: {
+                model: 'test-model',
+                variant: 'instant',
+                outcome: 'preflight_dropped',
+              },
+            },
+          ],
+        });
+      } finally {
+        instance.ctx.storage.put = put;
+      }
+    });
+    try {
+      expect(
+        fields.mock.calls
+          .map(([record]) => record)
+          .filter(record => record.metric === 'agent_variant_recovery')
+      ).toEqual([
+        {
+          metric: 'agent_variant_recovery',
+          model: 'test-model',
+          variant: 'instant',
+          outcome: 'clear_failed',
+        },
+      ]);
+    } finally {
+      fields.mockRestore();
+    }
+    expect((await stub.getMetadata())?.agent?.variant).toBe('instant');
   });
 });

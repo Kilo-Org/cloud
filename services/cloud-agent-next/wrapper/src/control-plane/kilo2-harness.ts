@@ -5,7 +5,7 @@ import { createMessageId } from '../../../src/shared/message-id.js';
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
 import { logToFile } from '../utils.js';
-import type { Harness, HarnessSession } from './harness.js';
+import type { Harness, HarnessSession, HarnessVariantFallback } from './harness.js';
 import { readSessionSnapshot } from './session-snapshot.js';
 import { createKilo2Api, Kilo2HttpError, kilo2FormSchema, kilo2SessionPath } from './kilo2-api.js';
 import { createKilo2Reads, kilo2LocationQuery as locationQuery } from './kilo2-reads.js';
@@ -64,37 +64,27 @@ export function createKilo2Harness(options: {
   // retries ran out, its plugins have started; later turns skip the readiness
   // lookup. The same readiness read is the variant check's source on a cold start.
   const startedModelLocations = new Set<string>();
-  const variantCatalogReads = new Map<string, Promise<ModelCatalogEntry[] | undefined>>();
-  // The turn owner reads this after a successful submit or command.
-  let pendingVariantFallback: { model: string; variant: string } | undefined;
   const modelCatalogPath = (directory: string) => `/api/model?${locationQuery(directory)}`;
   const explicitVariant = (variant: string | undefined): variant is string =>
     variant !== undefined && variant !== '' && variant !== 'default';
   // The warm-turn lookup is one short best-effort read. A failure or timeout is
-  // inconclusive: the caller keeps the selection the user asked for.
+  // inconclusive: the caller keeps the selection the user asked for. The read
+  // belongs to one turn, so one chat's Stop cannot abort a sibling's lookup.
   async function readWarmVariantCatalog(
     input: HarnessSession
   ): Promise<ModelCatalogEntry[] | undefined> {
-    const inflight = variantCatalogReads.get(input.directory);
-    if (inflight !== undefined) return await inflight;
-    const read = (async () => {
-      try {
-        const timeout = AbortSignal.timeout(VARIANT_CATALOG_TIMEOUT_MS);
-        const signal =
-          input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
-        return modelCatalogSchema.parse(
-          await api.data(modelCatalogPath(input.directory), { signal })
-        );
-      } catch {
-        // The turn's own cancellation is not a catalog result.
-        input.signal?.throwIfAborted();
-        return undefined;
-      } finally {
-        variantCatalogReads.delete(input.directory);
-      }
-    })();
-    variantCatalogReads.set(input.directory, read);
-    return await read;
+    try {
+      const timeout = AbortSignal.timeout(VARIANT_CATALOG_TIMEOUT_MS);
+      const signal =
+        input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
+      return modelCatalogSchema.parse(
+        await api.data(modelCatalogPath(input.directory), { signal })
+      );
+    } catch {
+      // The turn's own cancellation is not a catalog result.
+      input.signal?.throwIfAborted();
+      return undefined;
+    }
   }
   /**
    * The catalog a variant decision may trust. A cold start runs the readiness
@@ -149,7 +139,7 @@ export function createKilo2Harness(options: {
   }
   async function select(
     input: HarnessSession & { agent?: string; model?: string; variant?: string }
-  ) {
+  ): Promise<HarnessVariantFallback | undefined> {
     await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
     if (input.agent)
       await post(
@@ -157,25 +147,25 @@ export function createKilo2Harness(options: {
         { agent: input.agent },
         input.signal
       );
-    if (input.model) {
-      // The readiness read precedes the model switch, so a dropped variant is
-      // never applied to the native session and the prompt is admitted once.
-      const catalog = await readyVariantCatalog(input, input.model);
-      const variant = resolveVariant(input, input.model, catalog);
-      await post(
-        `${kilo2SessionPath(input.sessionId)}/model`,
-        {
-          model: {
-            providerID: 'kilo',
-            id: input.model,
-            ...(variant ? { variant } : {}),
-          },
+    if (!input.model) return undefined;
+    // The readiness read precedes the model switch, so a dropped variant is
+    // never applied to the native session and the prompt is admitted once.
+    const catalog = await readyVariantCatalog(input, input.model);
+    const variant = resolveVariant(input, input.model, catalog);
+    await post(
+      `${kilo2SessionPath(input.sessionId)}/model`,
+      {
+        model: {
+          providerID: 'kilo',
+          id: input.model,
+          ...(variant ? { variant } : {}),
         },
-        input.signal
-      );
-      if (explicitVariant(input.variant) && variant === undefined)
-        pendingVariantFallback = { model: input.model, variant: input.variant };
-    }
+      },
+      input.signal
+    );
+    return explicitVariant(input.variant) && variant === undefined
+      ? { model: input.model, variant: input.variant }
+      : undefined;
   }
   async function interrupt(input: HarnessSession) {
     const signal = input.signal ?? AbortSignal.timeout(10_000);
@@ -283,11 +273,6 @@ export function createKilo2Harness(options: {
     throw new Error('Cloud Agent MCP credential refresh failed');
   }
   return {
-    takeVariantFallback() {
-      const fallback = pendingVariantFallback;
-      pendingVariantFallback = undefined;
-      return fallback;
-    },
     async clearWakeupInstruction(sessionId) {
       await api.request(wakeupEntry(sessionId), {
         method: 'DELETE',
@@ -317,7 +302,7 @@ export function createKilo2Harness(options: {
       return true;
     },
     async submit(input) {
-      await select(input);
+      const variantFallback = await select(input);
       await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
       await replaceCloudAgentContext(input, input.context);
       if (input.wakeup) {
@@ -345,9 +330,10 @@ export function createKilo2Harness(options: {
         },
         input.signal
       );
+      return variantFallback;
     },
     async command(input) {
-      await select(input);
+      const variantFallback = await select(input);
       await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
       await replaceCloudAgentContext(input);
       // The native command API has no message id; the command creates its own user message.
@@ -356,6 +342,7 @@ export function createKilo2Harness(options: {
         { name: input.command, text: input.args ?? '' },
         input.signal
       );
+      return variantFallback;
     },
     compact,
     async condense(input) {

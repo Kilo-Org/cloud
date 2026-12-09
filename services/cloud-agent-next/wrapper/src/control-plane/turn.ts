@@ -35,7 +35,7 @@ import {
   type HarnessActivityEvent,
 } from './harness-activity.js';
 import { kiloActivity } from './kilo-message-activity.js';
-import type { Harness } from './harness.js';
+import type { Harness, HarnessVariantFallback } from './harness.js';
 import { createTurnCompletion, type TurnCompletion } from './turn-completion.js';
 import { materializeMessageAttachments } from '../session-bootstrap.js';
 import { isUnresponsiveRestart, type KiloRestartInfo } from './kilo-runtime.js';
@@ -185,8 +185,8 @@ export type Turn = {
   /** Latched from the native supervisor for the one-time restart resubmission rule. */
   progressed: boolean;
   resubmitted: boolean;
-  /** One `preflight_dropped` report per turn, even when a batch submits several prompts. */
-  variantFallbackReported: boolean;
+  /** One `preflight_dropped` report per distinct pair a batch of prompts dropped. */
+  variantFallbacks: Set<string>;
   /** One `rejected_cleared` report per turn, so a repeated error event does not clear twice. */
   variantClearReported: boolean;
   submitting: Promise<void>;
@@ -608,7 +608,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       prompts: [],
       progressed: false,
       resubmitted: false,
-      variantFallbackReported: false,
+      variantFallbacks: new Set<string>(),
       variantClearReported: false,
       submitting: Promise.resolve(),
     };
@@ -628,7 +628,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           ...(agent?.variant ? { variant: agent.variant } : {}),
           signal,
         })
-        .then(() => reportVariantFallback(turn, client));
+        .then(fallback => reportVariantFallback(turn, fallback));
     };
     if (hasNativeDrain(deps.runtimes.get(route.runtimeKey)))
       turn.completion = createTurnCompletion({
@@ -812,13 +812,14 @@ export function createTurnManager(deps: TurnManagerDeps) {
       return;
     }
     const dispatchSignal = pending.abort.signal;
+    let variantFallback: HarnessVariantFallback | undefined;
     try {
       if (pending.payload.turn.type === 'prompt') {
         if (message === undefined) throw new Error('Prompt attachments were not materialized');
         // Now handed to Kilo. The mark lives on the prompt, so a resubmission of
         // the same messageId cannot outrun the receipt count.
         markDispatched(turn, pending);
-        await client.submit({
+        variantFallback = await client.submit({
           sessionId: route.kiloSessionId,
           directory: route.directory,
           signal: pending.abort.signal,
@@ -871,7 +872,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         }
       } else {
         markDispatched(turn, pending);
-        await client.command({
+        variantFallback = await client.command({
           sessionId: route.kiloSessionId,
           directory: route.directory,
           signal: pending.abort.signal,
@@ -892,7 +893,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       if (runtime.isRetiredClient(client) && client.isUnavailableError(error)) return;
       throw error;
     }
-    reportVariantFallback(turn, client);
+    reportVariantFallback(turn, variantFallback);
     if (isCurrent()) {
       pending.acknowledged = true;
       refreshActivity(route.runtimeKey);
@@ -1275,14 +1276,16 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   /**
-   * Reports the variant that the harness omitted before the native model switch.
-   * The message id is unchanged, so the fallback never admits a second native
-   * user message. One report per turn covers a batch of prompts.
+   * Reports the variant that one submit or command omitted before the native
+   * model switch. The message id is unchanged, so the fallback never admits a
+   * second native user message. Each distinct pair is reported once per turn;
+   * a later prompt with another selection cannot suppress the stored pair.
    */
-  function reportVariantFallback(turn: Turn, client: Harness): void {
-    const fallback = client.takeVariantFallback?.();
-    if (fallback === undefined || turn.variantFallbackReported) return;
-    turn.variantFallbackReported = true;
+  function reportVariantFallback(turn: Turn, fallback: HarnessVariantFallback | undefined): void {
+    if (fallback === undefined) return;
+    const key = `${fallback.model}\u0000${fallback.variant}`;
+    if (turn.variantFallbacks.has(key)) return;
+    turn.variantFallbacks.add(key);
     emitEvents(turn.route.sessionId, [
       {
         type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
@@ -1291,35 +1294,36 @@ export function createTurnManager(deps: TurnManagerDeps) {
     ]);
   }
 
-  /** The explicit non-default variant this turn selected, if any. */
-  function usedVariant(turn: Turn): { model: string; variant: string } | undefined {
-    for (let index = turn.prompts.length - 1; index >= 0; index -= 1) {
-      const agent = turn.prompts[index]?.payload.agent;
-      if (
-        agent?.model === undefined ||
-        agent.model === '' ||
-        agent.variant === undefined ||
-        agent.variant === '' ||
-        agent.variant === 'default'
-      )
-        continue;
-      return { model: agent.model, variant: agent.variant };
-    }
-    return undefined;
+  /**
+   * The pair a native variant rejection names. The kernel reports it with the
+   * rejection, so a prompt that is queued with another selection is never
+   * reported in place of the rejected one.
+   */
+  function rejectedVariantPair(
+    properties: Record<string, unknown>
+  ): { model: string; variant: string } | undefined {
+    const error = properties.error;
+    if (!isRecord(error) || !isRecord(error.data)) return undefined;
+    const pair = error.data.rejectedVariant;
+    if (!isRecord(pair)) return undefined;
+    const { model, variant } = pair;
+    if (typeof model !== 'string' || model.length === 0) return undefined;
+    if (typeof variant !== 'string' || variant.length === 0) return undefined;
+    return { model, variant };
   }
 
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
     const failure = classifyAssistantFailure(properties.error ?? properties);
     // The runtime rejected a variant that survived the pre-flight lookup. The
-    // failing turn keeps its terminal failure; only the stored pair is cleared.
+    // failing turn keeps its terminal failure; only the rejected pair is cleared.
     if (failure.reason === 'variant_unsupported' && !turn.variantClearReported) {
-      const used = usedVariant(turn);
-      if (used !== undefined) {
+      const rejected = rejectedVariantPair(properties);
+      if (rejected !== undefined) {
         turn.variantClearReported = true;
         emitEvents(turn.route.sessionId, [
           {
             type: CONTROL_PLANE_VARIANT_RECOVERY_EVENT,
-            properties: { ...used, outcome: 'rejected_cleared' },
+            properties: { ...rejected, outcome: 'rejected_cleared' },
           },
         ]);
       }

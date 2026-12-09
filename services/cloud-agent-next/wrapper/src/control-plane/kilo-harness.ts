@@ -145,16 +145,19 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
       await client.ensureSession(input.sessionId, input.directory, signal);
       return true;
     },
-    submit: input =>
-      client.sendPromptAsync({
+    async submit(input) {
+      await client.sendPromptAsync({
         ...input,
         model: input.model === undefined ? undefined : { providerID: 'kilo', modelID: input.model },
-      }),
+      });
+      return undefined;
+    },
     async command(input) {
       await client.sendCommand({
         ...input,
         model: input.model === undefined ? undefined : { providerID: 'kilo', modelID: input.model },
       });
+      return undefined;
     },
     async compact(input) {
       const summarized = await client.summarizeSession({

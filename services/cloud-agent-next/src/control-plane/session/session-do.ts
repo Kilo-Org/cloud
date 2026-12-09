@@ -123,6 +123,7 @@ import type { WrapperPty } from '../../terminal/types.js';
 import type { OperationResult } from '../../persistence/types.js';
 import {
   CurrentSessionMetadataSchema,
+  MetadataAgentSchema,
   parseSessionMetadata,
   serializeSessionMetadata,
   retiredRuntimeMessage,
@@ -522,6 +523,18 @@ const variantRecoveryEventSchema = z
   .strict();
 
 /**
+ * Axiom receives only catalog-shaped tokens. Both values can originate from a
+ * public send, so anything that does not look like a catalog name is redacted;
+ * the exact values are still used for the stored-pair comparison.
+ */
+const MODEL_FOR_LOG = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
+const VARIANT_FOR_LOG = /^[A-Za-z][A-Za-z0-9._-]{0,49}$/;
+const REDACTED_LOG_TOKEN = '<redacted>';
+const modelForLog = (model: string) => (MODEL_FOR_LOG.test(model) ? model : REDACTED_LOG_TOKEN);
+const variantForLog = (variant: string) =>
+  VARIANT_FOR_LOG.test(variant) ? variant : REDACTED_LOG_TOKEN;
+
+/**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
  * so a stored `busy` no longer describes Cloud work.
  */
@@ -645,6 +658,12 @@ export const controlPlaneSessionRegistrationSchema = z
     sandboxSelection: controlPlaneSandboxSelectionSchema.optional(),
     /** The admitted repository environment; DO-private, for snapshot selection only. */
     environment: environmentReferenceSchema.optional(),
+    /**
+     * The agent selection the registration requested. It stays immutable while
+     * the effective selection in session metadata can be cleared after a
+     * variant recovery, so an exact registration replay still matches.
+     */
+    agent: MetadataAgentSchema.optional(),
   })
   .strict();
 export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSessionRegistrationSchema>;
@@ -1943,7 +1962,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         storedSelection === undefined
           ? getSandboxProviderBinding(this.metadata).kind === sandboxSelection.provider
           : selectionIntent(storedSelection) === selectionIntent(sandboxSelection);
-      const storedAgent = this.metadata.agent;
+      // The registration intent is immutable; the effective metadata selection
+      // may have been cleared after a variant recovery. A stored registration
+      // from before this field falls back to the effective selection.
+      const storedAgent = this.registration.agent ?? this.metadata.agent;
       const incomingAgent = metadata.agent;
       const storedEnvironment = this.registration.environment ?? this.metadata.environment;
       if (
@@ -4003,21 +4025,34 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!parsed.success) return;
     const metadata = this.metadata;
     const storedVariant = metadata?.agent?.variant;
-    // A report for a session with no stored variant has nothing to clear; this
-    // also keeps a replayed event from logging a second, stale outcome.
-    if (metadata === null || storedVariant === undefined) return;
-    const storedModel = dispatchedKilocodeModelId(metadata.agent?.model);
-    let outcome: VariantRecoveryOutcome | 'clear_skipped_stale' = parsed.data.outcome;
-    if (storedVariant === parsed.data.variant && storedModel === parsed.data.model) {
+    const storedModel = dispatchedKilocodeModelId(metadata?.agent?.model);
+    let outcome:
+      | VariantRecoveryOutcome
+      | 'no_stored_variant'
+      | 'clear_skipped_stale'
+      | 'clear_failed';
+    if (metadata === null || storedVariant === undefined) {
+      // A follow-up can select a variant without storing it. Record the pair
+      // for catalog correction even though there is nothing to clear.
+      outcome = 'no_stored_variant';
+    } else if (storedVariant === parsed.data.variant && storedModel === parsed.data.model) {
       const agent = { ...(metadata.agent ?? {}) };
       delete agent.variant;
       try {
+        // A registration stored before this field carries no intent yet. Capture
+        // the pair it is about to lose first, so an exact replay still matches.
+        if (this.registration !== null && this.registration.agent === undefined) {
+          const registration = { ...this.registration, agent: { ...(metadata.agent ?? {}) } };
+          await this.ctx.storage.put(REGISTRATION_KEY, registration);
+          this.registration = registration;
+        }
         const updated = serializeSessionMetadata({ ...metadata, agent });
         await this.ctx.storage.put(SESSION_METADATA_KEY, updated);
         this.metadata = updated;
+        outcome = parsed.data.outcome;
       } catch {
         // An invalid update must not fail event ingest; the stored selection stays.
-        outcome = 'clear_skipped_stale';
+        outcome = 'clear_failed';
       }
     } else {
       outcome = 'clear_skipped_stale';
@@ -4025,8 +4060,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     logger
       .withFields({
         metric: 'agent_variant_recovery',
-        model: parsed.data.model,
-        variant: parsed.data.variant,
+        model: modelForLog(parsed.data.model),
+        variant: variantForLog(parsed.data.variant),
         outcome,
       })
       .info('Cloud Agent model variant recovery');

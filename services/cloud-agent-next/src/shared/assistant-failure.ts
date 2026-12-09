@@ -531,6 +531,27 @@ export function classifyAssistantFailureMessage(source: unknown): string {
   return classifyAssistantFailure(source).safeMessage;
 }
 
+/**
+ * The provider model and variant a native variant rejection names. The kernel
+ * reports `Variant unavailable for <providerID>/<modelID>: <variant>`; the
+ * provider prefix is stripped so the pair matches the dispatched selection.
+ * Returns `undefined` when the text does not identify both parts, so a caller
+ * never clears a guessed selection.
+ */
+export function variantUnavailableSelection(
+  message: string
+): { model: string; variant: string } | undefined {
+  const match =
+    /^(?:sessionrunnermodel\.variantunavailableerror: )?variant unavailable for (.+): ([^\s:]+)$/i.exec(
+      message.trim()
+    );
+  if (match === null) return undefined;
+  const model = match[1].replace(/^kilo\//i, '');
+  const variant = match[2];
+  if (model.length === 0 || variant.length === 0) return undefined;
+  return { model, variant };
+}
+
 function assistantFailureText(source: unknown): string {
   return recognizedAssistantErrorMessage(source) ?? '';
 }

@@ -212,7 +212,7 @@ describe('Kilo v2 variant pre-flight', () => {
     );
     const harness = createHarness(url, async () => undefined);
 
-    await harness.submit({ ...input, variant: 'unsupported' });
+    const fallback = await harness.submit({ ...input, variant: 'unsupported' });
 
     expect(modelRequest(requests)?.body).toEqual({
       model: { providerID: 'kilo', id: 'test-model' },
@@ -223,11 +223,15 @@ describe('Kilo v2 variant pre-flight', () => {
     });
     // The readiness read is reused for the check; the turn adds no second read.
     expect(reads).toBe(1);
-    expect(harness.takeVariantFallback?.()).toEqual({
-      model: 'test-model',
-      variant: 'unsupported',
-    });
-    expect(harness.takeVariantFallback?.()).toBeUndefined();
+    // The fallback belongs to this call; a later call gets its own result.
+    expect(fallback).toEqual({ model: 'test-model', variant: 'unsupported' });
+    expect(
+      await harness.submit({
+        ...input,
+        messageId: `msg_${'l'.repeat(26)}`,
+        variant: 'unsupported',
+      })
+    ).toEqual({ model: 'test-model', variant: 'unsupported' });
   });
 
   it('keeps a variant the ready catalog lists', async () => {
@@ -236,12 +240,12 @@ describe('Kilo v2 variant pre-flight', () => {
     ]);
     const harness = createHarness(url, async () => undefined);
 
-    await harness.submit({ ...input, variant: 'instant' });
+    const fallback = await harness.submit({ ...input, variant: 'instant' });
 
     expect(modelRequest(requests)?.body).toEqual({
       model: { providerID: 'kilo', id: 'test-model', variant: 'instant' },
     });
-    expect(harness.takeVariantFallback?.()).toBeUndefined();
+    expect(fallback).toBeUndefined();
   });
 
   it.each([
@@ -251,12 +255,12 @@ describe('Kilo v2 variant pre-flight', () => {
     const { url, requests } = catalogStub(catalog);
     const harness = createHarness(url, async () => undefined);
 
-    await harness.submit({ ...input, variant: 'unsupported' });
+    const fallback = await harness.submit({ ...input, variant: 'unsupported' });
 
     expect(modelRequest(requests)?.body).toEqual({
       model: { providerID: 'kilo', id: 'test-model', variant: 'unsupported' },
     });
-    expect(harness.takeVariantFallback?.()).toBeUndefined();
+    expect(fallback).toBeUndefined();
     expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(1);
   });
 
@@ -276,7 +280,7 @@ describe('Kilo v2 variant pre-flight', () => {
 
     await harness.submit({ ...input, messageId: `msg_${'f'.repeat(26)}` });
     failReads = true;
-    await harness.submit({
+    const fallback = await harness.submit({
       ...input,
       messageId: `msg_${'g'.repeat(26)}`,
       variant: 'unsupported',
@@ -287,7 +291,7 @@ describe('Kilo v2 variant pre-flight', () => {
     expect(modelCalls.at(-1)?.body).toEqual({
       model: { providerID: 'kilo', id: 'test-model', variant: 'unsupported' },
     });
-    expect(harness.takeVariantFallback?.()).toBeUndefined();
+    expect(fallback).toBeUndefined();
     expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(2);
   });
 
@@ -336,6 +340,83 @@ describe('Kilo v2 variant pre-flight', () => {
 
     await rejects(pending, /Stopped/);
     expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(1);
+  });
+
+  it('does not hand a failed submission’s fallback to the next call', async () => {
+    let failPrompt = false;
+    const { url, requests } = startStub((_request, url) => {
+      if (url.pathname === '/api/model')
+        return Response.json({
+          data: [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+        });
+      if (url.pathname === promptPath && failPrompt) return new Response(null, { status: 503 });
+      return new Response(null, { status: 204 });
+    });
+    const harness = createHarness(url, async () => undefined);
+
+    await harness.submit({ ...input, messageId: `msg_${'m'.repeat(26)}` });
+    failPrompt = true;
+    await rejects(
+      harness.submit({ ...input, messageId: `msg_${'n'.repeat(26)}`, variant: 'unsupported' }),
+      /HTTP 503/
+    );
+    failPrompt = false;
+
+    expect(await harness.submit({ ...input, messageId: `msg_${'o'.repeat(26)}` })).toBeUndefined();
+    expect(requests.filter(request => request.pathname === promptPath)).toHaveLength(3);
+  });
+
+  it('does not cancel a sibling chat when one warm lookup is aborted', async () => {
+    const stopped = new AbortController();
+    const pendingReads: Array<(response: Response) => void> = [];
+    const bothReadsStarted = Promise.withResolvers<void>();
+    let blockReads = false;
+    let reads = 0;
+    const { url } = startStub((_request, url) => {
+      if (url.pathname !== '/api/model') return new Response(null, { status: 204 });
+      reads += 1;
+      if (!blockReads)
+        return Response.json({
+          data: [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+        });
+      const response = new Promise<Response>(resolve => {
+        pendingReads.push(resolve);
+        if (pendingReads.length === 2) bothReadsStarted.resolve();
+      });
+      return response;
+    });
+    const harness = createHarness(url, async () => undefined);
+
+    await harness.submit({ ...input, messageId: `msg_${'p'.repeat(26)}` });
+    blockReads = true;
+    const aborted = harness.submit({
+      ...input,
+      sessionId: `ses_${'q'.repeat(26)}`,
+      messageId: `msg_${'r'.repeat(26)}`,
+      variant: 'unsupported',
+      signal: stopped.signal,
+    });
+    const sibling = harness.submit({
+      ...input,
+      sessionId: `ses_${'s'.repeat(26)}`,
+      messageId: `msg_${'t'.repeat(26)}`,
+      variant: 'unsupported',
+    });
+    await bothReadsStarted.promise;
+
+    stopped.abort(new Error('Stopped'));
+    // The aborted chat's read answers with a failure; the sibling's own read
+    // still completes and reports its fallback.
+    pendingReads[0]!(new Response(null, { status: 503 }));
+    pendingReads[1]!(
+      Response.json({
+        data: [{ providerID: 'kilo', id: 'test-model', variants: [{ id: 'supported' }] }],
+      })
+    );
+
+    await rejects(aborted, /Stopped/);
+    expect(await sibling).toEqual({ model: 'test-model', variant: 'unsupported' });
+    expect(reads).toBe(3);
   });
 });
 

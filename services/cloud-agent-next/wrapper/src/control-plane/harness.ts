@@ -16,6 +16,8 @@ import type { ControlDiagnosticReporter } from '../../../src/shared/control-diag
 export class UnsupportedOperationError extends Error {}
 
 export type HarnessSession = { sessionId: string; directory: string; signal?: AbortSignal };
+/** The selection one submit or command omitted before the native model switch. */
+export type HarnessVariantFallback = { model: string; variant: string };
 export type HarnessPrompt = HarnessSession & {
   messageId: string;
   prompt?: string;
@@ -120,7 +122,13 @@ export type Harness = {
       };
     }
   ): Promise<boolean>;
-  submit(input: HarnessPrompt): Promise<void>;
+  /**
+   * Resolves to the selection this call omitted because the runtime model
+   * catalog does not list it. `undefined` means the selection was kept or the
+   * lookup was inconclusive. The result belongs to this call only, so sibling
+   * chats and failed calls cannot exchange it.
+   */
+  submit(input: HarnessPrompt): Promise<HarnessVariantFallback | undefined>;
   command(
     input: HarnessSession & {
       command: string;
@@ -130,13 +138,7 @@ export type Harness = {
       model?: string;
       variant?: string;
     }
-  ): Promise<void>;
-  /**
-   * The variant the last `submit` or `command` omitted because the runtime model
-   * catalog does not list it, consumed once. `undefined` means the selection was
-   * kept or the lookup was inconclusive.
-   */
-  takeVariantFallback?(): { model: string; variant: string } | undefined;
+  ): Promise<HarnessVariantFallback | undefined>;
   compact(
     input: HarnessSession & {
       /** Native message identity for Kilo v2; the Kilo v1 summarize API cannot accept an ID. */

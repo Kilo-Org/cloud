@@ -246,7 +246,7 @@ const CurrentMetadataInitialMessageSchema = z
   })
   .strip();
 
-const MetadataAgentSchema = z
+export const MetadataAgentSchema = z
   .object({
     mode: z.string().optional(),
     model: z.string().optional(),

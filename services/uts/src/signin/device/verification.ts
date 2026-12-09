@@ -26,7 +26,7 @@ import { endSessionCookie, sessionCookieValue } from '../session';
 import { startSso } from '../sso/routes';
 import type { PendingDevice, UserCodeSource } from '../store';
 import { type DeviceDeps, resolveDeviceClient } from './authorization';
-import { continuationOf, newContinuation } from './continuation';
+import { approvalSession, continuationOf, newContinuation } from './continuation';
 import {
   type UserCodeKey,
   formatUserCode,
@@ -73,11 +73,6 @@ const DecisionSchema = z.strictObject({
 
 const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
 const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
-
-// Tie approval and sign-out to the displayed sign-in without exposing the cookie or its store hash.
-export async function approvalSession(cookie: string): Promise<string> {
-  return base64url(await sha256(`uts-device-approval:${cookie}`));
-}
 
 /**
  * What a code look-up may offer as SSO. A page that can approve gets the configured setting: its

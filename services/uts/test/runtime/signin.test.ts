@@ -15,6 +15,7 @@ import type { AuthorizationSignInHint, PendingAuthorization } from '../../src/oa
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { type DeviceDeps, handleDeviceAuthorization } from '../../src/signin/device/authorization';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
+import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
@@ -972,6 +973,12 @@ describe('device verification page', () => {
     };
   };
 
+  it('only reads a renewal marker on the device page', () => {
+    const injected = '/authorize?client_id=kilo-mobile&uts_device_renew=YWJj';
+    expect(readDeviceRenewal(injected)).toBeNull();
+    expect(plainReturnPath(injected)).toBe(injected);
+  });
+
   it('takes a query link code out of the URL with a 303 and a per-flow cookie, before any statement', async () => {
     for (const site of ['none', 'same-origin']) {
       for (const cookies of ['', `__Host-uts_session=${COOKIE}`]) {
@@ -1367,13 +1374,14 @@ describe('device verification page', () => {
     const workosUrl = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1];
     const workos = new URL(workosUrl?.replaceAll('&amp;', '&') ?? 'about:blank');
     expect(workos.searchParams.get('connection')).toBe('conn_1');
-    expect(starts).toEqual([
-      expect.objectContaining({
-        provider: 'workos',
-        returnTo: '/device',
-        ssoDomain: 'example.test',
-      }),
-    ]);
+    const start = starts[0];
+    expect(start).toMatchObject({ provider: 'workos', ssoDomain: 'example.test' });
+    const returnTo = start?.returnTo ?? '';
+    expect(readDeviceRenewal(returnTo)).toMatchObject({
+      kind: 'bound',
+      binding: { accountId: pendingDevice.accountId, sessionId: pendingDevice.sessionId },
+    });
+    expect(plainReturnPath(returnTo)).toBe('/device');
     // The page explains nothing: the user never sees the code field first.
     expect(html).not.toContain('device-no-passkey-notice');
   });

@@ -13,6 +13,7 @@ import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { paramsOf } from '../../src/oauth/params';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { handleDeviceAuthorization } from '../../src/signin/device/authorization';
+import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { PERSONAL_ORG_VALUE } from '../../src/signin/pages';
@@ -686,6 +687,7 @@ it('starts the domain SSO for a stale third-party device sign-in with no passkey
     grant_types: [UTS_GRANT_TYPES.deviceCode],
     redirect_uris: [],
   };
+  const deviceSessionId = crypto.randomUUID();
   const signIn = fakeSignIn({
     readDeviceCode: async () => ({
       outcome: 'pending_third_party',
@@ -703,7 +705,7 @@ it('starts the domain SSO for a stale third-party device sign-in with no passkey
       sso: true,
       hasPasskey: false,
       hasFreshStepUp: false,
-      sessionId: crypto.randomUUID(),
+      sessionId: deviceSessionId,
     }),
   });
   const store = fakeStore({
@@ -744,11 +746,14 @@ it('starts the domain SSO for a stale third-party device sign-in with no passkey
   expect(html).toContain('data-page="continue"');
   expect(html).not.toContain('device-no-passkey-notice');
   expect(html).not.toContain('id="device-no-organization"');
-  expect(starts[0]).toMatchObject({
-    provider: 'workos',
-    returnTo: '/device',
-    ssoDomain: 'example.test',
+  const start = starts[0];
+  expect(start).toMatchObject({ provider: 'workos', ssoDomain: 'example.test' });
+  const returnTo = start?.returnTo ?? '';
+  expect(readDeviceRenewal(returnTo)).toMatchObject({
+    kind: 'bound',
+    binding: { accountId: session.accountId, sessionId: deviceSessionId },
   });
+  expect(plainReturnPath(returnTo)).toBe('/device');
 });
 
 const authorizeUrl = `${config.endpoints.issuer}/authorize?client_id=${encodeURIComponent(CLIENT_ID)}`;

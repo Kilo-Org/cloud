@@ -4,12 +4,16 @@ import {
   UTS_SSO_START_PATH,
 } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
-import { type DeviceRenewalBinding, deviceRenewalReturnTo } from '../device/continuation';
-import { approvalSession } from '../device/verification';
+import {
+  type DeviceRenewalBinding,
+  approvalSession,
+  deviceRenewalReturnTo,
+} from '../device/continuation';
 import {
   type SignInMethods,
   beginFlow,
   cancelledFlowPage,
+  deviceRecoveryOfRequest,
   finishFlow,
   readForm,
   returnPathOf,
@@ -172,7 +176,13 @@ export async function handleSsoRequest(
     return finishFlow(request, methods, 'workos', params.get('state'), null);
   }
   if (params.get('error') !== null || code === null) {
-    return await cancelledFlowPage(params.get('state'), 'The single sign-on was not completed.');
+    const recovery = await deviceRecoveryOfRequest(request, methods, params.get('state'));
+    return await cancelledFlowPage(
+      params.get('state'),
+      'The single sign-on was not completed.',
+      null,
+      recovery
+    );
   }
   return await finishFlow(request, methods, 'workos', params.get('state'), () =>
     workosIdentity(sso.endpoints.token, sso.clientId, sso.apiKey, code)

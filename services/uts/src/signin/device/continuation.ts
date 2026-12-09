@@ -1,5 +1,6 @@
 import { UTS_DEVICE_VERIFICATION_PATH } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
+import { base64url, sha256 } from '../../token/credentials';
 import { formatUserCode, normalizeUserCode } from './user-code';
 
 /**
@@ -132,6 +133,14 @@ function deviceReturnOf(
 /** The internal query parameter that binds a device renewal, server-side only. */
 const RENEWAL_PARAM = 'uts_device_renew';
 
+/**
+ * The proof an approval page or a recovery form was rendered for a browser session, without the
+ * cookie or its store hash leaving the server.
+ */
+export async function approvalSession(cookie: string): Promise<string> {
+  return base64url(await sha256(`uts-device-approval:${cookie}`));
+}
+
 /** The account and issuer session an automatic device renewal started for. */
 export type DeviceRenewalBinding = { accountId: string; sessionId: string };
 
@@ -154,9 +163,14 @@ export function deviceRenewalReturnTo(returnTo: string, binding: DeviceRenewalBi
   return `${url.pathname}?${url.searchParams.toString()}`;
 }
 
-/** The renewal binding a stored return path carries, and that path without the marker. */
-export function readDeviceRenewal(returnTo: string): DeviceRenewalRead {
+/**
+ * The renewal binding a stored return path carries, and that path without the marker. Only the
+ * device page may carry one: a marker on any other path is ignored and left untouched, so a
+ * caller-controlled `/authorize?...` value can never bind or fail an ordinary sign-in.
+ */
+export function readDeviceRenewal(returnTo: string): DeviceRenewalRead | null {
   const url = new URL(returnTo, 'https://issuer.invalid');
+  if (url.pathname !== UTS_DEVICE_VERIFICATION_PATH) return null;
   const value = url.searchParams.get(RENEWAL_PARAM);
   if (value === null) return { kind: 'none', returnTo };
   url.searchParams.delete(RENEWAL_PARAM);
@@ -184,7 +198,7 @@ export function readDeviceRenewal(returnTo: string): DeviceRenewalRead {
 
 /** A return path without any code, for a page's way back: the device page's is the bare `/device`. */
 export function plainReturnPath(path: string): string {
-  const stored = readDeviceRenewal(path).returnTo;
+  const stored = readDeviceRenewal(path)?.returnTo ?? path;
   return deviceReturnOf(stored) === null ? stored : UTS_DEVICE_VERIFICATION_PATH;
 }
 
@@ -209,8 +223,8 @@ export async function emailReturnPath(
  * bare `/device`, and any other page returns as stored.
  */
 export function continuedReturnPath(path: string): { returnTo: string; cookies: string[] } {
-  // The renewal binding is server-only: every path a browser receives leaves without it.
-  const stored = readDeviceRenewal(path).returnTo;
+  // The renewal binding is server-only: every device page a browser receives leaves without it.
+  const stored = readDeviceRenewal(path)?.returnTo ?? path;
   const device = deviceReturnOf(stored);
   if (device === null) return { returnTo: stored, cookies: [] };
   // A live continuation (a step-up tile kept the browser's cookie) returns to its own page.

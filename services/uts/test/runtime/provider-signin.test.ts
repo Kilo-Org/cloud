@@ -2,8 +2,12 @@ import { createExecutionContext } from 'cloudflare:test';
 import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
-import { deviceRenewalReturnTo, sealedReturnPath } from '../../src/signin/device/continuation';
-import { approvalSession, handleDevicePage } from '../../src/signin/device/verification';
+import {
+  approvalSession,
+  deviceRenewalReturnTo,
+  sealedReturnPath,
+} from '../../src/signin/device/continuation';
+import { handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
@@ -1253,6 +1257,91 @@ describe('SSO routes', () => {
     });
   });
 
+  it('offers the session-bound sign-out when a device renewal is refused or cancelled', async () => {
+    const binding = { accountId: 'oauth/device-renewal', sessionId: crypto.randomUUID() };
+    const marked = deviceRenewalReturnTo('/device', binding);
+    const state = 'S'.repeat(43);
+    const binder = 'B'.repeat(43);
+    const flowCookie = `${flowCookieName(await sha256(state))}=${binder}`;
+    const session = 'V'.repeat(43);
+    const approval = await approvalSession(session);
+    const refusedResult: CompleteFlowResult = { outcome: 'link_required', returnTo: marked };
+    const flow = {
+      intent: 'sign_in' as const,
+      returnTo: marked,
+      connection: 'conn_1',
+      organization: 'org_1',
+      appOrganizationId: crypto.randomUUID(),
+    };
+    const authority: OrgAuthority = {
+      kind: 'ok',
+      appOrganizationId: flow.appOrganizationId,
+      orgName: 'Example',
+      workosOrganizationId: 'org_1',
+      workosConnectionIds: ['conn_1'],
+      workosConnectionId: 'conn_1',
+      verifiedDomains: ['example.test'],
+      enforcement: 'required',
+    };
+    const { methods } = methodsWith({
+      readFlow: async () => flow,
+      ssoAuthorityOf: async () => authority,
+      completeFlow: async () => refusedResult,
+    });
+    const cookie = `${flowCookie}; ${SESSION_COOKIE}=${session}`;
+    const expectRecovery = async (page: Response) => {
+      expect(page.status).toBeGreaterThanOrEqual(400);
+      const html = await page.text();
+      expect(html).toContain('action="/device/sign-out"');
+      expect(html).toContain(`name="approval_session" value="${approval}"`);
+      // The bare way back to /device would start the same stale session again.
+      expect(html).not.toContain('class="back-link"');
+    };
+
+    // A refusal after the code was spent, and a cancellation before it, both end at the form
+    // that signs this session out and starts a fresh sign-in.
+    await expectRecovery(
+      await finishFlow(
+        new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
+          headers: { Cookie: cookie },
+        }),
+        methods,
+        'workos',
+        state,
+        async () => ({
+          status: 'ok' as const,
+          identity: {
+            subject: 'workos-other-account',
+            email: 'other@example.test',
+            emailProven: false,
+            workosConnectionId: 'conn_1',
+            workosOrganizationId: 'org_1',
+          },
+        })
+      )
+    );
+    await expectRecovery(
+      await finishFlow(
+        new Request(`${ISSUER}/signin/sso/callback?error=access_denied&state=${state}`, {
+          headers: { Cookie: cookie },
+        }),
+        methods,
+        'workos',
+        state,
+        null
+      )
+    );
+    const cancelled = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/callback?error=server_error&state=${state}`, {
+        headers: { Cookie: cookie },
+      }),
+      '/signin/sso/callback',
+      methods
+    );
+    if (cancelled === null) throw new Error('expected the callback page');
+    await expectRecovery(cancelled);
+  });
+
   it('keeps the tab code on an ordinary WorkOS sign-in that returns to /device', async () => {
     const { methods } = methodsWith({
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
@@ -1412,7 +1501,8 @@ describe('SSO routes', () => {
     expect(html).toContain('action="/device/sign-out"');
     expect(html).toContain(`name="approval_session" value="${approval}"`);
     expect(html).toContain('id="device-sign-in-again"');
-    expect(html).toContain('class="back-link"');
+    // The form ends this session; a Back link to /device would only start it again.
+    expect(html).not.toContain('class="back-link"');
   });
 
   it('offers that sign-in again when the SSO start is unavailable', async () => {

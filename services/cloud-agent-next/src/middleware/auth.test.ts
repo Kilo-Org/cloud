@@ -1846,7 +1846,7 @@ describe('header-selected listPreviewServices SSO deferral', () => {
       aud: 'kilo-api',
       scope: 'kilo-api:cloud-agent.sessions.read',
       sub: memberId,
-      client_id: 'kilo-web',
+      client_id: 'kilo-extension',
     });
   }
 

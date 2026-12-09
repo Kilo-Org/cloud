@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { jest } from '@jest/globals';
+import { jest as jestGlobals } from '@jest/globals';
 import {
   agent_configs,
   bitbucket_code_review_grants,
@@ -34,13 +34,14 @@ const GITHUB_SCOPE = 'git-token-service:github-user-authorizations.read';
 const BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
 const BITBUCKET_CODE_REVIEW_SCOPE = Object.values(BITBUCKET_CODE_REVIEW_SCOPES)[0];
 
-const mockCreateGrant = jest.fn<typeof GitForgeGrants.createGitForgeGrant>();
+const mockCreateGrant = jestGlobals.fn<typeof GitForgeGrants.createGitForgeGrant>();
 const mockRetireWorkspaceGrant =
-  jest.fn<typeof GitForgeGrants.retireBitbucketWorkspaceAccessTokenGrant>();
-const mockEndCodeReviewGrant = jest.fn<typeof GitForgeGrants.endBitbucketCodeReviewWorkflowGrant>();
-const mockRevokeGitHubGrant = jest.fn<typeof revokeGitHubUserAuthorizationGrant>();
-const mockRepairGitLab = jest.fn<typeof repairGitLabForgeGrantEnrollment>();
-const mockRedisSet = jest.fn();
+  jestGlobals.fn<typeof GitForgeGrants.retireBitbucketWorkspaceAccessTokenGrant>();
+const mockEndCodeReviewGrant =
+  jestGlobals.fn<typeof GitForgeGrants.endBitbucketCodeReviewWorkflowGrant>();
+const mockRevokeGitHubGrant = jestGlobals.fn<typeof revokeGitHubUserAuthorizationGrant>();
+const mockRepairGitLab = jestGlobals.fn<typeof repairGitLabForgeGrantEnrollment>();
+const mockRedisSet = jestGlobals.fn();
 
 jest.mock('./git-forge-grants', () => ({
   ...jest.requireActual('./git-forge-grants'),

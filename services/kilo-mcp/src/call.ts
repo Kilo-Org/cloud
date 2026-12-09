@@ -3,10 +3,9 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
-  isMcpPersonalTarget,
   isMcpPostQuery,
-  mcpInvokeHasOrganizationInput,
   mcpInvokeRequiredOrganizationMatches,
+  mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -393,12 +392,13 @@ export async function fetchCatalogCall(options: {
     let allowed: boolean;
     switch (auth.catalogScope) {
       case KILO_MCP_CATALOG_INVOKE_SCOPE: {
-        const tenant = mcpInvokeHasOrganizationInput(row.inputSchema)
-          ? 'organization-input'
-          : isMcpPersonalTarget(row.path)
-            ? 'personal'
-            : 'resource';
-        allowed = !isGuardedMcpTarget(row.path) && mcpInvokeTenantMatches(org, input, tenant);
+        // The catalog serializes the three known inputless model queries as an empty object.
+        const inputlessModel = row.path === 'models.list' || isMcpDelegatedReadPath(row.path);
+        const schemas =
+          inputlessModel && Object.keys(row.inputSchema).length === 0 ? [] : [row.inputSchema];
+        allowed =
+          !isGuardedMcpTarget(row.path) &&
+          mcpInvokeTenantMatches(org, input, mcpInvokeTenantForTarget(row.path, schemas));
         break;
       }
       case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:

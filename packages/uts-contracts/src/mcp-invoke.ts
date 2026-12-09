@@ -20,9 +20,20 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'activeSessions.widgetCredential': true,
   'appShell.mintHandoff': true,
   'dolthub.getInstallationCredentials': true,
+  'gitlab.regenerateWebhookSecret': true,
   'kiloChat.getToken': true,
+  'kiloPass.getChurnkeyAuthHash': true,
+  'kiloPass.getCustomerPortalUrl': true,
+  'kiloclaw.createBillingPortalSession': true,
+  'kiloclaw.getCustomerPortalUrl': true,
   'kiloclaw.getGoogleSetupCommand': true,
+  'kiloclaw.readFile': true,
+  'kiloclaw.writeFile': true,
   'organizations.kiloclaw.getGoogleSetupCommand': true,
+  'organizations.kiloclaw.readFile': true,
+  'organizations.kiloclaw.writeFile': true,
+  'organizations.reviewAgent.rotateGitLabWebhookSecret': true,
+  'organizations.subscription.getCustomerPortalUrl': true,
   'user.resetAPIKey': true,
 };
 
@@ -35,49 +46,125 @@ export function isGuardedMcpTarget(path: string): boolean {
 
 const TenantInputSchema = z.object({ organizationId: z.uuid() });
 
+const ORGANIZATION_SELECTORS = ['organizationId', 'organization_id', 'organizationIds'] as const;
+type OrganizationSelector = (typeof ORGANIZATION_SELECTORS)[number];
+
+export type McpInvokeTenant =
+  | { kind: 'personal' | 'resource' }
+  | { kind: 'org_selector'; selectors: readonly OrganizationSelector[] };
+
+// These targets are global or authorize access using the review's stored owner.
+const RESOURCE_TARGETS: Record<string, true> = {
+  'models.list': true,
+  'models.preferred': true,
+  'models.providerNames': true,
+  'codeReviews.get': true,
+  'codeReviews.getReviewStreamInfo': true,
+  'codeReviews.getSessionMessages': true,
+  'codeReviews.retrigger': true,
+  'codeReviews.cancel': true,
+};
+
 const JSON_SCHEMA_COMBINATORS = ['allOf', 'anyOf', 'oneOf'] as const;
 
-export function mcpInvokeHasOrganizationInput(schema: unknown): boolean {
+function schemaDeclaresSelector(schema: unknown, selector: OrganizationSelector): boolean {
   if (schema === null || typeof schema !== 'object') return false;
   if ('properties' in schema) {
     const { properties } = schema;
-    if (
-      properties &&
-      typeof properties === 'object' &&
-      Object.hasOwn(properties, 'organizationId')
-    ) {
+    if (properties && typeof properties === 'object' && Object.hasOwn(properties, selector)) {
       return true;
     }
   }
   // Only root properties select a tenant; alternatives and chained inputs can declare them.
   for (const key of JSON_SCHEMA_COMBINATORS) {
-    if (Object.hasOwn(schema, key)) {
-      const branches: unknown = Reflect.get(schema, key);
-      if (Array.isArray(branches) && branches.some(mcpInvokeHasOrganizationInput)) return true;
+    const branches: unknown = Reflect.get(schema, key);
+    if (
+      Array.isArray(branches) &&
+      branches.some(branch => schemaDeclaresSelector(branch, selector))
+    ) {
+      return true;
     }
   }
   return false;
 }
 
-export function isMcpPersonalTarget(path: string): boolean {
-  return /^(?:user|modelPreferences|personalReviewAgent)\./.test(path);
+function containsReference(schema: unknown): boolean {
+  return (
+    schema !== null &&
+    typeof schema === 'object' &&
+    (Object.hasOwn(schema, '$ref') || Object.values(schema).some(containsReference))
+  );
 }
 
-/** Resource-keyed calls without an explicit organization use the resolver's access check. */
+export function mcpInvokeTenantForTarget(
+  path: string,
+  inputSchemas: readonly unknown[]
+): McpInvokeTenant {
+  const selectors = ORGANIZATION_SELECTORS.filter(selector =>
+    inputSchemas.some(schema => schemaDeclaresSelector(schema, selector))
+  );
+  if (selectors.length > 0) return { kind: 'org_selector', selectors };
+
+  // An opaque input is not evidence that a resource target stayed organization-independent.
+  if (
+    Object.hasOwn(RESOURCE_TARGETS, path) &&
+    inputSchemas.every(
+      schema =>
+        schema !== null &&
+        typeof schema === 'object' &&
+        Object.keys(schema).some(key => key !== '$schema') &&
+        !containsReference(schema)
+    )
+  ) {
+    return { kind: 'resource' };
+  }
+  return { kind: 'personal' };
+}
+
+const InvokeSelectorsSchema = z.object({
+  organizationId: z.uuid().nullish(),
+  organization_id: z.uuid().nullish(),
+  organizationIds: z.array(z.uuid()).optional(),
+});
+
 export function mcpInvokeTenantMatches(
   signedOrg: string | null,
   input: unknown,
-  tenant: 'resource' | 'organization-input' | 'personal' = 'resource'
+  tenant: McpInvokeTenant
 ): boolean {
-  if (signedOrg !== null && tenant === 'organization-input') {
-    return mcpInvokeRequiredOrganizationMatches(signedOrg, input);
+  if (signedOrg !== null && tenant.kind === 'personal') return false;
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return signedOrg === null || tenant.kind === 'resource';
   }
-  if (signedOrg !== null && tenant === 'personal') return false;
+  const parsed = InvokeSelectorsSchema.safeParse(input);
+  if (!parsed.success) return false;
+  const { organizationId, organization_id, organizationIds } = parsed.data;
+  if (signedOrg === null) {
+    return (
+      (organizationId === undefined || organizationId === null) &&
+      (organization_id === undefined || organization_id === null) &&
+      !organizationIds?.length
+    );
+  }
+
+  const expectedOrg = signedOrg.toLowerCase();
+  function matches(orgId: string | null): boolean {
+    return orgId !== null && orgId.toLowerCase() === expectedOrg;
+  }
+  if (
+    (organizationId !== undefined && !matches(organizationId)) ||
+    (organization_id !== undefined && !matches(organization_id)) ||
+    (organizationIds !== undefined && !organizationIds.every(matches))
+  ) {
+    return false;
+  }
   return (
-    input === null ||
-    typeof input !== 'object' ||
-    !Object.hasOwn(input, 'organizationId') ||
-    mcpInvokeRequiredOrganizationMatches(signedOrg, input)
+    tenant.kind === 'resource' ||
+    (tenant.kind === 'org_selector' &&
+      tenant.selectors.some(selector => {
+        const value = parsed.data[selector];
+        return value !== undefined && value !== null && value.length > 0;
+      }))
   );
 }
 

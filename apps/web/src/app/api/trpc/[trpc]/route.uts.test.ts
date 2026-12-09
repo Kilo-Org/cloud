@@ -1226,13 +1226,25 @@ describe('/api/trpc with an MCP invoke token', () => {
     'kiloclaw.getGoogleSetupCommand',
     'organizations.kiloclaw.getGoogleSetupCommand',
     'dolthub.getInstallationCredentials',
+    'kiloPass.getChurnkeyAuthHash',
+    'kiloclaw.readFile',
+    'organizations.kiloclaw.readFile',
   ])('a matching target cannot authorize guarded %s', async path => {
     const response = await getSingle(path, await invokeToken(await insertTestUser(), path));
     expect(response.status).toBe(401);
   });
 
-  test('a matching target cannot authorize an API key reset', async () => {
-    const path = 'user.resetAPIKey';
+  test.each([
+    'user.resetAPIKey',
+    'gitlab.regenerateWebhookSecret',
+    'organizations.reviewAgent.rotateGitLabWebhookSecret',
+    'kiloPass.getCustomerPortalUrl',
+    'kiloclaw.createBillingPortalSession',
+    'kiloclaw.getCustomerPortalUrl',
+    'organizations.subscription.getCustomerPortalUrl',
+    'kiloclaw.writeFile',
+    'organizations.kiloclaw.writeFile',
+  ])('a matching target cannot authorize guarded %s', async path => {
     const user = await insertTestUser();
     const response = await postSingle(path, {}, await invokeToken(user, path));
     expect(response.status).toBe(401);
@@ -1260,6 +1272,19 @@ describe('/api/trpc with an MCP invoke token', () => {
       });
     }
   });
+
+  test.each(['kiloclaw.destroy', 'kiloPass.cancelSubscription', 'organizations.create'])(
+    'an organization grant cannot dispatch personal %s',
+    async path => {
+      const user = await insertTestUser();
+      const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+      const response = await postSingle(path, {}, await invokeToken(user, path, { org }));
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { data: { bearerRefusal: { error: 'org_mismatch' } } },
+      });
+    }
+  );
 
   test('a temporary account-check failure returns a typed refusal without dispatching the mutation', async () => {
     const user = await insertTestUser();

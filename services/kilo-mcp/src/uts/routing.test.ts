@@ -167,6 +167,19 @@ describe('UTS MCP route authority', () => {
     row('kiloclaw.getGoogleSetupCommand'),
     row('organizations.kiloclaw.getGoogleSetupCommand'),
     row('dolthub.getInstallationCredentials'),
+    row('kiloPass.getChurnkeyAuthHash'),
+    row('kiloclaw.readFile'),
+    row('organizations.kiloclaw.readFile'),
+    ...[
+      'gitlab.regenerateWebhookSecret',
+      'organizations.reviewAgent.rotateGitLabWebhookSecret',
+      'kiloPass.getCustomerPortalUrl',
+      'kiloclaw.createBillingPortalSession',
+      'kiloclaw.getCustomerPortalUrl',
+      'organizations.subscription.getCustomerPortalUrl',
+      'kiloclaw.writeFile',
+      'organizations.kiloclaw.writeFile',
+    ].map(path => ({ ...row(path), kind: 'mutation' as const })),
     { ...row('user.resetAPIKey'), kind: 'mutation' as const },
     { ...row('organizations.futureStaffQuery'), admin: true as const },
   ])('refuses $path even with the invoke consent', async deniedRow => {
@@ -218,17 +231,74 @@ describe('UTS MCP route authority', () => {
     );
   });
 
-  it('binds a global model read to its exact target on an invoke grant', async () => {
+  it.each([
+    { path: 'cliSessions.create', kind: 'mutation', selector: 'organization_id', empty: null },
+    {
+      path: 'usageAnalytics.resolveOrgUsers',
+      kind: 'query',
+      selector: 'organizationIds',
+      empty: [],
+    },
+  ] as const)('binds $path to $selector', async ({ path, kind, selector, empty }) => {
     const exchange = vi.fn(async () => 'Bearer delegated');
-    await fetchCatalogCall({
-      row: row('models.preferred'),
-      auth: caller(exchange, true),
-      input: undefined,
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: [] } }));
+    const personal = caller(exchange, true);
+    const org = { ...personal, organizationId };
+    const options = {
+      row: { ...row(path), kind, inputSchema: { properties: { [selector]: {} } } },
       webBaseUrl,
-      fetchImpl: async () => Response.json({ result: { data: [] } }),
-    });
-    expect(exchange).toHaveBeenCalledWith('models.preferred');
+      fetchImpl,
+    };
+    const matching = selector === 'organizationIds' ? [organizationId] : organizationId;
+    const foreign = selector === 'organizationIds' ? [otherOrganizationId] : otherOrganizationId;
+    for (const [auth, value] of [[personal, matching], [org, empty], [org, foreign]] as const) {
+      await expect(
+        fetchCatalogCall({ ...options, auth, input: { [selector]: value } })
+      ).rejects.toThrow('cannot call');
+    }
+    expect(exchange).not.toHaveBeenCalled();
+    await expect(
+      fetchCatalogCall({ ...options, auth: personal, input: { [selector]: empty } })
+    ).resolves.toEqual([]);
+    await expect(
+      fetchCatalogCall({ ...options, auth: org, input: { [selector]: matching } })
+    ).resolves.toEqual([]);
+    expect(exchange).toHaveBeenCalledTimes(2);
   });
+
+  it.each(['kiloclaw.destroy', 'kiloPass.cancelSubscription', 'organizations.create'])(
+    'refuses a signed organization for personal %s before exchange',
+    async path => {
+      const exchange = vi.fn(async () => 'Bearer delegated');
+      const fetchImpl = vi.fn<typeof fetch>();
+      await expect(
+        fetchCatalogCall({
+          row: { ...row(path), kind: 'mutation' },
+          auth: { ...caller(exchange, true), organizationId },
+          input: {},
+          webBaseUrl,
+          fetchImpl,
+        })
+      ).rejects.toThrow('cannot call');
+      expect(exchange).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['models.list', 'models.preferred', 'models.providerNames'])(
+    'binds an org invoke grant to the global model read %s',
+    async path => {
+      const exchange = vi.fn(async () => 'Bearer delegated');
+      await fetchCatalogCall({
+        row: row(path),
+        auth: { ...caller(exchange, true), organizationId },
+        input: undefined,
+        webBaseUrl,
+        fetchImpl: async () => Response.json({ result: { data: [] } }),
+      });
+      expect(exchange).toHaveBeenCalledWith(path);
+    }
+  );
 
   it.each([row('user.getMe'), { ...row('agentProfiles.create'), kind: 'mutation' as const }])(
     'preserves the retry delay for the typed pre-dispatch 503 on $path',

@@ -7,11 +7,11 @@ import {
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
   isGuardedMcpTarget,
-  isMcpPersonalTarget,
   isMcpPostQuery,
-  mcpInvokeHasOrganizationInput,
+  mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
   utsScopeEntry,
+  type McpInvokeTenant,
 } from '@kilocode/uts-contracts';
 import { PRIVILEGED_GUARD_TIER } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
@@ -45,18 +45,21 @@ function procedureMeta(path: string): TRPCMeta | undefined {
     : undefined;
 }
 
-const mcpOrganizationInputs = new Map<string, boolean>();
+const mcpTenants = new Map<string, McpInvokeTenant>();
 
-function mcpHasOrganizationInput(path: string, inputs: readonly unknown[]): boolean {
-  const cached = mcpOrganizationInputs.get(path);
+function mcpTenant(path: string, inputs: readonly unknown[]): McpInvokeTenant {
+  const cached = mcpTenants.get(path);
   if (cached !== undefined) return cached;
-  const hasOrganizationInput = inputs.some(
-    input =>
-      input instanceof z.ZodType &&
-      mcpInvokeHasOrganizationInput(z.toJSONSchema(input, { io: 'input', unrepresentable: 'any' }))
+  const tenant = mcpInvokeTenantForTarget(
+    path,
+    inputs.map(input =>
+      input instanceof z.ZodType
+        ? z.toJSONSchema(input, { io: 'input', unrepresentable: 'any' })
+        : null
+    )
   );
-  mcpOrganizationInputs.set(path, hasOrganizationInput);
-  return hasOrganizationInput;
+  mcpTenants.set(path, tenant);
+  return tenant;
 }
 
 /** The primary scope of each procedure that opts in to the UTS bearer transport. */
@@ -120,14 +123,8 @@ function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPoli
     target: path,
     requiresSession: true,
     acceptsOrganization: async signedOrg => {
-      if (signedOrg === null) return mcpInvokeTenantMatches(null, await getRawInput());
-      const scope = procedureMeta(path)?.uts;
-      const entry = scope === undefined ? null : utsScopeEntry(scope);
-      const tenant = mcpHasOrganizationInput(path, definition.inputs)
-        ? 'organization-input'
-        : isMcpPersonalTarget(path) || entry?.accountOnly || entry?.forbidsOrgClaim
-          ? 'personal'
-          : 'resource';
+      const tenant: McpInvokeTenant =
+        signedOrg === null ? { kind: 'personal' } : mcpTenant(path, definition.inputs);
       return mcpInvokeTenantMatches(signedOrg, await getRawInput(), tenant);
     },
   };

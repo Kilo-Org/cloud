@@ -55,7 +55,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/
 import { DrizzleQueryError } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { createPatString } from '@kilocode/verify';
-import { KILO_API_MCP_CALL_SCOPE, mcpInvokeTenantMatches } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  mcpInvokeTenantForTarget,
+  mcpInvokeTenantMatches,
+} from '@kilocode/uts-contracts';
 import { getUserFromAuth, type RequiredPermissions } from './server';
 import { KILO_API_UTS_MIXED_SCOPES, KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import {
@@ -440,13 +444,18 @@ describe('UTS bearer admission', () => {
     }
 
     function callPolicy(target: string, input: unknown): RequiredPermissions {
+      const schema =
+        target === 'organizations.usageStats'
+          ? { properties: { organizationId: {} } }
+          : { properties: { reviewId: {} } };
+      const tenant = mcpInvokeTenantForTarget(target, [schema]);
       return {
         adminOnly: false,
         uts: {
           scope: KILO_API_MCP_CALL_SCOPE,
           requiresSession: true,
           target,
-          acceptsOrganization: org => mcpInvokeTenantMatches(org, input),
+          acceptsOrganization: org => mcpInvokeTenantMatches(org, input, tenant),
         },
       };
     }

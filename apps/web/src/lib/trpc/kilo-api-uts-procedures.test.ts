@@ -125,17 +125,14 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test.each([
     ['mutation', 'codeReviews.retrigger', { reviewId }, true],
     ['query', 'user.listDeviceSessions', undefined, false],
-  ] as const)(
-    '%s %s takes the target-bound call scope',
-    async (kind, path, input, acceptsOrg) => {
-      const policy = kiloApiUtsProcedurePolicy(single(kind, path, input), KILO_API_MCP_CALL_SCOPE);
-      expect(policy).toMatchObject({ scope: KILO_API_MCP_CALL_SCOPE, target: path });
-      if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
-      await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
-      const org = 'abcdefab-0000-4000-8000-000000000001';
-      await expect(policy.acceptsOrganization?.(org)).resolves.toBe(acceptsOrg);
-    }
-  );
+  ] as const)('%s %s takes the target-bound call scope', async (kind, path, input, acceptsOrg) => {
+    const policy = kiloApiUtsProcedurePolicy(single(kind, path, input), KILO_API_MCP_CALL_SCOPE);
+    expect(policy).toMatchObject({ scope: KILO_API_MCP_CALL_SCOPE, target: path });
+    if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+    await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
+    const org = 'abcdefab-0000-4000-8000-000000000001';
+    await expect(policy.acceptsOrganization?.(org)).resolves.toBe(acceptsOrg);
+  });
 
   test.each([
     ['mutation', 'agentProfiles.create'],
@@ -156,6 +153,27 @@ describe('kiloApiUtsProcedurePolicy', () => {
     await expect(
       policy.acceptsOrganization?.('abcdefab-0000-4000-8000-000000000002')
     ).resolves.toBe(false);
+  });
+
+  test.each([
+    ['mutation', 'cliSessions.create', 'organization_id', null],
+    ['query', 'usageAnalytics.resolveOrgUsers', 'organizationIds', []],
+  ] as const)('%s %s enforces its organization selector', async (kind, path, selector, empty) => {
+    const org = 'abcdefab-0000-4000-8000-000000000001';
+    const otherOrg = 'abcdefab-0000-4000-8000-000000000002';
+    const matching = selector === 'organizationIds' ? [org.toUpperCase()] : org.toUpperCase();
+    const mismatched = selector === 'organizationIds' ? [org, otherOrg] : otherOrg;
+    for (const [value, personalAllowed, orgAllowed] of [
+      [empty, true, false],
+      [matching, false, true],
+      [mismatched, false, false],
+    ] as const) {
+      const info = single(kind, path, { [selector]: value });
+      const policy = kiloApiUtsProcedurePolicy(info, KILO_API_MCP_CALL_SCOPE);
+      if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+      await expect(policy.acceptsOrganization?.(null)).resolves.toBe(personalAllowed);
+      await expect(policy.acceptsOrganization?.(org)).resolves.toBe(orgAllowed);
+    }
   });
 
   test.each(['requestLogs.list', 'organizations.requestLogs.list'])(

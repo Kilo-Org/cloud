@@ -10,6 +10,7 @@ import {
   personalAccessTokens,
   refreshGrants,
   revocations,
+  runtimeDelegationRevokedKeys,
 } from '../db/schema';
 import type { AccountSession } from './store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
@@ -45,7 +46,29 @@ export async function lockAccountSession(db: UtsDb, { accountId, grantId }: Acco
     .for('share');
 }
 
-export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession) {
+/**
+ * The session the caller's token names is not a session while the token's signing key is revoked:
+ * an emergency removal stands even after its 24-hour key-set hold, so the tombstone row (kept for
+ * good) and the feed's `kid` entry both refuse the token here, whatever the session's own state.
+ */
+function tokenKidLive(db: UtsDb, kid: string) {
+  return [
+    notExists(
+      db
+        .select({ kid: runtimeDelegationRevokedKeys.kid })
+        .from(runtimeDelegationRevokedKeys)
+        .where(eq(runtimeDelegationRevokedKeys.kid, kid))
+    ),
+    notExists(
+      db
+        .select({ id: revocations.id })
+        .from(revocations)
+        .where(and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, kid)))
+    ),
+  ];
+}
+
+export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSession) {
   return db
     .select({
       amr: sql`${deviceSessions.amr}`
@@ -69,7 +92,8 @@ export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession
         gt(refreshGrants.expiresAt, now),
         gt(refreshGrants.idleExpiresAt, now),
         eq(deviceSessions.status, 'active'),
-        eq(accounts.status, 'active')
+        eq(accounts.status, 'active'),
+        ...tokenKidLive(db, kid)
       )
     )
     .unionAll(
@@ -112,7 +136,8 @@ export function accountSession(db: UtsDb, { accountId, grantId }: AccountSession
                     sql`${revocations.revokedBefore} >= ${browserSessions.handleIssuedAt}`
                   )
                 )
-            )
+            ),
+            ...tokenKidLive(db, kid)
           )
         )
     );

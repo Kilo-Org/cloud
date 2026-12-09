@@ -87,6 +87,45 @@ it('an out-of-order first ack never seeds the watermark from its own range', asy
   await expect(readAck()).resolves.toMatchObject({ through: 12, ahead: [] });
 });
 
+it('refuses an ack it cannot keep instead of dropping it from the ahead buffer', async () => {
+  const stream = uniqueStream('custody-ahead-full');
+  const registry = getRegistryDOStub(env);
+  const readAck = () =>
+    runInDurableObject(registry, async (_instance, state) =>
+      state.storage.get<{ through: number; ahead: [number, number][] }>(`axiom_acked:${stream}`)
+    );
+  await registry.noteAxiomAcked(stream, 1, 1);
+  for (let index = 0; index < 64; index += 1) {
+    const seq = 3 + index * 2;
+    await registry.noteAxiomAcked(stream, seq, seq);
+  }
+  const full = await readAck();
+  expect(full).toMatchObject({ through: 1 });
+  expect(full?.ahead).toHaveLength(64);
+
+  // A 65th disjoint range would be sliced off, and the queue would ack a batch whose watermark
+  // note never landed. It must fail the delivery instead, leaving the stored row untouched. The
+  // awaited instance call keeps this assertion on the object's own rejection.
+  const overflowing = 3 + 64 * 2;
+  await expect(
+    runInDurableObject(registry, async instance =>
+      instance.noteAxiomAcked(stream, overflowing, overflowing)
+    )
+  ).rejects.toThrow(/axiom ack ahead buffer full/);
+  const afterRefusal = await readAck();
+  expect(afterRefusal).toMatchObject({ through: 1 });
+  expect(afterRefusal?.ahead).toHaveLength(64);
+  expect(afterRefusal?.ahead.at(-1)).toEqual([overflowing - 2, overflowing - 2]);
+
+  // Closing every gap lets the retried receipt land and the watermark reach the archived head.
+  for (let index = 0; index < 65; index += 1) {
+    const seq = 2 + index * 2;
+    await registry.noteAxiomAcked(stream, seq, seq);
+  }
+  await registry.noteAxiomAcked(stream, overflowing, overflowing);
+  await expect(readAck()).resolves.toMatchObject({ through: overflowing, ahead: [] });
+});
+
 it('an ack before the first sweep seeds above a configured override floor', async () => {
   const stream = uniqueStream('custody-override-ack');
   const registry = getRegistryDOStub(env);

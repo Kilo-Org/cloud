@@ -35,9 +35,12 @@ export const FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS = 55_000;
 export const SHORT_CREDENTIAL_MAX_LIFETIME_SECONDS = 10 * 60;
 /**
  * A feed refresh (the head, then the list when its hash changed) that has not answered by then
- * counts as a failure. It matches the feed Worker's 1-second fail-over to the second feed object.
+ * counts as a failure. It must outlast the feed Worker's own fail-over: a feed object gets 1 s
+ * before the second one is read, and the feed's HTTPS read deadline is 2 x 1 s + 0.5 s, so a
+ * verifier that gave up at 1 s would turn the Worker's normal failover into a 503. 2.5 s covers
+ * both objects and a changed-list read under one bounded budget, still far inside the 30 s wait.
  */
-export const FEED_FETCH_TIMEOUT_MS = 1_000;
+export const FEED_FETCH_TIMEOUT_MS = 2_500;
 /** After a failed fetch, the next fetch waits this long. */
 export const FEED_RETRY_MS = 5_000;
 /** While the held copy still serves short tokens, each further failure doubles the wait, up to this. */
@@ -158,7 +161,7 @@ export type RevocationFeed = {
 
 /** `headAt`: when the head was signed, in ms, never later than when it was fetched. */
 type Copy = OpenedFeed & { fetchedAt: number; headAt: number };
-type Attempt = Liveness & { id: number };
+type Attempt = Liveness & { id: number; deadlineAt: number };
 type Failure = { attemptId: number; retryAt: number; consecutive: number };
 
 /**
@@ -218,20 +221,31 @@ export function createRevocationFeed(
   }
 
   function start(scope: CallScope, at: number): Attempt {
-    const started: Attempt = { ...liveness(scope, at), id: nextAttemptId++ };
+    const started: Attempt = {
+      ...liveness(scope, at),
+      id: nextAttemptId++,
+      deadlineAt: at + FEED_FETCH_TIMEOUT_MS,
+    };
     attempt = started;
-    startOwned(scope, started, FEED_FETCH_TIMEOUT_MS, async answered => {
+    startOwned(scope, started, FEED_FETCH_TIMEOUT_MS * 2, async answered => {
       try {
-        const signal = AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS);
-        const head = await verifyFeedHead(await source.head(signal), kid =>
-          feedKey(kid, Date.now())
+        const head = await verifyFeedHead(
+          await source.head(AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS)),
+          kid => feedKey(kid, Date.now())
         );
         const held = copy;
-        const list =
-          held !== null && held.head.listHash === head.listHash
-            ? held.list
-            : await parseRevocationList(head.listHash, await source.list(head.listHash, signal));
-        // A valid answer counts even after its call timed out; it then clears only older failures.
+        let list: RevocationList;
+        if (held !== null && held.head.listHash === head.listHash) {
+          list = held.list;
+        } else {
+          // Both feed Worker endpoints independently fail over past a 1 s primary read; give the
+          // list stage its own 2.5 s window once head succeeds so the waiting caller does not 503.
+          started.deadlineAt = Date.now() + FEED_FETCH_TIMEOUT_MS;
+          list = await parseRevocationList(
+            head.listHash,
+            await source.list(head.listHash, AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS))
+          );
+        }
         if (!adopt({ head, list }, Date.now())) {
           fail(started, Date.now());
         } else {
@@ -267,13 +281,10 @@ export function createRevocationFeed(
     let waited = false;
     for (;;) {
       const now = Date.now();
-      if (
-        attempt !== null &&
-        (now >= attempt.startedAt + FEED_FETCH_TIMEOUT_MS || abandoned(attempt, scope, now))
-      ) {
+      if (attempt !== null && (now >= attempt.deadlineAt || abandoned(attempt, scope, now))) {
         // Past its timeout, or its request was cancelled and it will never answer: a failed
         // fetch, so the retry wait applies before the next one.
-        fail(attempt, Math.min(now, attempt.startedAt + FEED_FETCH_TIMEOUT_MS));
+        fail(attempt, Math.min(now, attempt.deadlineAt));
         continue;
       }
       const canStart = attempt === null && (failure === null || now >= failure.retryAt);
@@ -283,7 +294,7 @@ export function createRevocationFeed(
       if (needsRefresh || headAge > FEED_WAIT_AFTER_MS) {
         if (attempt !== null) {
           waited = true;
-          await sleep(scope, attempt.startedAt + FEED_FETCH_TIMEOUT_MS);
+          await sleep(scope, attempt.deadlineAt);
           continue;
         }
         if (canStart && !waited) {

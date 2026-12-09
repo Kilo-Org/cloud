@@ -12,7 +12,7 @@ import {
   subjectTombstones,
 } from '../db/schema';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockAccount, lockSubject } from './authority-locks';
+import { lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
@@ -79,6 +79,7 @@ export async function syncCredentialRemoval(
   const a = accounts;
   const [account] = await tx
     .select({
+      status: a.status,
       email: a.primaryEmail,
       imported: a.importedAt,
       version: a.credentialImportVersion,
@@ -97,16 +98,27 @@ export async function syncCredentialRemoval(
       .from(ops)
       .where(eq(ops.operationId, operationId));
     if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
+    const feedEntries =
+      account?.status === 'active'
+        ? repeated.filter(entry => entry.kind !== 'blocked_account')
+        : repeated;
     const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries: repeated } as const)
-      : ({ outcome: 'already_applied', feedEntries: repeated } as const);
+      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
+      : ({ outcome: 'already_applied', feedEntries } as const);
     if (effect.kind === 'held')
       await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
     return result;
   }
   if (account) {
     await lockCredentialMailbox(tx, account.email);
-    await lockAccount(tx, subject, 'update');
+    // The pre-lock read may predate a concurrent settle, so the quarantine decision reads the
+    // recovery flag from the locked row itself.
+    const [locked] = await tx
+      .select({ recovery: a.credentialRecoveryRequired })
+      .from(a)
+      .where(eq(a.id, subject))
+      .for('update');
+    account.recovery = locked?.recovery ?? account.recovery;
   }
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
   const t = subjectTombstones;

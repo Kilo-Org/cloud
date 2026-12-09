@@ -19,10 +19,11 @@ import { readBotKeys, readPats } from './credential-reads';
 import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
 
 /**
- * The caller: the access token's subject, and the session its `sid` names (a CLI grant, or a
- * `kilo-web` browser session), which the statements match to that subject.
+ * The caller: the access token's subject, the session its `sid` names (a CLI grant, or a
+ * `kilo-web` browser session), which the statements match to that subject, and the token's signing
+ * `kid`, which every statement refuses while the key is revoked.
  */
-export type AccountSession = { accountId: string; grantId: string };
+export type AccountSession = { accountId: string; grantId: string; kid: string };
 
 export type CreatePatInput = AccountSession & {
   environment: UtsEnvironment;

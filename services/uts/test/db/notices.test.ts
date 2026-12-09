@@ -752,6 +752,28 @@ describe('notice delivery statements', () => {
   it('refuses a claim of more than 100 notices', async () => {
     await expect(notices.claimDueNotices(101)).rejects.toMatchObject({ sqlState: '22023' });
   });
+
+  it('settles a claim abandoned for more than 24 hours instead of dispatching it again', async () => {
+    const accountId = await insertAccount(owner);
+    const abandoned = await insertNotice(accountId, 'suspicious_sign_in');
+    expect(await notices.claimNotice(abandoned)).not.toBeNull();
+    // The runner that claimed it is gone, and the notice is past the delivery cutoff.
+    await owner.query(
+      `UPDATE uts.notices SET created_at = now() - interval '25 hours',
+         claimed_at = now() - interval '6 minutes' WHERE id = $1`,
+      [abandoned]
+    );
+    // The pass settles it from its attempt history: no retry, no second round, no re-dispatch.
+    for (let pass = 0; pass < 5; pass += 1) await sweepNotices(noticeDeps(ALWAYS_SENT, []));
+    expect(await notices.claimDueNotices(100)).toEqual([]);
+    const state = await owner.query<{ delivery: string; rounds: number }>(
+      'SELECT delivery, rounds FROM uts.notices WHERE id = $1',
+      [abandoned]
+    );
+    expect(state.rows).toEqual([{ delivery: 'failed', rounds: 1 }]);
+    expect(await attempts(abandoned)).toEqual([]);
+    expect(await notices.claimNotice(abandoned)).toBeNull();
+  });
 });
 
 describe('security view', () => {

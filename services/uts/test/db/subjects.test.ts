@@ -15,6 +15,11 @@ import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { importAccountRows } from '../../src/subjects/account-import';
 import { requiredSsoOrganization } from '../../src/subjects/credential-authority';
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
+import {
+  RETRY_AFTER_SECONDS,
+  type SubjectDeps,
+  runSubjectOperation,
+} from '../../src/subjects/operations';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
@@ -25,6 +30,7 @@ import {
   insertBrowserSession,
   insertGatePass,
   sqlStateOf,
+  waitForLockWaiters,
 } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
@@ -2322,5 +2328,319 @@ describe('round-2 review fixes', () => {
         primaryEmail: address,
       })
     ).toEqual({ outcome: 'retry_later', error: 'email_taken' });
+  });
+});
+
+describe('round-3 review fixes', () => {
+  const deps = (): SubjectDeps => ({
+    environment,
+    rpId: 'localhost',
+    subjects: work => work(subjects),
+    publish: async () => 'published',
+  });
+
+  const sessionStatuses = async (ids: readonly string[]) => {
+    const { rows } = await owner.query<{ id: string; status: string }>(
+      'SELECT id, status::text FROM uts.browser_sessions WHERE id = ANY ($1) ORDER BY id',
+      [ids]
+    );
+    return Object.fromEntries(rows.map(row => [row.id, row.status]));
+  };
+
+  it('ends the browser sessions of the directory mailbox move Web delivers', async () => {
+    const accountId = await insertAccount(owner);
+    const sessions = [
+      await insertBrowserSession(owner, accountId),
+      await insertBrowserSession(owner, accountId),
+    ];
+    const operationId = randomUUID();
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: operationId,
+          subject: accountId,
+          reason: 'scim_mailbox_move',
+          actor: 'system:scim-mailbox-move',
+          source_version: 1,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'applied', operationId });
+    expect(await sessionStatuses(sessions)).toEqual({
+      [sessions[0]]: 'revoked',
+      [sessions[1]]: 'revoked',
+    });
+    // The reason belongs to the directory sync's system actor alone.
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: randomUUID(),
+          subject: accountId,
+          reason: 'scim_mailbox_move',
+          actor: `user:${accountId}`,
+          source_version: 2,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'refused', error: 'reason_not_allowed' });
+  });
+
+  it('ends sessions for a user and a staff sign out after an authority hold committed', async () => {
+    const accountId = await insertAccount(owner);
+    await insertBrowserSession(owner, accountId);
+    const effectId = randomUUID();
+    const prepared = await subjects.authorityHold({
+      environment,
+      workload,
+      action: 'prepare',
+      request: {
+        subject: accountId,
+        intent_id: randomUUID(),
+        predecessor_version: 0,
+        mutation_digest: 'a'.repeat(64),
+        effects: [
+          {
+            kind: 'end-browser-sessions',
+            body: {
+              operation_id: effectId,
+              subject: accountId,
+              reason: 'staff_signout',
+              actor,
+              source_version: 1,
+            },
+          },
+        ],
+      },
+    });
+    if (prepared.outcome !== 'prepared') throw new Error(`hold answered ${prepared.outcome}`);
+    // A hold that is still prepared keeps fencing the sign out, as before.
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: randomUUID(),
+          subject: accountId,
+          reason: 'sign_out',
+          actor: `user:${accountId}`,
+          source_version: 0,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS });
+    expect(
+      (await operation('end-browser-sessions', accountId, 'staff_signout', 1, effectId)).outcome
+    ).toBe('applied');
+    expect(
+      await subjects.authorityHold({
+        environment,
+        workload,
+        action: 'commit',
+        request: {
+          subject: accountId,
+          intent_id: prepared.intent_id,
+          batch_digest: prepared.batch_digest,
+        },
+      })
+    ).toMatchObject({ outcome: 'committed' });
+
+    const own = [
+      await insertBrowserSession(owner, accountId),
+      await insertBrowserSession(owner, accountId),
+    ];
+    const signOutId = randomUUID();
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: signOutId,
+          subject: accountId,
+          reason: 'sign_out',
+          actor: `user:${accountId}`,
+          source_version: 0,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'applied', operationId: signOutId });
+    expect(await sessionStatuses(own)).toEqual({
+      [own[0]]: 'revoked',
+      [own[1]]: 'revoked',
+    });
+
+    const staff = [
+      await insertBrowserSession(owner, accountId),
+      await insertBrowserSession(owner, accountId),
+    ];
+    const staffId = randomUUID();
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: staffId,
+          subject: accountId,
+          reason: 'staff_signout',
+          actor: 'admin:staff-1',
+          source_version: 0,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'applied', operationId: staffId });
+    expect(await sessionStatuses(staff)).toEqual({
+      [staff[0]]: 'revoked',
+      [staff[1]]: 'revoked',
+    });
+    // A versioned, unplanned staff sign out stays on the planned-effect path and remains fenced.
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: randomUUID(),
+          subject: accountId,
+          reason: 'staff_signout',
+          actor: 'admin:staff-1',
+          source_version: 2,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS });
+  });
+
+  it('reads the credential-recovery flag from the locked account row', async () => {
+    const google = {
+      provider: 'google' as const,
+      provider_subject: randomUUID(),
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: '2025-01-02T03:04:05Z',
+    };
+    const request = importRequest({
+      verified_identities: [google],
+      passkeys: [
+        {
+          credential_id: randomBytes(32).toString('base64url'),
+          public_key: randomBytes(77).toString('base64url'),
+          sign_count: 0,
+          transports: ['internal'],
+          backup_eligible: false,
+          backed_up: false,
+          aaguid: null,
+          name: 'Synthetic passkey',
+          user_handle: randomBytes(32).toString('base64url'),
+          created_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+      source_version: 2,
+    });
+    const subject = request.app_user_id;
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+
+    const blocker = await db.connectAsOwner();
+    try {
+      await blocker.query('BEGIN');
+      const { rows } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('SELECT 1 FROM uts.accounts WHERE id = $1 FOR UPDATE', [subject]);
+      await blocker.query(
+        `UPDATE uts.accounts
+         SET status = 'blocked', blocked_at = now(), credential_recovery_required = true
+         WHERE id = $1`,
+        [subject]
+      );
+      const removal = subjects.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          actor,
+          source_version: 3,
+          credential: {
+            kind: 'identity',
+            provider: 'google',
+            provider_subject: google.provider_subject,
+          },
+          assurance: { kind: 'not_attested' },
+        },
+      });
+      await waitForLockWaiters(owner, rows[0].pid, 1);
+      await blocker.query('COMMIT');
+      // The remaining passkey keeps the account usable, so only the quarantine the blocker wrote
+      // can refuse this removal: the decision must read the flag under the row lock.
+      await expect(removal).resolves.toMatchObject({
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+      });
+    } finally {
+      await blocker.end();
+    }
+  });
+
+  it('preserves blocked_account when replaying an account_deleted revocation', async () => {
+    const accountId = await insertAccount(owner);
+    const opId = randomUUID();
+    const first = await operation('revoke', accountId, 'account_deleted', 1, opId);
+    if (first.outcome !== 'applied') throw new Error(`expected applied, got ${first.outcome}`);
+    expect(first.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+    const replay = await operation('revoke', accountId, 'account_deleted', 1, opId);
+    if (replay.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${replay.outcome}`);
+    }
+    expect(replay.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+  });
+
+  it('strips stale blocked_account when replaying a credential removal after staff clear', async () => {
+    const googleSubject = randomUUID();
+    const request = importRequest({
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: googleSubject,
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+      passkeys: [],
+      source_version: 1,
+    });
+    const subject = request.app_user_id;
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const opId = randomUUID();
+    const removalRequest = {
+      operation_id: opId,
+      subject,
+      actor,
+      source_version: 2,
+      credential: {
+        kind: 'identity' as const,
+        provider: 'google' as const,
+        provider_subject: googleSubject,
+      },
+      assurance: { kind: 'not_attested' as const },
+    };
+    const first = await subjects.syncCredentialRemoval({
+      environment,
+      workload,
+      request: removalRequest,
+    });
+    if (first.outcome !== 'refused') throw new Error(`expected refused, got ${first.outcome}`);
+    expect(first.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'active', blocked_at = NULL, credential_recovery_required = false WHERE id = $1`,
+      [subject]
+    );
+    const replay = await subjects.syncCredentialRemoval({
+      environment,
+      workload,
+      request: removalRequest,
+    });
+    if (replay.outcome !== 'refused') throw new Error(`expected refused, got ${replay.outcome}`);
+    expect(replay.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(false);
   });
 });

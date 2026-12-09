@@ -46,6 +46,14 @@ export type InfisicalAuditCursor = {
 
 const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
 
+/**
+ * The most out-of-order ack ranges one stream may park ahead of its watermark. A stream that
+ * jumps past this is a delivery reordering the queue must retry later, never a receipt this
+ * durable object may silently discard: dropping one would let the consumer ack a batch whose
+ * watermark note never landed.
+ */
+const MAX_AHEAD_RANGES = 64;
+
 /** The 720 h delete-proof window a rollout baseline must outlive before it is trusted. */
 export const ROLLOUT_BASELINE_WARMUP_MS = 720 * 60 * 60 * 1000;
 
@@ -124,8 +132,9 @@ export class RegistryDO extends DurableObject<Env> {
   /**
    * Records that Axiom has ingested `stream`'s batch `[fromSeq, toSeq]` (called only
    * after its HTTP 200). The contiguous watermark advances only across gap-free ranges;
-   * out-of-order acks wait in `ahead` (capped — overflow simply cannot advance the
-   * watermark, which custody reads as pending). The watermark seeds at the stream's
+   * out-of-order acks wait in `ahead`. A receipt that would overflow the `ahead` cap
+   * throws so the queue retries the batch once an earlier ack closes a gap: the ack is
+   * never settled with its receipt discarded. The watermark seeds at the stream's
    * verified legacy floor (0 for direct-era streams) and only ever advances across
    * gap-free ranges: a first ack for [10, 12] on a floor-0 stream leaves `through` at
    * 0 (custody stays pending) until [1, 9] is acked. It never seeds from the acked
@@ -161,13 +170,18 @@ export class RegistryDO extends DurableObject<Env> {
         ...current.ahead,
         [fromSeq, toSeq] as [number, number],
       ]);
+      // A receipt that does not fit would be discarded, and the batch's ack settled without it:
+      // fail the delivery so the queue retries after an earlier ack closes a gap.
+      if (ahead.length > MAX_AHEAD_RANGES) {
+        throw new Error('axiom ack ahead buffer full');
+      }
       // Real receipts reaching the baseline retire the warm-up immediately: the whole
       // pre-rollout range is now proven by receipts, not by age.
       const baselineSeq = current.baselineSeq ?? floor;
       const baselineReached = current.baselineSeeded && through >= baselineSeq;
       kv.put(key, {
         through,
-        ahead: ahead.slice(0, 64),
+        ahead,
         baselineSeq: baselineReached ? floor : baselineSeq,
         baselineAt: baselineReached ? 0 : (current.baselineAt ?? 0),
         baselineSeeded: current.baselineSeeded ?? false,
@@ -199,7 +213,7 @@ export class RegistryDO extends DurableObject<Env> {
         const reached = folded.through >= current.baselineSeq;
         const repaired: AxiomAckState = {
           through: folded.through,
-          ahead: folded.ahead.slice(0, 64),
+          ahead: folded.ahead,
           baselineSeq: reached ? floor : current.baselineSeq,
           baselineAt: reached ? 0 : current.baselineAt,
           baselineSeeded: true,
@@ -255,7 +269,7 @@ export class RegistryDO extends DurableObject<Env> {
       const reached = current.baselineSeeded && folded.through >= current.baselineSeq;
       kv.put(key, {
         through: folded.through,
-        ahead: folded.ahead.slice(0, 64),
+        ahead: folded.ahead,
         baselineSeq: reached ? floor : current.baselineSeq,
         baselineAt: reached ? 0 : current.baselineAt,
         baselineSeeded: current.baselineSeeded,

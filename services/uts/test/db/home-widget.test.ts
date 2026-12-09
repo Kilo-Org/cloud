@@ -523,22 +523,79 @@ describe('the home-widget exchange in an organization', () => {
 });
 
 describe('widget grant status reads', () => {
-  it('answers only a non-active widget child grant, never the ordinary app grant', async () => {
-    const parent = await appGrant();
-    const widget = await issuedWidget(parent);
-    await owner.query(
+  const revoke = (grantId: string) =>
+    owner.query(
       `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
-       WHERE id = ANY($1::uuid[])`,
-      [[widget.grantId, parent.grantId]]
+       WHERE id = $1`,
+      [grantId]
     );
-    const store = new IdentityStore(app);
-    const answered = await revokedWidgetGrants(store, [widget.grantId, parent.grantId]);
-    expect(answered).toEqual([widget.grantId]);
-  });
 
-  it('does not answer a widget grant that is still active', async () => {
+  it('answers every SID that is not a live widget grant, and no live widget grant', async () => {
     const widget = await issuedWidget(await appGrant());
     const store = new IdentityStore(app);
     expect(await revokedWidgetGrants(store, [widget.grantId])).toEqual([]);
+    await revoke(widget.grantId);
+    expect(await revokedWidgetGrants(store, [widget.grantId])).toEqual([widget.grantId]);
+    expect(await revokedWidgetGrants(store, [randomUUID()])).toHaveLength(1);
+  });
+
+  it('answers an ordinary grant the same way whether it is active or revoked', async () => {
+    const parent = await appGrant();
+    const store = new IdentityStore(app);
+    // An ordinary grant is never a live widget grant, so both states disclose nothing.
+    expect(await revokedWidgetGrants(store, [parent.grantId])).toEqual([parent.grantId]);
+    await revoke(parent.grantId);
+    expect(await revokedWidgetGrants(store, [parent.grantId])).toEqual([parent.grantId]);
+  });
+
+  it('answers the widget grant once its account is deleted, though the row cascades away', async () => {
+    const parent = await appGrant();
+    const widget = await issuedWidget(parent);
+    await owner.query('DELETE FROM uts.accounts WHERE id = $1', [parent.accountId]);
+    expect(await revokedWidgetGrants(new IdentityStore(app), [widget.grantId])).toEqual([
+      widget.grantId,
+    ]);
+  });
+
+  it('answers the widget grant once its account is blocked', async () => {
+    const parent = await appGrant();
+    const widget = await issuedWidget(parent);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [parent.accountId]
+    );
+    expect(await revokedWidgetGrants(new IdentityStore(app), [widget.grantId])).toEqual([
+      widget.grantId,
+    ]);
+  });
+
+  it('answers the widget grant once its device session ends', async () => {
+    const parent = await appGrant();
+    const widget = await issuedWidget(parent);
+    await owner.query(
+      `UPDATE uts.device_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'session_ended' WHERE id = $1`,
+      [parent.sessionId]
+    );
+    expect(await revokedWidgetGrants(new IdentityStore(app), [widget.grantId])).toEqual([
+      widget.grantId,
+    ]);
+  });
+
+  it('answers the widget grant once it expires', async () => {
+    const widget = await issuedWidget(await appGrant());
+    // Move the whole lifetime into the past, so every lifetime check still holds.
+    await owner.query(
+      `UPDATE uts.refresh_grants
+         SET created_at = now() - interval '2 days',
+             last_used_at = now() - interval '2 days',
+             idle_expires_at = now() - interval '1 day',
+             expires_at = now() - interval '1 day'
+       WHERE id = $1`,
+      [widget.grantId]
+    );
+    expect(await revokedWidgetGrants(new IdentityStore(app), [widget.grantId])).toEqual([
+      widget.grantId,
+    ]);
   });
 });

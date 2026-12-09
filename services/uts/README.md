@@ -90,7 +90,8 @@ Each object:
   (`/.well-known/jwks.json` on the feed Worker) lists the signer's new next `kid`; removing at once
   leaves that signer's new tokens unverifiable for up to that time. The result is
   the revocation-feed entry: verifiers reject the `kid` until `revokeUntil`. The object stores the
-  entry with the key change and keeps it until `revokeUntil`, so a repeated call for the same `kid`
+  entry with the key change and keeps it for 24 hours and 5 seconds after the removal (longer than
+  `revokeUntil`), so a repeated call for the same `kid`
   (after a lost answer, or an alarm write that failed behind a stored removal) answers the same
   entry and changes nothing. The feed carries such an entry as kind `kid` in `uts.revocations`
   ("Revocation feed" below). `POST /internal/keys/revoke-kid` calls it on a stepped-up staff

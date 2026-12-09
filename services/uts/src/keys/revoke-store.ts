@@ -1,11 +1,10 @@
-import { UTS_SIGNER_KEYS_HOLD_MS } from '@kilocode/uts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, notExists, sql } from 'drizzle-orm';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { accounts, browserSessions, revocations } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
-import type { KidRemoval } from './lifecycle';
+import { KID_REMOVAL_RECEIPT_MS, type KidRemoval } from './lifecycle';
 
 /**
  * The tombstone floor of an emergency key removal (design 5.7). A verifier may hold a key set for
@@ -15,7 +14,7 @@ import type { KidRemoval } from './lifecycle';
  * accept the compromised key again. It counts from the signer's own `removedAt`, so a retry of the
  * same removal computes the same window and nothing moves.
  */
-export const KID_REVOCATION_MIN_LIFETIME_MS = UTS_SIGNER_KEYS_HOLD_MS + 5_000;
+export const KID_REVOCATION_MIN_LIFETIME_MS = KID_REMOVAL_RECEIPT_MS;
 
 /** The live browser session both staff routes read, as they need it. */
 export type StaffSession = { accountId: string };

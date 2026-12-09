@@ -307,7 +307,7 @@ export async function reconcileWebAccount(
   for (const row of wantedKeys.values()) refs.push(passkeyRef(row.credentialId));
   const f = credentialRemovalFences;
   const fences = await tx
-    .select({ version: f.sourceVersion, ref: f.targetRef })
+    .select({ version: f.sourceVersion, ref: f.targetRef, legacyClass: f.legacyClass })
     .from(f)
     .where(eq(f.subject, subject));
   if (
@@ -318,6 +318,32 @@ export async function reconcileWebAccount(
     )
   )
     return stale;
+  if (!account) {
+    // An absent account has no state to compare a fence with, so the snapshot must still carry the
+    // strength a removed credential proved: the same absent-account check as the import statement.
+    if (
+      fences.length !== 0 &&
+      ((identities.length === 0 && passkeys.length === 0) ||
+        (passkeys.length === 0 && fences.some(fence => fence.legacyClass === 'passkey')))
+    )
+      return refuse('credential_recovery_required');
+    if (
+      fences.some(fence => fence.legacyClass === 'sso') &&
+      (passkeys.length === 0 || ssoRequired)
+    ) {
+      // Earlier SSO validation already guaranteed every WorkOS identity matches
+      // `sso.workos_connection_id` and `authority.connection.kind === 'ok'`.
+      const qualified = identities.filter(identity => {
+        if (identity.provider !== 'workos' || sso === null || authority.connection?.kind !== 'ok') {
+          return false;
+        }
+        return authority.connection.verifiedDomains.includes(
+          mailboxDomain(identity.verified_email ?? email)
+        );
+      });
+      if (qualified.length === 0) return refuse('credential_recovery_required');
+    }
+  }
 
   const methods = await tx
     .select({
@@ -444,7 +470,11 @@ export async function reconcileWebAccount(
     )
       return conflict;
     await adoptMethods();
-    return { outcome: 'already_imported', feedEntries: replay.feedEntries };
+    const feedEntries =
+      account.status === 'active'
+        ? replay.feedEntries.filter(entry => entry.kind !== 'blocked_account')
+        : replay.feedEntries;
+    return { outcome: 'already_imported', feedEntries };
   }
 
   const lastStatus = tombstones.find(

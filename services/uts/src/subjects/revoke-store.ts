@@ -263,7 +263,17 @@ async function applyUnheld(
   if (repeated !== null) {
     if (reason === 'account_deleted')
       await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
-    return { outcome: 'already_applied', feedEntries: repeated };
+    let feedEntries = repeated;
+    if (repeated.some(entry => entry.kind === 'blocked_account')) {
+      // Do not republish a historical block entry after the account was later unblocked: once the
+      // feed's shorter unblock marker expires, replaying the old block would re-block an active
+      // account.
+      const [current] = await tx.select({ status: a.status }).from(a).where(target);
+      if (current?.status === 'active') {
+        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
+      }
+    }
+    return { outcome: 'already_applied', feedEntries };
   }
   const [account] = await tx
     .select({

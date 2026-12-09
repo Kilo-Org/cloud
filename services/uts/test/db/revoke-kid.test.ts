@@ -171,4 +171,30 @@ describe('the kid revocation write', () => {
     );
     expect(audit.rows).toHaveLength(0);
   });
+
+  it('floors a late first write within the last 10 minutes of the receipt window above the 10-minute DB check', async () => {
+    const lateKid = tokenKid(7, 'C'.repeat(43));
+    const removedAt = Date.now() - (24 * 60 * 60_000 - 5 * 60_000);
+    const entries = await recordOn(operatorStore, lateKid, removedAt + 70 * 60_000, removedAt);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.id).toBe(lateKid);
+    expect((entries[0]?.expiresAt ?? 0) - (entries[0]?.revokedAt ?? 0)).toBeGreaterThanOrEqual(
+      10 * 60_000
+    );
+  });
+
+  it('rejects non-finite and pre-epoch expiry inside uts.revoke_signing_key', async () => {
+    const revoker = await db.connect('uts_kid_revoker_a');
+    const badKid = tokenKid(6, 'D'.repeat(43));
+    for (const badExpiry of ['infinity', '1970-01-01T00:00:00Z', '1969-12-31T23:59:59Z']) {
+      await expect(
+        sqlStateOf(() =>
+          revoker.query(
+            `SELECT * FROM uts.revoke_signing_key('development', $1, $2::timestamptz, $3, 6, $4, $5)`,
+            [badKid, badExpiry, crypto.randomUUID(), Date.now() + 60_000, crypto.randomUUID()]
+          )
+        )
+      ).resolves.toBe('22023');
+    }
+  });
 });

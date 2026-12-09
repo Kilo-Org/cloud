@@ -52,6 +52,19 @@ export async function unmirroredWorkosOf(db: UtsDb, subject: string): Promise<st
   return [...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId])))];
 }
 
+/** Maps a live `OrgAuthority` answer for `connectionId` to the settlement `WorkosAnswer` shape. */
+export function workosAnswerOf(authority: OrgAuthority, connectionId: string): WorkosAnswer {
+  if (authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)) {
+    return {
+      kind: 'ok',
+      appOrganizationId: authority.appOrganizationId,
+      workosOrganizationId: authority.workosOrganizationId,
+      verifiedDomains: new Set(authority.verifiedDomains),
+    };
+  }
+  return authority.kind === 'unavailable' ? { kind: 'retry' } : { kind: 'unusable' };
+}
+
 /**
  * Asks the live authority about each unmirrored connection, in parallel and before a
  * transaction. A connection the authority serves carries its verified domain set, which the
@@ -67,18 +80,7 @@ export async function resolveUnmirroredWorkos(
     [...new Set(connections)].map(async connectionId => {
       const authority: OrgAuthority =
         sso !== null ? await ssoAuthorityForConnection(sso, connectionId) : { kind: 'unavailable' };
-      const answer: WorkosAnswer =
-        authority.kind === 'ok' && authority.workosConnectionIds.includes(connectionId)
-          ? {
-              kind: 'ok',
-              appOrganizationId: authority.appOrganizationId,
-              workosOrganizationId: authority.workosOrganizationId,
-              verifiedDomains: new Set(authority.verifiedDomains),
-            }
-          : authority.kind === 'unavailable'
-            ? { kind: 'retry' }
-            : { kind: 'unusable' };
-      return [connectionId, answer] as const;
+      return [connectionId, workosAnswerOf(authority, connectionId)] as const;
     })
   );
   return new Map(answers);

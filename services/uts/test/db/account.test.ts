@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { UtsOrgsListRequest } from '@kilocode/uts-contracts';
+import { tokenKid, type UtsOrgsListRequest } from '@kilocode/uts-contracts';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -28,6 +28,8 @@ let db: TestDatabase;
 let owner: pg.Client;
 let app: pg.Client;
 let patLogin: pg.Client;
+/** The `kid` revocation write's capability login (0048), as `IDENTITY_STORE_OPERATOR` serves. */
+let operator: pg.Client;
 let account: AccountStore;
 
 beforeAll(async () => {
@@ -35,6 +37,7 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   patLogin = await db.connect('uts_pat_a');
+  operator = await db.connect('uts_kid_revoker_a');
   account = identityStoreAccount(new IdentityStore(app), {
     orgs: authorityFixture.orgs,
     sso: authorityFixture.sso,
@@ -82,9 +85,16 @@ type Session = {
   grantId: string;
   deviceSessionId: string;
   orgId: string | null;
+  kid: string;
 };
-/** What an account statement takes from the token: its subject and the session its `sid` names. */
-type Caller = Pick<Session, 'accountId' | 'grantId' | 'orgId'>;
+/**
+ * What an account statement takes from the token: its subject, the session its `sid` names, and
+ * the `kid` that signed it.
+ */
+type Caller = Pick<Session, 'accountId' | 'grantId' | 'orgId' | 'kid'>;
+
+/** The signing key every fixture token carries unless its test revokes one of its own. */
+const TOKEN_KID = tokenKid(3, 'A'.repeat(43));
 
 /** A caller with the session ids a gate pass fixture must name exactly one of. */
 type PassHolder = Caller & {
@@ -94,7 +104,7 @@ type PassHolder = Caller & {
 
 /** A first-party grant whose device session signed in `minutesAgo` minutes ago with `amr`. */
 async function session(
-  options: { minutesAgo?: number; amr?: string[]; accountId?: string } = {}
+  options: { minutesAgo?: number; amr?: string[]; accountId?: string; kid?: string } = {}
 ): Promise<Session> {
   const accountId = options.accountId ?? (await insertAccount(owner));
   const device = await owner.query<{ id: string }>(
@@ -111,7 +121,13 @@ async function session(
      RETURNING id`,
     [accountId, device.rows[0].id, randomBytes(32), randomBytes(32)]
   );
-  return { accountId, grantId: grant.rows[0].id, deviceSessionId: device.rows[0].id, orgId: null };
+  return {
+    accountId,
+    grantId: grant.rows[0].id,
+    deviceSessionId: device.rows[0].id,
+    orgId: null,
+    kid: options.kid ?? TOKEN_KID,
+  };
 }
 
 async function membership(
@@ -137,6 +153,7 @@ function patInput(
       environment,
       accountId: holder.accountId,
       grantId: holder.grantId,
+      kid: holder.kid,
       name: 'ci deploy',
       tokenHash: sha256(token),
       lastFour: lastFour(token),
@@ -577,6 +594,7 @@ function botKeyInput(holder: Caller, orgId: string) {
       environment,
       accountId: holder.accountId,
       grantId: holder.grantId,
+      kid: holder.kid,
       orgId,
       name: 'deploy bot',
       tokenHash: sha256(token),
@@ -906,6 +924,7 @@ async function webSession(
     accountId?: string;
     kind?: 'signed_in' | 'bridged' | 'no_handle';
     sso?: { connection: string; organization: string };
+    kid?: string;
   } = {}
 ) {
   const accountId = options.accountId ?? (await insertAccount(owner));
@@ -931,7 +950,13 @@ async function webSession(
     ]
   );
   const sessionId = result.rows[0].id;
-  return { accountId, grantId: sessionId, browserSessionId: sessionId, orgId: null };
+  return {
+    accountId,
+    grantId: sessionId,
+    browserSessionId: sessionId,
+    orgId: null,
+    kid: options.kid ?? TOKEN_KID,
+  };
 }
 
 describe('the web BFF’s browser session on the account statements', () => {
@@ -971,7 +996,12 @@ describe('the web BFF’s browser session on the account statements', () => {
     const victim = await webSession();
     const victimPat = await createdPat(victim);
     // The signed-in user's subject with another account's browser session in `sid`.
-    const crossed = { accountId: web.accountId, grantId: victim.grantId, orgId: null };
+    const crossed = {
+      accountId: web.accountId,
+      grantId: victim.grantId,
+      orgId: null,
+      kid: TOKEN_KID,
+    };
     expect((await account.createPat(patInput(crossed).input)).outcome).toBe('invalid_session');
     expect(await account.listPats(crossed)).toEqual({ outcome: 'invalid_session' });
     expect(await account.revokePat({ environment, ...crossed, patId: victimPat.id })).toEqual({
@@ -1126,5 +1156,75 @@ describe('the web BFF’s browser session on the account statements', () => {
     expect(
       (await account.revokeBotKey({ environment, ...admin, orgId, keyId: key.id })).outcome
     ).toBe('revoked');
+  });
+});
+
+/**
+ * An emergency removal leaves a token's signing `kid` dead for good: the runtime tombstone table
+ * keeps it permanently, and the feed's `kid` row covers the window a verifier may still hold the
+ * key set. Every account statement checks both, so a validly signed token under that `kid` acts on
+ * no session and writes nothing.
+ */
+describe('a token signed under a revoked kid', () => {
+  const tokenKey = (signer: number, fill: string) => tokenKid(signer, fill.repeat(43));
+
+  it('refuses every PAT and bot-key statement, and writes no row', async () => {
+    const orgId = randomUUID();
+    const holder = await webSession({ kid: tokenKey(7, 'B') });
+    await membership(orgId, holder.accountId, 'admin');
+    // A live bot key of the organization, created before the removal, must survive untouched.
+    const key = await createdBotKey(holder, orgId);
+    await owner.query('INSERT INTO uts.runtime_delegation_revoked_keys (kid) VALUES ($1)', [
+      holder.kid,
+    ]);
+    const counts = () =>
+      owner.query<{ pats: number; keys: number }>(
+        `SELECT (SELECT count(*) FROM uts.personal_access_tokens WHERE account_id = $1)::integer
+           AS pats,
+         (SELECT count(*) FROM uts.org_bot_keys WHERE org_id = $2)::integer AS keys`,
+        [holder.accountId, orgId]
+      );
+    const before = (await counts()).rows[0];
+
+    expect((await account.createPat(patInput(holder).input)).outcome).toBe('invalid_session');
+    expect(await account.listPats(holder)).toEqual({ outcome: 'invalid_session' });
+    expect(await account.revokePat({ environment, ...holder, patId: randomUUID() })).toEqual({
+      outcome: 'invalid_session',
+      feedEntries: [],
+    });
+    expect((await account.createBotKey(botKeyInput(holder, orgId).input)).outcome).toBe(
+      'invalid_session'
+    );
+    expect(await account.listBotKeys({ ...holder, orgId })).toEqual({
+      outcome: 'invalid_session',
+    });
+    expect(await account.revokeBotKey({ environment, ...holder, orgId, keyId: key.id })).toEqual({
+      outcome: 'invalid_session',
+      feedEntries: [],
+    });
+
+    // Nothing was written, and the live bot key the caller cannot reach is still active.
+    expect((await counts()).rows[0]).toEqual(before);
+    const survived = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.org_bot_keys WHERE id = $1',
+      [key.id]
+    );
+    expect(survived.rows).toEqual([{ status: 'active' }]);
+  });
+
+  it('refuses a token whose kid only the feed revocation row names', async () => {
+    const holder = await session({ kid: tokenKey(8, 'C') });
+    // The row `POST /internal/keys/revoke-kid` records, through its one write path (0048).
+    await operator.query(
+      `SELECT uts.revoke_signing_key('development', $1, now() + interval '1 day',
+         'staff-operator', 8, 0, 'staff-session')`,
+      [holder.kid]
+    );
+    // Drop the permanent tombstone the trigger mirrored, so only the feed row can refuse.
+    await owner.query('DELETE FROM uts.runtime_delegation_revoked_keys WHERE kid = $1', [
+      holder.kid,
+    ]);
+    expect(await account.listPats(holder)).toEqual({ outcome: 'invalid_session' });
+    expect((await account.createPat(patInput(holder).input)).outcome).toBe('invalid_session');
   });
 });

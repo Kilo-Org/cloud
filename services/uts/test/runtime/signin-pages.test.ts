@@ -359,7 +359,7 @@ describe('device sign-in markup', () => {
       '<p id="device-no-passkey-body">Approving requires a passkey or a recent sign-in. Continue with SSO for user@example.test, then type the code from your device.</p>'
     );
     expect(html).toContain(
-      '<form method="post" action="/signin/sso/start" id="device-no-passkey-sso-form">\n<input type="hidden" name="email" value="user@example.test">\n<input type="hidden" name="return_to" value="/device">\n<button type="submit" id="device-no-passkey-sso">Continue with SSO</button>\n</form>'
+      `<form method="post" action="/signin/sso/start" id="device-no-passkey-sso-form">\n<input type="hidden" name="email" value="user@example.test">\n<input type="hidden" name="return_to" value="/device">\n<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">\n<button type="submit" id="device-no-passkey-sso">Continue with SSO</button>\n</form>`
     );
     expect(html).toContain(
       '<a class="button" id="device-no-passkey-type-code" href="/device" hidden>Type the code instead</a>'

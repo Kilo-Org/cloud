@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { failureResponse } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
+import { ssoDomain } from '../identity-settlement';
 import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
@@ -196,10 +197,27 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
           ceremony === 'registration' ? crypto.getRandomValues(new Uint8Array(32)) : null,
       })
     );
-    // A step-up for an account without a passkey names the session that could still approve,
-    // so the device page offers the sign-in instead. Every other refusal stays reason-only.
+    // A step-up for an account without a passkey names what the device page can offer: only a
+    // live read tells whether its address's domain can still start SSO, and that read runs only
+    // here, when a user actually reaches the recovery. Every other refusal stays reason-only, and
+    // the address itself never leaves the Worker.
     if (created.outcome === 'no_passkey') {
-      return jsonResponse({ error: 'no_passkey', recent: created.recent, sso: created.sso }, 409);
+      let ssoStartable = false;
+      const ssoStartAvailable = deps.methods.ssoStartAvailable;
+      if (
+        !created.recent &&
+        created.sso &&
+        deps.methods.settings.sso.status === 'on' &&
+        ssoStartAvailable !== undefined &&
+        created.email !== null
+      ) {
+        try {
+          ssoStartable = await ssoStartAvailable(ssoDomain(created.email));
+        } catch {
+          ssoStartable = false;
+        }
+      }
+      return jsonResponse({ error: 'no_passkey', recent: created.recent, sso: ssoStartable }, 409);
     }
     if (created.outcome !== 'created') return refused(created.outcome);
     if (ceremony === 'registration') {

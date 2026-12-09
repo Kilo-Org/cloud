@@ -16,8 +16,10 @@ import { handleDeviceAuthorization } from '../../src/signin/device/authorization
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { PERSONAL_ORG_VALUE } from '../../src/signin/pages';
+import { readSignInConfig } from '../../src/signin/providers/config';
 import { authorizationFormBinding } from '../../src/signin/requests';
 import type { BrowserSession } from '../../src/signin/store';
+import type { ScopeRegistry } from '../../src/scopes/policy';
 import {
   type ClientResolution,
   FAILED_FETCH_PAUSE_MS,
@@ -32,6 +34,7 @@ import {
 } from '../../src/third-party/metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
 import { signerAccess } from '../../src/token/mint';
+import { signInInput } from '../secrets-support';
 import { recordingPublisher, storeFailure, testScopes } from './oauth-support';
 import { ORIGIN, deviceDeps, fakeSignIn, pageForm, pageJson } from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
@@ -586,8 +589,89 @@ it('allows device authorization only for declared clients when enabled and discl
   expect(body.token_type).toBe('Bearer');
   expect(body.refresh_token).toMatch(/^[A-Za-z0-9_-]{43}$/);
 });
-const authorizeUrl = `${config.endpoints.issuer}/authorize?client_id=${encodeURIComponent(CLIENT_ID)}`;
 
+it('reads no SSO authority for a device page with no organization to approve', async () => {
+  const deviceClient = {
+    ...metadataDocument,
+    client_name: 'Terminal',
+    grant_types: [UTS_GRANT_TYPES.deviceCode],
+    redirect_uris: [],
+  };
+  const signIn = fakeSignIn({
+    readDeviceCode: async () => ({
+      outcome: 'pending_third_party',
+      accountId: session.accountId,
+      deviceCodeId: crypto.randomUUID(),
+      accountEmail: 'device-user@example.test',
+      clientId: CLIENT_ID,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+      createdAt: new Date(),
+      expiresAt: new Date(),
+      userAgent: null,
+      country: null,
+      city: null,
+      recent: false,
+      sso: true,
+      hasPasskey: false,
+      hasFreshStepUp: false,
+      sessionId: crypto.randomUUID(),
+    }),
+  });
+  let asked = 0;
+  const store = fakeStore({
+    readClient: async () => null,
+    saveClient: async ({ metadata }) => ({
+      ...activeClient(true),
+      record: {
+        ...activeClient(true).record,
+        name: metadata.client_name,
+        deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
+      },
+    }),
+    consentOrganizations: async () => [],
+  });
+  // The registry makes the scope need an organization, so the page offers neither a personal
+  // approval nor an organization: it cannot approve, and reads no SSO authority.
+  const orgOnly: ScopeRegistry = scope => {
+    const entry = testScopes(scope);
+    return entry === null ? null : { ...entry, requiresOrgClaim: true };
+  };
+  const deps = {
+    ...deviceDeps(signIn.deps),
+    scopes: orgOnly,
+    methods: {
+      ...signIn.deps.methods,
+      settings: readSignInConfig(
+        signInInput({
+          SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
+          SIGNIN_WORKOS_API_KEY: 'sk_test',
+        }),
+        config
+      ),
+      ssoStartAvailable: async () => {
+        asked += 1;
+        return true;
+      },
+    },
+    thirdParty: {
+      clients: thirdPartyClients(
+        resolverDeps(store.access, async () => Response.json(deviceClient))
+      ),
+      store: store.access,
+    },
+  };
+  const html = await (
+    await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+      deps
+    )
+  ).text();
+  expect(html).toContain('id="device-no-organization"');
+  expect(html).not.toContain('id="device-approve"');
+  expect(asked).toBe(0);
+});
+
+const authorizeUrl = `${config.endpoints.issuer}/authorize?client_id=${encodeURIComponent(CLIENT_ID)}`;
 const pending: PendingAuthorization = {
   client: {
     kind: 'third_party',

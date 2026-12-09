@@ -102,9 +102,10 @@ export type ChallengeResult =
       /** A registration's passkeys to exclude, or a step-up's passkeys to allow. */
       passkeys: PasskeyDescriptor[];
     }
-  // A step-up for an account with no passkey. The page names why the session cannot approve,
-  // so a device page can offer the sign-in that would; no other refusal carries them.
-  | { outcome: 'no_passkey'; recent: boolean; sso: boolean }
+  // A step-up for an account with no passkey. The outcome names why the session cannot approve,
+  // so a device page can offer the sign-in that would; `email` stays in the Worker (the 409 never
+  // carries it) and only lets the options route check whether that domain can start SSO.
+  | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
   | { outcome: 'no_session' | 'limit_reached' | 'account_managed_by_web' };
 
 export type AssertionInput = {

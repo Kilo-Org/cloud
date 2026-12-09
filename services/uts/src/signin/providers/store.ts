@@ -33,7 +33,6 @@ import {
   completeFlow,
   readFlow,
   ssoConnectionCard,
-  ssoConnectionOf,
   ssoDispatchOf,
   startFlow,
 } from './flow-store';
@@ -335,12 +334,6 @@ export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
   /** How `domain` takes SSO on the sign-in page's one address form. Reads only. */
   ssoDispatchOf(domain: string): Promise<SsoDispatch>;
-  /**
-   * Whether `domain` takes a domain SSO start now: exactly one live connection whose
-   * organization's policy the authority serves. Optional because a store built without the SSO
-   * side (an email-only fake) has none to read.
-   */
-  ssoStartAvailable?(domain: string): Promise<boolean>;
   /** The confirmation card of an IdP-initiated sign-in's connection, when this issuer serves it. */
   ssoConnectionCard(connectionId: string): Promise<SsoConnectionCard | undefined>;
   /**
@@ -484,10 +477,6 @@ export function identityStoreProviderSignIn(
       return await store.transaction(tx => startFlow(tx, input, authority, cliAuthority));
     },
     ssoDispatchOf: async domain => (sso === null ? 'none' : await ssoDispatchOf(sso, domain)),
-    // The live authority, so a connection removed or added since the page was served is observed
-    // before the page offers a start that would fail.
-    ssoStartAvailable: async domain =>
-      freshSso !== null && (await ssoConnectionOf(freshSso, domain)) !== undefined,
     ssoConnectionCard: async connectionId =>
       freshSso === null ? undefined : await ssoConnectionCard(freshSso, connectionId),
     ssoAuthorityOf: async connectionId =>

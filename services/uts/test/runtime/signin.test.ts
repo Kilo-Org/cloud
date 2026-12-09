@@ -20,8 +20,12 @@ import { signInHandoff } from '../../src/signin/handoff';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
-import type { ProviderSignInStore } from '../../src/signin/providers/store';
-import type { BrowserSession, DeviceCodeRead, DeviceExchangeResult } from '../../src/signin/store';
+import type {
+  BrowserSession,
+  ChallengeResult,
+  DeviceCodeRead,
+  DeviceExchangeResult,
+} from '../../src/signin/store';
 import type { ConsentStep } from '../../src/third-party/consent';
 import { TICKET_REDEEMERS, handleTicketIssue, redeemTicket } from '../../src/tickets/routes';
 import { firstPartyRefreshToken, randomCredential, sha256 } from '../../src/token/credentials';
@@ -53,6 +57,21 @@ function session(minutesAgo = 1): BrowserSession {
     amr: ['passkey'],
   };
 }
+
+/** Sign-in methods whose SSO is configured and whose route answers the domain start. */
+const ssoMethods = (ssoStartAvailable: (domain: string) => Promise<boolean>): SignInMethods => ({
+  config,
+  settings: readSignInConfig(
+    signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
+    config
+  ),
+  // The device page reads no provider store: the SSO start check is a live authority call.
+  store: async () => {
+    throw new Error('the sign-in page reads no provider store');
+  },
+  email: { status: 'off' },
+  ssoStartAvailable,
+});
 
 function pending(
   redirectKind: 'loopback' | 'private_use_scheme' = 'loopback'
@@ -504,15 +523,56 @@ describe('passkey ceremonies', () => {
 
   it('names the session state of a step-up for an account without a passkey', async () => {
     const store = fakeSignIn({
-      createChallenge: async () => ({ outcome: 'no_passkey', recent: false, sso: true }),
+      createChallenge: async () => ({
+        outcome: 'no_passkey',
+        recent: false,
+        sso: true,
+        email: 'Person@Corp.Example',
+      }),
     });
     const response = await handlePasskeyOptions(
       pageJson('/signin/passkey/options', { ceremony: 'step_up' }, { cookie: COOKIE }),
       store.deps
     );
+    // These deps have no SSO route, so the recovery can only sign in again; the address the
+    // store named never reaches the answer.
     expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({ error: 'no_passkey', recent: false, sso: true });
-    expect(store.calls[0].method).toBe('createChallenge');
+    expect(await response.json()).toEqual({ error: 'no_passkey', recent: false, sso: false });
+  });
+
+  it('reads the SSO authority only for a stale SSO session', async () => {
+    const asked: string[] = [];
+    const decide = async (created: ChallengeResult) => {
+      const store = fakeSignIn({ createChallenge: async () => created });
+      const response = await handlePasskeyOptions(
+        pageJson('/signin/passkey/options', { ceremony: 'step_up' }, { cookie: COOKIE }),
+        {
+          ...store.deps,
+          methods: ssoMethods(async domain => {
+            asked.push(domain);
+            return true;
+          }),
+        }
+      );
+      return await response.json();
+    };
+    expect(
+      await decide({
+        outcome: 'no_passkey',
+        recent: false,
+        sso: true,
+        email: 'Person@Corp.Example',
+      })
+    ).toEqual({ error: 'no_passkey', recent: false, sso: true });
+    // A recent session, a session that never used SSO, and one with no address never read.
+    for (const created of [
+      { outcome: 'no_passkey', recent: true, sso: true, email: 'Person@Corp.Example' },
+      { outcome: 'no_passkey', recent: false, sso: false, email: 'Person@Corp.Example' },
+      { outcome: 'no_passkey', recent: false, sso: true, email: null },
+    ] as const) {
+      expect(await decide(created)).toMatchObject({ error: 'no_passkey', sso: false });
+    }
+    expect(asked).toEqual(['corp.example']);
   });
 
   it('refuse an assertion whose signature does not verify, and record the refusal', async () => {
@@ -752,66 +812,28 @@ describe('device verification page', () => {
     sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
   } satisfies DeviceCodeRead;
 
-  /**
-   * A provider store whose only answered method is `ssoStartAvailable`: the device page asks
-   * nothing else of it, so any other call fails the request.
-   */
-  const deviceProviderStore = (
-    ssoStartAvailable?: (domain: string) => Promise<boolean>
-  ): ProviderSignInStore => {
-    const unexpected = async (): Promise<never> => {
-      throw new Error('unexpected provider store call');
-    };
-    return {
-      startFlow: unexpected,
-      ssoDispatchOf: unexpected,
-      ssoConnectionCard: unexpected,
-      readFlow: unexpected,
-      completeFlow: unexpected,
-      localSignInOwner: unexpected,
-      startEmail: unexpected,
-      verifyEmailCode: unexpected,
-      finishResolvedEmail: unexpected,
-      completeEmailLink: unexpected,
-      readEmailLink: unexpected,
-      beginSignUp: unexpected,
-      readSignUp: unexpected,
-      completeSignUp: unexpected,
-      ...(ssoStartAvailable === undefined ? {} : { ssoStartAvailable }),
-    };
-  };
-
-  /** Sign-in methods whose SSO is configured and whose store answers the domain start. */
-  const ssoMethods = (ssoStartAvailable: (domain: string) => Promise<boolean>): SignInMethods => ({
-    config,
-    settings: readSignInConfig(
-      signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
-      config
-    ),
-    store: work => work(deviceProviderStore(ssoStartAvailable)),
-    email: { status: 'off' },
-  });
-
-  /** A stale SSO session that cannot approve, rendered with `methods`. */
-  const ssoApproval = async (methods: SignInMethods): Promise<string> => {
-    const response = await handleDevicePage(
-      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
-      {
-        ...deviceDeps(
-          fakeSignIn({
-            readDeviceCode: async () => ({
-              ...pendingDevice,
-              recent: false,
-              sso: true,
-              hasPasskey: false,
-            }),
-          }).deps
-        ),
-        methods,
-      }
+  /** The approval page of `read`, rendered with `methods`, for a typed or linked code. */
+  const approvalHtml = async (
+    read: DeviceCodeRead,
+    methods: SignInMethods,
+    source: 'typed' | 'link' = 'typed'
+  ): Promise<string> => {
+    const page = await handleDevicePage(
+      pageForm(
+        '/device',
+        {
+          user_code: 'BCDF-GHJK',
+          ...(source === 'link' ? { linked_code: 'BCDF-GHJK' } : {}),
+        },
+        { cookie: COOKIE }
+      ),
+      { ...deviceDeps(fakeSignIn({ readDeviceCode: async () => read }).deps), methods }
     );
-    return await response.text();
+    return await page.text();
   };
+
+  /** The stale SSO session that cannot approve. */
+  const staleSso = { ...pendingDevice, recent: false, sso: true, hasPasskey: false };
   const approvalPage = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
     const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
     const page = await handleDevicePage(
@@ -1079,7 +1101,8 @@ describe('device verification page', () => {
 
   it('offers SSO on a stale SSO session whose domain can start it', async () => {
     const asked: string[] = [];
-    const html = await ssoApproval(
+    const html = await approvalHtml(
+      staleSso,
       ssoMethods(async domain => {
         asked.push(domain);
         return true;
@@ -1102,13 +1125,49 @@ describe('device verification page', () => {
         throw new Error('unavailable');
       },
     ]) {
-      const html = await ssoApproval(ssoMethods(ssoStartAvailable));
+      const html = await approvalHtml(staleSso, ssoMethods(ssoStartAvailable));
       expect(html).toContain('Sign in again as issuer-account@example.test');
       expect(html).not.toContain('device-no-passkey-sso-form');
       expect(html).toContain(
         '<form method="post" action="/device/sign-out" id="device-no-passkey-sign-in-form">'
       );
     }
+  });
+
+  it('reads no SSO authority for a page that can approve', async () => {
+    const asked: string[] = [];
+    const methods = ssoMethods(async domain => {
+      asked.push(domain);
+      return true;
+    });
+    const reads = [
+      { ...pendingDevice, sso: true },
+      { ...pendingDevice, sso: true, hasPasskey: false },
+      { ...pendingDevice, recent: false, sso: true, hasPasskey: true },
+      { ...pendingDevice, recent: false, sso: true, hasPasskey: false, hasFreshStepUp: true },
+    ];
+    for (const read of reads) {
+      const html = await approvalHtml(read, methods);
+      expect(html).toContain('id="device-approve"');
+      // The hidden SSO form is present for the reactive refusal; nothing was read for it.
+      expect(html).toContain('id="device-no-passkey-sso-form"');
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('offers the typed code to a recent link page without an SSO read', async () => {
+    const asked: string[] = [];
+    const html = await approvalHtml(
+      { ...pendingDevice, sso: true },
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      }),
+      'link'
+    );
+    expect(html).toContain('id="device-no-passkey-type-code"');
+    expect(html).not.toContain('device-no-passkey-sso-form');
+    expect(asked).toEqual([]);
   });
 
   it('treats a code that differs from the linked one, or with no link, as typed', async () => {

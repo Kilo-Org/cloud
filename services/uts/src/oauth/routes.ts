@@ -66,6 +66,7 @@ import {
   handleSecretCrudConfirmStart,
 } from '../signin/secret-crud-confirm';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
+import { ssoConnectionOf } from '../signin/providers/flow-store';
 import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { signInScript } from '../signin/script';
@@ -240,6 +241,10 @@ export function oauthService(
         store: methodStore,
         resolve,
         create,
+        // A live read, bounded to one authority call and no database connection: the device
+        // approval page asks it only where it will offer the SSO recovery.
+        ssoStartAvailable: async domain =>
+          liveSso !== null && (await ssoConnectionOf(liveSso, domain)) !== undefined,
         ...(geoHashKey === undefined ? {} : { clientGeoHashKey: geoHashKey }),
         ...(settings.mail.status === 'on'
           ? {

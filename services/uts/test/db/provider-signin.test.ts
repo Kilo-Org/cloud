@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
 import { IdentityStore } from '../../src/db/client';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
+import { ssoConnectionOf } from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
 import { countEmailStartPlayDecode } from '../../src/signin/rate-store';
 import {
@@ -786,17 +787,16 @@ describe('WorkOS SSO', () => {
     expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
   });
 
-  it('offers a domain SSO start only where exactly one connection serves it', async () => {
-    const ssoStartAvailable = store.ssoStartAvailable;
-    if (ssoStartAvailable === undefined) throw new Error('the store answers no SSO start');
+  it('resolves a domain SSO start only where exactly one connection serves it', async () => {
+    const sso = authorityFixture.sso;
     // A required organization with one connection starts a domain SSO sign-in: the recovery the
     // device page offers for an address its session cannot approve again.
-    expect(await ssoStartAvailable(domain)).toBe(true);
-    // An optional or off policy, an unverified domain and an older session's absent domain all
-    // answer nothing, so the page offers a new sign-in instead.
-    expect(await ssoStartAvailable(optionalDomain)).toBe(false);
-    expect(await ssoStartAvailable(offDomain)).toBe(false);
-    expect(await ssoStartAvailable('unverified.example.org')).toBe(false);
+    expect(await ssoConnectionOf(sso, domain)).toBeDefined();
+    // An optional or off policy, an unverified domain and an unknown domain answer nothing, so
+    // the page offers a new sign-in instead.
+    expect(await ssoConnectionOf(sso, optionalDomain)).toBeUndefined();
+    expect(await ssoConnectionOf(sso, offDomain)).toBeUndefined();
+    expect(await ssoConnectionOf(sso, 'unverified.example.org')).toBeUndefined();
     // Two active connections leave the domain ambiguous, which a start refuses.
     const multiOrg = randomUUID();
     const multiDomain = `${randomBytes(4).toString('hex')}.example.org`;
@@ -808,7 +808,7 @@ describe('WorkOS SSO', () => {
         workosOrganizationId: `org_${randomUUID()}`,
       });
     }
-    expect(await ssoStartAvailable(multiDomain)).toBe(false);
+    expect(await ssoConnectionOf(sso, multiDomain)).toBeUndefined();
   });
 
   it('does not attach a new WorkOS subject even to an existing required-SSO mailbox', async () => {

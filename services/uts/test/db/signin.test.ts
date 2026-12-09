@@ -662,10 +662,11 @@ describe('passkey step-up', () => {
   it('needs a passkey of the account and records a 10-minute gate step-up of the session', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId, 30);
-    expect((await challenge('step_up', session.hash)).result).toEqual({
+    expect((await challenge('step_up', session.hash)).result).toMatchObject({
       outcome: 'no_passkey',
       recent: false,
       sso: false,
+      email: expect.any(String),
     });
     const passkey = await storedPasskey(accountId, 1);
     const { hash, result } = await challenge('step_up', session.hash);

@@ -580,17 +580,37 @@ export function continuePage(message: string, url: string): Response {
   );
 }
 
+/**
+ * The device approval's session-bound "Sign in again", for an answer to the approval page's SSO
+ * start: it ends the session the stale approval was made in (the same sign-out the approval page
+ * posts), so the user reaches a fresh sign-in instead of `/device` with the old cookie. Rendered
+ * only for an approval binding that matches the request's live session.
+ */
+function deviceSignInAgainForm(approvalSession: string | null): string {
+  if (approvalSession === null) return '';
+  return `\n<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-in-again-form">
+<input type="hidden" name="approval_session" value="${escapeHtml(approvalSession)}">
+<button type="submit" id="device-sign-in-again">Sign in again</button>
+</form>`;
+}
+
 /** A page that tells the user one thing, with a way back to `back` when there is one. */
 export function messagePage(
   title: string,
   message: string,
   status: number,
-  back: string | null
+  back: string | null,
+  deviceRecoveryApprovalSession: string | null = null
 ): Response {
   const link =
     back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
   const notice = status >= 400 ? ' class="notice notice-error" role="alert"' : '';
-  return page(title, 'message', `<p${notice}>${escapeHtml(message)}</p>${link}`, status);
+  return page(
+    title,
+    'message',
+    `<p${notice}>${escapeHtml(message)}</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
+    status
+  );
 }
 
 /** The route field that sends an address to the email sign-in without the SSO-domain lookup. */
@@ -789,6 +809,25 @@ export function deviceCodeEntryPage(message: string | null, handoff: string | nu
 }
 
 /**
+ * Whether the approval page shows the no-passkey notice instead of an Approve button: the session
+ * can pass neither check the decision accepts (a typed code on a recent sign-in, or a fresh gate
+ * step-up), so only a passkey of its own would let it approve. `noEligibleOrganization` already
+ * explains why an organization-only request has no Approve.
+ */
+export function deviceNoPasskeyBlocked(
+  source: UserCodeSource,
+  device: PendingDevice,
+  noEligibleOrganization: boolean
+): boolean {
+  return (
+    !noEligibleOrganization &&
+    (source === 'link' || !device.recent) &&
+    !device.hasFreshStepUp &&
+    !device.hasPasskey
+  );
+}
+
+/**
  * A device sign-in waiting for the user (RFC 8628 section 5.4): what asks, from where. `source`
  * goes back with the decision: a code from a link needs a passkey check to approve, and a typed
  * code needs one when the sign-in is older than 10 minutes.
@@ -828,11 +867,7 @@ export function deviceApprovalPage(
     thirdParty.picker.organizations.length === 0;
   // The decision passes a typed code on a session signed in within 10 minutes, and any code on a
   // fresh gate step-up, so only a session with neither needs a passkey of its own.
-  const noPasskeyBlocked =
-    !noEligibleOrganization &&
-    (source === 'link' || !device.recent) &&
-    !device.hasFreshStepUp &&
-    !device.hasPasskey;
+  const noPasskeyBlocked = deviceNoPasskeyBlocked(source, device, noEligibleOrganization);
   // A request with no Approve to press shows its access read-only: no scope boxes and no
   // organization picker, which only the approval would send.
   const cannotApprove = noEligibleOrganization || noPasskeyBlocked;
@@ -877,6 +912,7 @@ ${
     ? `<form method="post" action="${UTS_SSO_START_PATH}" id="device-no-passkey-sso-form"${noPasskeyMode === 'sso' ? '' : ' hidden'}>
 <input type="hidden" name="email" value="${accountEmail}">
 <input type="hidden" name="return_to" value="${UTS_DEVICE_VERIFICATION_PATH}">
+<input type="hidden" name="approval_session" value="${escapedApprovalSession}">
 <button type="submit" id="device-no-passkey-sso">Continue with SSO</button>
 </form>
 `
@@ -1055,13 +1091,17 @@ ${confirmationField(input.binding)}
  * A page whose store call failed: 503 with `Retry-After` when a retry can succeed, else 500. `back`
  * is where the user tries again: the page that started the step, when the route knows it.
  */
-export function unavailablePage(retryable: boolean, back: string | null = null): Response {
+export function unavailablePage(
+  retryable: boolean,
+  back: string | null = null,
+  deviceRecoveryApprovalSession: string | null = null
+): Response {
   const link =
     back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
   const response = page(
     'Kilo sign-in',
     'unavailable',
-    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>${link}`,
+    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
     retryable ? 503 : 500
   );
   if (retryable) response.headers.set('Retry-After', '2');

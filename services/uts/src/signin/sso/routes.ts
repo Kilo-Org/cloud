@@ -1,5 +1,10 @@
-import { UTS_SSO_CALLBACK_PATH, UTS_SSO_START_PATH } from '@kilocode/uts-contracts';
+import {
+  UTS_DEVICE_VERIFICATION_PATH,
+  UTS_SSO_CALLBACK_PATH,
+  UTS_SSO_START_PATH,
+} from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
+import { approvalSession } from '../device/verification';
 import {
   type SignInMethods,
   beginFlow,
@@ -12,6 +17,7 @@ import { isSameOriginPost } from '../requests';
 import { messagePage, unavailablePage } from '../pages';
 import { type SsoConfig, logMisconfigured } from '../providers/config';
 import { normalizeEmail, workosAuthorizationUrl, workosIdentity } from '../providers/exchange';
+import { sessionCookieValue } from '../session';
 
 /**
  * The SSO start of `email`, from `POST /signin/sso/start` or from the sign-in page's one address
@@ -25,7 +31,9 @@ export async function startSso(
   sso: Extract<SsoConfig, { status: 'on' }>,
   form: URLSearchParams,
   email: string,
-  returnTo: string
+  returnTo: string,
+  /** The device approval's binding, when this start came from its always-offered SSO recovery. */
+  deviceRecoveryApprovalSession: string | null = null
 ): Promise<Response> {
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
   return await beginFlow(
@@ -38,10 +46,67 @@ export async function startSso(
       gatePass: form.get('gate_pass'),
       ssoDomain: email.split('@')[1],
       answer: 'page',
+      deviceRecoveryApprovalSession,
     },
     ({ state }, connection) =>
       connection === null ? null : workosAuthorizationUrl(sso, redirectUri, state, connection)
   );
+}
+
+/**
+ * The approval binding an SSO start posted, when it matches the request's live session: only the
+ * device approval page posts it here, and only for the session it was rendered for.
+ */
+async function deviceApprovalOf(request: Request, approval: string | null): Promise<string | null> {
+  const cookie = sessionCookieValue(request);
+  if (cookie === null || approval === null) return null;
+  return approval === (await approvalSession(cookie)) ? approval : null;
+}
+
+/**
+ * `POST /signin/sso/start`: the address's domain SSO, answered with a page that goes on to WorkOS.
+ * A start posted from the device approval's SSO form also carries that page's approval binding, so
+ * every answer can offer the session-bound sign-in.
+ */
+async function ssoStart(
+  request: Request,
+  methods: SignInMethods,
+  sso: Exclude<SsoConfig, { status: 'off' }>
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  if (!isSameOriginPost(request)) return jsonResponse({ error: 'forbidden_origin' }, 403);
+  const form = await readForm(request);
+  const returnTo = returnPathOf(form?.get('return_to') ?? null);
+  // The device approval's SSO form carries its approval binding: a refused or failed start then
+  // offers the session-bound sign-in instead of leaving the stale cookie on the device page.
+  const deviceRecovery =
+    returnTo === UTS_DEVICE_VERIFICATION_PATH && form !== null
+      ? await deviceApprovalOf(request, form.get('approval_session'))
+      : null;
+  if (sso.status === 'unavailable') return unavailablePage(true, null, deviceRecovery);
+  if (sso.status === 'misconfigured') {
+    logMisconfigured('workos', sso.missing);
+    return messagePage(
+      'Sign in to Kilo',
+      'Single sign-on is not available.',
+      500,
+      null,
+      deviceRecovery
+    );
+  }
+  const email = normalizeEmail(form?.get('email'));
+  if (form === null || email === null) {
+    return messagePage(
+      'Sign in to Kilo',
+      'Enter your work email address.',
+      400,
+      returnTo,
+      deviceRecovery
+    );
+  }
+  return await startSso(request, methods, sso, form, email, returnTo, deviceRecovery);
 }
 
 /**
@@ -66,28 +131,14 @@ export async function handleSsoRequest(
   if (pathname !== UTS_SSO_START_PATH && pathname !== UTS_SSO_CALLBACK_PATH) return null;
   const sso = methods.settings.sso;
   if (sso.status === 'off') return null;
+  if (pathname === UTS_SSO_START_PATH) return await ssoStart(request, methods, sso);
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
+  }
   if (sso.status === 'unavailable') return unavailablePage(true);
   if (sso.status === 'misconfigured') {
     logMisconfigured('workos', sso.missing);
     return messagePage('Sign in to Kilo', 'Single sign-on is not available.', 500, null);
-  }
-
-  if (pathname === UTS_SSO_START_PATH) {
-    if (request.method !== 'POST') {
-      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-    }
-    if (!isSameOriginPost(request)) return jsonResponse({ error: 'forbidden_origin' }, 403);
-    const form = await readForm(request);
-    const returnTo = returnPathOf(form?.get('return_to') ?? null);
-    const email = normalizeEmail(form?.get('email'));
-    if (form === null || email === null) {
-      return messagePage('Sign in to Kilo', 'Enter your work email address.', 400, returnTo);
-    }
-    return await startSso(request, methods, sso, form, email, returnTo);
-  }
-
-  if (request.method !== 'GET') {
-    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   }
   const params = new URL(request.url).searchParams;
   const code = params.get('code');

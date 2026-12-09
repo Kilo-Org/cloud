@@ -520,11 +520,12 @@ describe('the HTTPS key-set source', () => {
   ];
   it.each<AgeRow>([
     ['bounds a legacy oldest age by the whole Age (cache residence)', '30', '600', [30, 630]],
+    ['bounds a legacy oldest age equal to Age by the whole Age', '600', '600', [600, 1200]],
     ['reads zero ages', '0', '0', [0, 0]],
     ['answers null for absent headers', undefined, undefined, [null, null]],
     ['answers null for an absent oldest age', '30', undefined, [30, null]],
     ['answers null for an absent Age', undefined, '600', [null, 600]],
-    ['passes an oldest age below Age on to the cache', '30', '20', [30, 20]],
+    ['bounds a legacy oldest age below Age by the whole Age', '30', '20', [30, 50]],
     ['rejects a fractional Age', '1.5', '600', 'rejects'],
     ['rejects a negative Age', '-1', '600', 'rejects'],
     ['rejects two Age values', '5, 6', '600', 'rejects'],
@@ -587,6 +588,29 @@ describe('the HTTPS key-set source', () => {
         oldestReadAtSeconds,
       };
     }, 'uts');
+    expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({ status: 'key' });
+    down = true;
+    advance(60 * 60_000 + 1_000);
+    expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({
+      status: 'unavailable',
+    });
+  });
+
+  it('accepts a cached new-header response whose Age grew past its oldest age, bounded by the absolute read', async () => {
+    const issuer = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    // Emitted with Age 0 / Oldest-Age 0 / Read-At T, then served from cache: an Age above
+    // the frozen Oldest-Age must not reject the set, and the 24-hour limit counts from T.
+    const oldestReadAtSeconds = Math.floor((Date.now() - 23 * 60 * 60_000) / 1000);
+    let down = false;
+    const source = httpJwksSource(UTS_ISSUER, async () => {
+      if (down) throw new Error('issuer down');
+      const headers = new Headers({ age: '5' });
+      headers.set(KEY_SET_OLDEST_AGE_HEADER, '0');
+      headers.set(KEY_SET_OLDEST_READ_AT_HEADER, String(oldestReadAtSeconds));
+      return Response.json({ keys: [issuer.jwk, feed.jwk] }, { headers });
+    });
+    const keySet = createKeySetCache(source, 'uts');
     expect(await keySet.key(issuer.kid, newCallScope())).toMatchObject({ status: 'key' });
     down = true;
     advance(60 * 60_000 + 1_000);

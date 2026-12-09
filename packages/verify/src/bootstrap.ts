@@ -45,11 +45,6 @@ export type UtsBootstrapAnswer = {
   /** The list bytes that head covers, as `RevocationFeedSource.list` returns them. */
   list: Uint8Array<ArrayBuffer>;
   /**
-   * When the key set's oldest keys were read, epoch ms. Optional: an endpoint of an earlier
-   * release omits it, and the 24-hour limit then counts from `keyAges.oldest` alone.
-   */
-  oldestReadAt?: number | null;
-  /**
    * The signers whose keys this set carries no fresh answer for. Optional: an endpoint of an
    * earlier release omits it, which means every signer answered.
    */
@@ -131,27 +126,13 @@ export function createBootstrap(
         // Applies whole or not at all: a key set already past its 24-hour limit, counted from the
         // call start, would not be held, so nothing of the answer is installed.
         const now = Date.now();
-        const oldestReadAt =
-          answer.oldestReadAt !== undefined &&
-          answer.oldestReadAt !== null &&
-          Number.isFinite(answer.oldestReadAt) &&
-          answer.oldestReadAt > 0
-            ? Math.min(answer.oldestReadAt, started.startedAt - keyAges.oldest * 1000)
-            : started.startedAt - keyAges.oldest * 1000;
-        if (oldestReadAt + JWKS_MAX_STALE_MS <= now) {
+        if (started.startedAt - keyAges.oldest * 1000 + JWKS_MAX_STALE_MS <= now) {
           throw new Error('bootstrap key set past its 24-hour limit');
         }
         if (!feed.install({ head, list }, now)) {
           throw new Error('bootstrap head does not count');
         }
-        keySet.install(
-          keys,
-          keyAges,
-          started.startedAt,
-          now,
-          answer.incompleteSigners,
-          oldestReadAt
-        );
+        keySet.install(keys, keyAges, started.startedAt, now, answer.incompleteSigners);
         if (attempt?.id === started.id) attempt = null;
         // Clears only this attempt's failure or an older one, never a later attempt's.
         if (failure !== null && failure.attemptId <= started.id) failure = null;

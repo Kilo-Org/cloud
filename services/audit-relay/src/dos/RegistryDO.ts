@@ -7,15 +7,8 @@ import { legacyFloorOverride } from './legacy-floor';
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
 
-/** A day being assembled from exact, resumable hour part keys. */
-export type DailyProgress = {
-  day: string;
-  hours: Record<string, DailyPartEntry>;
-  gaps: string[];
-};
-
 /** One exact 5-minute slice of a dense hour, checkpointed before the next slice starts. */
-export type HourlySliceEntry = { key: string; digest: string; events: number };
+export type HourlySliceEntry = { key: string; digest: string; events: number; posted: boolean };
 
 /** A dense hour being assembled slice by slice across runs, within each run's request budget. */
 export type HourlyProgress = {
@@ -24,6 +17,16 @@ export type HourlyProgress = {
   /** Permanently failed slices: ISO slice starts, never auto-cleared. */
   gaps: string[];
 };
+
+/** A day being assembled from exact, resumable hour part keys. */
+export type DailyProgress = {
+  day: string;
+  hours: Record<string, DailyPartEntry>;
+  gaps: string[];
+  /** Per-hour slice progress for dense hours, keyed by the two-digit hour label. */
+  hourSlices?: Record<string, HourlyProgress>;
+};
+
 
 /** How far the scheduled Infisical audit exporter has written, as ISO window starts. */
 export type InfisicalAuditCursor = {
@@ -45,6 +48,8 @@ export type InfisicalAuditCursor = {
   dailyProgress: DailyProgress | null;
   /** Consecutive budget deferrals of the oldest hourly window. */
   hourlyDeferredAttempts: number;
+  /** Consecutive no-progress budget deferrals of the oldest daily window. */
+  dailyDeferredAttempts?: number;
   /** An hourly R2 object written but not yet confirmed by Axiom. */
   pendingHourly: { hourStart: string; key: string; digest: string } | null;
   /** Permanent operator-attention gaps: ISO hour starts, never auto-cleared. */
@@ -453,6 +458,7 @@ export class RegistryDO extends DurableObject<Env> {
         dailyGappedHours: [],
         hourlyProgress: null,
         hourlySliceGaps: [],
+        dailyDeferredAttempts: 0,
       };
     }
     const readHours = (hours: unknown): Record<string, DailyPartEntry> => {
@@ -494,12 +500,25 @@ export class RegistryDO extends DurableObject<Env> {
     };
     const readProgress = (candidate: unknown): DailyProgress | null => {
       if (candidate === null || typeof candidate !== 'object') return null;
-      const fields = candidate as { day?: unknown; hours?: unknown; gaps?: unknown };
+      const fields = candidate as {
+        day?: unknown;
+        hours?: unknown;
+        gaps?: unknown;
+        hourSlices?: unknown;
+      };
       if (typeof fields.day !== 'string') return null;
+      const hourSlices: Record<string, HourlyProgress> = {};
+      if (fields.hourSlices !== null && typeof fields.hourSlices === 'object') {
+        for (const [label, entry] of Object.entries(fields.hourSlices)) {
+          const parsed = readHourlyProgress(entry);
+          if (parsed !== null) hourSlices[label] = parsed;
+        }
+      }
       return {
         day: fields.day,
         hours: readHours(fields.hours),
         gaps: readGapStrings(fields.gaps, 'hourStart'),
+        hourSlices,
       };
     };
     const readSlices = (slices: unknown): Record<string, HourlySliceEntry> => {
@@ -507,10 +526,11 @@ export class RegistryDO extends DurableObject<Env> {
       if (slices === null || typeof slices !== 'object') return result;
       for (const [label, entry] of Object.entries(slices)) {
         if (entry === null || typeof entry !== 'object') continue;
-        const { key, digest, events } = entry as {
+        const { key, digest, events, posted } = entry as {
           key?: unknown;
           digest?: unknown;
           events?: unknown;
+          posted?: unknown;
         };
         if (
           typeof key === 'string' &&
@@ -518,7 +538,7 @@ export class RegistryDO extends DurableObject<Env> {
           typeof events === 'number' &&
           Number.isInteger(events)
         ) {
-          result[label] = { key, digest, events };
+          result[label] = { key, digest, events, posted: posted === true };
         }
       }
       return result;
@@ -549,6 +569,7 @@ export class RegistryDO extends DurableObject<Env> {
       dailyGappedHours?: unknown;
       hourlyProgress?: unknown;
       hourlySliceGaps?: unknown;
+      dailyDeferredAttempts?: unknown;
     };
     const iso = (candidate: unknown): string | null =>
       typeof candidate === 'string' ? candidate : null;
@@ -589,6 +610,12 @@ export class RegistryDO extends DurableObject<Env> {
         Number.isInteger(value.hourlyDeferredAttempts) &&
         value.hourlyDeferredAttempts >= 0
           ? value.hourlyDeferredAttempts
+          : 0,
+      dailyDeferredAttempts:
+        typeof value.dailyDeferredAttempts === 'number' &&
+        Number.isInteger(value.dailyDeferredAttempts) &&
+        value.dailyDeferredAttempts >= 0
+          ? value.dailyDeferredAttempts
           : 0,
       pendingHourly,
       hourlyGaps: readGapStrings(value.hourlyGaps, 'hourStart'),

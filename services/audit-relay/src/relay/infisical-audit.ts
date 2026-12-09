@@ -395,9 +395,11 @@ function sanitizedBytes(logs: readonly SanitizedInfisicalAuditLog[]): number {
  * One bounded range. Above the minimum span it is a single page: a range that needs a second
  * page is shrunk by time, so a concurrent append can never make an offset walk skip an event,
  * and a range still full signals `split`. At the minimum span there is nothing smaller to split
- * into, so the range pages by offset (bounded by the page cap), dedupes on `id` against append
- * shifts, and re-reads offset 0 to prove the window did not move under the walk; a window that
- * moves twice defers (`budget`) instead of dropping its tail.
+ * into, so the range pages by offset (bounded by the page cap). A single short page needs no
+ * walk and no stability re-read. A multi-page walk verifies itself: any cross-page duplicate
+ * id (an append shifted the offsets), or a re-read of offset 0 whose ids or `more` flag moved,
+ * means the window moved under the walk; a window that moves twice defers (`budget`) instead
+ * of dropping its tail.
  */
 async function fetchRange(
   baseUrl: string,
@@ -408,52 +410,47 @@ async function fetchRange(
   budget: FetchBudget,
   pageByOffset: boolean
 ): Promise<RangeResult> {
+  const pageAt = (offset: number) =>
+    fetchInfisicalAuditPage(baseUrl, token, new Date(fromMs), new Date(queryEndMs), offset, http, budget);
   if (!pageByOffset) {
-    const result = await fetchInfisicalAuditPage(
-      baseUrl,
-      token,
-      new Date(fromMs),
-      new Date(queryEndMs),
-      0,
-      http,
-      budget
-    );
+    const result = await pageAt(0);
     if (result.more) throw new InfisicalAuditFetchError('split');
     return { logs: result.logs, bytes: sanitizedBytes(result.logs) };
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     const byId = new Map<string, SanitizedInfisicalAuditLog>();
     let firstPageIds: string[] = [];
+    let firstPageMore = false;
+    let duplicated = false;
+    let pages = 0;
     let offset = 0;
     for (let page = 0; page < INFISICAL_AUDIT_MAX_PAGES; page++) {
-      const result = await fetchInfisicalAuditPage(
-        baseUrl,
-        token,
-        new Date(fromMs),
-        new Date(queryEndMs),
-        offset,
-        http,
-        budget
-      );
-      if (page === 0) firstPageIds = result.logs.map(log => log.id);
-      for (const log of result.logs) if (!byId.has(log.id)) byId.set(log.id, log);
+      const result = await pageAt(offset);
+      pages = page + 1;
+      if (page === 0) {
+        firstPageIds = result.logs.map(log => log.id);
+        firstPageMore = result.more;
+      }
+      for (const log of result.logs) {
+        if (byId.has(log.id)) duplicated = true;
+        else byId.set(log.id, log);
+      }
       if (!result.more) break;
       if (page === INFISICAL_AUDIT_MAX_PAGES - 1) {
         throw new InfisicalAuditFetchError('size');
       }
       offset += INFISICAL_AUDIT_PAGE_LIMIT;
     }
-    const again = await fetchInfisicalAuditPage(
-      baseUrl,
-      token,
-      new Date(fromMs),
-      new Date(queryEndMs),
-      0,
-      http,
-      budget
-    );
+    // One short page: the range is complete as read; no offset walk happened to verify.
+    if (pages === 1 && !firstPageMore && !duplicated) {
+      const logs = [...byId.values()];
+      return { logs, bytes: sanitizedBytes(logs) };
+    }
+    const again = await pageAt(0);
     const againIds = again.logs.map(log => log.id);
     const stable =
+      !duplicated &&
+      again.more === firstPageMore &&
       againIds.length === firstPageIds.length &&
       againIds.every((id, index) => id === firstPageIds[index]);
     if (stable) {

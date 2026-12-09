@@ -15,8 +15,6 @@ export type BootstrapRead =
       status: 'ok';
       jwks: Record<string, unknown>;
       keyAges: KeySetAges;
-      /** When the key set's oldest keys were read, epoch ms, for the absolute header. */
-      oldestReadAt: number;
       head: string;
       /** The head's `iat`, in seconds, for the head-age header of the HTTPS answer. */
       headIssuedAt: number;
@@ -62,7 +60,6 @@ export async function serveBootstrap(
       newest: Math.floor(keySet.ageMs / 1000),
       oldest: Math.floor(keySet.oldestAgeMs / 1000),
     },
-    oldestReadAt: keySet.oldestReadAt,
     head: head.head,
     headIssuedAt: head.issuedAt,
     incompleteSigners: keySet.incompleteSigners,

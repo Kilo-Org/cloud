@@ -165,17 +165,14 @@ export function httpJwksSource(
     const age = headerSeconds(response.headers, 'age');
     const oldestReadAtSeconds = headerSeconds(response.headers, KEY_SET_OLDEST_READ_AT_HEADER);
     let oldestAge = headerSeconds(response.headers, KEY_SET_OLDEST_AGE_HEADER);
-    // A legacy response (no absolute read time) served by an HTTP cache keeps its origin-time
-    // oldest age while `Age` grows with residence, which would extend a removed key past its
-    // 24-hour tombstone. Bound it conservatively: residence is at most the whole `Age`.
-    if (
-      oldestReadAtSeconds === null &&
-      age !== null &&
-      age > 0 &&
-      oldestAge !== null &&
-      oldestAge > age
-    ) {
-      oldestAge += age;
+    // A response served by an HTTP cache keeps its origin-time oldest age while `Age` grows
+    // with residence, which would extend a removed key past its 24-hour tombstone. With no
+    // absolute read time, bound it conservatively: residence is at most the whole `Age`,
+    // however the two ages compare. With one, a cached response can still arrive with an
+    // oldest age below its (residence-grown) `Age`; raise it to `Age` so the ages stay
+    // ordered and the absolute bound in the cache does the real work.
+    if (age !== null && age > 0 && oldestAge !== null) {
+      oldestAge = oldestReadAtSeconds === null ? oldestAge + age : Math.max(oldestAge, age);
     }
     return {
       body,
@@ -290,8 +287,7 @@ export type KeySetCache = {
     keyAges: KeySetAges,
     fetchedAt: number,
     now: number,
-    incompleteSigners?: readonly number[] | null,
-    oldestReadAtMs?: number | null
+    incompleteSigners?: readonly number[] | null
   ): void;
   /** Starts a fetch when cold, idle and outside the retry wait, without waiting for it. */
   prefetch(scope: CallScope): void;
@@ -450,9 +446,18 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
         );
         const keys = await importKeySet(body, kind);
         // STS sends no `Age`, but a proxy in between may add one; it never sends the oldest age.
+        // A source that names the absolute oldest read may still carry a cache-grown `Age`
+        // above its oldest age: order the ages first, then let the absolute bound apply.
+        const orderedOldest =
+          oldestReadAtSeconds !== undefined &&
+          oldestReadAtSeconds !== null &&
+          age !== null &&
+          oldestAge !== null
+            ? Math.max(oldestAge, age)
+            : oldestAge;
         const ages = parseKeySetAges(
           kind === 'uts'
-            ? { newest: age, oldest: oldestAge }
+            ? { newest: age, oldest: orderedOldest }
             : { newest: age ?? 0, oldest: age ?? 0 }
         );
         if (ages === null) throw new Error('key set without valid ages');
@@ -617,15 +622,8 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       return set.feedKeys.get(kid) ?? null;
     },
     cold: () => set === null,
-    install(keys, keyAges, fetchedAt, now, incompleteSigners, oldestReadAtMs) {
-      const loaded = load(
-        keys,
-        keyAges,
-        fetchedAt,
-        nextLoadId++,
-        incompleteSigners,
-        oldestReadAtMs
-      );
+    install(keys, keyAges, fetchedAt, now, incompleteSigners) {
+      const loaded = load(keys, keyAges, fetchedAt, nextLoadId++, incompleteSigners);
       if (hold(loaded, now) && fresh(loaded, now)) {
         if (unknownKid !== null) unknownKid = { ...unknownKid, confirmed: true };
         if (refresh.state === 'failed') refresh = { state: 'idle' };

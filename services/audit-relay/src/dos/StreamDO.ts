@@ -189,7 +189,6 @@ export class StreamDO extends DurableObject<Env> {
         );
         return retry;
       }
-      await this.noteStream(batch.stream);
       try {
         const { archive } = await deliverBatch(this.env, batch);
         return {
@@ -250,6 +249,10 @@ export class StreamDO extends DurableObject<Env> {
       // already consumed, and a kill mid-run must not strand custody.
       if (await this.hasLegacyWork()) {
         await this.armAt(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
+      // Any work held only in this object must be visible to the delete-gate sweep: register
+      // the stream(s) its rows name (registry inventory only, nothing stored here) before the
+      // lanes run, so invalid or parked rows that no lane ever delivers still register.
+      await this.registerCustodyStreams();
       }
 
       try {
@@ -318,6 +321,7 @@ export class StreamDO extends DurableObject<Env> {
       storage: this.ctx.storage,
       bucket: this.env.AUDIT_ARCHIVE,
       ownsStream: name => this.ownsStream(name),
+      noteStream: name => this.registerCustody(name),
       backoffMs,
     };
   }
@@ -622,17 +626,11 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
-   * Remembers which stream this actor drains, from a validated row or an ownership-checked
-   * resume call. The object's id cannot be reversed to a name, so without this an actor that
-   * deleted its last row could no longer say whose drain finished.
+   * Registers `stream` in the registry's custody inventory (no DO storage write), so the
+   * delete-gate sweep cannot miss a stream whose rows live only in this object. A failed
+   * registration never blocks a drain: the row stays owed here and a later wake registers again.
    */
-  private async noteStream(stream: string): Promise<void> {
-    if ((await this.ctx.storage.get<string>(LEGACY_STREAM_KEY)) !== stream) {
-      await this.ctx.storage.put(LEGACY_STREAM_KEY, stream);
-    }
-    // Register in the registry's custody inventory so the delete-gate sweep cannot miss a
-    // stream whose rows live only in this object. A failed registration never blocks a drain:
-    // the row stays owed here and a later row or resume registers again.
+  private async registerCustody(stream: string): Promise<void> {
     if (this.registeredStream === stream) return;
     try {
       await noteCustodyStream(this.env, stream);
@@ -646,6 +644,38 @@ export class StreamDO extends DurableObject<Env> {
         })
       );
     }
+  }
+
+  /**
+   * Registers every stream this object's stored rows name, once ownership is verified: the
+   * remembered stream, plus the first row of each custody lane (pending, owed hot copies,
+   * parked hot copies). Invalid rows count too: their bytes are owed custody even though no
+   * lane will ever deliver them.
+   */
+  private async registerCustodyStreams(): Promise<void> {
+    const noted = await this.ctx.storage.get<string>(LEGACY_STREAM_KEY);
+    if (noted !== undefined && this.ownsStream(noted)) await this.registerCustody(noted);
+    for (const prefix of [PENDING_PREFIX, HOT_COPY_PREFIX, HOT_COPY_PARKED_PREFIX]) {
+      const [first] = (
+        await this.ctx.storage.list<{ stream?: unknown }>({ prefix, limit: 1 })
+      ).values();
+      const stream = first?.stream;
+      if (typeof stream === 'string' && this.ownsStream(stream)) {
+        await this.registerCustody(stream);
+      }
+    }
+  }
+
+  /**
+   * Remembers which stream this actor drains, from a validated row or an ownership-checked
+   * resume call. The object's id cannot be reversed to a name, so without this an actor that
+   * deleted its last row could no longer say whose drain finished.
+   */
+  private async noteStream(stream: string): Promise<void> {
+    if ((await this.ctx.storage.get<string>(LEGACY_STREAM_KEY)) !== stream) {
+      await this.ctx.storage.put(LEGACY_STREAM_KEY, stream);
+    }
+    await this.registerCustody(stream);
   }
 
   /**

@@ -17,7 +17,11 @@ import {
   subjectTombstones,
   webAccountMirrors,
 } from '../db/schema';
-import type { FeedEntry } from '../revocation/entries';
+import {
+  FeedEntriesSchema,
+  StatementFeedEntriesSchema,
+  type FeedEntry,
+} from '../revocation/entries';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../revocation/store';
 import { recordImportReceipts } from './account-import-receipts';
 import { lockSsoDomain, lockSubject } from './authority-locks';
@@ -124,8 +128,6 @@ export async function reconcileWebAccount(
   const hash = snapshotHash(request);
   const replay = previous?.sourceVersion === version ? previous : undefined;
   if (replay && !replay.snapshotHash.equals(hash)) return conflict;
-  // A replay republishes only entries re-read from live revocation rows, never receipt JSON.
-  const replayFeedEntries = replay ? await verifiedFeedEntries(tx, replay.feedEntries) : [];
   if (previous?.deleted && request.status !== 'deleted') return deleted;
 
   const tombstones = await tx
@@ -141,6 +143,16 @@ export async function reconcileWebAccount(
   const absentPermanently = tombstones.some(row => row.reason === 'account_deleted');
   if (absentPermanently && request.status !== 'deleted') return deleted;
   if (tombstones[0] && BigInt(tombstones[0].sourceVersion) > BigInt(version)) return stale;
+  // A replay republishes only entries re-read from live revocation rows, never receipt JSON.
+  // Stored candidates are untrusted JSON: parse either stored shape, and a malformed receipt
+  // republishes nothing (the feed backfill reads the live rows itself). Computed only after
+  // the deleted/stale returns above, so those answers never depend on stored candidates.
+  const replayCandidates = replay
+    ? (StatementFeedEntriesSchema.safeParse(replay.feedEntries).data ??
+      FeedEntriesSchema.safeParse(replay.feedEntries).data ??
+      [])
+    : [];
+  const replayFeedEntries = replay ? await verifiedFeedEntries(tx, replayCandidates) : [];
   if (request.status !== 'deleted') await lockMirrorAuthority(tx, subject, request);
   const [account] = await tx
     .select({

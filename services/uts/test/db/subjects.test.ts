@@ -908,6 +908,41 @@ describe('credential removal authority', () => {
       )
     ).rejects.toMatchObject({ sqlState: '40001' });
     expect(await accountRow(twin.subject)).toMatchObject({ status: 'active', blocked_at: null });
+
+    // The same outage on an account already in credential recovery decides nothing: the
+    // terminal refused outcome stands without a useless retry.
+    const recovering = await unmirroredAccount(served);
+    const recoveringOther = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [recovering.subject, randomUUID(), recoveringOther]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [recovering.subject]
+    );
+    const removedRecovering = await owner.query<{ provider_subject: string }>(
+      `SELECT provider_subject FROM uts.sign_in_methods
+        WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+      [recovering.subject, served]
+    );
+    const flakyRecovering = authorityStore(input =>
+      input.kind === 'domain'
+        ? { outcome: 'not_found' }
+        : input.kind === 'connection' && input.workosConnectionId === recoveringOther
+          ? { outcome: 'retry' }
+          : serving(served, ['example.com'])
+    );
+    expect(
+      await removeWith(
+        flakyRecovering.store,
+        recovering.subject,
+        identity('workos', removedRecovering.rows[0]?.provider_subject),
+        10
+      )
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
   });
 
   it('keeps an unmirrored WorkOS method for the domain it was linked for', async () => {

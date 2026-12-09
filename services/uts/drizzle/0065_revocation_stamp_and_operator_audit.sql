@@ -176,5 +176,29 @@ $$;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION uts.guard_operator_audit_event() FROM PUBLIC;
 --> statement-breakpoint
+-- Acquire the CREATE TRIGGER lock on `uts.audit_events` (the partitioned parent lock covers
+-- its partitions) with `NOWAIT` inside a savepointed retry loop, as in
+-- `0062_revocation_stamp_and_bounds.sql`, so the migration never queues behind an active
+-- writer: a queued lock request would block every later insert until it lands, and live
+-- audit writers run with a 1-second `lock_timeout`.
+DO $$
+DECLARE
+  attempt integer := 0;
+BEGIN
+  LOOP
+    attempt := attempt + 1;
+    BEGIN
+      LOCK TABLE uts.audit_events IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      IF attempt >= 60 THEN
+        RAISE;
+      END IF;
+      PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+END
+$$;
+--> statement-breakpoint
 CREATE TRIGGER audit_events_guard_operator BEFORE INSERT ON uts.audit_events
 FOR EACH ROW EXECUTE FUNCTION uts.guard_operator_audit_event();

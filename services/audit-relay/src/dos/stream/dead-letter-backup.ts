@@ -118,6 +118,8 @@ export type BackupContext = {
   bucket: ArchiveBucket;
   /** True when this object is `idFromName(name)`; no network. */
   ownsStream(name: string): boolean;
+  /** Records an ownership-verified stream in the caller's custody inventory. */
+  noteStream(name: string): Promise<void>;
   backoffMs(attempts: number): number;
 };
 
@@ -223,6 +225,9 @@ async function park(
   row: BackupRow,
   detail: ParkDetail
 ): Promise<void> {
+  // A parked row is retained custody: register its stream once ownership is verified, even
+  // though no drain will ever deliver it.
+  if (row.owner !== null && ctx.ownsStream(row.owner)) await ctx.noteStream(row.owner);
   const storage = ctx.storage;
   const [counters, page] = await Promise.all([readCounters(storage), readPage(storage)]);
   const invalid = detail === 'row_integrity';
@@ -370,8 +375,10 @@ export async function drain(
         await storage.delete(indexKey);
         continue;
       }
-      if (await rowIntact(ctx, key, row)) await settleRow(ctx, indexKey, row);
-      else await park(ctx, indexKey, key, row, 'row_integrity');
+      if (await rowIntact(ctx, key, row)) {
+        if (row.owner !== null) await ctx.noteStream(row.owner);
+        await settleRow(ctx, indexKey, row);
+      } else await park(ctx, indexKey, key, row, 'row_integrity');
     }
     const [next] = (await storage.list<string>({ prefix: DUE_PREFIX, limit: 1 })).keys();
     if (next !== undefined) {

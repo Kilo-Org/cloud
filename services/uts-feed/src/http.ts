@@ -200,7 +200,6 @@ async function revocationFeed(
           ...NO_STORE,
           Age: String(read.keyAges.newest),
           [UTS_JWKS_OLDEST_AGE_HEADER]: String(read.keyAges.oldest),
-          [UTS_JWKS_OLDEST_READ_AT_HEADER]: String(Math.floor(read.oldestReadAt / 1000)),
           [UTS_FEED_HEAD_AGE_HEADER]: headAge(read.headIssuedAt),
           ...(read.incompleteSigners.length === 0
             ? {}

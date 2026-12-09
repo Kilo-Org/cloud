@@ -8,6 +8,8 @@ import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { gzipText, putImmutable } from '../src/relay/archive';
 import {
   INFISICAL_AUDIT_TOKEN_SECRET,
+  createFetchBudget,
+  fetchInfisicalAuditWindow,
   infisicalAuditEvent,
   infisicalHourlyKey,
   infisicalJsonl,
@@ -417,10 +419,12 @@ describe('runInfisicalAuditExport', () => {
     const TOTAL = PER_SECOND * SECONDS;
     // 1500 events in each of the hour's first 30 minutes, generated per request segment:
     // a whole-hour walk needs far more than one run's 100 requests.
+    let axiomEvents = 0;
     const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.hostname === 'axiom.test') {
         const body = JSON.parse(typeof init?.body === 'string' ? init.body : '[]') as unknown[];
+        axiomEvents += body.length;
         return Response.json({ ingested: body.length, failed: 0 });
       }
       const start = Date.parse(url.searchParams.get('startDate') ?? '');
@@ -454,15 +458,29 @@ describe('runInfisicalAuditExport', () => {
     expect(cursor.hourlyProgress).toBeNull();
     expect(cursor.hourlyThrough).toBe('2026-12-09T13:00:00.000Z');
     expect(cursor.hourlyGaps).toEqual([]);
+    // Every event was forwarded slice by slice, exactly once across all runs.
+    expect(axiomEvents).toBe(TOTAL);
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
-    const object = await env.AUDIT_ARCHIVE.get(
-      hourly.find(key => key.includes('/2026-12-09T13-')) ?? ''
+    const manifest = await env.AUDIT_ARCHIVE.get(
+      hourly.find(key => key.includes('/2026-12-09T13-manifest-')) ?? ''
     );
-    if (object === null) throw new Error('missing dense-hour archive');
-    const text = await new Response(
-      object.body.pipeThrough(new DecompressionStream('gzip'))
-    ).text();
-    expect(text.trim().split('\n')).toHaveLength(TOTAL);
+    if (manifest === null) throw new Error('missing dense-hour manifest');
+    const parsed = JSON.parse(await new Response(manifest.body).text()) as {
+      slices: { events: number }[];
+      gaps: string[];
+    };
+    expect(parsed.gaps).toEqual([]);
+    expect(parsed.slices.reduce((sum, slice) => sum + slice.events, 0)).toBe(TOTAL);
+    let lines = 0;
+    for (const key of await listObjectKeys('infisical-audit/hourly-slices/2026-12-09T13/')) {
+      const object = await env.AUDIT_ARCHIVE.get(key);
+      if (object === null) throw new Error(`missing slice ${key}`);
+      const text = await new Response(
+        object.body.pipeThrough(new DecompressionStream('gzip'))
+      ).text();
+      lines += text.trim().split('\n').length;
+    }
+    expect(lines).toBe(TOTAL);
   }, 120_000);
 
   it('records an unexportable slice as a durable gap, archives the rest of its hour, and keeps later hours moving', async () => {
@@ -509,13 +527,192 @@ describe('runInfisicalAuditExport', () => {
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
     expect(hourly.some(key => key.includes('/2026-12-10T10-'))).toBe(true);
     expect(hourly.some(key => key.includes('/2026-12-10T11-'))).toBe(true);
-    const nine = await env.AUDIT_ARCHIVE.get(
-      hourly.find(key => key.includes('/2026-12-10T09-')) ?? ''
+    const manifest = await env.AUDIT_ARCHIVE.get(
+      hourly.find(key => key.includes('/2026-12-10T09-manifest-')) ?? ''
     );
-    if (nine === null) throw new Error('missing partially archived hour');
-    const text = await new Response(nine.body.pipeThrough(new DecompressionStream('gzip'))).text();
-    expect(text).toContain(LOG_A);
-    expect(text).not.toContain('44444444-4444-4444-8444-444444444444');
+    if (manifest === null) throw new Error('missing partially archived hour manifest');
+    const parsed = JSON.parse(await new Response(manifest.body).text()) as { gaps: string[] };
+    expect(parsed.gaps).toEqual(['2026-12-10T09:10:00.000Z']);
+    let sliceText = '';
+    for (const key of await listObjectKeys('infisical-audit/hourly-slices/2026-12-10T09/')) {
+      const object = await env.AUDIT_ARCHIVE.get(key);
+      if (object === null) continue;
+      sliceText += await new Response(
+        object.body.pipeThrough(new DecompressionStream('gzip'))
+      ).text();
+    }
+    expect(sliceText).toContain(LOG_A);
+    expect(sliceText).not.toContain('44444444-4444-4444-8444-444444444444');
+  });
+
+  it('delivers slices totaling over 32 MiB expanded directly, without a whole-hour merge or gap', async () => {
+    await resetCursor();
+    const DENSE_START = Date.parse('2026-12-11T13:00:00.000Z');
+    const PER_SECOND = 25;
+    const SECONDS = 30 * 60;
+    const TOTAL = PER_SECOND * SECONDS;
+    const padded = (index: number) =>
+      rawLog(
+        `99999999-9999-4999-8999-${String(index).padStart(12, '0')}`,
+        new Date(DENSE_START + Math.floor(index / PER_SECOND) * 1000).toISOString(),
+        {
+          projectName: 'p'.repeat(256),
+          event: {
+            type: 'get-secret',
+            class: 'data-access',
+            metadata: {
+              environment: 'prod',
+              secretPath: `/${'x'.repeat(511)}`,
+              secretKey: 'K'.repeat(256),
+              secretVersion: 3,
+            },
+          },
+        }
+      );
+    let axiomEvents = 0;
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '[]') as unknown[];
+        axiomEvents += body.length;
+        return Response.json({ ingested: body.length, failed: 0 });
+      }
+      const start = Date.parse(url.searchParams.get('startDate') ?? '');
+      const end = Date.parse(url.searchParams.get('endDate') ?? '');
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      const first = Math.max(0, Math.ceil((start - DENSE_START) / 1000)) * PER_SECOND;
+      const last =
+        Math.min(SECONDS, Math.max(0, Math.ceil((end - DENSE_START) / 1000))) * PER_SECOND;
+      const logs: ReturnType<typeof rawLog>[] = [];
+      for (let index = first + offset; index < Math.min(last, first + offset + limit); index++) {
+        logs.push(padded(index));
+      }
+      return Response.json({ auditLogs: logs });
+    };
+    const now = new Date('2026-12-11T14:10:00.000Z');
+    let result = await runInfisicalAuditExport(testEnv(TOKEN), now, impl);
+    for (let run = 0; run < 8 && !(result.status === 'ok' && !result.deferred); run++) {
+      result = await runInfisicalAuditExport(testEnv(TOKEN), now, impl);
+    }
+    expect(result).toMatchObject({ status: 'ok', hours: 1, deferred: false });
+    expect(axiomEvents).toBe(TOTAL);
+    const cursor = await getRegistryDOStub(env).readInfisicalAuditCursor();
+    expect(cursor.hourlyGaps).toEqual([]);
+    expect(cursor.hourlySliceGaps).toEqual([]);
+    let expanded = 0;
+    let lines = 0;
+    for (const key of await listObjectKeys('infisical-audit/hourly-slices/2026-12-11T13/')) {
+      const object = await env.AUDIT_ARCHIVE.get(key);
+      if (object === null) throw new Error(`missing slice ${key}`);
+      const text = await new Response(
+        object.body.pipeThrough(new DecompressionStream('gzip'))
+      ).text();
+      expanded += new TextEncoder().encode(text).byteLength;
+      lines += text.trim().split('\n').length;
+    }
+    expect(lines).toBe(TOTAL);
+    expect(expanded).toBeGreaterThan(32 * 1024 * 1024);
+  }, 180_000);
+
+  it('reconciles a dense hour on the daily stream across runs in bounded runs', async () => {
+    await resetCursor();
+    const DENSE_START = Date.parse('2026-12-08T00:00:00.000Z');
+    const PER_SECOND = 25;
+    const SECONDS = 30 * 60;
+    const TOTAL = PER_SECOND * SECONDS;
+    let axiomEvents = 0;
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '[]') as unknown[];
+        axiomEvents += body.length;
+        return Response.json({ ingested: body.length, failed: 0 });
+      }
+      const start = Date.parse(url.searchParams.get('startDate') ?? '');
+      const end = Date.parse(url.searchParams.get('endDate') ?? '');
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      const first = Math.max(0, Math.ceil((start - DENSE_START) / 1000)) * PER_SECOND;
+      const last =
+        Math.min(SECONDS, Math.max(0, Math.ceil((end - DENSE_START) / 1000))) * PER_SECOND;
+      const logs: ReturnType<typeof rawLog>[] = [];
+      for (let index = first + offset; index < Math.min(last, first + offset + limit); index++) {
+        logs.push(
+          rawLog(
+            `66666666-6666-4666-8666-${String(index).padStart(12, '0')}`,
+            new Date(DENSE_START + Math.floor(index / PER_SECOND) * 1000).toISOString()
+          )
+        );
+      }
+      return Response.json({ auditLogs: logs });
+    };
+    const now = new Date('2026-12-10T12:10:00.000Z');
+    const registry = getRegistryDOStub(env);
+    let runs = 0;
+    let cursor = await registry.readInfisicalAuditCursor();
+    while (cursor.dailyThrough !== '2026-12-09T00:00:00.000Z' && runs < 8) {
+      const result = await runInfisicalAuditExport(testEnv(TOKEN), now, impl);
+      expect(result.status).not.toBe('failed');
+      runs++;
+      cursor = await registry.readInfisicalAuditCursor();
+    }
+    expect(runs).toBeLessThan(8);
+    expect(cursor.dailyThrough).toBe('2026-12-09T00:00:00.000Z');
+    expect(cursor.dailyGaps).toEqual([]);
+    expect(cursor.dailyProgress).toBeNull();
+    expect(axiomEvents).toBe(TOTAL);
+    const daily = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.daily);
+    expect(daily.some(key => key.includes('/2026-12-08/manifest-'))).toBe(true);
+    expect(daily.some(key => key.includes('/2026-12-08/hour-00-manifest-'))).toBe(true);
+  }, 180_000);
+
+  it('reads a single short page at the floor in one request and defers on cross-page duplicates', async () => {
+    const START = Date.parse('2026-12-08T13:10:00.000Z');
+    const few = Array.from({ length: 10 }, (_, index) =>
+      rawLog(
+        `12121212-1212-4121-8121-${String(index).padStart(12, '0')}`,
+        new Date(START + index * 1000).toISOString()
+      )
+    );
+    let requests = 0;
+    const counting = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      requests++;
+      return rangeStub(few)(input, init);
+    };
+    const single = await fetchInfisicalAuditWindow(
+      'https://infisical.test',
+      'token',
+      new Date(START),
+      new Date(START + 60_000),
+      counting,
+      createFetchBudget(50)
+    );
+    expect(single.logs).toHaveLength(10);
+    expect(requests).toBe(1);
+
+    const many = Array.from({ length: 1500 }, (_, index) =>
+      rawLog(
+        `34343434-3434-4343-8343-${String(index).padStart(12, '0')}`,
+        new Date(START + Math.floor((index * 56_000) / 1500)).toISOString()
+      )
+    );
+    const shifting = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const from = offset === 0 ? 0 : offset === 1000 ? 500 : 1500;
+      return Response.json({ auditLogs: many.slice(from, from + 1000) });
+    };
+    await expect(
+      fetchInfisicalAuditWindow(
+        'https://infisical.test',
+        'token',
+        new Date(START),
+        new Date(START + 60_000),
+        shifting,
+        createFetchBudget(50)
+      )
+    ).rejects.toMatchObject({ stage: 'budget' });
   });
 
   it('never clears a permanent hourly gap on a later Infisical response', async () => {

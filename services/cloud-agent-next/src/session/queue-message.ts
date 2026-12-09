@@ -317,7 +317,7 @@ async function queueControlPlaneMessage(
   ctx: QueueMessageContext
 ): Promise<QueueAckResponse> {
   const sessionId = input.cloudAgentSessionId as SessionId;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId);
+  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

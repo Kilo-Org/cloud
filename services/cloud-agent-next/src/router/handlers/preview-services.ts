@@ -1,7 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { withLogTags } from '../../logger.js';
-import { resolveWorkspacePreviewTarget } from '../../preview/workspace-target.js';
+import {
+  requireCurrentWorkspaceAccess,
+  resolveWorkspacePreviewTarget,
+} from '../../preview/workspace-target.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
@@ -48,9 +51,16 @@ export const listPreviewServices = protectedProcedure
       }
 
       const organizationId = verifiedOrganizationId ?? input.organizationId ?? null;
-      // A named organization answers to its live SSO policy before any workspace target is read:
-      // the caller may be an interactive personal credential that only this input names one.
-      await requireInteractiveSessionSso(ctx.env, organizationId);
+      // Workspace ownership is proved before SSO, so an outsider learns only that access is
+      // denied and never whether an arbitrary organization requires SSO. The resolved
+      // workspace's organization decides the SSO policy, before any sandbox metadata is read.
+      const workspace = await requireCurrentWorkspaceAccess({
+        env: ctx.env,
+        kiloUserId: ctx.userId,
+        worktreeId: input.worktreeId,
+        expectedOrganizationId: organizationId,
+      });
+      await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
       const target = await resolveWorkspacePreviewTarget({
         env: ctx.env,
         kiloUserId: ctx.userId,

@@ -169,6 +169,10 @@ BEGIN
 END
 $$;
 --> statement-breakpoint
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
+LOCK TABLE uts.revocations IN SHARE ROW EXCLUSIVE MODE;
+--> statement-breakpoint
 
 -- The trigger and routine above bound every later write. A row written before them may already
 -- sit outside the same bounds, where the new trigger's guards compare against it and refuse an

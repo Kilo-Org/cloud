@@ -133,6 +133,7 @@ describe('Bitbucket repository reads with an interactive UTS token', () => {
     expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORG_ID,
       amr: undefined,
+      tokenOrganizationId: ORG_ID,
     });
   });
 
@@ -149,6 +150,54 @@ describe('Bitbucket repository reads with an interactive UTS token', () => {
     expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
       organizationId: ORG_ID,
       amr: ['sso'],
+      tokenOrganizationId: ORG_ID,
     });
+  });
+
+  it('refuses a mismatched sso_org, admits a matching sso_org, and keeps legacy undefined admitted', async () => {
+    mockAdmitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+
+    const mismatched = await admit(
+      await interactiveToken({ amr: ['sso'], sso_org: 'org_other' })
+    );
+    expect(mismatched).toMatchObject({ kind: 'refused' });
+    if (mismatched.kind === 'refused') expect(mismatched.response.status).toBe(403);
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+      expect.anything(),
+      {
+        organizationId: ORG_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORG_ID,
+        ssoOrganizationId: 'org_other',
+      }
+    );
+
+    const matching = await admit(
+      await interactiveToken({ amr: ['sso'], sso_org: 'org_target' })
+    );
+    expect(matching).toMatchObject({ kind: 'uts' });
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+      expect.anything(),
+      {
+        organizationId: ORG_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORG_ID,
+        ssoOrganizationId: 'org_target',
+      }
+    );
+
+    const legacy = await admit(await interactiveToken({ amr: ['sso'] }));
+    expect(legacy).toMatchObject({ kind: 'uts' });
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(
+      expect.anything(),
+      {
+        organizationId: ORG_ID,
+        amr: ['sso'],
+        tokenOrganizationId: ORG_ID,
+      }
+    );
   });
 });

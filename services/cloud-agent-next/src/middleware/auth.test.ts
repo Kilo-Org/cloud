@@ -421,6 +421,58 @@ describe('UTS session-reader admission', () => {
     }
   });
 
+  it('refuses a hosted CLI organization token whose sso_org does not match, admits a match and legacy', async () => {
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const headers = { 'x-kilocode-organizationid': organization };
+    admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+    const mintOrganization = (ssoOrg?: string) =>
+      mint({
+        client_id: 'kilo-cli',
+        org: organization,
+        amr: ['sso'],
+        ...(ssoOrg === undefined ? {} : { sso_org: ssoOrg }),
+      });
+
+    const mismatched = await request(await mintOrganization('org_other'), {
+      path: '/trpc/listHostedWorkspaces',
+      headers,
+    });
+    expect(mismatched.response.status).toBe(403);
+    expect(mismatched.internalToken).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+      ssoOrganizationId: 'org_other',
+    });
+
+    const matching = await request(await mintOrganization('org_target'), {
+      path: '/trpc/listHostedWorkspaces',
+      headers,
+    });
+    expect(matching.response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+      ssoOrganizationId: 'org_target',
+    });
+
+    const legacy = await request(await mintOrganization(), {
+      path: '/trpc/listHostedWorkspaces',
+      headers,
+    });
+    expect(legacy.response.status).toBe(200);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      tokenOrganizationId: organization,
+    });
+  });
+
   it('refuses an organization request on the personal send and turn-result routes', async () => {
     const organization = '11111111-1111-4111-8111-111111111111';
     const personalWrite = await mint({

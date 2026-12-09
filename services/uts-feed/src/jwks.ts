@@ -277,6 +277,11 @@ async function runRead(
       outcome = { status: 'failed', startedAt, failure };
     }
   } else {
+    // A failed whole-keyset read proves nothing fresh about any signer: held keys keep serving,
+    // but every signer is incomplete until a later successful read replaces this set, so an
+    // unknown kid answers retryable 503 rather than a destructive 401.
+    state.incomplete = new Set(Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer));
+    state.served = servedSet(state, Date.now(), state.incomplete);
     outcome = { status: 'failed', startedAt, failure: result };
   }
   if (state.read.status === 'reading' && state.read.startedAt === startedAt) state.read = outcome;

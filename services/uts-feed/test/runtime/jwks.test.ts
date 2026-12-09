@@ -532,6 +532,27 @@ describe('failures', () => {
     }
   });
 
+  it('marks every signer incomplete after a failed whole-keyset read, and a later successful read clears it', async () => {
+    let fail = false;
+    const mint = mintBinding(async () => {
+      if (fail) throw new Error('network connection lost');
+      return okAnswer();
+    });
+    const fresh = await get(mint, T0);
+    expect(fresh.status).toBe(200);
+    expect(fresh.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBeNull();
+    fail = true;
+    const held = await get(mint, T0 + KEY_SET_MAX_SERVED_AGE_MS);
+    expect(held.status).toBe(200);
+    expect(held.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe(
+      '0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15'
+    );
+    fail = false;
+    const cleared = await get(mint, T0 + KEY_SET_MAX_SERVED_AGE_MS + KEY_SET_READ_GUARD_MS);
+    expect(cleared.status).toBe(200);
+    expect(cleared.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBeNull();
+  });
+
   it('answers 503 with Retry-After when it holds nothing, and reads at most once per guard window', async () => {
     let fail = true;
     const mint = mintBinding(async () => {

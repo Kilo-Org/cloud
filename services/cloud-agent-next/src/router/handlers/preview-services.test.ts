@@ -349,6 +349,49 @@ describe('listPreviewServices', () => {
       expect(previewServices).not.toHaveBeenCalled();
     });
 
+    it('denies an outsider to an SSO-required organization workspace without revealing the SSO policy', async () => {
+      const { caller, getMetadata, previewTarget, previewServices } = setup({
+        organizationId: orgId,
+        workspace: workspaceSummary({
+          userId: 'user_other',
+          organizationId: orgId,
+          sessions: [rootSession({ organizationId: orgId })],
+        }),
+      });
+      admitsOrganizationCredential.mockResolvedValue(false);
+
+      await expect(
+        withInteractiveSessionSso({ amr: ['sso'], ssoOrganizationId: 'org_other' }, () =>
+          caller.listPreviewServices({ worktreeId, organizationId: orgId })
+        )
+      ).rejects.toThrow('Workspace access denied');
+      expect(admitsOrganizationCredential).not.toHaveBeenCalled();
+      expect(getMetadata).not.toHaveBeenCalled();
+      expect(previewTarget).not.toHaveBeenCalled();
+      expect(previewServices).not.toHaveBeenCalled();
+    });
+
+    it('tells an authorized workspace member lacking SSO that the organization requires SSO sign-in', async () => {
+      const { caller, getMetadata, previewTarget, previewServices } = setup({
+        organizationId: orgId,
+      });
+      admitsOrganizationCredential.mockResolvedValue(false);
+
+      await expect(
+        withInteractiveSessionSso({ amr: ['sso'], ssoOrganizationId: 'org_other' }, () =>
+          caller.listPreviewServices({ worktreeId, organizationId: orgId })
+        )
+      ).rejects.toThrow('This organization requires SSO sign-in');
+      expect(admitsOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+        organizationId: orgId,
+        amr: ['sso'],
+        ssoOrganizationId: 'org_other',
+      });
+      expect(getMetadata).not.toHaveBeenCalled();
+      expect(previewTarget).not.toHaveBeenCalled();
+      expect(previewServices).not.toHaveBeenCalled();
+    });
+
     it('reports a stopped sandbox without asking it to scan', async () => {
       const { caller, previewServices } = setup({ previewTarget: { status: 'not_running' } });
 

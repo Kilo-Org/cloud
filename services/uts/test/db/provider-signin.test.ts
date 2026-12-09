@@ -1985,11 +1985,17 @@ describe('email sign-in', () => {
     expect(result.outcome).toBe('signed_in');
   });
 
-  it('refuses guesses across older codes: a new email exhausts every earlier code', async () => {
+  it('refuses guesses across older codes: a delivered new email exhausts every earlier code', async () => {
     const email = address();
     await accountWithEmailMethod(email);
     const first = await sendEmail(email, '111111');
-    await sendEmail(email, '222222');
+    const second = await sendEmail(email, '222222');
+    if (second.result.outcome !== 'stored') throw new Error('expected a stored start');
+    await store.settleEmailStart?.({
+      emailHash: keyed('kilo-uts-email', email),
+      id: second.result.id,
+      delivered: true,
+    });
     expect((await enter(email, '111111')).result).toMatchObject({ outcome: 'invalid_code' });
     // Five wrong entries exhaust the newest code; no older code takes over.
     for (let entry = 0; entry < 5; entry += 1) await enter(email, '000000');

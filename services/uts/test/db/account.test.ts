@@ -512,6 +512,7 @@ describe('PAT list and revoke', () => {
   it('lists and revokes only its own organization’s PATs for an org-bound caller', async () => {
     const holder = await webSession();
     const orgId = randomUUID();
+    await membership(orgId, holder.accountId, 'member');
     const personal = await createdPat(holder);
     const bound = await createdPat(holder, { orgId });
     const orgBound = { ...holder, orgId };
@@ -1108,19 +1109,27 @@ describe('the web BFF’s browser session on the account statements', () => {
     expect((await account.createPat(patInput(web).input)).outcome).toBe('created');
   });
 
-  it('binds a PAT to any organization the web BFF names, with no membership or SSO read', async () => {
+  it('binds a PAT only to an organization the live authority admits the BFF session to', async () => {
     const web = await webSession();
     const orgId = randomUUID();
-    await membership(orgId, web.accountId, 'member', 'required');
+    await membership(orgId, web.accountId, 'member');
     const bound = await createdPat(web, { orgId });
     const row = await owner.query('SELECT org_id FROM uts.personal_access_tokens WHERE id = $1', [
       bound.id,
     ]);
     expect(row.rows).toEqual([{ org_id: orgId }]);
-    // The session carries no SSO proof and UTS reads no membership: the BFF's own effective
-    // membership check is the authority the mint relies on.
+    // No live membership in the named organization: the BFF session alone never binds it.
     expect((await account.createPat(patInput(web, { orgId: randomUUID() }).input)).outcome).toBe(
-      'created'
+      'org_denied'
+    );
+    // A required SSO policy binds only a session carrying that organization's proof.
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    expect((await account.createPat(patInput(web, { orgId }).input)).outcome).toBe(
+      'org_sso_required'
     );
   });
 

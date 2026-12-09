@@ -1118,6 +1118,7 @@ describe('consent', () => {
       accountId,
       primaryEmail: emailRows[0].primary_email,
       consents: [],
+      nextCursor: null,
     });
     const clientId = await client();
     const granted = await thirdParty.grantConsent({
@@ -1139,6 +1140,7 @@ describe('consent', () => {
           orgId: null,
         }),
       ],
+      nextCursor: null,
     });
     expect(await thirdParty.listConsents(sha256(token()))).toBeNull();
     // Another account's session sees none of them.

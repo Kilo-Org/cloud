@@ -1355,6 +1355,23 @@ it('asks for one email confirmation when the sign-in proves no address at all', 
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+it('retries a no-hint sign-in while an unblock is pending', async () => {
+  const fixture = await seed('github');
+  await db.insert(uts_web_authority_outbox).values({
+    operation_id: randomUUID(),
+    stream: 'user',
+    subject: fixture.id,
+    source_version: 3,
+    kind: 'unblock',
+    body: { actor: 'system:fixture', reason: 'access_unblock' },
+  });
+  expect(await (await call({ provider: 'github', subject: fixture.subject })).json()).toEqual({
+    outcome: 'retry',
+  });
+  expect(await proofOf(fixture.id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('records the provider observation instant the Worker sent', async () => {
   const fixture = await seed('github');
   const observedAt = new Date(Date.now() - 30_000).toISOString();

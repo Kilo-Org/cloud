@@ -117,7 +117,10 @@ async function collisionOutcome(email: string) {
   return (await ssoRequiredFor(existing.id)) ? ssoRequired : emailInUse;
 }
 
-async function mailboxWriteBlocked(executor: DrizzleConnection, accountId: string) {
+async function mailboxWriteFence(
+  executor: DrizzleConnection,
+  accountId: string
+): Promise<'refused' | 'retry' | null> {
   const version = await executor.query.uts_web_authority_versions.findFirst({
     where: and(
       eq(uts_web_authority_versions.stream, 'user'),
@@ -125,12 +128,13 @@ async function mailboxWriteBlocked(executor: DrizzleConnection, accountId: strin
     ),
     columns: { deleted: true, mailbox_unconfirmed: true, hold_required: true },
   });
-  if (version?.deleted || version?.mailbox_unconfirmed || version?.hold_required) return true;
+  if (version?.deleted || version?.mailbox_unconfirmed || version?.hold_required) return 'refused';
   const correction = await executor.query.uts_mailbox_proof_corrections.findFirst({
     where: eq(uts_mailbox_proof_corrections.user_id, accountId),
     columns: { id: true },
   });
-  return correction !== undefined;
+  if (correction) return 'refused';
+  return (await pendingAuthority(executor, accountId)) ? 'retry' : null;
 }
 
 async function enrollMailbox(
@@ -582,8 +586,8 @@ async function persistLiveMailboxProof(
       .for('update');
     if (!account || isBlockedAccount(account) || hasPendingDeletionRequest(account))
       return 'refused';
-    if (await mailboxWriteBlocked(tx, accountId)) return 'refused';
-    if (await pendingAuthority(tx, accountId)) return 'retry';
+    const fence = await mailboxWriteFence(tx, accountId);
+    if (fence !== null) return fence;
     if (getDeliveredEmailAddress(account.email) !== mailbox) return 'skipped';
     // Use the same receipt scope and observation window as the mirror.
     const [handoff] = await tx
@@ -765,10 +769,12 @@ async function resolve(
       capabilities.has(MAILBOX_UNVERIFIED_CAPABILITY) &&
       input.provider !== 'email' &&
       input.provider !== 'passkey' &&
-      input.provider !== 'workos' &&
-      !(await mailboxWriteBlocked(db, subject))
-    )
-      return refuse(source.reason, mailboxUnverified);
+      input.provider !== 'workos'
+    ) {
+      const fence = await mailboxWriteFence(db, subject);
+      if (fence === 'retry') return retry;
+      if (fence === null) return refuse(source.reason, mailboxUnverified);
+    }
     return refuse(source.reason);
   }
   // The authority version can mark the account deleted before its row carries the reason.

@@ -1981,8 +1981,11 @@ async function runGitLabBackfill(input: {
     if (Date.now() >= input.deadlineAt) break;
     attemptedCount += 1;
     lastAttempted = { createdAt: row.configCreatedAt, id: row.configId };
-    let intent: GitForgeMigrationIntent | null = null;
-    let mintedGrantId: string | null = null;
+    const claimState: {
+      intent: GitForgeMigrationIntent | null;
+      mintedGrantId: string | null;
+      deferred: boolean;
+    } = { intent: null, mintedGrantId: null, deferred: false };
     try {
       const environment = input.utsEnvironment;
       if (environment === null) {
@@ -2041,9 +2044,6 @@ async function runGitLabBackfill(input: {
       };
       // The intent is claimed only inside `createGrant`, right before the mint: an enrolment that
       // finds no usable project, or refuses for its own reasons, never writes one.
-      let prepared: GitForgeMigrationIntent | null = null;
-      let claimDeferred = false;
-
       const outcome = await enrollSelectedGitLabProjects(
         owner,
         subjectUserId,
@@ -2064,12 +2064,11 @@ async function runGitLabBackfill(input: {
             },
           });
           if (claimed.kind === 'deferred') {
-            claimDeferred = true;
+            claimState.deferred = true;
             return { kind: 'unavailable' };
           }
           const claimedIntent = claimed.intent;
-          prepared = claimedIntent;
-          intent = claimedIntent;
+          claimState.intent = claimedIntent;
           const created = await migrateGitForgeGrant({
             userId: claimedIntent.userId,
             scopes: request.scopes,
@@ -2078,7 +2077,7 @@ async function runGitLabBackfill(input: {
             ...(request.org === undefined ? {} : { org: request.org }),
           });
           if (created.kind === 'created') {
-            mintedGrantId = created.grantId;
+            claimState.mintedGrantId = created.grantId;
           } else if (created.kind === 'denied' || created.kind === 'subject_revoked') {
             // A refused replay may have committed before the subject lost its consent: that
             // grant is retired before the intent can leave.
@@ -2094,40 +2093,43 @@ async function runGitLabBackfill(input: {
           // against this grant's retirement, and the durable `retire` state decides the winner.
           beforeCommitInTx: async (tx, grantId) => {
             // A commit path the mint never entered holds no intent to bind.
-            if (prepared === null) return false;
+            if (claimState.intent === null) return false;
             await lockMigrationGrant(tx, grantId);
-            return await intentAllowsBind(input.intentStore, prepared);
+            return await intentAllowsBind(input.intentStore, claimState.intent);
           },
           onAbandonedGrant: async grantId => {
-            mintedGrantId = null;
-            if (prepared === null) return;
-            await retireIntentSafely(input.intentStore, { ...prepared, grantId }, { minted: true });
+            claimState.mintedGrantId = null;
+            if (claimState.intent === null) return;
+            await retireIntentSafely(
+              input.intentStore,
+              { ...claimState.intent, grantId },
+              { minted: true }
+            );
           },
         }
       );
       // A claim the cache could not confirm minted nothing: the row retries on a later tick.
-      if (claimDeferred) {
+      if (claimState.deferred) {
         counts.deferred += 1;
         continue;
       }
-      const claimedIntent = prepared;
       // The exact transaction outcome decides the counter: never a guess from the signal.
-      if (outcome === 'enrolled' && claimedIntent !== null) {
+      if (outcome === 'enrolled' && claimState.intent !== null) {
         counts.enrolled += 1;
-        await input.intentStore.remove(connectionKey, claimedIntent.idempotencyKey);
+        await input.intentStore.remove(connectionKey, claimState.intent.idempotencyKey);
       } else if (outcome === 'denied' || outcome === 'unavailable') counts.failed += 1;
       else counts.deferred += 1;
-      mintedGrantId = null;
+      claimState.mintedGrantId = null;
     } catch (error) {
       counts.failed += 1;
       logItemError('gitlab', row.integrationId, error);
-      if (intent !== null && mintedGrantId !== null) {
+      if (claimState.intent !== null && claimState.mintedGrantId !== null) {
         await retireIntentSafely(
           input.intentStore,
-          { ...intent, grantId: mintedGrantId },
+          { ...claimState.intent, grantId: claimState.mintedGrantId },
           { minted: true }
         );
-        mintedGrantId = null;
+        claimState.mintedGrantId = null;
       }
     }
   }

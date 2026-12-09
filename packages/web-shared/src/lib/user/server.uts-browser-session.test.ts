@@ -769,7 +769,7 @@ describe('account and SSO policy', () => {
     expect(fresh.authTimeFromStepUp).toBe(false);
     expect(fresh.ssoSourceOrganizationId).toBe(organization.id);
 
-    // In-place passkey step-up on a recently issued handle (`issued_at` 60s old, `auth_time` now).
+    // In-place passkey step-up (`auth_time` newer than a recently issued handle's `issued_at`).
     session.issued_at = issuedAt - 60;
     session.amr = ['sso', 'passkey'];
     resetBrowserSessionReadCacheForTest();
@@ -799,6 +799,14 @@ describe('account and SSO policy', () => {
     expect(directPasskey.user?.id).toBe(passkeyUser.id);
     expect(directPasskey.authenticatedAt).toBe(passkeySession.auth_time);
     expect(directPasskey.authTimeFromStepUp).toBe(false);
+
+    // Passkey-only session stepped up in place isolates the `auth_time > issued_at` check.
+    passkeySession.issued_at = passkeySession.auth_time - 60;
+    resetBrowserSessionReadCacheForTest();
+    const passkeySteppedUp = await getUserFromAuth({ adminOnly: false });
+    expect(passkeySteppedUp.user?.id).toBe(passkeyUser.id);
+    expect(passkeySteppedUp.authenticatedAt).toBe(passkeySession.auth_time);
+    expect(passkeySteppedUp.authTimeFromStepUp).toBe(true);
   });
 });
 

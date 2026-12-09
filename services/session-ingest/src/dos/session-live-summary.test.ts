@@ -252,6 +252,56 @@ describe('foldSessionLiveSummary', () => {
         kind: 'cancelled',
       }
     );
+    expect(run([{ type: 'session_close', data: { reason: 'superseded' } }], null).failure).toEqual({
+      kind: 'cancelled',
+    });
+  });
+
+  it('replaces an earlier failure when a superseded close follows it', () => {
+    const state = run(
+      [
+        { type: 'session_close', data: { reason: 'error' } },
+        { type: 'session_close', data: { reason: 'superseded' } },
+      ],
+      null
+    );
+    expect(state.failure).toEqual({ kind: 'cancelled' });
+  });
+
+  it('clears the failure when a later completed close and idle share the batch', () => {
+    for (const reason of ['superseded', 'error', 'interrupted']) {
+      const state = run(
+        [
+          { type: 'session_close', data: { reason } },
+          { type: 'session_close', data: { reason: 'completed' } },
+          { type: 'session_status', data: { status: 'idle' } },
+        ],
+        null
+      );
+      expect(applySessionLiveSummaryStatus(state, 'idle').failure).toBeNull();
+    }
+  });
+
+  it('keeps the newest failure when it follows a completed close', () => {
+    const state = run(
+      [
+        { type: 'session_close', data: { reason: 'completed' } },
+        { type: 'session_close', data: { reason: 'error' } },
+        { type: 'session_status', data: { status: 'idle' } },
+      ],
+      null
+    );
+    expect(applySessionLiveSummaryStatus(state, 'idle').failure).toEqual({ kind: 'other' });
+  });
+
+  it('keeps the last failure through an idle batch without a close', () => {
+    const failed = run([{ type: 'session_close', data: { reason: 'error' } }], null);
+    const idle = foldSessionLiveSummary(
+      failed,
+      [{ type: 'session_status', data: { status: 'idle' } }],
+      'idle'
+    );
+    expect(applySessionLiveSummaryStatus(idle, 'idle').failure).toEqual({ kind: 'other' });
   });
 
   it('reads an errored tool part as a tool failure', () => {

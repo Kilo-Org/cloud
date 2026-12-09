@@ -1,6 +1,9 @@
 import type { SQL } from 'drizzle-orm';
+import { SessionMetricsParamsSchema } from '@kilocode/worker-utils';
+import { SessionItemSchema } from '../types/session-sync';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, vi } from 'vitest';
+import { autoTurnClose, legacyClose, manualTurnClose } from '../test-fixtures/session-close';
 
 const drizzleMocks = vi.hoisted(() => ({
   db: undefined as unknown,
@@ -117,6 +120,61 @@ describe('SessionIngestDO ingest ordering', () => {
       'alarm',
       'delete:closeReason',
       'alarm',
+    ]);
+  });
+
+  it('reports every close that names its turn, including a stale replay', async () => {
+    // The stored close row is newer than this batch, so the close items are stale for the
+    // item table; their turns must still be reported for the Postgres record.
+    const selectQuery = {
+      from: vi.fn(() => selectQuery),
+      where: vi.fn(() => selectQuery),
+      get: vi.fn(() => ({ ingested_at: 5_000, item_data_r2_key: null })),
+    };
+    const insertedItemIds: string[] = [];
+    drizzleMocks.db = {
+      select: vi.fn(() => selectQuery),
+      insert: vi.fn(() => ({
+        values: vi.fn((values: { item_id?: string }) => {
+          if (values.item_id) insertedItemIds.push(values.item_id);
+          return { onConflictDoUpdate: vi.fn(() => ({ run: vi.fn() })) };
+        }),
+      })),
+      delete: vi.fn(() => ({ where: vi.fn(() => ({ run: vi.fn() })) })),
+    };
+    const state = {
+      storage: { setAlarm: vi.fn(async () => {}), transactionSync: (fn: () => unknown) => fn() },
+      blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
+    } as unknown as DurableObjectState;
+    const env = { SESSION_INGEST_R2: { delete: vi.fn() } } as never;
+
+    const result = await new SessionIngestDO(state, env).ingest(
+      [legacyClose, autoTurnClose, manualTurnClose],
+      'usr_turns',
+      'ses_turns',
+      1,
+      1_000
+    );
+
+    expect(insertedItemIds).not.toContain('session_close');
+    expect(result.accepted).toBe(true);
+    expect(result.accepted && result.closedTurns).toEqual([
+      {
+        turnMessageId: 'msg_start',
+        closedAt: 1_000,
+        reason: 'completed',
+        requestedModel: { providerID: 'kilo', modelID: 'kilo-auto/free' },
+        auto: true,
+        continuationMessageIds: ['msg_compaction', 'msg_subtask'],
+      },
+      {
+        turnMessageId: 'msg_turn_manual_0001',
+        closedAt: 1_000,
+        reason: 'interrupted',
+        requestedModel: { providerID: 'anthropic', modelID: 'claude-sonnet-4.5', variant: 'high' },
+        auto: false,
+        continuationMessageIds: [],
+      },
     ]);
   });
 
@@ -1262,7 +1320,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
       transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => operation(pg),
     });
 
-    const ingestSessionMetrics = vi.fn(async () => undefined);
+    const ingestSessionMetrics = vi.fn(async (_params: unknown) => undefined);
     const r2Get = vi.fn(async (key: string) => {
       const text = options.r2Objects?.[key];
       return text === undefined ? null : { text: async () => text };
@@ -2143,6 +2201,99 @@ describe('SessionIngestDO live activity + cost persist', () => {
     if (result.accepted) expect(result.attentionSignals).toEqual([]);
   });
   describe('metrics alarm lifecycle', () => {
+    it.each([
+      { reason: 'completed', expected: 'completed' },
+      { reason: 'error', expected: 'error' },
+      { reason: 'interrupted', expected: 'interrupted' },
+      { reason: 'superseded', expected: 'interrupted' },
+    ] as const)(
+      'emits valid $expected metrics once for a legitimate $reason close without changing replay attribution',
+      async ({ reason, expected }) => {
+        const harness = makeLiveHarness();
+        const close = SessionItemSchema.parse({
+          ...autoTurnClose,
+          data: { ...autoTurnClose.data, reason },
+        });
+        const closedAt = Date.now();
+        await harness.durableObject.ingest(
+          [{ type: 'session_open', data: {} }],
+          'usr_live',
+          'ses_live',
+          1,
+          closedAt - 1
+        );
+        const expectedClosedTurns = [
+          {
+            turnMessageId: 'msg_start',
+            closedAt,
+            reason,
+            requestedModel: { providerID: 'kilo', modelID: 'kilo-auto/free' },
+            auto: true,
+            continuationMessageIds: ['msg_compaction', 'msg_subtask'],
+          },
+        ];
+        const result = await harness.durableObject.ingest(
+          [close],
+          'usr_live',
+          'ses_live',
+          1,
+          closedAt
+        );
+        expect(result.accepted && result.closedTurns).toEqual(expectedClosedTurns);
+        expect(harness.meta.get('closeReason')).toBe(reason);
+        const storedClose = harness.itemRows.get('session_close');
+        expect(storedClose && JSON.parse(storedClose.item_data)).toEqual(close.data);
+        const closeAlarm = harness.alarmAt;
+
+        // A replayed close still reports the original reason and attribution, even when stale.
+        const replay = await harness.durableObject.ingest(
+          [close],
+          'usr_live',
+          'ses_live',
+          1,
+          closedAt - 2
+        );
+        expect(replay.accepted && replay.closedTurns).toEqual([
+          { ...expectedClosedTurns[0], closedAt: closedAt - 2 },
+        ]);
+        expect(harness.itemRows.get('session_close')).toEqual(storedClose);
+        expect(harness.alarmAt).toBe(closeAlarm);
+
+        // Apply the actual o11y RPC validation rather than accepting an arbitrary mock payload.
+        harness.ingestSessionMetrics.mockImplementationOnce(async params => {
+          expect(SessionMetricsParamsSchema.parse(params).terminationReason).toBe(expected);
+        });
+        harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+        await expect(harness.durableObject.alarm()).resolves.toBeUndefined();
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledTimes(1);
+        expect(harness.meta.get('closeReason')).toBe(reason);
+        expect(harness.itemRows.get('session_close')).toEqual(storedClose);
+        expect(harness.meta.get('metricsEmitted')).toBe('true');
+        expect(harness.meta.has('metricsAlarmAt')).toBe(false);
+        expect(harness.alarmAt).toBeNull();
+        await harness.durableObject.alarm();
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledTimes(1);
+        expect(harness.alarmAt).toBeNull();
+        await harness.settle();
+      }
+    );
+
+    it('keeps abandoned as the missing close reason default', async () => {
+      const harness = makeLiveHarness();
+      await harness.durableObject.ingest(
+        [{ type: 'session_open', data: {} }],
+        'usr_live',
+        'ses_live',
+        1
+      );
+      harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+      await harness.durableObject.alarm();
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({ terminationReason: 'abandoned' })
+      );
+      await harness.settle();
+    });
+
     it.each([1, 0])(
       'retains scoped attribution when a legacy v%s upload continues the turn',
       async version => {
@@ -2524,6 +2675,25 @@ describe('SessionIngestDO live activity + cost persist', () => {
     const summarySql = sqlFragmentText(set.live_summary);
     expect(summarySql).toContain(new Date(ingestedAt).toISOString());
     expect(summarySql).toContain('auth.ts');
+  });
+
+  it('does not report a superseded turn as failed after a later completed close', async () => {
+    const harness = makeLiveHarness({ seedMeta: { status: 'busy' } });
+
+    await harness.durableObject.ingest(
+      [
+        { type: 'session_close', data: { reason: 'superseded' } },
+        { type: 'session_close', data: { reason: 'completed' } },
+        { type: 'session_status', data: { status: 'idle' } },
+      ],
+      'usr_live',
+      'ses_live',
+      1,
+      1_700_000_000_000
+    );
+    await harness.settle();
+
+    expect(harness.meta.get('liveSummaryState') ?? '').not.toContain('cancelled');
   });
 
   it('folds only the items the timestamp guard stored into the live summary', async () => {

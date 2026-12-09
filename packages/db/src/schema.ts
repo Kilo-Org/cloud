@@ -7982,6 +7982,62 @@ export const cli_sessions_v2 = pgTable(
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
 
+export const SESSION_CLOSED_TURN_REASONS = [
+  'completed',
+  'error',
+  'interrupted',
+  'superseded',
+] as const;
+export type SessionClosedTurnReason = (typeof SESSION_CLOSED_TURN_REASONS)[number];
+
+export type SessionClosedTurnRequestedModel = {
+  providerID: string;
+  modelID: string;
+  variant?: string;
+};
+
+// One row per turn a client closed, keyed by the user message that started the
+// turn. Session ingest writes it from `session_close` items that name the turn;
+// a replayed close keeps the first row. `organization_id` is the session's
+// organization when the close was recorded, not the producer's claim.
+export const session_closed_turns = pgTable(
+  'session_closed_turns',
+  {
+    session_id: text().notNull(),
+    kilo_user_id: text().notNull(),
+    turn_message_id: text().notNull(),
+    organization_id: uuid().references(() => organizations.id, { onDelete: 'set null' }),
+    closed_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    reason: text().$type<SessionClosedTurnReason>().notNull(),
+    // Null when the producer did not report it.
+    requested_model: jsonb().$type<SessionClosedTurnRequestedModel>(),
+    auto: boolean(),
+    // Later user message IDs the turn continued under (compaction, subtask
+    // continuations), so their usage can be matched to this turn.
+    continuation_message_ids: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.session_id, table.kilo_user_id, table.turn_message_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'session_closed_turns_session_fk',
+    }).onDelete('cascade'),
+    index('IDX_session_closed_turns_org_closed_at').on(table.organization_id, table.closed_at),
+    check(
+      'session_closed_turns_reason_check',
+      sql`${table.reason} IN ('completed', 'error', 'interrupted', 'superseded')`
+    ),
+  ]
+);
+
+export type SessionClosedTurn = typeof session_closed_turns.$inferSelect;
+export type NewSessionClosedTurn = typeof session_closed_turns.$inferInsert;
+
 export const cli_session_retirements = pgTable(
   'cli_session_retirements',
   {

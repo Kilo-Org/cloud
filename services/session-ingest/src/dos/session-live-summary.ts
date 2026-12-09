@@ -157,7 +157,11 @@ export function foldSessionLiveSummary(
       case 'session_close': {
         const reason = (item.data as { reason?: unknown } | null)?.reason;
         if (reason === 'error') failure = { kind: 'other' };
-        else if (reason === 'interrupted') failure = { kind: 'cancelled' };
+        // Session metrics also count a superseded turn as interrupted.
+        else if (reason === 'interrupted' || reason === 'superseded')
+          failure = { kind: 'cancelled' };
+        // The failure describes the last finished turn, and this one finished cleanly.
+        else if (reason === 'completed') failure = null;
         break;
       }
       default:

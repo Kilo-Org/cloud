@@ -104,6 +104,7 @@ describe('SessionIngestDO integration', () => {
           accepted: true,
           changes: [],
           attentionSignals: [],
+          closedTurns: [],
         });
         await runInDurableObject(stub, async (_instance, state) => {
           const rows = [

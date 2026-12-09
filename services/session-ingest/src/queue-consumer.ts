@@ -13,6 +13,7 @@ import {
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
 import { confirmPersonalDiffUpload, hasDiffOrganizationHint } from './services/session-access';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
+import { recordClosedTurns, type ClosedTurn } from './ingest/closed-turns';
 export { createItemExtractor } from './ingest/item-extractor';
 import { createItemExtractor } from './ingest/item-extractor';
 import { toRpcBody } from './ingest/stage-and-enqueue';
@@ -73,6 +74,8 @@ async function processMessage(
   }
   const mergedChanges = new Map<string, string | null>();
   const mergedAttentionSignals: AttentionSignal[] = [];
+  // The first close per turn, which is the one a replayed close keeps in Postgres.
+  const mergedClosedTurns = new Map<string, ClosedTurn>();
 
   let replayableDiffs = false;
   try {
@@ -82,7 +85,8 @@ async function processMessage(
       // R2's binding declares the body generically; staging stores byte streams.
       object.body as ReadableStream<Uint8Array>,
       mergedChanges,
-      mergedAttentionSignals
+      mergedAttentionSignals,
+      mergedClosedTurns
     );
     replayableDiffs = hasReplayableDiffs;
     if (accepted) {
@@ -92,6 +96,8 @@ async function processMessage(
       } else {
         await applyMetadataChanges(...args, undefined, undefined, msg.expectedOrganizationId);
       }
+      // Retry the staged upload if this write fails; closes re-emit even when their DO row is stale.
+      await recordMergedClosedTurns(env, msg, mergedClosedTurns);
     } else if (msg.expectedOrganizationId !== undefined) {
       await deleteStagedObject(env, msg, true);
       return;
@@ -113,11 +119,31 @@ async function processMessage(
       mergedAttentionSignals,
       ctx
     );
+    // A malformed payload is acked without a replay, so closes from chunks the DO already
+    // committed are written now, after the same metadata flush. A failed write throws
+    // instead, and the retry replays those chunks, whose closes the DO reports again.
+    if (err instanceof MalformedIngestPayloadError) {
+      await recordMergedClosedTurns(env, msg, mergedClosedTurns);
+    }
     throw err;
   }
 
   scheduleAttentionSignalDispatch(env, msg, sessionRow, mergedChanges, mergedAttentionSignals, ctx);
   await deleteStagedObject(env, msg, replayableDiffs);
+}
+
+function recordMergedClosedTurns(
+  env: Env,
+  msg: IngestQueueMessage,
+  mergedClosedTurns: Map<string, ClosedTurn>
+): Promise<number> {
+  return recordClosedTurns(
+    env.HYPERDRIVE.connectionString,
+    msg.kiloUserId,
+    msg.sessionId,
+    [...mergedClosedTurns.values()],
+    msg.expectedOrganizationId
+  );
 }
 
 type IngestSessionRow = {
@@ -170,9 +196,16 @@ async function ingestStagedSessionItems(
   msg: IngestQueueMessage,
   body: ReadableStream<Uint8Array>,
   mergedChanges: Map<string, string | null>,
-  mergedAttentionSignals: AttentionSignal[]
+  mergedAttentionSignals: AttentionSignal[],
+  mergedClosedTurns: Map<string, ClosedTurn>
 ): Promise<{ accepted: boolean; hasReplayableDiffs: boolean }> {
-  const chunker = createIngestChunker(env, msg, mergedChanges, mergedAttentionSignals);
+  const chunker = createIngestChunker(
+    env,
+    msg,
+    mergedChanges,
+    mergedAttentionSignals,
+    mergedClosedTurns
+  );
   const { parseError, complete } = await streamSessionItems(msg.r2Key, body, rawItem =>
     chunker.stage(rawItem)
   );
@@ -288,8 +321,7 @@ function projectItemForRpc(item: SessionDataItem): SessionDataItem | null {
     case 'session_open':
       return { type: 'session_open', data: {} };
     case 'session_close': {
-      const { reason } = item.data;
-      return { type: 'session_close', data: { reason } };
+      return { type: 'session_close', data: item.data };
     }
     case 'session_status': {
       const { status, scheduledAt, occurredAt, previousStatus, transitionId } = item.data;
@@ -337,7 +369,8 @@ function createIngestChunker(
   env: Env,
   msg: IngestQueueMessage,
   mergedChanges: Map<string, string | null>,
-  mergedAttentionSignals: AttentionSignal[]
+  mergedAttentionSignals: AttentionSignal[],
+  mergedClosedTurns: Map<string, ClosedTurn>
 ) {
   const { r2Key, kiloUserId, sessionId, ingestVersion, ingestedAt } = msg;
   const encoder = new TextEncoder();
@@ -396,6 +429,11 @@ function createIngestChunker(
       mergedChanges.set(change.name, change.value);
     }
     mergedAttentionSignals.push(...(ingestResult.attentionSignals ?? []));
+    for (const turn of ingestResult.closedTurns ?? []) {
+      if (!mergedClosedTurns.has(turn.turnMessageId)) {
+        mergedClosedTurns.set(turn.turnMessageId, turn);
+      }
+    }
   };
 
   const stage = async (rawItem: Record<string, unknown>): Promise<boolean> => {

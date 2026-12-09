@@ -3305,6 +3305,13 @@
       "when": 1796994899605,
       "tag": "0471_drop_legacy_webhook_events",
       "breakpoints": true
+    },
+    {
+      "idx": 472,
+      "version": "7",
+      "when": 1797000997418,
+      "tag": "0472_session_closed_turns",
+      "breakpoints": true
     }
   ]
 }

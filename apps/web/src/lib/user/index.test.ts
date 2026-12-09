@@ -95,6 +95,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  session_closed_turns,
   cli_session_retirements,
   spend_alert_settings,
   spend_alert_rules,
@@ -3343,6 +3344,35 @@ describe('User', () => {
   describe('anonymizeCloudUserData', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
+
+    it('erases closed-turn attribution only for the deleted account', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      // The same session id under both accounts: only the deleted account's rows go.
+      const sessionId = `ses_closed_turn_delete_${crypto.randomUUID()}`;
+      for (const owner of [user, other]) {
+        await db
+          .insert(cli_sessions_v2)
+          .values({ session_id: sessionId, kilo_user_id: owner.id, created_on_platform: 'cli' });
+        await db.insert(session_closed_turns).values({
+          session_id: sessionId,
+          kilo_user_id: owner.id,
+          turn_message_id: 'msg_start',
+          closed_at: new Date().toISOString(),
+          reason: 'completed',
+          requested_model: { providerID: 'kilo', modelID: 'kilo-auto/free' },
+          auto: true,
+          continuation_message_ids: ['msg_compaction'],
+        });
+      }
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      expect(
+        await db
+          .select({ user: session_closed_turns.kilo_user_id })
+          .from(session_closed_turns)
+          .where(inArray(session_closed_turns.kilo_user_id, [user.id, other.id]))
+      ).toEqual([{ user: other.id }]);
+    });
 
     it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {
       const user = await insertTestUser();

@@ -119,6 +119,7 @@ import {
 } from '../ingest/briefing-excerpt';
 import { laterLastActivityAt } from '../ingest/last-activity';
 import { higherTotalCostMicrodollars } from '../ingest/total-cost';
+import { closedTurnFromItem, type ClosedTurn } from '../ingest/closed-turns';
 import {
   SHARE_INFO_KEY_PREFIX,
   shareInfoKey,
@@ -540,6 +541,7 @@ export type IngestResult =
       accepted: true;
       changes: Changes;
       attentionSignals: AttentionSignal[];
+      closedTurns: ClosedTurn[];
       personalDiff?: { receipt: string; version: string };
     }
   | { accepted: false; reason: 'deleted' | 'scope_changed'; changes: never[] };
@@ -966,6 +968,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     };
 
     const lifecycleEvents: IngestLifecycleEvent[] = [];
+    const closedTurns: ClosedTurn[] = [];
+    const closedAt = ingestedAt ?? Date.now();
     const orphanedR2Keys: string[] = [];
     let retireReplacedDiff = false;
     // Executed upserts only (not stale-skipped). Activity = message|part; cost gate = message.
@@ -1010,6 +1014,12 @@ export class SessionIngestDO extends DurableObject<Env> {
       let sawOrgHint = false;
       for (const item of payload) {
         const { item_id, item_type } = getItemIdentity(item);
+
+        // Every close that names its turn is reported, before the stale-row guard: closes share
+        // one item row, so a late close for an earlier turn is stale here but is still that
+        // turn's only record. The Postgres row is keyed by turn, so a replay is recorded once.
+        const closedTurn = closedTurnFromItem(item, closedAt);
+        if (closedTurn) closedTurns.push(closedTurn);
 
         // The row this item replaces. A message row's contribution is stored beside the body
         // it was decided from, so this reads a column; only a row that predates the column
@@ -1741,6 +1751,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       accepted: true,
       changes,
       attentionSignals,
+      closedTurns,
       ...(personalDiff && { personalDiff }),
     };
   }
@@ -2527,7 +2538,11 @@ export class SessionIngestDO extends DurableObject<Env> {
       return;
     }
 
-    const closeReason = (meta['closeReason'] ?? 'abandoned') as TerminationReason;
+    // A superseded turn was interrupted; retain its precise reason in storage and attribution.
+    const storedCloseReason = meta['closeReason'] ?? 'abandoned';
+    const closeReason = (
+      storedCloseReason === 'superseded' ? 'interrupted' : storedCloseReason
+    ) as TerminationReason;
     const ingestVersion = Number(meta['ingestVersion'] ?? '0') || 0;
 
     // DO alarm exceptions don't populate the Exceptions array in logpush traces,

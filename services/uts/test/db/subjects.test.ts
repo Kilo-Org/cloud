@@ -2692,10 +2692,18 @@ describe('round-3 review fixes', () => {
       afterSignIn.feedEntries.some(entry => entry.kind === 'session' && entry.id === secondSession)
     ).toBe(true);
     // Expired revocation entries are excluded from the publish batch.
-    await owner.query(
-      `UPDATE uts.revocations SET feed_expires_at = now() - interval '1 minute' WHERE kind = 'session' AND subject_id = $1`,
-      [firstSession]
-    );
+    await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
+    try {
+      await owner.query(
+        `UPDATE uts.revocations
+         SET revoked_at = now() - interval '2 hours',
+             feed_expires_at = now() - interval '1 minute'
+         WHERE kind = 'session' AND subject_id = $1`,
+        [firstSession]
+      );
+    } finally {
+      await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
+    }
     const afterExpiry = await operation(
       'end-browser-sessions',
       accountId,

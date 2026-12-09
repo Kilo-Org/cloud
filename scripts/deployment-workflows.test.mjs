@@ -5185,6 +5185,12 @@ test('the dedicated workflows gate the upload on the built bundle unless a pin i
     stsPin.run.indexOf('2026-12-09T20:07:00') < stsPin.run.indexOf('versions deploy'),
     'the rollback floor is checked before the pinned deploy'
   );
+  // A rollback pin installs with --ignore-scripts: no install hook runs on the recovery path.
+  const stsInstall = workflow('deploy-sts').jobs.deploy.steps.find(
+    step => step.name === 'Install dependencies'
+  );
+  assert.match(stsInstall.run, /PINNED_VERSION_ID/);
+  assert.match(stsInstall.run, /--ignore-scripts/);
   const filter = stsPin.run.match(/jq -ers '([^']+)' <<<"\$version_json"/)?.[1];
   assert.ok(
     filter,

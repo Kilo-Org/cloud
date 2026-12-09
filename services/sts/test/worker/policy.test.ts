@@ -653,6 +653,17 @@ dynamic:
         ),
       })
     ).toThrow(/reserved for ci-deploy-sts/);
+    // Uniqueness is account-wide, not per environment: the same tag under two workloads
+    // in different environments still names one script in the shared Cloudflare account.
+    const stagingDeploy = deploy('ci-deploy-b', 'deploy-b.yml', 'web-b', tag)
+      .replace('environments: [production]', 'environments: [staging]')
+      .replace('environment: production', 'environment: staging');
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-a.yaml': deploy('ci-deploy-a', 'deploy-a.yml', 'web-a', tag),
+        'ci-deploy-b.yaml': stagingDeploy,
+      })
+    ).toThrow(/map the same Cloudflare script tag/);
   });
 
   it('moves the policy hash when a migration lease statement timeout changes', async () => {

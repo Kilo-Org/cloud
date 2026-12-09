@@ -154,15 +154,16 @@ async function startOrganizationSso(
         rpId: deps.config.relyingParty.rpId,
       })
     );
-    const organization = read.outcome === 'pending' ? read.organization : undefined;
     if (
-      organization === undefined ||
-      !organization.ssoRequired ||
-      organization.eligible ||
-      !organization.canStartSso
+      read.outcome !== 'pending' ||
+      read.organization === undefined ||
+      !read.organization.ssoRequired ||
+      read.organization.eligible ||
+      !read.organization.canStartSso
     ) {
       return deviceCodeEntryPage(UNKNOWN_CODE, null);
     }
+    const organization = read.organization;
     const start = await beginConnectionFlow(
       request,
       deps.methods,

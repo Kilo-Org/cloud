@@ -1628,7 +1628,11 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
 
-      await addOrganizationCondition(whereConditions, ctx, organizationId);
+      // A UTS bearer is personal-only: an omitted organization must not widen the hosted arm to
+      // the organizations the SQL arm already refuses.
+      const scopedOrganizationId =
+        ctx.userBearerFamily === 'uts' && organizationId === undefined ? null : organizationId;
+      await addOrganizationCondition(whereConditions, ctx, scopedOrganizationId);
       if (worktreeId) {
         whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
       }
@@ -1669,7 +1673,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
       // No organization filter reads every tenant the caller can reach, so an organization chat
       // is never dropped from the merged list.
-      const hostedScope = { userId: ctx.user.id, organizationId };
+      const hostedScope = { userId: ctx.user.id, organizationId: scopedOrganizationId };
       const hostedAvailable =
         hostedSummariesConfigured() &&
         !sharedOnly &&
@@ -1783,7 +1787,9 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const whereConditions: SQL[] = [eq(cli_sessions_v2.kilo_user_id, ctx.user.id)];
 
-      await addOrganizationCondition(whereConditions, ctx, organizationId);
+      const scopedOrganizationId =
+        ctx.userBearerFamily === 'uts' && organizationId === undefined ? null : organizationId;
+      await addOrganizationCondition(whereConditions, ctx, scopedOrganizationId);
       if (worktreeId) {
         whereConditions.push(eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId));
       }
@@ -1847,7 +1853,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         whereConditions.push(sql`(${sql.join(matchArms, sql` OR `)})`);
       }
 
-      const hostedScope = { userId: ctx.user.id, organizationId };
+      const hostedScope = { userId: ctx.user.id, organizationId: scopedOrganizationId };
       // `#` and blank input match nothing: the legacy arm already answers zero rows, so the
       // hosted read must not add recent matches for an empty needle.
       const hostedAvailable = hostedSummariesConfigured() && !sharedOnly && needle.length > 0;
@@ -3267,6 +3273,7 @@ export const cliSessionsV2Router = createTRPCRouter({
             .select({
               status: operation_ledgers.status,
               outcomeCode: operation_ledgers.outcome_code,
+              organizationId: operation_ledgers.organization_id,
             })
             .from(operation_ledgers)
             .where(
@@ -3279,6 +3286,12 @@ export const cliSessionsV2Router = createTRPCRouter({
             )
             .limit(1);
           if (hostedDelete !== undefined) {
+            // The ledger names the tenant the deletion ran in. A personal-only bearer must not
+            // learn an organization deletion's status or failure code.
+            if (hostedDelete.organizationId !== null) {
+              if (ctx.userBearerFamily === 'uts') throw sessionNotFound();
+              await ensureOrganizationAccess(ctx, hostedDelete.organizationId);
+            }
             if (hostedDelete.status === 'failed') {
               throw new TRPCError({
                 code: 'CONFLICT',

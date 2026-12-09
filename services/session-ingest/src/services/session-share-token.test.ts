@@ -356,6 +356,7 @@ describe('session share tokens', () => {
       cloudAgentSessionId: null,
       includeNewMessages: false,
       syncRevision: null,
+      nativePublication: false,
     });
     expect(selectResult).toHaveBeenCalledTimes(1);
   });
@@ -469,6 +470,7 @@ describe('session share tokens', () => {
       cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
       includeNewMessages: false,
       syncRevision: null,
+      nativePublication: false,
     });
   });
 

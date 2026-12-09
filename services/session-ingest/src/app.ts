@@ -255,11 +255,9 @@ app.get('/session/:shareToken', async c => {
   }
 
   // A native hosted publication lives in Session Sync and only there, so an unavailable read fails
-  // closed. A frozen hosted token without a publication revision predates the cutover: its
-  // verified snapshot stays in the ingest object, which is the path below.
-  const readsSessionSync =
-    sharedSession.hosted &&
-    (sharedSession.includeNewMessages || sharedSession.syncRevision !== null);
+  // closed. A pre-cutover link has no native marker: its live stream or frozen snapshot stays in
+  // the ingest object, which is the path below.
+  const readsSessionSync = sharedSession.hosted && sharedSession.nativePublication;
   if (readsSessionSync) {
     const transcript = await readHostedShareTranscript(
       c.env,

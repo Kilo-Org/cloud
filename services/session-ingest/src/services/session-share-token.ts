@@ -1,9 +1,11 @@
 import { jwtVerify, SignJWT } from 'jose';
-import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
-import { getWorkerDb } from '@kilocode/db/client';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   kilocode_users,
+  operation_ledgers,
   organization_memberships,
   organizations,
   shared_cloud_agent_sessions,
@@ -67,6 +69,8 @@ const currentSessionShareTokenPayloadSchema = z
     sync_revision: z.number().int().nonnegative().optional(),
     /** The title the share showed when it was frozen; a later rename never reaches it. */
     frozen_title: sessionTitleSchema.optional(),
+    /** A hosted publication this generation created, as opposed to a pre-cutover link. */
+    native_publication: z.literal(true).optional(),
   })
   .strict()
   .refine(
@@ -115,6 +119,8 @@ export type ResolvedSessionShare = {
   includeNewMessages: boolean;
   /** The frozen publication revision; required to read a frozen hosted transcript. */
   syncRevision: number | null;
+  /** A hosted publication this generation created; a pre-cutover link is not one. */
+  nativePublication: boolean;
 };
 
 export type SessionShareTokenEnv = SessionIngestSecretsEnv & {
@@ -123,6 +129,28 @@ export type SessionShareTokenEnv = SessionIngestSecretsEnv & {
   SESSION_SYNC?: Fetcher;
   WORKER_ENV?: string;
 };
+
+/**
+ * Revoke every live public generation a deleted session published. A deletion that leaves a
+ * backfilled row live would let a revoked or rotated link resolve again once the legacy row is
+ * gone, so every deletion transaction that removes session rows calls this.
+ */
+export async function revokeSessionShareGenerations(
+  db: Pick<WorkerDb, 'update'>,
+  params: { kiloUserId: string; sessionIds: readonly string[] }
+): Promise<void> {
+  if (params.sessionIds.length === 0) return;
+  await db
+    .update(shared_cloud_agent_sessions)
+    .set({ revoked_at: sql`now()` })
+    .where(
+      and(
+        eq(shared_cloud_agent_sessions.kilo_user_id, params.kiloUserId),
+        inArray(shared_cloud_agent_sessions.session_id, [...params.sessionIds]),
+        isNull(shared_cloud_agent_sessions.revoked_at)
+      )
+    );
+}
 
 function getNowMs(options: SessionShareTokenOptions | undefined): number {
   return (options?.now?.() ?? new Date()).getTime();
@@ -163,6 +191,8 @@ export async function signSessionShareToken(
     syncRevision?: number;
     /** The effective title when a frozen hosted share is published. */
     frozenTitle?: string;
+    /** Marks a hosted publication this generation created. */
+    nativePublication?: true;
   } & Partial<SessionShareOptions>,
   options: SessionShareTokenOptions = {},
   ctx?: SecretsExecutionContext
@@ -190,6 +220,7 @@ export async function signSessionShareToken(
     ...(params.personalOnly && { personal_only: true }),
     ...(params.syncRevision === undefined ? {} : { sync_revision: params.syncRevision }),
     ...(frozenTitle ? { frozen_title: frozenTitle } : {}),
+    ...(params.nativePublication ? { native_publication: true as const } : {}),
     ...(expiresAt === null ? {} : { exp: expiresAt }),
   });
 
@@ -327,6 +358,38 @@ export async function resolveSessionShareToken(
           .limit(1)
       )[0] ?? null;
     if (shareRow !== null) {
+      // A deleted session's rows are gone, so its retirement or committed hosted-delete record is
+      // the only proof that a backfilled row is stale. Revoke it while refusing it, so a deletion
+      // cannot revive a link the user already revoked.
+      const [retirement] = await db
+        .select({ id: cli_session_retirements.session_id })
+        .from(cli_session_retirements)
+        .where(
+          and(
+            eq(cli_session_retirements.kilo_user_id, shareRow.kiloUserId),
+            eq(cli_session_retirements.session_id, payload.sub)
+          )
+        )
+        .limit(1);
+      const [hostedDelete] = await db
+        .select({ id: operation_ledgers.id })
+        .from(operation_ledgers)
+        .where(
+          and(
+            eq(operation_ledgers.kilo_user_id, shareRow.kiloUserId),
+            eq(operation_ledgers.domain, 'session'),
+            eq(operation_ledgers.intent, 'delete_hosted_session'),
+            eq(operation_ledgers.operation_key, `delete_hosted:${payload.sub}`)
+          )
+        )
+        .limit(1);
+      if (retirement !== undefined || hostedDelete !== undefined) {
+        await revokeSessionShareGenerations(db, {
+          kiloUserId: shareRow.kiloUserId,
+          sessionIds: [payload.sub],
+        });
+        return null;
+      }
       // While a legacy generation exists for this chat, it is authoritative. A backfilled share row
       // must never revive a token that generation cleared (unshare) or rotated out. Revoke the stale
       // row while refusing it, so a later request cannot see it as live either.
@@ -378,6 +441,8 @@ export async function resolveSessionShareToken(
     includeNewMessages,
     syncRevision:
       payload.version === SESSION_SHARE_TOKEN_VERSION ? (payload.sync_revision ?? null) : null,
+    nativePublication:
+      payload.version === SESSION_SHARE_TOKEN_VERSION && payload.native_publication === true,
   };
 
   if (cloudAgentSessionId === null) return resolved;

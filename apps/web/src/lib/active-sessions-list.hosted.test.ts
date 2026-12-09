@@ -7,6 +7,11 @@
 /* eslint-disable import/first -- the fakes must be installed before the module under test loads */
 
 const readHostedSessionCandidates = jest.fn();
+const hostedState = { configured: true };
+
+jest.mock('./cloud-agent/session-sync-summaries', () => ({
+  hostedSummariesConfigured: () => hostedState.configured,
+}));
 
 jest.mock('./cloud-agent/hosted-session-rows', () => ({
   readHostedSessionCandidates: (...args: Parameters<typeof readHostedSessionCandidates>) =>
@@ -67,6 +72,7 @@ function candidate() {
 
 beforeEach(() => {
   readHostedSessionCandidates.mockReset();
+  hostedState.configured = true;
   jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
@@ -90,6 +96,21 @@ describe('listActiveSessions hosted phase', () => {
       status: 'busy',
       worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
     });
+  });
+
+  it('skips the hosted phase when Session Sync is unconfigured', async () => {
+    hostedState.configured = false;
+
+    const result = await listActiveSessions({
+      userId: USER_ID,
+      organizationId: null,
+      includeCloudAgentSessions: true,
+    });
+
+    expect(result.sessions).toEqual([]);
+    expect(readHostedSessionCandidates).not.toHaveBeenCalled();
+    const logged = (console.warn as jest.Mock).mock.calls.map(call => String(call[0])).join('\n');
+    expect(logged).not.toContain('active_sessions_hosted_unavailable');
   });
 
   it('degrades an unavailable hosted read with a fixed reason', async () => {

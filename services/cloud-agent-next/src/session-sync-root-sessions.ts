@@ -30,6 +30,7 @@ import {
 } from '@kilocode/worker-utils/organization-membership';
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
+import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import { getPgDb } from './db/pg.js';
 import { logger } from './logger.js';
 import type { Env } from './types.js';
@@ -105,6 +106,23 @@ async function readAccessibleOrganizationIds(
   return [...new Set(rows.map(row => row.id))];
 }
 
+/** A stored repository URL, kept only when it is a valid one the output contract accepts. */
+function safeGitUrl(value: string | null): string | null {
+  if (value === null || !isValidGitUrl(value)) return null;
+  const sanitized = sanitizeGitUrl(value);
+  return sanitized.length <= 2048 ? sanitized : null;
+}
+
+/** A stored branch, kept only when it fits the output contract and carries no control character. */
+function safeGitBranch(value: string | null): string | null {
+  if (value === null || value.length === 0 || value.length > 512) return null;
+  for (const character of value) {
+    const codePoint = character.codePointAt(0);
+    if (codePoint !== undefined && (codePoint < 32 || codePoint === 127)) return null;
+  }
+  return value;
+}
+
 function logUnavailable(reason: string): void {
   logger
     .withFields({ logTag: 'session_sync_root_sessions', reason })
@@ -138,15 +156,21 @@ async function readSummaries(
     token: read.token,
     fetch: (input, init) => binding.fetch(input, init),
   });
-  const tenants =
-    params.organizationId === undefined
-      ? [
-          tenantOf(null, params.userId),
-          ...(await readAccessibleOrganizationIds(env, params.userId)).map(organizationId =>
-            tenantOf(organizationId, params.userId)
-          ),
-        ]
-      : [tenantOf(params.organizationId, params.userId)];
+  let tenants: SessionSyncTenant[];
+  try {
+    tenants =
+      params.organizationId === undefined
+        ? [
+            tenantOf(null, params.userId),
+            ...(await readAccessibleOrganizationIds(env, params.userId)).map(organizationId =>
+              tenantOf(organizationId, params.userId)
+            ),
+          ]
+        : [tenantOf(params.organizationId, params.userId)];
+  } catch {
+    logUnavailable('tenant_discovery_failed');
+    return null;
+  }
   const summaries = [];
   for (const tenant of tenants) {
     let cursor: string | undefined;
@@ -268,14 +292,23 @@ export async function listHostedRootSessions(
 ): Promise<CloudAgentRootSessionsPage | null> {
   const summaries = await readSummaries(env, ctx, params);
   if (summaries === null) return null;
-  const [placements, legacyFields] = await Promise.all([
-    readWorkspacePlacements(env, params),
-    readLegacyDiscoveryFields(
-      env,
-      params,
-      summaries.map(summary => summary.sessionID)
-    ),
-  ]);
+  let placements: Map<string, WorkspacePlacement>;
+  let legacyFields: Map<string, LegacyDiscoveryFields>;
+  try {
+    [placements, legacyFields] = await Promise.all([
+      readWorkspacePlacements(env, params),
+      readLegacyDiscoveryFields(
+        env,
+        params,
+        summaries.map(summary => summary.sessionID)
+      ),
+    ]);
+  } catch {
+    // A database failure here must not reach the global tail's raw-error logger: the query
+    // parameters can carry owner and session ids.
+    logUnavailable('discovery_failed');
+    return null;
+  }
   const start = params.start === undefined ? undefined : new Date(params.start).getTime();
   const cursor =
     params.cursor === undefined ? undefined : decodeCloudAgentRootSessionsCursor(params.cursor);
@@ -296,8 +329,8 @@ export async function listHostedRootSessions(
           userId: params.userId,
           organizationId: summary.tenant.type === 'organization' ? summary.tenant.id : null,
           title: summary.title?.slice(0, MAX_TITLE_CHARACTERS) ?? null,
-          gitUrl: placement?.gitUrl ?? legacy?.gitUrl ?? null,
-          gitBranch: placement?.gitBranch ?? legacy?.gitBranch ?? null,
+          gitUrl: safeGitUrl(placement?.gitUrl ?? legacy?.gitUrl ?? null),
+          gitBranch: safeGitBranch(placement?.gitBranch ?? legacy?.gitBranch ?? null),
           profileId: legacy?.profileId ?? null,
           createdOnPlatform: summary.createdOnPlatform ?? 'unknown',
           created: summary.createdAt,

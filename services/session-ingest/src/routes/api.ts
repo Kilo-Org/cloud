@@ -1907,6 +1907,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         publicId,
         ...(syncRevision === undefined ? {} : { syncRevision }),
         ...(frozenTitle === undefined ? {} : { frozenTitle }),
+        ...(hosted ? { nativePublication: true as const } : {}),
         ...shareOptions.data,
         ...(personalOnly && { personalOnly }),
       },

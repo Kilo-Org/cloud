@@ -573,6 +573,31 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
   });
 
+  it('refuses a personal-only bearer an organization deletion from the ledger', async () => {
+    const { sql } = await import('drizzle-orm');
+    await db
+      .delete(cli_sessions_v2)
+      .where(
+        and(eq(cli_sessions_v2.session_id, SESSION_ID), eq(cli_sessions_v2.kilo_user_id, user.id))
+      );
+    await db.insert(operation_ledgers).values({
+      kilo_user_id: user.id,
+      domain: 'session',
+      intent: 'delete_hosted_session',
+      operation_key: `delete_hosted:${SESSION_ID}`,
+      organization_id: ORGANIZATION_ID,
+      taxonomy: 'safe-retry',
+      status: 'completed',
+      canonical_result: { kiloSessionId: SESSION_ID, eraseCommitted: true, hostedBindings: [] },
+      lease_expires_at: sql`now() + interval '2 minutes'`,
+      expires_at: sql`now() + interval '30 days'`,
+    });
+
+    await expect(
+      createCaller({ user, userBearerFamily: 'uts' }).delete({ session_id: SESSION_ID })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('surfaces a final-root conflict before deleting the ownership row', async () => {
     mockHostedRuntimeDelete.mockRejectedValueOnce(
       new TRPCClientError('workspace_requires_root_session', {

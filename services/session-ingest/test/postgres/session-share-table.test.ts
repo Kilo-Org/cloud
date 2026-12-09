@@ -110,6 +110,20 @@ beforeAll(async () => {
     created_at timestamptz NOT NULL DEFAULT now(),
     revoked_at timestamptz
   )`);
+  await client.db.execute(sql`CREATE TEMP TABLE cli_session_retirements (
+    kilo_user_id text NOT NULL,
+    session_id text NOT NULL,
+    erase_root_session_id text,
+    erase_after timestamptz
+  )`);
+  await client.db.execute(sql`CREATE TEMP TABLE operation_ledgers (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    kilo_user_id text NOT NULL,
+    domain text NOT NULL,
+    intent text NOT NULL,
+    operation_key text NOT NULL,
+    organization_id text
+  )`);
   await client.db.execute(sql`CREATE TEMP TABLE cloud_agent_worktrees (
     worktree_id text PRIMARY KEY,
     kilo_user_id text NOT NULL,
@@ -240,6 +254,25 @@ describe('shared_cloud_agent_sessions share lookup', () => {
       DELETE FROM organization_memberships WHERE organization_id = ${organizationId}::uuid
     `);
     await client.db.execute(sql`DELETE FROM organizations WHERE id = ${organizationId}::uuid`);
+  });
+
+  it('does not revive a revoked backfilled share after the session is deleted', async () => {
+    await insertShared(LIVE_PUBLIC_ID, null);
+    // The user rotated the legacy generation, then deleted the session before anyone opened the
+    // old link. No legacy row remains, so the retirement record is the deletion fence.
+    await insertLegacyGeneration(ROTATED_PUBLIC_ID);
+    await client.db.execute(sql`
+      DELETE FROM cli_sessions_v2 WHERE session_id = ${SESSION_ID} AND kilo_user_id = ${USER_ID}
+    `);
+    await client.db.execute(sql`
+      INSERT INTO cli_session_retirements (kilo_user_id, session_id, erase_root_session_id, erase_after)
+      VALUES (${USER_ID}, ${SESSION_ID}, ${SESSION_ID}, now())
+    `);
+
+    await expect(
+      resolveSessionShareToken(makeEnv(), await tokenFor(LIVE_PUBLIC_ID), { now: () => NOW })
+    ).resolves.toBeNull();
+    await expect(shareRowRevoked(LIVE_PUBLIC_ID)).resolves.toBe(true);
   });
 
   it('still resolves a legacy cli_sessions_v2 generation', async () => {

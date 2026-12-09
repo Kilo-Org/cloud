@@ -90,17 +90,24 @@ export async function readSessionComputeCharges(
   if (!cloudAgentSessionId) return null;
 
   // The sandbox bill belongs to every chat the workspace manifest names, whether or not a retired
-  // session row still exists for it.
-  let memberRuntimeIds = [cloudAgentSessionId];
+  // session row still exists for it. A workspace whose manifest is still empty keeps the retired
+  // sibling query, so its total does not shrink to the selected chat.
+  let manifestRuntimeIds: string[] = [];
   if (worktreeId !== null) {
     const [workspace] = await readWorkspaceRegistryRows(
       database,
       { userId: input.userId, organizationId: input.organizationId },
       [worktreeId]
     );
-    const manifestRuntimeIds = workspace?.manifest.map(entry => entry.cloudAgentSessionId) ?? [];
-    if (manifestRuntimeIds.length > 0) memberRuntimeIds = manifestRuntimeIds;
+    manifestRuntimeIds = workspace?.manifest.map(entry => entry.cloudAgentSessionId) ?? [];
   }
+  const legacySiblingSessions =
+    worktreeId !== null && manifestRuntimeIds.length === 0
+      ? database
+          .select({ id: cli_sessions_v2.cloud_agent_session_id })
+          .from(cli_sessions_v2)
+          .where(and(scope, eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId)))
+      : null;
   const interval = container_usage_interval;
   const charge = compute_usage_charge;
   const chargedRuns = database
@@ -130,7 +137,11 @@ export async function readSessionComputeCharges(
     )
     .where(
       and(
-        inArray(interval.session_id, memberRuntimeIds),
+        manifestRuntimeIds.length > 0
+          ? inArray(interval.session_id, manifestRuntimeIds)
+          : legacySiblingSessions !== null
+            ? inArray(interval.session_id, legacySiblingSessions)
+            : eq(interval.session_id, cloudAgentSessionId),
         input.organizationId === null
           ? eq(charge.user_id, input.userId)
           : and(

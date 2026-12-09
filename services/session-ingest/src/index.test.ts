@@ -769,6 +769,7 @@ describe('public session route', () => {
       publicId,
       include_new_messages: false,
       syncRevision: 4,
+      nativePublication: true,
       frozenTitle: 'Published title',
     });
     const path = `/session/${encodeURIComponent(token)}`;
@@ -846,6 +847,45 @@ describe('public session route', () => {
     });
   });
 
+  it('serves a pre-cutover live hosted share from the ingest live stream', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '11111111-1111-4111-8111-111111111111';
+    selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        organizationId: null,
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        ownerName: 'Shared owner',
+        createdAt: '2026-08-19T09:00:00.000Z',
+      },
+    ]);
+    const stub = {
+      getLiveSharedSessionStream: vi.fn(async () => new Response('{"mode":"legacy-live"}').body!),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
+    const binding = {
+      fetch: vi.fn(async () => Response.json({}, { status: 500 })),
+    } as unknown as Fetcher;
+    // A live link minted before the cutover carries no native marker.
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+      include_new_messages: true,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}`,
+      {},
+      { ...defaultEnv, SESSION_SYNC: binding }
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ mode: 'legacy-live' });
+    expect(binding.fetch).not.toHaveBeenCalled();
+  });
+
   it('fails closed when Session Sync cannot serve a native hosted share', async () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
@@ -868,6 +908,7 @@ describe('public session route', () => {
       publicId,
       include_new_messages: false,
       syncRevision: 4,
+      nativePublication: true,
     });
 
     const response = await app.request(

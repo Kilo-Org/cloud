@@ -31,6 +31,7 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { associatedPrSchema, formatAssociatedPr } from '@/lib/session-associated-pr';
 import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
+import { hostedSummariesConfigured } from '@/lib/cloud-agent/session-sync-summaries';
 import {
   readHostedSessionCandidates,
   type HostedSessionCandidate,
@@ -868,7 +869,7 @@ export async function listActiveSessions({
    * every tenant the caller belongs to.
    */
   let hostedRead: Promise<PhaseOutcome<HostedSessionCandidate[]>> | undefined;
-  if (includeCloudAgentSessions && organizationId !== undefined) {
+  if (includeCloudAgentSessions && organizationId !== undefined && hostedSummariesConfigured()) {
     hostedRead = startPhase(
       async () => {
         const result = await readHostedSessionCandidates(db, {

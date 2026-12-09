@@ -15,6 +15,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { removeDeletedSessionsFromManifests } from './worktree-session-manifest';
 import { recordHostedDeleteBindings } from './hosted-delete-ledger';
+import { revokeSessionShareGenerations } from './session-share-token';
 import { lockSessionRetirement } from './session-row';
 import { SessionDeleteRaceError } from './session-delete-serialization';
 
@@ -344,6 +345,10 @@ export async function deleteHostedWorkspaceSessionRows(
           )
         );
     }
+    await revokeSessionShareGenerations(tx, {
+      kiloUserId: params.kiloUserId,
+      sessionIds: orderedSessionIds,
+    });
     if (params.requirePersonalSubtree) {
       await tx.execute(sql`
         INSERT INTO ${cli_session_retirements}

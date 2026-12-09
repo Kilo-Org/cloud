@@ -50,6 +50,7 @@ import {
   appendWorktreeSessionManifestEntry,
   readWorktreeSessionManifest,
 } from './worktree-session-manifest';
+import { revokeSessionShareGenerations } from './session-share-token';
 
 type WorktreeDb = Pick<
   WorkerDb,
@@ -1121,6 +1122,10 @@ async function deleteWorktreeContentCore(
               createdOnPlatform: cli_sessions_v2.created_on_platform,
             })
         : [];
+    await revokeSessionShareGenerations(tx, {
+      kiloUserId: params.kiloUserId,
+      sessionIds,
+    });
     await tx
       .update(cloud_agent_worktrees)
       .set({

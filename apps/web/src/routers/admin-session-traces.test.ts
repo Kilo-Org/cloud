@@ -147,6 +147,36 @@ describe('admin.sessionTraces authorization', () => {
     expect(mockFetchSessionSnapshot).not.toHaveBeenCalled();
   });
 
+  test('prefers the workspace manifest over a divergent legacy row', async () => {
+    const manifestOwner = await insertTestUser();
+    const legacyOwner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: `worktree_${crypto.randomUUID()}`,
+      kilo_user_id: manifestOwner.id,
+      session_manifest: [
+        {
+          sessionId,
+          cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    await db
+      .insert(cli_sessions_v2)
+      .values({ session_id: sessionId, kilo_user_id: legacyOwner.id });
+    mockFetchSessionSnapshot.mockResolvedValue({
+      messages: [{ info: { id: 'msg_manifest' }, parts: [] }],
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toMatchObject({ format: 'v2' });
+    expect(mockFetchSessionSnapshot).toHaveBeenCalledWith(sessionId, manifestOwner.id);
+  });
+
   test('a session viewer reads a hosted session that exists only in the workspace manifest', async () => {
     const owner = await insertTestUser();
     const viewer = await insertAdmin({ can_view_sessions: true });

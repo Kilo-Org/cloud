@@ -161,6 +161,7 @@ export async function reconcileWebAccount(
       statusVersion: a.statusVersion,
       emailVersion: a.emailVersion,
       credentialImportVersion: a.credentialImportVersion,
+      blockedAt: a.blockedAt,
       credentialRecoveryRequired: a.credentialRecoveryRequired,
       importedAt: a.importedAt,
     })
@@ -510,6 +511,15 @@ export async function reconcileWebAccount(
     account && account.status !== request.status && request.status !== 'blocked'
       ? ({ ...operation, operation: 'unblock', reason: 'access_unblock' } as const)
       : null;
+  // An unblock inside the 60-second wait after the block would only retry later; answer
+  // that before any write, exactly as the early status change did, so no mirror receipt
+  // or credential write from this snapshot is committed ahead of the unblock.
+  if (
+    unblockDeferred !== null &&
+    account?.blockedAt != null &&
+    account.blockedAt.getTime() > Date.now() - 60_000
+  )
+    return { outcome: 'unavailable' };
   if (account && account.status !== request.status && request.status === 'blocked') {
     const result = await applySubjectOperation(tx, {
       ...operation,
@@ -680,7 +690,9 @@ export async function reconcileWebAccount(
   }
   if (unblockDeferred !== null && !recovery) {
     const result = await applySubjectOperation(tx, unblockDeferred);
-    if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
+    // Past the early wait check this can only race the boundary: roll the whole snapshot
+    // back (a committed receipt would poison the replay) and let the caller retry it.
+    if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') return conflict;
   }
   if (recovery) {

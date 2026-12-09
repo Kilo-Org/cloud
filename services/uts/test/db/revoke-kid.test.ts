@@ -240,17 +240,20 @@ describe('the kid revocation write', () => {
 
   it('refuses a blocked_account write that races an unblock, and a revoked_at decrease that omits revoked_at', async () => {
     const owner = await db.connectAsOwner();
-    const subject = `oauth/stamp-${crypto.randomUUID()}`;
-    // Seed rows with trigger-defying times as the owner with triggers disabled, then let the
-    // app role write against them: the stamp itself must refuse, deterministically.
-    await owner.query(`SET session_replication_role = replica`);
-    await owner.query(
-      `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
-       VALUES ('unblocked_account', $1, now() + interval '1 minute', now() + interval '20 minutes'),
-              ('grant', $1, now() + interval '1 minute', now() + interval '20 minutes')`,
-      [subject]
-    );
-    await owner.query(`SET session_replication_role = origin`);
+    const subject = await insertAccount(owner);
+    // Seed rows with trigger-defying times as the owner with the stamp trigger off, then let
+    // the app role write against them: the stamp itself must refuse, deterministically.
+    await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
+    try {
+      await owner.query(
+        `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+         VALUES ('unblocked_account', $1, now() + interval '1 minute', now() + interval '20 minutes'),
+                ('grant', $1, now() + interval '1 minute', now() + interval '20 minutes')`,
+        [subject]
+      );
+    } finally {
+      await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
+    }
     const app = await db.connect('uts_app_a');
     await expect(
       sqlStateOf(() =>

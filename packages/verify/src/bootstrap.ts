@@ -15,13 +15,13 @@ import {
   type KeySetAges,
   type KeySetCache,
 } from './jwks';
+import { decodeJws } from './jws';
 import {
   FeedHeadPayloadSchema,
   parseRevocationList,
   verifyFeedHead,
   type RevocationFeed,
 } from './revocation';
-import { decodeJws } from './jws';
 
 /** A bootstrap call that has not answered by then counts as a failure. */
 export const BOOTSTRAP_FETCH_TIMEOUT_MS = 5_000;

@@ -318,4 +318,6 @@ export type UsageMetaData = SharedUsageRecordFields &
     is_free: boolean | null;
     /** Widened row column: the context carries a known kind, the column is plain text. */
     system_prompt_kind: string | null;
+    /** Carries the context's optional `clientRequestId`; null when the client sent no `x-kilo-request`. */
+    client_request_id: string | null;
   };

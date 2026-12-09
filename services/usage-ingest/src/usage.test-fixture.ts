@@ -48,6 +48,7 @@ export const usage: UsageRecordRequest = {
     machine_id: null,
     feature: null,
     session_id: null,
+    client_request_id: null,
     mode: null,
     auto_model: null,
     reasoning_setting: null,

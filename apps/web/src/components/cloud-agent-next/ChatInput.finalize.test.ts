@@ -32,6 +32,25 @@ jest.mock('./CloudAgentModeCombobox', () => ({
 }));
 jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
 jest.mock('@/components/shared/VariantCombobox', () => ({ VariantCombobox: () => null }));
+jest.mock('./auto-model-preview/AutoModelPreview', () => ({
+  AutoModelPreviewButton: () => null,
+  AutoModelPreviewDock: () => null,
+}));
+jest.mock('./auto-model-preview/useAutoModelPreview', () => ({
+  useAutoModelPreview: () => ({
+    panelId: 'auto-model-preview-test',
+    enabled: false,
+    open: false,
+    loading: false,
+    error: undefined,
+    result: undefined,
+    stale: false,
+    toggle: jest.fn(),
+    refresh: jest.fn(),
+    close: jest.fn(),
+    recordPromptSubmitted: jest.fn(),
+  }),
+}));
 
 type LinkedomParseHtml = (html: string) => {
   document: Document;

@@ -441,7 +441,11 @@ async function resolveUtsBrowserSession(
       webSession: {
         id: session.session_id,
         pepper,
-        authenticatedAt: session.auth_time,
+        // Anchor sign-in freshness to the handle's issuance: an in-place passkey step-up
+        // advances `auth_time` past `issued_at` without renewing the underlying sign-in
+        // (such as SSO), so `auth_time` alone would read as a fresh SSO sign-in. Passkey
+        // step-up freshness is checked separately via `evaluateStepUp` / UTS.
+        authenticatedAt: Math.min(session.auth_time, session.issued_at),
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });

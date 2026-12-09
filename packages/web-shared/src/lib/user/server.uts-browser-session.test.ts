@@ -744,6 +744,41 @@ describe('account and SSO policy', () => {
     expect(result.user?.id).toBe(member.id);
     expect(result.ssoSourceOrganizationId).toBe(organization.id);
   });
+
+  test('a stepped-up SSO session anchors authenticatedAt to issued_at', async () => {
+    const owner = await insertTestUser();
+    const domain = `sso-${randomUUID().slice(0, 8)}.example`;
+    const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
+    const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
+    await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
+    await db
+      .update(organizations)
+      .set({ external_org_id: workOsOrganization })
+      .where(eq(organizations.id, organization.id));
+    const member = await insertTestUser({ google_user_email: `person@${domain}` });
+    const sso = { amr: ['sso'], sso_connection: 'conn_1', sso_organization: workOsOrganization };
+    const cookie = await signInThroughUts(member, sso);
+    const session = [...uts.sessions.values()].find(
+      candidate => candidate.subject === member.id
+    );
+    if (session === undefined) throw new Error('expected the member session');
+    const { auth_time: signedInAt, issued_at: issuedAt } = session;
+
+    requestWith(cookie);
+    const fresh = await getUserFromAuth({ adminOnly: false });
+    expect(fresh.user?.id).toBe(member.id);
+    expect(fresh.authenticatedAt).toBe(signedInAt);
+    expect(fresh.ssoSourceOrganizationId).toBe(organization.id);
+
+    // The in-place passkey step-up: `auth_time` stays, the handle's issuance is older.
+    session.issued_at = issuedAt - 3600;
+    session.amr = ['sso', 'passkey'];
+    resetBrowserSessionReadCacheForTest();
+    const steppedUp = await getUserFromAuth({ adminOnly: false });
+    expect(steppedUp.user?.id).toBe(member.id);
+    expect(steppedUp.authenticatedAt).toBe(issuedAt - 3600);
+    expect(steppedUp.ssoSourceOrganizationId).toBe(organization.id);
+  });
 });
 
 test('a verified UTS session retries a replica account miss without a second issuer read', async () => {

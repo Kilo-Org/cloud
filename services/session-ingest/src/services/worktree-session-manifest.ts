@@ -158,9 +158,43 @@ export async function findHostedSessionBinding(
 export async function findHostedShareIdentity(
   db: Pick<WorkerDb, 'select'>,
   params: { kiloUserId: string; kiloSessionId: string }
-): Promise<{ cloudAgentSessionId: string; organizationId: string | null } | null> {
-  const binding = await findHostedSessionBinding(db, params);
-  if (binding !== null) return binding;
+): Promise<{
+  cloudAgentSessionId: string;
+  organizationId: string | null;
+  /** The manifest workspace that names the chat, or null when only a legacy row carried it. */
+  worktreeId: string | null;
+} | null> {
+  const [worktree] = await db
+    .select({
+      worktreeId: cloud_agent_worktrees.worktree_id,
+      organizationId: cloud_agent_worktrees.organization_id,
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+          WHERE entry->>'sessionId' = ${params.kiloSessionId}
+        )`
+      )
+    )
+    .limit(1);
+  if (worktree !== undefined) {
+    const entry = readWorktreeSessionManifest(worktree.sessionManifest).entries.find(
+      item => item.sessionId === params.kiloSessionId
+    );
+    if (entry !== undefined) {
+      return {
+        cloudAgentSessionId: entry.cloudAgentSessionId,
+        organizationId: worktree.organizationId,
+        worktreeId: worktree.worktreeId,
+      };
+    }
+  }
   const [row] = await db
     .select({
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
@@ -176,7 +210,11 @@ export async function findHostedShareIdentity(
     )
     .limit(1);
   return row?.cloudAgentSessionId
-    ? { cloudAgentSessionId: row.cloudAgentSessionId, organizationId: row.organizationId }
+    ? {
+        cloudAgentSessionId: row.cloudAgentSessionId,
+        organizationId: row.organizationId,
+        worktreeId: null,
+      }
     : null;
 }
 

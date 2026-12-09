@@ -65,7 +65,7 @@ import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { applyMetadataChanges } from '../ingest/metadata';
 import { notifyUserSessionEvent } from '../session-events';
 import { resolveAccessibleKiloSession } from '../services/session-access';
-import { verifySessionShareToken } from '../services/session-share-token';
+import { signSessionShareToken, verifySessionShareToken } from '../services/session-share-token';
 import type * as SessionAccessModule from '../services/session-access';
 import type * as SessionEvents from '../session-events';
 
@@ -1204,12 +1204,22 @@ describe('api routes', () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     // No workspace manifest carries the chat; the legacy row still names its runtime id.
-    fns.selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
-      {
-        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
-        organizationId: null,
-      },
-    ]);
+    fns.selectResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: null,
+        },
+      ])
+      .mockResolvedValueOnce([{ id: 'ses_12345678901234567890123456' }])
+      .mockResolvedValueOnce([{ publicId: null }]);
+    fns.executeResult.mockImplementation(async query => {
+      if (!(query instanceof SQL)) return { rows: [] };
+      const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      return { rows: [{ public_id: generated.params[0] }] };
+    });
     vi.mocked(getSessionIngestDO).mockImplementation(() => {
       throw new Error('The ingest object must not be touched for a hosted share');
     });
@@ -1227,6 +1237,92 @@ describe('api routes', () => {
       sync_revision: 4,
     });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 when a standalone chat is deleted after share authorization', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const legacyRow = {
+      cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+    };
+    // The identity comes from the legacy row; the row is still there when authorization is
+    // recorded and gone by the time the share transaction locks it.
+    fns.selectResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([legacyRow])
+      .mockResolvedValueOnce([{ id: sessionId }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+
+    const response = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ include_new_messages: true }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ success: false, error: 'session_not_found' });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 when the workspace stops naming the chat after share authorization', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const worktree = {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      sessionManifest: [
+        {
+          sessionId,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          createdAt: '2026-08-19T10:00:00.000Z',
+        },
+      ],
+    };
+    fns.selectResult
+      .mockResolvedValueOnce([worktree])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      // The workspace row no longer names the chat (removed or deletion started).
+      .mockResolvedValueOnce([]);
+
+    const response = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ include_new_messages: true }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ success: false, error: 'session_not_found' });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('serves no public metadata for a token while a deleted session has no share row', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValue([]);
+    const token = await signSessionShareToken(makeTestEnv(), {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId: '11111111-1111-4111-8111-111111111111',
+      include_new_messages: true,
+      nativePublication: true,
+    });
+
+    const response = await makeApiApp().fetch(
+      new Request(`http://local/session/${encodeURIComponent(token)}/metadata`),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(404);
   });
 
   it('POST /session/:sessionId/share returns 413 before rotation for an oversized snapshot', async () => {
@@ -4892,11 +4988,12 @@ describe('api routes', () => {
       ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
     );
     let sharedPublicId: string | undefined;
-    fns.executeResult.mockImplementationOnce(async query => {
+    fns.executeResult.mockImplementation(async query => {
       if (!(query instanceof SQL)) {
         throw new Error('Expected share query');
       }
       const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       expect(generated.sql).not.toContain('COALESCE');
       sharedPublicId = generated.params[0] as string;
       return { rows: [{ public_id: sharedPublicId }] };
@@ -4943,6 +5040,7 @@ describe('api routes', () => {
           throw new Error('Expected share query');
         }
         const generated = new PgDialect().sqlToQuery(query);
+        if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
         const publicId = generated.params[0] as string;
         issuedPublicIds.push(publicId);
         return { rows: [{ public_id: publicId }] };
@@ -4988,7 +5086,8 @@ describe('api routes', () => {
         iat: Math.floor((firstIssuedAt.getTime() + 1000) / 1000),
         shared_at: firstIssuedAt.getTime() + 1000,
       });
-      expect(fns.executeResult).toHaveBeenCalledTimes(2);
+      // Two advisory retirement locks and two share UPDATEs.
+      expect(fns.executeResult).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
     }
@@ -5002,11 +5101,12 @@ describe('api routes', () => {
     vi.mocked(getSessionIngestDO).mockReturnValue(
       ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
     );
-    fns.executeResult.mockImplementationOnce(async query => {
+    fns.executeResult.mockImplementation(async query => {
       if (!(query instanceof SQL)) {
         throw new Error('Expected share query');
       }
       const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       expect(generated.sql).toContain('INNER JOIN "organizations"');
       expect(generated.sql).toMatch(/"organizations"\."deleted_at" is null/i);
       expect(generated.sql).toContain('"organization_memberships"."kilo_user_id" = $4');

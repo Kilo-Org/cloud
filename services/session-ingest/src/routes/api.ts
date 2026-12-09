@@ -1928,11 +1928,58 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
     throw error;
   }
 
+  // Whether a legacy row existed when the share was authorized. A rowless insert is valid only
+  // for a chat that never had one; a row that disappeared before this transaction means the
+  // session was deleted concurrently.
+  const legacyRowAtAuthorization = await db
+    .select({ id: cli_sessions_v2.session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(eq(cli_sessions_v2.session_id, parsed.data), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+    )
+    .limit(1);
+
   // Every share rotates `public_id`, which invalidates the predecessor even
   // while its signature is still valid. Snapshot links use the capture timestamp
   // as their signed cutoff and expiry origin.
   const sharedSession = await db
     .transaction(async tx => {
+      // Locks arrive in the deletion order: the retirement advisory lock first, then the
+      // workspace row, then session rows. A share and a delete can never deadlock.
+      await lockSessionRetirement(tx, kiloUserId, [parsed.data]);
+      const [retirement] = await tx
+        .select({ id: cli_session_retirements.session_id })
+        .from(cli_session_retirements)
+        .where(
+          and(
+            eq(cli_session_retirements.kilo_user_id, kiloUserId),
+            eq(cli_session_retirements.session_id, parsed.data)
+          )
+        )
+        .limit(1);
+      if (retirement !== undefined) return null;
+      if (hosted?.worktreeId != null) {
+        // The workspace identity is authoritative only while its row is live and still names the
+        // chat. A concurrent workspace deletion takes this row first.
+        const [worktree] = await tx
+          .select({ worktreeId: cloud_agent_worktrees.worktree_id })
+          .from(cloud_agent_worktrees)
+          .where(
+            and(
+              eq(cloud_agent_worktrees.worktree_id, hosted.worktreeId),
+              eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+              isNull(cloud_agent_worktrees.deletion_started_at),
+              isNull(cloud_agent_worktrees.deletion_completed_at),
+              sql`EXISTS (
+                SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+                WHERE entry->>'sessionId' = ${parsed.data}
+              )`
+            )
+          )
+          .limit(1)
+          .for('update');
+        if (worktree === undefined) return null;
+      }
       const [previous] = await tx
         .select({ publicId: cli_sessions_v2.public_id })
         .from(cli_sessions_v2)
@@ -1945,9 +1992,12 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         )
         .limit(1)
         .for('update');
-      if (!previous && !hosted) return null;
       if (!previous) {
-        if (!hosted) return null;
+        // A rowless insert is allowed only for a manifest-placed chat that never had a legacy
+        // row. A legacy identity, or a row seen at authorization, that is gone now means the
+        // session was deleted concurrently.
+        if (!hosted || hosted.worktreeId === null) return null;
+        if (legacyRowAtAuthorization[0] !== undefined) return null;
         // A rowless hosted session shares through the new table only.
         const [liveShared] = await tx
           .select({ publicId: shared_cloud_agent_sessions.public_id })

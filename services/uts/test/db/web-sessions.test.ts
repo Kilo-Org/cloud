@@ -119,6 +119,18 @@ async function issueWebCode(
   const verifier = token();
   const challenge = options.codeChallenge ?? sha256(verifier).toString('base64url');
   const scopes = options.scopes ?? [SCOPE];
+  // A code inherits the browser session's auth time in production (`bff/session-exchange.ts`
+  // passes `session.authTime`), so an organization that requires SSO can match the session's
+  // stored proof against it.
+  const authTime =
+    options.authTime ??
+    (
+      await owner.query<{ auth_time: Date }>(
+        'SELECT auth_time FROM uts.browser_sessions WHERE id = $1',
+        [browserSessionId]
+      )
+    ).rows[0]?.auth_time ??
+    new Date(Date.now() - 120_000);
   const outcome = await grants.issueCode({
     environment,
     codeHash: sha256(code),
@@ -130,7 +142,7 @@ async function issueWebCode(
     scopes,
     orgId: options.orgId ?? null,
     codeChallenge: challenge,
-    authTime: options.authTime ?? new Date(Date.now() - 120_000),
+    authTime,
     amr: ['oauth'],
   });
   expect(outcome).toMatchObject({ outcome: 'issued' });

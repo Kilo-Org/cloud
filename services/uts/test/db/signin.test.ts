@@ -1576,7 +1576,7 @@ describe('device grant', () => {
     const session = await browserSession(accountId);
     const organization = `org_${randomUUID()}`;
     await owner.query(
-      `UPDATE uts.browser_sessions SET sso_connection_id = $2, sso_organization_id = $3
+      `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3
        WHERE id = $1`,
       [session.id, `conn_${randomUUID()}`, organization]
     );

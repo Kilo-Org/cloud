@@ -161,12 +161,12 @@ export const awsUpdateInstructionsSchema = z
   .strict()
   .refine(
     value =>
-      value.updateAvailable && !value.requiresStagedMigration
+      value.updateAvailable && value.currentTemplateVersion >= 2 && value.latestTemplateVersion >= 2
         ? value.changeSetCommand !== undefined
         : value.changeSetCommand === undefined,
     {
       message:
-        'A Change Set command is emitted only for an available update that needs no staged migration',
+        'A Change Set command is emitted only for an available update that keeps both stacks on Template v2',
     }
   );
 export type AwsUpdateInstructions = z.infer<typeof awsUpdateInstructionsSchema>;

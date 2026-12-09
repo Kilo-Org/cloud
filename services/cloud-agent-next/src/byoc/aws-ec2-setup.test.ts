@@ -7,6 +7,7 @@ import {
   awsEc2SetupEnvelope,
   type AwsEc2SetupIntent,
 } from '@kilocode/worker-utils/aws-onboarding';
+import { awsUpdateInstructionsSchema } from '@kilocode/worker-utils/aws-onboarding-api';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import type { Env } from '../types.js';
@@ -569,6 +570,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const f = sealedConnectedFixture(1);
     const service = createAwsEc2SetupService(f.env);
     const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
     expect(result.updateAvailable).toBe(true);
     expect(result.currentTemplateVersion).toBe(1);
     expect(result.latestTemplateVersion).toBe(2);
@@ -580,6 +582,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const f = sealedConnectedFixture(1, { releaseTemplateVersion: 1 });
     const service = createAwsEc2SetupService(f.env);
     const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
     expect(result.currentHostAmiId).toBe(f.currentAmi);
     expect(result.latestHostAmiId).toBe(f.latestAmi);
     expect(result.updateAvailable).toBe(true);
@@ -591,6 +594,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const f = sealedConnectedFixture(2, { releaseTemplateVersion: 1 });
     const service = createAwsEc2SetupService(f.env);
     const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
     expect(result.currentTemplateVersion).toBe(2);
     expect(result.latestTemplateVersion).toBe(1);
     expect(result.requiresStagedMigration).toBe(false);
@@ -601,6 +605,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const f = sealedConnectedFixture(2);
     const service = createAwsEc2SetupService(f.env);
     const result = await service.updateInstructions(f.binding, f.envelope, f.roleArn);
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
     expect(result.updateAvailable).toBe(true);
     expect(result.currentTemplateVersion).toBe(2);
     expect(result.latestTemplateVersion).toBe(2);

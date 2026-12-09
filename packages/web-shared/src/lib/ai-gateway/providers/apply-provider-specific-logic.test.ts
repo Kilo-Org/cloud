@@ -1889,6 +1889,21 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     }
   );
 
+  it.each([
+    'meta/muse-ember-1.1',
+    'meta/muse-ember',
+    'meta/muse-spark-1.3',
+    'meta/muse-spark-1.3-contributor',
+    'meta/muse-wonder',
+    'meta/muse-glimmer-30b:batch',
+  ])('drops disabled Chat Completions reasoning for %s', async museModel => {
+    const body = await apply(makeDisabledChatRequest(museModel));
+
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body.model).toBe(museModel);
+  });
+
   it('matches the served model id case-insensitively', async () => {
     const body = await apply(makeDisabledChatRequest('Meta/Muse-Ember-1.1:FREE'));
 
@@ -2012,34 +2027,21 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
   });
 
   it.each([
-    {
-      name: 'another Muse model on OpenRouter',
-      provider: OPENROUTER,
-      model: 'meta/muse-spark-1.3',
-    },
-    {
-      name: 'the paid Muse Ember on OpenRouter',
-      provider: OPENROUTER,
-      model: 'meta/muse-ember-1.1',
-    },
     { name: 'another model on OpenRouter', provider: OPENROUTER, model: 'openai/gpt-5.6-sol' },
-    { name: 'the free Muse Ember on Vercel', provider: VERCEL_AI_GATEWAY, model },
+    { name: 'Muse on Vercel', provider: VERCEL_AI_GATEWAY, model },
     {
-      name: 'the free Muse Ember on a direct provider',
+      name: 'Muse on a direct provider',
       provider: { ...makeProvider(null), type: 'custom' as const },
       model,
     },
-  ])(
-    'leaves disabled reasoning unchanged for $name, outside the observed failure',
-    async ({ provider, model }) => {
-      const body = await apply(makeDisabledChatRequest(model), provider);
+  ])('leaves disabled reasoning unchanged for $name', async ({ provider, model }) => {
+    const body = await apply(makeDisabledChatRequest(model), provider);
 
-      expect(body).toMatchObject({
-        reasoning_effort: 'none',
-        reasoning: { effort: 'none', enabled: false },
-      });
-    }
-  );
+    expect(body).toMatchObject({
+      reasoning_effort: 'none',
+      reasoning: { effort: 'none', enabled: false },
+    });
+  });
 });
 
 describe('withIgnoredProviders', () => {

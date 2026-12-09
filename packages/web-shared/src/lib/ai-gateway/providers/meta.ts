@@ -4,17 +4,14 @@ export function isMuseModel(model: string) {
   return model.includes('muse-');
 }
 
-const MUSE_EMBER_1_1_FREE_ID = 'meta/muse-ember-1.1:free';
-
 /**
  * Muse reasoning is mandatory, and Meta rejects a request that disables it with HTTP 400
- * (https://dev.meta.ai/docs/reasoning). This is limited to the OpenRouter model that failed this
- * way. Only the disabling settings are dropped, so the model reasons at its default effort; valid
- * efforts and the settings that only hide reasoning (`reasoning.exclude`, `include_reasoning`) are
- * kept.
+ * (https://dev.meta.ai/docs/reasoning). Only the disabling settings are dropped, so the model
+ * reasons at its default effort; valid efforts and the settings that only hide reasoning
+ * (`reasoning.exclude`, `include_reasoning`) are kept.
  */
-export function dropMuseEmberFreeReasoningDisable(request: GatewayRequest) {
-  if (request.body.model?.toLowerCase() !== MUSE_EMBER_1_1_FREE_ID) {
+export function dropMuseReasoningDisable(request: GatewayRequest) {
+  if (!isMuseModel(request.body.model?.toLowerCase() ?? '')) {
     return;
   }
   switch (request.kind) {

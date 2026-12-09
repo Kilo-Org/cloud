@@ -55,7 +55,7 @@ type WorktreeDb = Pick<
   WorkerDb,
   'select' | 'insert' | 'update' | 'delete' | 'execute' | 'transaction'
 >;
-type WorktreeTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
+export type WorktreeTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
 type DeletedSessionRecord = {
   sessionId: string;

@@ -216,6 +216,38 @@ export function createInternalRoutes(
       waitUntil: promise => c.executionCtx.waitUntil(promise),
     });
 
+  /**
+   * The hosted lifecycle route also admits Session Ingest for the user rename and the journal
+   * delete it owns. Creating or advancing a hosted session would let a second workload replace
+   * the producer lease, so those two operations stay with the Cloud Agent control plane even
+   * though they share the route family.
+   */
+  const admitHostedLifecycleOperation = async (
+    c: C,
+    label: 'precreate' | 'advance_lease'
+  ): Promise<Response | null> => {
+    let workload: string | null = null;
+    const refusal = await internalReceiver.admitSts(c.req.raw, c.env, HOSTED_LIFECYCLE_ROUTE, {
+      waitUntil: promise => c.executionCtx.waitUntil(promise),
+      onStsVerified: verified => {
+        workload = verified;
+      },
+    });
+    if (refusal !== null) return refusal;
+    if (workload === 'cloud-agent-next') return null;
+    console.warn(
+      JSON.stringify({
+        event: 'session_sync_internal_refused',
+        route: label,
+        code: 'workload_not_allowed',
+      })
+    );
+    return Response.json(
+      { error: 'insufficient_scope', scope: HOSTED_LIFECYCLE_ROUTE.scope },
+      { status: 403, headers: { 'cache-control': 'no-store' } }
+    );
+  };
+
   routes.post('/users/:userID/erase', async c => {
     const refusal = await admit(c, USER_ERASE_ROUTE);
     if (refusal !== null) return refusal;
@@ -228,7 +260,7 @@ export function createInternalRoutes(
   });
 
   routes.post('/sessions/:id/precreate', async c => {
-    const refusal = await admit(c, HOSTED_LIFECYCLE_ROUTE);
+    const refusal = await admitHostedLifecycleOperation(c, 'precreate');
     if (refusal !== null) return refusal;
     const sessionID = sessionParam(c.req.param('id'));
     if (!sessionID.ok) return refuse('precreate', sessionID.error);
@@ -253,7 +285,7 @@ export function createInternalRoutes(
   });
 
   routes.post('/sessions/:id/advance-lease', async c => {
-    const refusal = await admit(c, HOSTED_LIFECYCLE_ROUTE);
+    const refusal = await admitHostedLifecycleOperation(c, 'advance_lease');
     if (refusal !== null) return refusal;
     const sessionID = sessionParam(c.req.param('id'));
     if (!sessionID.ok) return refuse('advance_lease', sessionID.error);

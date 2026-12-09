@@ -1360,3 +1360,127 @@ describe('wiped handle owner scope fallback', () => {
     ).resolves.toBeNull();
   });
 });
+
+describe('skipped restart lease bind recovery', () => {
+  it('resolves a stale cached pair through the sandbox and attaches the live epoch', async () => {
+    const scope = await createSharedScope(1);
+    const [creator] = scope.members;
+    if (!creator) throw new Error('Expected one scope member');
+    const fence = await currentFence(scope.sandbox);
+    // The restart's hello bind was skipped or failed, so the Session DO still caches the wrapper
+    // that ran before the restart.
+    await runInDurableObject(creator.stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+        allocationID: fence.allocationId,
+        wrapperInstanceID: 'wrapper_before_restart',
+        producerEpoch: 1,
+        incarnationSeq: 1,
+      });
+    });
+    // The Sandbox DO knows the live incarnation; its bind commits epoch 5 for it.
+    await runInDurableObject(scope.sandbox, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'ensureSessionSyncLeaseForSession'
+      ).mockResolvedValue({
+        kind: 'bound',
+        allocationID: fence.allocationId,
+        wrapperInstanceID: fence.wrapperInstanceId,
+        producerEpoch: 5,
+      });
+    });
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: creator.kiloId,
+      })
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      allocationID: fence.allocationId,
+      producerEpoch: 5,
+    });
+  });
+
+  it('denies an upload whose verified pair the sandbox has already replaced', async () => {
+    const scope = await createSharedScope(1);
+    const [creator] = scope.members;
+    if (!creator) throw new Error('Expected one scope member');
+    const fence = await currentFence(scope.sandbox);
+    await runInDurableObject(creator.stub, (_instance, state) => {
+      state.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
+        allocationID: fence.allocationId,
+        wrapperInstanceID: 'wrapper_before_restart',
+        producerEpoch: 1,
+        incarnationSeq: 1,
+      });
+    });
+    await runInDurableObject(scope.sandbox, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'ensureSessionSyncLeaseForSession'
+      ).mockResolvedValue({
+        kind: 'bound',
+        allocationID: fence.allocationId,
+        wrapperInstanceID: 'wrapper_after_restart',
+        producerEpoch: 5,
+      });
+    });
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: creator.kiloId,
+      })
+    ).resolves.toBeNull();
+  });
+});
+
+describe('explicit Session Sync upload intent', () => {
+  it('reads and binds a lease only for the Session Sync upload intent', async () => {
+    const scope = await createSharedScope(1);
+    const [creator] = scope.members;
+    if (!creator) throw new Error('Expected one scope member');
+    const fence = await currentFence(scope.sandbox);
+    const bind = vi.fn().mockResolvedValue({
+      kind: 'bound',
+      allocationID: fence.allocationId,
+      wrapperInstanceID: fence.wrapperInstanceId,
+      producerEpoch: 3,
+    });
+    await runInDurableObject(scope.sandbox, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'ensureSessionSyncLeaseForSession'
+      ).mockImplementation(bind);
+    });
+
+    // Legacy Session Ingest and root export grants never present a Session Sync upload intent.
+    const legacy = await creator.stub.resolveRuntimeCredentialProxyGrant(
+      creator.handle,
+      scope.origin,
+      'ingest-binding',
+      false
+    );
+    expect(legacy).not.toBeNull();
+    expect(legacy).not.toHaveProperty('hostedProducer');
+    expect(bind).not.toHaveBeenCalled();
+
+    const upload = await creator.stub.resolveRuntimeCredentialProxyGrant(
+      creator.handle,
+      scope.origin,
+      'ingest-binding',
+      false,
+      creator.kiloId,
+      'session-sync'
+    );
+    expect(upload).toMatchObject({
+      hostedProducer: { allocationID: fence.allocationId, producerEpoch: 3 },
+    });
+    expect(bind).toHaveBeenCalledOnce();
+  });
+});

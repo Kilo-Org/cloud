@@ -69,8 +69,17 @@ export function mergeWorktreeSessionManifest(
   });
 }
 
-/** Totals the backfill reports. `failed` counts rows that need an operator before rollout. */
-export type HostedReconciliationOutcome = 'created' | 'adopted' | 'already_hosted' | 'failed';
+/**
+ * Totals the backfill reports. `failed` counts rows that need an operator before rollout.
+ * `skipped_deleted` is a root that disappeared between the scan and the Session Sync call: its
+ * deletion won, so it is not an adoption failure.
+ */
+export type HostedReconciliationOutcome =
+  | 'created'
+  | 'adopted'
+  | 'already_hosted'
+  | 'skipped_deleted'
+  | 'failed';
 
 /**
  * Classifies one precreate answer. An identity replay reports neither `created` nor `adopted`; a
@@ -91,12 +100,21 @@ export type HostedReconciliationSummary = {
   created: number;
   adopted: number;
   alreadyHosted: number;
+  skippedDeleted: number;
   failed: number;
   failures: Record<string, number>;
 };
 
 export function emptyReconciliationSummary(): HostedReconciliationSummary {
-  return { scanned: 0, created: 0, adopted: 0, alreadyHosted: 0, failed: 0, failures: {} };
+  return {
+    scanned: 0,
+    created: 0,
+    adopted: 0,
+    alreadyHosted: 0,
+    skippedDeleted: 0,
+    failed: 0,
+    failures: {},
+  };
 }
 
 export function summarizeHostedReconciliation(
@@ -108,10 +126,113 @@ export function summarizeHostedReconciliation(
   if (outcome === 'created') summary.created += 1;
   else if (outcome === 'adopted') summary.adopted += 1;
   else if (outcome === 'already_hosted') summary.alreadyHosted += 1;
+  else if (outcome === 'skipped_deleted') summary.skippedDeleted += 1;
   else {
     summary.failed += 1;
     const code = failureCode ?? 'unknown';
     summary.failures[code] = (summary.failures[code] ?? 0) + 1;
+  }
+}
+
+/** Whether a PostgreSQL root still exists and its workspace is not being deleted. */
+export type HostedRootLiveness = 'live' | 'deleted';
+
+export type HostedPrecreateAnswer =
+  | { ok: true; created: boolean; adopted: boolean }
+  | { ok: false; code: string; authRefused?: boolean };
+
+/**
+ * Reconciles one PostgreSQL-verified hosted root, coordinated with the root's lifetime.
+ *
+ * A deletion can commit between the scan and the Session Sync call. The pre-check skips a root
+ * that is already gone, and the post-check removes a hosted row this call created or adopted, so
+ * a deleted workspace never keeps a hosted transcript and summary. A refusal for a root that is
+ * still live stays a failure: an operator must look at it.
+ */
+export async function reconcileHostedRoot(input: {
+  sessionId: string;
+  cloudAgentSessionId: string;
+  readLiveness: () => Promise<HostedRootLiveness>;
+  precreate: () => Promise<HostedPrecreateAnswer>;
+  deleteHosted: () => Promise<{ ok: boolean; code?: string }>;
+}): Promise<{ outcome: HostedReconciliationOutcome; failureCode?: string }> {
+  if ((await input.readLiveness()) === 'deleted') return { outcome: 'skipped_deleted' };
+  const answer = await input.precreate();
+  if (!answer.ok) {
+    if (answer.authRefused) return { outcome: 'failed', failureCode: answer.code };
+    if ((await input.readLiveness()) === 'deleted') return { outcome: 'skipped_deleted' };
+    return { outcome: 'failed', failureCode: answer.code };
+  }
+  const classified = classifyHostedPrecreate({
+    ok: true,
+    value: { created: answer.created, adopted: answer.adopted },
+  });
+  if ((await input.readLiveness()) === 'deleted') {
+    const removed = await input.deleteHosted();
+    if (!removed.ok) {
+      return { outcome: 'failed', failureCode: `deletion_compensation_failed:${removed.code}` };
+    }
+    return { outcome: 'skipped_deleted' };
+  }
+  return classified;
+}
+
+/** One row of the Session Sync reconciliation scan. */
+export type HostedRootCandidate = {
+  sessionId: string;
+  kiloUserId: string;
+  organizationId: string | null;
+  cloudAgentSessionId: string;
+};
+
+export type HostedRootCursor = { sessionId: string; kiloUserId: string };
+
+export type HostedReconciliationStop = 'complete' | 'max_rows' | 'auth_refused';
+
+export type HostedReconciliationRun = {
+  summary: HostedReconciliationSummary;
+  /** The last processed row; pass it back as `startAfter` to resume. */
+  nextCursor: HostedRootCursor | null;
+  stop: HostedReconciliationStop;
+};
+
+/**
+ * Runs the reconciliation scan with an optional row bound and a resumable cursor. A credential
+ * refusal stops the run before the refused row, so a rerun with a fresh token retries exactly that
+ * row. The caller owns the PostgreSQL page read and the Session Sync call.
+ */
+export async function runHostedReconciliation(input: {
+  batchSize: number;
+  maxRows?: number;
+  startAfter?: HostedRootCursor | null;
+  readPage: (after: HostedRootCursor | null, limit: number) => Promise<HostedRootCandidate[]>;
+  reconcile: (
+    root: HostedRootCandidate
+  ) => Promise<{
+    outcome: HostedReconciliationOutcome;
+    failureCode?: string;
+    authRefused?: boolean;
+  }>;
+}): Promise<HostedReconciliationRun> {
+  const summary = emptyReconciliationSummary();
+  let cursor = input.startAfter ?? null;
+  let processed = 0;
+  for (;;) {
+    const page = await input.readPage(cursor, input.batchSize);
+    if (page.length === 0) return { summary, nextCursor: cursor, stop: 'complete' };
+    for (const root of page) {
+      if (input.maxRows !== undefined && processed >= input.maxRows) {
+        return { summary, nextCursor: cursor, stop: 'max_rows' };
+      }
+      const result = await input.reconcile(root);
+      if (result.authRefused) return { summary, nextCursor: cursor, stop: 'auth_refused' };
+      summarizeHostedReconciliation(summary, result.outcome, result.failureCode);
+      processed += 1;
+      cursor = { sessionId: root.sessionId, kiloUserId: root.kiloUserId };
+    }
+    if (input.maxRows !== undefined && processed >= input.maxRows) {
+      return { summary, nextCursor: cursor, stop: 'max_rows' };
+    }
   }
 }
 

@@ -13,6 +13,10 @@ import {
 } from './session-delete-serialization';
 import { removeWorkspaceSessionTabs } from './hosted-workspace-session';
 import { lockSessionRetirement } from './session-row';
+import {
+  lockWorktreeManifests,
+  removeDeletedSessionsFromManifests,
+} from './worktree-session-manifest';
 import { canCreateCliSessionForUser } from './user-session-admission';
 
 function readPersonalSessionTree(
@@ -235,6 +239,7 @@ type DeletedSessionRow = Pick<
   | 'parent_session_id'
   | 'organization_id'
   | 'cloud_agent_session_id'
+  | 'cloud_agent_worktree_id'
   | 'git_url'
   | 'git_branch'
   | 'created_on_platform'
@@ -295,46 +300,85 @@ export function commitPersonalSessionErase(
           .limit(1);
         if (remaining) throw new SessionDeleteRaceError();
       }
-      const completed = await tx
-        .update(operation_ledgers)
-        .set({ status: 'completed', outcome_code: 'ok', settled_at: sql`now()` })
-        .where(
-          and(
-            eq(operation_ledgers.id, intent.id),
-            inArray(operation_ledgers.status, ['admitted', 'reconcile_pending'])
-          )
-        )
-        .returning({ id: operation_ledgers.id });
-      if (completed.length === 0) throw new SessionDeleteRaceError();
+      // The ledger settles only after Session Sync accepts the tombstone, so a retry or the
+      // background reconciliation can still finish a hosted transcript the commit did not reach.
     }
     if (tree.kind === 'not_found') return { kind: 'deleted', ids: [], rows: [] };
-    const rows = await tx
-      .delete(cli_sessions_v2)
-      .where(
-        and(
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-          sql`${cli_sessions_v2.session_id} = ANY(${sql.param(tree.ids)}::text[])`
-        )
-      )
-      .returning({
-        session_id: cli_sessions_v2.session_id,
-        parent_session_id: cli_sessions_v2.parent_session_id,
-        cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
-        organization_id: cli_sessions_v2.organization_id,
-        cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
-        git_url: cli_sessions_v2.git_url,
-        git_branch: cli_sessions_v2.git_branch,
-        created_on_platform: cli_sessions_v2.created_on_platform,
-      });
+    const owned = and(
+      eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+      sql`${cli_sessions_v2.session_id} = ANY(${sql.param(tree.ids)}::text[])`
+    );
+    // The workspace manifest is written under the workspace row lock. Take it before any
+    // ownership row lock, the order every create and delete path uses.
+    const worktrees = await tx
+      .select({
+        worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      })
+      .from(cli_sessions_v2)
+      .where(owned);
+    await lockWorktreeManifests(
+      tx,
+      worktrees.flatMap(row => (row.worktreeId === null ? [] : [row.worktreeId]))
+    );
+    const rows = await tx.delete(cli_sessions_v2).where(owned).returning({
+      session_id: cli_sessions_v2.session_id,
+      parent_session_id: cli_sessions_v2.parent_session_id,
+      organization_id: cli_sessions_v2.organization_id,
+      cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+      cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+      git_url: cli_sessions_v2.git_url,
+      git_branch: cli_sessions_v2.git_branch,
+      created_on_platform: cli_sessions_v2.created_on_platform,
+    });
     for (const row of rows) await removeWorkspaceSessionTabs(tx, kiloUserId, row);
-    if (expectedCloudSessionId === undefined) {
-      await tx.execute(sql`
-        INSERT INTO ${cli_session_retirements}
-          (kilo_user_id, session_id, erase_root_session_id, erase_after)
-        SELECT ${kiloUserId}, id, ${sessionId}, now()
-        FROM unnest(${sql.param(tree.ids)}::text[]) AS sessions(id)
-      `);
-    }
+    await removeDeletedSessionsFromManifests(tx, rows);
+    await tx.execute(sql`
+      INSERT INTO ${cli_session_retirements}
+        (kilo_user_id, session_id, erase_root_session_id, erase_after)
+      SELECT ${kiloUserId}, id, ${sessionId}, now()
+      FROM unnest(${sql.param(tree.ids)}::text[]) AS sessions(id)
+      ON CONFLICT (kilo_user_id, session_id) DO UPDATE
+      SET erase_root_session_id = excluded.erase_root_session_id,
+          erase_after = excluded.erase_after
+    `);
     return { kind: 'deleted', ids: tree.ids, rows } as const;
   });
+}
+
+/**
+ * Settles a managed personal delete after Session Sync accepted the tombstone. The commit leaves
+ * the ledger open on purpose: a failed tombstone keeps the row eligible for the background
+ * reconciliation, which re-runs the erase and finishes the hosted delete.
+ */
+export async function settleManagedPersonalSessionErase(
+  db: WorkerDb,
+  identity: {
+    kiloUserId: string;
+    sessionId: string;
+    cloudAgentSessionId: string;
+  }
+): Promise<void> {
+  const ledger = operation_ledgers;
+  const owned = and(
+    eq(ledger.kilo_user_id, identity.kiloUserId),
+    eq(ledger.domain, 'session'),
+    eq(ledger.intent, 'delete_managed_personal_session'),
+    isNull(ledger.organization_id),
+    eq(ledger.operation_key, identity.sessionId),
+    eq(ledger.resource_key, identity.cloudAgentSessionId)
+  );
+  const completed = await db
+    .update(ledger)
+    .set({ status: 'completed', outcome_code: 'ok', settled_at: sql`now()` })
+    .where(and(owned, inArray(ledger.status, ['admitted', 'reconcile_pending'])))
+    .returning({ id: ledger.id });
+  if (completed.length > 0) return;
+  // A repeated authorized erase after the first settle is a no-op, not a race.
+  const [existing] = await db
+    .select({ status: ledger.status })
+    .from(ledger)
+    .where(owned)
+    .limit(1);
+  if (existing?.status === 'completed') return;
+  throw new SessionDeleteRaceError();
 }

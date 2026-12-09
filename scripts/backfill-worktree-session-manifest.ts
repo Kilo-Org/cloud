@@ -30,6 +30,12 @@
  *   --skip-session-sync     Skip the Session Sync reconciliation (PostgreSQL only).
  *   --report <path>         Also write the JSON report to this file.
  *   --verbose               Name each unresolved row on stderr.
+ *   --session-sync-max-rows <n>     Process at most n roots, then report a resume cursor.
+ *   --session-sync-start-after <json> Resume after {"sessionId":"...","kiloUserId":"..."}.
+ *
+ * A Session Sync token expires. A run that stops at its row bound, or on an authorization
+ * refusal, prints the last processed row as `sessionSync.nextCursor` and exits non-zero; rerun
+ * with `--session-sync-start-after` and a fresh token to continue exactly there.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -43,17 +49,17 @@ import {
 } from '@kilocode/db/schema';
 import {
   backfillWorktreeSessionManifest,
-  classifyHostedPrecreate,
-  emptyReconciliationSummary,
-  summarizeHostedReconciliation,
-  type HostedReconciliationSummary,
+  reconcileHostedRoot,
+  runHostedReconciliation,
+  type HostedReconciliationRun,
+  type HostedRootLiveness,
 } from '@kilocode/db/worktree-session-manifest-backfill';
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClient,
 } from '@kilocode/worker-utils/session-sync-internal-client';
 import type { SessionSyncPrincipal } from '@kilocode/worker-utils/session-sync-internal-contract';
-import { and, asc, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 
 function loadEnvFile(path: string) {
   if (!existsSync(path)) return;
@@ -78,7 +84,7 @@ if (args.includes('--help') || args.includes('-h')) {
   console.log(
     readFileSync(new URL(import.meta.url), 'utf8')
       .split('\n')
-      .slice(0, 32)
+      .slice(0, 42)
       .join('\n')
   );
   process.exit(0);
@@ -94,6 +100,39 @@ const reportPath = getArg(args, '--report');
 const runManifest = !args.includes('--skip-manifest');
 const runShared = !args.includes('--skip-shared');
 const runSessionSync = !args.includes('--skip-session-sync');
+const sessionSyncStartAfter = parseCursor(getArg(args, '--session-sync-start-after'));
+const maxRowsValue = getArg(args, '--session-sync-max-rows');
+const sessionSyncMaxRows = maxRowsValue === undefined ? undefined : Number(maxRowsValue);
+if (
+  sessionSyncMaxRows !== undefined &&
+  (!Number.isInteger(sessionSyncMaxRows) || sessionSyncMaxRows < 1)
+) {
+  throw new Error('--session-sync-max-rows must be a positive integer');
+}
+
+/** A resume cursor is the JSON form of the last processed row. */
+function parseCursor(value: string | undefined): RootCursor {
+  if (value === undefined) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error(
+      '--session-sync-start-after must be JSON: {"sessionId":"...","kiloUserId":"..."}'
+    );
+  }
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    typeof (parsed as { sessionId?: unknown }).sessionId !== 'string' ||
+    typeof (parsed as { kiloUserId?: unknown }).kiloUserId !== 'string'
+  ) {
+    throw new Error(
+      '--session-sync-start-after must be JSON: {"sessionId":"...","kiloUserId":"..."}'
+    );
+  }
+  return parsed as RootCursor;
+}
 
 loadEnvFile(resolve(process.cwd(), '.env.local'));
 loadEnvFile(resolve(process.cwd(), '.env'));
@@ -241,14 +280,47 @@ async function backfillSharedSessions(
   return summary;
 }
 
+async function readRootLiveness(
+  db: ReturnType<typeof createDrizzleClient>['db'],
+  root: { sessionId: string; kiloUserId: string; cloudAgentSessionId: string }
+): Promise<HostedRootLiveness> {
+  const [live] = await db
+    .select({
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      parentSessionId: cli_sessions_v2.parent_session_id,
+      deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+      deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
+    })
+    .from(cli_sessions_v2)
+    .leftJoin(
+      cloud_agent_worktrees,
+      eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id)
+    )
+    .where(
+      and(
+        eq(cli_sessions_v2.session_id, root.sessionId),
+        eq(cli_sessions_v2.kilo_user_id, root.kiloUserId)
+      )
+    )
+    .limit(1);
+  if (
+    !live ||
+    live.parentSessionId !== null ||
+    live.cloudAgentSessionId !== root.cloudAgentSessionId
+  ) {
+    return 'deleted';
+  }
+  if (live.deletionStartedAt != null || live.deletionCompletedAt != null) return 'deleted';
+  return 'live';
+}
+
 async function reconcileSessionSync(
   db: ReturnType<typeof createDrizzleClient>['db'],
-  client: SessionSyncInternalClient
-): Promise<HostedReconciliationSummary> {
-  const summary = emptyReconciliationSummary();
-  let cursor: RootCursor = null;
-  for (;;) {
-    const condition = keysetCondition(cursor);
+  client: SessionSyncInternalClient,
+  options: { startAfter: RootCursor; maxRows?: number }
+): Promise<HostedReconciliationRun> {
+  const details = new Map<string, RootRow>();
+  const readPage = async (after: RootCursor, limit: number) => {
     const rows = await db
       .select({
         sessionId: cli_sessions_v2.session_id,
@@ -261,27 +333,17 @@ async function reconcileSessionSync(
       })
       .from(cli_sessions_v2)
       .where(
-        condition === undefined
-          ? and(
-              isNotNull(cli_sessions_v2.cloud_agent_session_id),
-              isNull(cli_sessions_v2.parent_session_id)
-            )
-          : and(
-              isNotNull(cli_sessions_v2.cloud_agent_session_id),
-              isNull(cli_sessions_v2.parent_session_id),
-              condition
-            )
+        and(
+          isNotNull(cli_sessions_v2.cloud_agent_session_id),
+          isNull(cli_sessions_v2.parent_session_id),
+          keysetCondition(after)
+        )
       )
       .orderBy(asc(cli_sessions_v2.session_id), asc(cli_sessions_v2.kilo_user_id))
-      .limit(batchSize);
-    if (rows.length === 0) break;
-    const last = rows[rows.length - 1];
-    if (last === undefined) break;
-    cursor = { sessionId: last.sessionId, kiloUserId: last.kiloUserId };
-
-    for (const row of rows) {
-      if (row.cloudAgentSessionId === null) continue;
-      const root: RootRow = {
+      .limit(limit);
+    return rows.flatMap(row => {
+      if (row.cloudAgentSessionId === null) return [];
+      details.set(row.sessionId, {
         sessionId: row.sessionId,
         kiloUserId: row.kiloUserId,
         organizationId: row.organizationId,
@@ -289,40 +351,78 @@ async function reconcileSessionSync(
         title: row.title,
         createdOnPlatform: row.createdOnPlatform,
         lastActivityAt: row.lastActivityAt,
-      };
-      const activityAt = root.lastActivityAt === null ? undefined : Date.parse(root.lastActivityAt);
-      const result = await client.precreateHostedSession(root.sessionId, {
-        version: 1,
-        principal: principalFor(root),
-        cloudAgentSessionId: root.cloudAgentSessionId,
-        ...(root.title ? { title: root.title } : {}),
-        createdOnPlatform: root.createdOnPlatform,
-        ...(activityAt === undefined || !Number.isFinite(activityAt)
-          ? {}
-          : { lastActivityAt: Math.max(0, activityAt) }),
-        // A PostgreSQL-verified root may have uploaded native history as an idle session before
-        // this cutover. Adoption is permitted only here, and only for a matching local row. No
-        // allocation is named: an already hosted identity answers as such and keeps its lease.
-        adoptExisting: true,
       });
-      const classified = classifyHostedPrecreate(
-        result.ok
-          ? { ok: true, value: { created: result.value.created, adopted: result.value.adopted } }
-          : {
-              ok: false,
-              code: result.status === null ? result.code : `${result.status}:${result.code}`,
-            }
-      );
-      if (classified.outcome === 'failed' && verbose) {
-        console.error(
-          `session ${root.cloudAgentSessionId}: ${classified.failureCode ?? 'unknown'}`
-        );
+      return [
+        {
+          sessionId: row.sessionId,
+          kiloUserId: row.kiloUserId,
+          organizationId: row.organizationId,
+          cloudAgentSessionId: row.cloudAgentSessionId,
+        },
+      ];
+    });
+  };
+
+  return runHostedReconciliation({
+    batchSize,
+    ...(options.maxRows === undefined ? {} : { maxRows: options.maxRows }),
+    startAfter: options.startAfter,
+    readPage,
+    reconcile: async candidate => {
+      const root = details.get(candidate.sessionId);
+      if (root === undefined) return { outcome: 'failed', failureCode: 'details_missing' };
+      const activityAt = root.lastActivityAt === null ? undefined : Date.parse(root.lastActivityAt);
+      let authRefused = false;
+      const result = await reconcileHostedRoot({
+        ...candidate,
+        readLiveness: () => readRootLiveness(db, candidate),
+        precreate: async () => {
+          const answer = await client.precreateHostedSession(root.sessionId, {
+            version: 1,
+            principal: principalFor(root),
+            cloudAgentSessionId: root.cloudAgentSessionId,
+            ...(root.title ? { title: root.title } : {}),
+            createdOnPlatform: root.createdOnPlatform,
+            ...(activityAt === undefined || !Number.isFinite(activityAt)
+              ? {}
+              : { lastActivityAt: Math.max(0, activityAt) }),
+            // A PostgreSQL-verified root may have uploaded native history as an idle session
+            // before this cutover. Adoption is permitted only here, and only for a matching local
+            // row. No allocation is named: an already hosted identity answers as such and keeps
+            // its lease.
+            adoptExisting: true,
+          });
+          if (answer.ok) {
+            return {
+              ok: true,
+              created: answer.value.created,
+              adopted: answer.value.adopted,
+            };
+          }
+          const code = answer.status === null ? answer.code : `${answer.status}:${answer.code}`;
+          authRefused = answer.status === 401 || answer.status === 403;
+          return { ok: false, code, ...(authRefused ? { authRefused: true } : {}) };
+        },
+        deleteHosted: async () => {
+          const removal = await client.deleteHostedSession(root.sessionId, {
+            version: 1,
+            principal: principalFor(root),
+            cleanup: { mode: 'authorized_journal', cloudAgentSessionId: root.cloudAgentSessionId },
+          });
+          return removal.ok
+            ? { ok: true }
+            : {
+                ok: false,
+                code: removal.status === null ? removal.code : `${removal.status}:${removal.code}`,
+              };
+        },
+      });
+      if (result.outcome === 'failed' && verbose) {
+        console.error(`session ${root.cloudAgentSessionId}: ${result.failureCode ?? 'unknown'}`);
       }
-      summarizeHostedReconciliation(summary, classified.outcome, classified.failureCode);
-    }
-    if (rows.length < batchSize) break;
-  }
-  return summary;
+      return { ...result, ...(authRefused ? { authRefused: true } : {}) };
+    },
+  });
 }
 
 async function main(): Promise<void> {
@@ -342,7 +442,21 @@ async function main(): Promise<void> {
       dryRun,
       manifest: runManifest ? await backfillManifests(client.db) : null,
       sharedSessions: runShared ? await backfillSharedSessions(client.db) : null,
-      sessionSync: sessionSync === null ? null : await reconcileSessionSync(client.db, sessionSync),
+      sessionSync:
+        sessionSync === null
+          ? null
+          : await (async () => {
+              const run = await reconcileSessionSync(client.db, sessionSync, {
+                startAfter: sessionSyncStartAfter,
+                ...(sessionSyncMaxRows === undefined ? {} : { maxRows: sessionSyncMaxRows }),
+              });
+              return {
+                ...run.summary,
+                nextCursor: run.nextCursor,
+                stop: run.stop,
+                complete: run.stop === 'complete',
+              };
+            })(),
     };
   } finally {
     await client.pool.end();
@@ -351,8 +465,21 @@ async function main(): Promise<void> {
   console.log(json);
   if (reportPath !== undefined) writeFileSync(resolve(process.cwd(), reportPath), `${json}\n`);
 
-  const sessionSync = report.sessionSync as HostedReconciliationSummary | null;
+  const sessionSync = report.sessionSync as
+    | (HostedReconciliationRun['summary'] & {
+        nextCursor: RootCursor;
+        stop: HostedReconciliationRun['stop'];
+        complete: boolean;
+      })
+    | null;
   const manifest = report.manifest as ManifestSummary | null;
+  if (sessionSync !== null && !sessionSync.complete) {
+    console.error(
+      `Session Sync reconciliation stopped early (${sessionSync.stop}); resume with ` +
+        `--session-sync-start-after '${JSON.stringify(sessionSync.nextCursor)}'.`
+    );
+    process.exitCode = 1;
+  }
   if ((sessionSync?.failed ?? 0) > 0 || (manifest?.unresolved ?? 0) > 0) {
     console.error('Backfill left unresolved rows; the read cutover is gated on a clean report.');
     process.exitCode = 1;

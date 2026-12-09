@@ -205,17 +205,18 @@ export function uploadLeaseOwner(input: {
   return { kind: 'sibling', cloudAgentSessionId: member.cloudAgentSessionId };
 }
 
-/** Classifies a verified read for an upload: attach, omit for a non-hosted session, or deny. */
+/** Classifies a verified read for an upload: attach, omit for a non-hosted session, or resolve. */
 export type UploadLeaseAction =
   | { kind: 'attach'; producerEpoch: number }
   | { kind: 'omit' }
-  | { kind: 'deny' }
   | { kind: 'ensure' };
 
 export function uploadLeaseAction(read: HostedLeaseRead): UploadLeaseAction {
   if (read.kind === 'bound') return { kind: 'attach', producerEpoch: read.producerEpoch };
   if (read.kind === 'not_hosted') return { kind: 'omit' };
-  if (read.kind === 'stale') return { kind: 'deny' };
+  // A cached pair from another incarnation is not a decision: the restart bind may have been
+  // skipped or failed. The Sandbox DO resolves its current incarnation, and only a matching
+  // answer attaches; an answer for a different pair denies the stale caller there.
   return { kind: 'ensure' };
 }
 

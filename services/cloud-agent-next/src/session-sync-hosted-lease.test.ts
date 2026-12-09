@@ -206,14 +206,35 @@ describe('upload lease ownership', () => {
     ).toEqual({ kind: 'descendant' });
   });
 
-  it('maps a verified read to attach, omit, deny or ensure', () => {
+  it('maps a verified read to attach, omit or ensure', () => {
     expect(uploadLeaseAction({ kind: 'bound', producerEpoch: 4 })).toEqual({
       kind: 'attach',
       producerEpoch: 4,
     });
     expect(uploadLeaseAction({ kind: 'not_hosted' })).toEqual({ kind: 'omit' });
-    expect(uploadLeaseAction({ kind: 'stale' })).toEqual({ kind: 'deny' });
+    // A pair from another incarnation is resolved against the Sandbox DO's current incarnation:
+    // a restart may have skipped or failed its bind, so the cache alone cannot deny the upload.
+    expect(uploadLeaseAction({ kind: 'stale' })).toEqual({ kind: 'ensure' });
     expect(uploadLeaseAction({ kind: 'none' })).toEqual({ kind: 'ensure' });
+  });
+
+  it('recovers a skipped restart bind without another restart and denies only an old caller', () => {
+    // The cached lease still names W1 while the live wrapper is W2 at epoch 2.
+    expect(uploadLeaseAction({ kind: 'stale' })).toEqual({ kind: 'ensure' });
+    expect(
+      uploadLeaseFromBind({
+        verified: W2,
+        result: { kind: 'bound', ...W2, producerEpoch: 2 },
+        leaseConfigured: true,
+      })
+    ).toEqual({ kind: 'attach', producerEpoch: 2 });
+    expect(
+      uploadLeaseFromBind({
+        verified: W1,
+        result: { kind: 'bound', ...W2, producerEpoch: 2 },
+        leaseConfigured: true,
+      })
+    ).toEqual({ kind: 'deny' });
   });
 });
 

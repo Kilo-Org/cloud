@@ -82,6 +82,7 @@ import {
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
 import { agentSandboxProviderSchema, type Env, type SandboxId } from '../types.js';
+import { precreateHostedSession } from '../session-sync-hosted-lifecycle.js';
 import {
   getControlPlaneCredentialContainment,
   DEVCONTAINER_RETIRED_MESSAGE,
@@ -3007,7 +3008,7 @@ export async function createSessionWithLedger(
     case 'admitted':
       return executeLedgerCreate(effectiveInput, ctx, options, db, admission.row, 'new');
     case 'duplicate_settled':
-      return replaySettledCreate(admission.row, effectiveInput, ctx, options);
+      return replaySettledCreate(db, admission.row, effectiveInput, ctx, options);
     case 'duplicate_in_flight':
     case 'duplicate_reconcile_in_progress':
       throw creationInProgressError();
@@ -3017,7 +3018,42 @@ export async function createSessionWithLedger(
   }
 }
 
+/**
+ * Replays the idempotent, allocation-free precreate for a create the ledger already settled.
+ *
+ * The first attempt runs in the Session DO's registration as a background call, so a failure there
+ * never fails the create and a later replay would otherwise never try again. The precreate names
+ * no allocation and reports an existing identity as hosted, so replaying it is safe.
+ */
+async function replayHostedPrecreate(
+  db: WorkerDb,
+  ctx: SessionRegistrationContext,
+  ids: Pick<LedgerSessionCreateResult, 'cloudAgentSessionId' | 'kiloSessionId'>
+): Promise<void> {
+  const ownership = await findCliSessionOwnershipRow(db, ctx.userId, ids.kiloSessionId);
+  if (
+    !ownership ||
+    ownership.parentSessionId !== null ||
+    ownership.cloudAgentSessionId !== ids.cloudAgentSessionId
+  ) {
+    return;
+  }
+  try {
+    await precreateHostedSession(ctx.env, ctx.executionCtx, {
+      kiloSessionId: ids.kiloSessionId,
+      cloudAgentSessionId: ids.cloudAgentSessionId,
+      userId: ctx.userId,
+      organizationId: ownership.organizationId,
+      ...(ownership.createdOnPlatform ? { createdOnPlatform: ownership.createdOnPlatform } : {}),
+      ...(ownership.title ? { title: ownership.title } : {}),
+    });
+  } catch {
+    // The create is already settled; the backfill remains the reconciliation owner.
+  }
+}
+
 async function replaySettledCreate(
+  db: WorkerDb,
   row: OperationLedgerRow,
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
@@ -3042,6 +3078,7 @@ async function replaySettledCreate(
   }
   const initialMessage = canonicalInitialMessage(row);
   const worktreeId = recordedChildWorktreeId(row, ids.cloudAgentSessionId);
+  await replayHostedPrecreate(db, ctx, ids);
   await recordParentChildSession(input, ctx, {
     cloudAgentSessionId: ids.cloudAgentSessionId,
     ...(initialMessage === undefined ? {} : { initialMessageId: initialMessage.messageId }),
@@ -3198,6 +3235,9 @@ async function findCliSessionOwnershipRow(
   cloudAgentSessionScopeId: string | null;
   organizationId: string | null;
   worktreeId: string | null;
+  parentSessionId: string | null;
+  title: string | null;
+  createdOnPlatform: string;
 } | null> {
   const [row] = await db
     .select({
@@ -3206,6 +3246,9 @@ async function findCliSessionOwnershipRow(
       cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
       organizationId: cli_sessions_v2.organization_id,
       worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      parentSessionId: cli_sessions_v2.parent_session_id,
+      title: cli_sessions_v2.title,
+      createdOnPlatform: cli_sessions_v2.created_on_platform,
     })
     .from(cli_sessions_v2)
     .where(

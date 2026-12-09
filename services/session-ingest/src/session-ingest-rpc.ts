@@ -146,10 +146,13 @@ import {
   deleteHostedWorkspaceSessionRows,
   HostedWorkspaceSessionDeleteError,
   removeWorkspaceSessionTabs,
-  lockSessionWorkspaces,
 } from './services/hosted-workspace-session';
 import { clearSessionLocalState } from './services/session-local-state';
 import { drainSessionErases } from './services/session-erasure';
+import {
+  lockWorktreeManifests,
+  removeDeletedSessionsFromManifests,
+} from './services/worktree-session-manifest';
 import {
   isRetryableDeleteConflict,
   SessionDeleteRaceError,
@@ -158,6 +161,7 @@ import {
   commitPersonalSessionErase,
   confirmManagedPersonalSessionTeardown,
   prepareManagedPersonalSessionDelete,
+  settleManagedPersonalSessionErase,
 } from './services/personal-session-tree';
 import { setCloudAgentSessionVersion } from './services/cloud-agent-session-version';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from './services/session-title';
@@ -2039,15 +2043,22 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     if (erased.kind === 'deleted') {
       for (const row of erased.rows) {
         if (row.cloud_agent_session_id === null || row.session_id === sessionId) continue;
-        await tombstoneSessionSyncSession({
-          env: this.env,
-          ctx: this.ctx,
-          kiloUserId,
-          organizationId: null,
-          kiloSessionId: row.session_id,
-          cloudAgentSessionId: row.cloud_agent_session_id,
-        });
+        assertTombstoneSettled(
+          await tombstoneSessionSyncSession({
+            env: this.env,
+            ctx: this.ctx,
+            kiloUserId,
+            organizationId: null,
+            kiloSessionId: row.session_id,
+            cloudAgentSessionId: row.cloud_agent_session_id,
+          })
+        );
       }
+    }
+    // The ledger settles only after every tombstone above succeeded. A refusal leaves it open,
+    // so the background reconciliation retries the erase and finishes the hosted transcripts.
+    await settleManagedPersonalSessionErase(db, { kiloUserId, sessionId, cloudAgentSessionId });
+    if (erased.kind === 'deleted') {
       const deletedAt = new Date().toISOString();
       for (const row of erased.rows) {
         notifyUserSessionEvent(
@@ -2103,28 +2114,28 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async #deleteRootSessionRow(parsed: DeleteSessionForCloudAgentParams): Promise<void> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
 
+    // A create or clone rollback removes the ownership row, so the workspace manifest must lose
+    // the same chat in one transaction. The workspace lock comes first, as every create path takes
+    // it, so a same-id create and this rollback cannot deadlock.
     const deletedRow = await db.transaction(async tx => {
-      const [row] = await tx
-        .select()
+      const owned = and(
+        eq(cli_sessions_v2.session_id, parsed.sessionId),
+        eq(cli_sessions_v2.kilo_user_id, parsed.kiloUserId)
+      );
+      const [candidate] = await tx
+        .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
         .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, parsed.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, parsed.kiloUserId)
-          )
-        )
+        .where(owned)
         .limit(1);
+      await lockWorktreeManifests(
+        tx,
+        candidate?.worktreeId === null || candidate === undefined ? [] : [candidate.worktreeId]
+      );
+      const [row] = await tx.select().from(cli_sessions_v2).where(owned).limit(1).for('update');
       if (!row) return undefined;
-      await lockSessionWorkspaces(tx, parsed.kiloUserId, [row]);
       await removeWorkspaceSessionTabs(tx, parsed.kiloUserId, row);
-      await tx
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, parsed.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, parsed.kiloUserId)
-          )
-        );
+      await tx.delete(cli_sessions_v2).where(owned);
+      await removeDeletedSessionsFromManifests(tx, [row]);
       return row;
     });
 

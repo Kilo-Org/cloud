@@ -2462,7 +2462,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination | 'ingest-binding',
     allowUtsInference = false,
     /** The kilo session being uploaded, which may belong to a sibling root of the same scope. */
-    uploadSessionID?: string
+    uploadSessionID?: string,
+    /** Set only by the Session Sync upload authorization; legacy ingest and export omit it. */
+    uploadIntent?: 'session-sync'
   ): Promise<RuntimeProxyGrantResolution> {
     // A receipt records the decision, never the handle, the origin proof or the credential.
     const startedAt = Date.now();
@@ -2487,7 +2489,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         destination,
         allowUtsInference,
         undefined,
-        uploadSessionID
+        uploadSessionID,
+        uploadIntent
       );
       const denied = resolution === null || ('type' in resolution && resolution.type === 'denied');
       await receipt(denied ? 'denied' : 'allowed', denied ? 'grant_denied' : 'grant_returned');
@@ -2724,11 +2727,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * The hosted producer for one upload authorization. It is read-only: the stored lease must
-   * already be bound to the verified incarnation. Only when no lease is bound yet does it ask the
-   * Sandbox DO to bind using the Sandbox DO's own current incarnation, never the caller's possibly
-   * paused pair. A lease from another incarnation denies the caller; an unreachable bind throws so
-   * Session Sync answers a retryable 503.
+   * The hosted producer for one upload authorization. It is read-only: a stored lease bound to the
+   * verified incarnation attaches directly. Otherwise it asks the Sandbox DO to bind its own
+   * current incarnation, never the caller's possibly paused pair. That covers a first bind and a
+   * restart whose bind was skipped or failed: a matching answer attaches, an answer for another
+   * pair denies the stale caller, and an unreachable bind throws so Session Sync answers a
+   * retryable 503.
    */
   private async hostedProducerForUpload(input: {
     uploadSessionID: string | undefined;
@@ -2764,11 +2768,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const action = uploadLeaseAction(lease);
     if (action.kind === 'attach')
       return { allocationID: input.verified.allocationID, producerEpoch: action.producerEpoch };
-    if (action.kind === 'deny') return 'deny';
     if (action.kind === 'omit') return undefined;
-    // Nothing is bound for this incarnation yet: the Sandbox DO checks with its own current
-    // incarnation. A confirmed non-hosted session uploads without a producer; a stale caller is
-    // denied; a configured deployment retries instead of answering a non-retryable 403.
+    // Nothing bound for this incarnation, or a cached pair from an earlier one: the Sandbox DO
+    // checks with its own current incarnation. A confirmed non-hosted session uploads without a
+    // producer; a stale caller is denied; a configured deployment retries instead of answering a
+    // non-retryable 403.
     const bind = await this.ensureHostedLeaseFromSandbox(input.peer, ownerCloudAgentSessionId);
     const bound = uploadLeaseFromBind({
       verified: input.verified,
@@ -2870,7 +2874,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination: RuntimeTokenDestination | 'ingest-binding' | undefined,
     allowUtsInference: boolean,
     purpose?: 'presence-runner',
-    uploadSessionID?: string
+    uploadSessionID?: string,
+    uploadIntent?: 'session-sync'
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const botRuntime = await this.isReservedBot();
@@ -2948,7 +2953,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     if (local) {
       const withProducer = await this.attachHostedProducer(local, {
-        ingestDestination: target === 'session-ingest' && purpose === undefined,
+        ingestDestination: uploadIntent === 'session-sync',
         uploadSessionID,
         verified:
           fenceAllocationID !== undefined && fenceWrapperInstanceID !== undefined
@@ -2988,7 +2993,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
       if (fromScope) {
         const withProducer = await this.attachHostedProducer(fromScope, {
-          ingestDestination: target === 'session-ingest' && purpose === undefined,
+          ingestDestination: uploadIntent === 'session-sync',
           uploadSessionID,
           verified:
             fromScope.verifiedAllocationId !== undefined &&

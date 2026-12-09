@@ -3,8 +3,11 @@ import {
   classifyHostedPrecreate,
   emptyReconciliationSummary,
   mergeWorktreeSessionManifest,
+  reconcileHostedRoot,
+  runHostedReconciliation,
   sameSessionManifest,
   summarizeHostedReconciliation,
+  type HostedRootCandidate,
 } from './worktree-session-manifest-backfill';
 
 const first: WorktreeSessionManifestEntry = {
@@ -95,16 +98,165 @@ describe('summarizeHostedReconciliation', () => {
     summarizeHostedReconciliation(summary, 'created');
     summarizeHostedReconciliation(summary, 'adopted');
     summarizeHostedReconciliation(summary, 'already_hosted');
+    summarizeHostedReconciliation(summary, 'skipped_deleted');
     summarizeHostedReconciliation(summary, 'failed', 'source_conflict');
     summarizeHostedReconciliation(summary, 'failed', 'source_conflict');
     summarizeHostedReconciliation(summary, 'failed');
     expect(summary).toEqual({
-      scanned: 6,
+      scanned: 7,
       created: 1,
       adopted: 1,
       alreadyHosted: 1,
+      skippedDeleted: 1,
       failed: 3,
       failures: { source_conflict: 2, unknown: 1 },
     });
+  });
+});
+
+const root: HostedRootCandidate = {
+  sessionId: first.sessionId,
+  kiloUserId: 'oauth/backfill-owner',
+  organizationId: null,
+  cloudAgentSessionId: first.cloudAgentSessionId,
+};
+
+describe('reconcileHostedRoot', () => {
+  it('never adopts a root deleted before the Session Sync call', async () => {
+    const calls: string[] = [];
+    const result = await reconcileHostedRoot({
+      ...root,
+      readLiveness: async () => 'deleted',
+      precreate: async () => {
+        calls.push('precreate');
+        return { ok: true, created: true, adopted: false };
+      },
+      deleteHosted: async () => ({ ok: true }),
+    });
+    expect(result).toEqual({ outcome: 'skipped_deleted' });
+    expect(calls).toEqual([]);
+  });
+
+  it('compensates an adoption when the root is deleted during the call', async () => {
+    const calls: string[] = [];
+    let live: 'live' | 'deleted' = 'live';
+    const result = await reconcileHostedRoot({
+      ...root,
+      readLiveness: async () => live,
+      precreate: async () => {
+        calls.push('precreate');
+        live = 'deleted';
+        return { ok: true, created: false, adopted: true };
+      },
+      deleteHosted: async () => {
+        calls.push('delete');
+        return { ok: true };
+      },
+    });
+    expect(result).toEqual({ outcome: 'skipped_deleted' });
+    expect(calls).toEqual(['precreate', 'delete']);
+  });
+
+  it('reports a failed compensation and keeps a live refusal as a failure', async () => {
+    let live: 'live' | 'deleted' = 'live';
+    await expect(
+      reconcileHostedRoot({
+        ...root,
+        readLiveness: async () => live,
+        precreate: async () => {
+          live = 'deleted';
+          return { ok: true, created: true, adopted: false };
+        },
+        deleteHosted: async () => ({ ok: false, code: '500:internal_error' }),
+      })
+    ).resolves.toEqual({
+      outcome: 'failed',
+      failureCode: 'deletion_compensation_failed:500:internal_error',
+    });
+
+    await expect(
+      reconcileHostedRoot({
+        ...root,
+        readLiveness: async () => 'live',
+        precreate: async () => ({ ok: false, code: '409:source_conflict' }),
+        deleteHosted: async () => ({ ok: true }),
+      })
+    ).resolves.toEqual({ outcome: 'failed', failureCode: '409:source_conflict' });
+  });
+
+  it('skips a refusal for a root that the deletion removed meanwhile', async () => {
+    let live: 'live' | 'deleted' = 'live';
+    await expect(
+      reconcileHostedRoot({
+        ...root,
+        readLiveness: async () => live,
+        precreate: async () => {
+          live = 'deleted';
+          return { ok: false, code: '410:session_deleted' };
+        },
+        deleteHosted: async () => ({ ok: true }),
+      })
+    ).resolves.toEqual({ outcome: 'skipped_deleted' });
+  });
+});
+
+describe('runHostedReconciliation', () => {
+  const rows: HostedRootCandidate[] = [
+    root,
+    { ...root, sessionId: second.sessionId, cloudAgentSessionId: second.cloudAgentSessionId },
+    {
+      ...root,
+      sessionId: 'ses_33333333333333333333333333',
+      cloudAgentSessionId: 'workspace_33333333-3333-4333-8333-333333333333',
+    },
+  ];
+  const page =
+    (source: HostedRootCandidate[]) =>
+    async (after: { sessionId: string } | null, limit: number): Promise<HostedRootCandidate[]> => {
+      const start =
+        after === null ? 0 : source.findIndex(row => row.sessionId === after.sessionId) + 1;
+      return source.slice(start, start + limit);
+    };
+
+  it('stops at the row bound and resumes after the last processed row', async () => {
+    const seen: string[] = [];
+    const run = await runHostedReconciliation({
+      batchSize: 2,
+      maxRows: 2,
+      readPage: page(rows),
+      reconcile: async row => {
+        seen.push(row.sessionId);
+        return { outcome: 'already_hosted' };
+      },
+    });
+    expect(run.stop).toBe('max_rows');
+    expect(run.summary.alreadyHosted).toBe(2);
+    expect(run.nextCursor).toEqual({ sessionId: rows[1]!.sessionId, kiloUserId: root.kiloUserId });
+
+    const resumed = await runHostedReconciliation({
+      batchSize: 2,
+      startAfter: run.nextCursor,
+      readPage: page(rows),
+      reconcile: async row => {
+        seen.push(row.sessionId);
+        return { outcome: 'created' };
+      },
+    });
+    expect(resumed.stop).toBe('complete');
+    expect(seen).toEqual(rows.map(row => row.sessionId));
+  });
+
+  it('stops before the refused row so a fresh token retries it', async () => {
+    const run = await runHostedReconciliation({
+      batchSize: 2,
+      readPage: page(rows),
+      reconcile: async row =>
+        row.sessionId === rows[1]!.sessionId
+          ? { outcome: 'failed', failureCode: '401:invalid_token', authRefused: true }
+          : { outcome: 'created' },
+    });
+    expect(run.stop).toBe('auth_refused');
+    expect(run.summary.scanned).toBe(1);
+    expect(run.nextCursor).toEqual({ sessionId: rows[0]!.sessionId, kiloUserId: root.kiloUserId });
   });
 });

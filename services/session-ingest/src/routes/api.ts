@@ -88,7 +88,10 @@ import {
   sessionEraseFailureReason,
 } from '../services/session-erasure';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
-import { updateSessionSyncMetadata } from '../services/session-sync-hosted-lifecycle';
+import {
+  tombstoneSessionSyncSession,
+  updateSessionSyncMetadata,
+} from '../services/session-sync-hosted-lifecycle';
 import { clearSessionLocalState } from '../services/session-local-state';
 import { observeSessionDelete, type RecordSessionDeleteStage } from './session-delete-observation';
 import {
@@ -97,7 +100,12 @@ import {
 } from '../services/session-delete-serialization';
 import { lockSessionRetirement } from '../services/session-row';
 import {
+  lockWorktreeManifests,
+  removeDeletedSessionsFromManifests,
+} from '../services/worktree-session-manifest';
+import {
   commitPersonalSessionErase,
+  settleManagedPersonalSessionErase,
   type PersonalSessionEraseOutcome,
 } from '../services/personal-session-tree';
 import {
@@ -337,7 +345,74 @@ async function deletePersonalSessionTree(
     );
   }
   notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows, true);
+  if (expectedCloudSessionId !== undefined) {
+    // The managed-personal request carries the exact hosted binding, so the tombstone runs on
+    // the response path. The ledger stays open until it succeeds, and the notification above is
+    // already sent, so a Session Sync dependency failure delays only the hosted delete.
+    if (
+      !(await tombstoneManagedPersonalErase(
+        c,
+        kiloUserId,
+        sessionId,
+        expectedCloudSessionId,
+        deleted.rows
+      ))
+    ) {
+      // Local cleanup still runs so an immediate retry is not blocked by the retirement rows;
+      // the ledger stays open and the retry repeats only the hosted tombstone.
+      await finishPersonalSessionErase(c, kiloUserId, sessionId, enterStage);
+      return c.json({ success: false, error: 'session_sync_tombstone_pending' }, 503);
+    }
+    try {
+      await settleManagedPersonalSessionErase(getWorkerDb(c.env.HYPERDRIVE.connectionString), {
+        kiloUserId,
+        sessionId,
+        cloudAgentSessionId: expectedCloudSessionId,
+      });
+    } catch (error) {
+      if (error instanceof SessionDeleteRaceError) {
+        return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+      }
+      throw error;
+    }
+  }
   return finishPersonalSessionErase(c, kiloUserId, sessionId, enterStage);
+}
+
+/**
+ * Tombstones the managed personal root and every deleted descendant in Session Sync. A refusal is
+ * reported so the caller keeps the delete unsettled and retries; an unconfigured deployment keeps
+ * its PostgreSQL-only behavior.
+ */
+async function tombstoneManagedPersonalErase(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  sessionId: string,
+  cloudAgentSessionId: string,
+  rows: readonly Extract<PersonalSessionEraseOutcome, { kind: 'deleted' }>['rows'][number][]
+): Promise<boolean> {
+  const root = await tombstoneSessionSyncSession({
+    env: c.env,
+    ctx: getOptionalExecutionContext(c),
+    kiloUserId,
+    organizationId: null,
+    kiloSessionId: sessionId,
+    cloudAgentSessionId,
+  });
+  if (root === 'failed') return false;
+  for (const row of rows) {
+    if (row.cloud_agent_session_id === null || row.session_id === sessionId) continue;
+    const outcome = await tombstoneSessionSyncSession({
+      env: c.env,
+      ctx: getOptionalExecutionContext(c),
+      kiloUserId,
+      organizationId: row.organization_id,
+      kiloSessionId: row.session_id,
+      cloudAgentSessionId: row.cloud_agent_session_id,
+    });
+    if (outcome === 'failed') return false;
+  }
+  return true;
 }
 
 function notifyDeletedSessionRows(
@@ -699,10 +774,15 @@ async function deleteOwnedLeafSession(
         .limit(1);
       if (child) return { kind: 'not_leaf' } as const;
 
+      await lockWorktreeManifests(
+        tx,
+        leaf.cloud_agent_worktree_id === null ? [] : [leaf.cloud_agent_worktree_id]
+      );
       await tx.delete(cli_sessions_v2).where(ownedSession);
       if (leaf.cloud_agent_worktree_id != null) {
         await removeWorkspaceSessionTabs(tx, kiloUserId, leaf);
       }
+      await removeDeletedSessionsFromManifests(tx, [leaf]);
       return { kind: 'deleted', kiloUserId, leaf } as const;
     });
 
@@ -1156,6 +1236,12 @@ api.delete('/session/:sessionId', async c => {
           .limit(1)
           .for('update');
       }
+      await lockWorktreeManifests(
+        tx,
+        deletedRows.flatMap(row =>
+          row.cloud_agent_worktree_id === null ? [] : [row.cloud_agent_worktree_id]
+        )
+      );
       for (const sessionId of orderedSessionIds) {
         await tx
           .delete(cli_sessions_v2)
@@ -1166,6 +1252,7 @@ api.delete('/session/:sessionId', async c => {
             )
           );
       }
+      await removeDeletedSessionsFromManifests(tx, deletedRows);
       return { orderedSessionIds, deletedRows };
     });
   } catch (error) {

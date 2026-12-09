@@ -13,10 +13,7 @@ import {
   type CloudAgentWorktreeId,
   type DeleteHostedWorkspaceSessionParams,
 } from '@kilocode/session-ingest-contracts';
-import {
-  readWorktreeSessionManifest,
-  removeWorktreeSessionManifestSessions,
-} from './worktree-session-manifest';
+import { removeDeletedSessionsFromManifests } from './worktree-session-manifest';
 import { lockSessionRetirement } from './session-row';
 import { SessionDeleteRaceError } from './session-delete-serialization';
 
@@ -350,34 +347,14 @@ export async function deleteHostedWorkspaceSessionRows(
         FROM unnest(${sql.param(orderedSessionIds)}::text[]) AS sessions(id)
       `);
     }
-    await removeSessionsFromManifest(tx, params.workspaceId, orderedSessionIds);
+    await removeDeletedSessionsFromManifests(
+      tx,
+      orderedSessionIds.map(sessionId => ({
+        session_id: sessionId,
+        cloud_agent_worktree_id: params.workspaceId,
+      }))
+    );
 
     return { deleted: true, deletedSessionIds: orderedSessionIds, rows };
   });
-}
-
-/**
- * Drops the deleted chats from the workspace membership manifest in the locked worktree row.
- * The row is already locked by every caller, so a read-modify-write cannot lose a concurrent
- * append. `cloud_agent_worktrees.session_manifest` stays ordered by first creation.
- */
-async function removeSessionsFromManifest(
-  tx: SessionTransaction,
-  workspaceId: CloudAgentWorktreeId,
-  sessionIds: readonly string[]
-): Promise<void> {
-  const [worktree] = await tx
-    .select({ session_manifest: cloud_agent_worktrees.session_manifest })
-    .from(cloud_agent_worktrees)
-    .where(eq(cloud_agent_worktrees.worktree_id, workspaceId))
-    .limit(1)
-    .for('update');
-  if (!worktree) return;
-  const current = readWorktreeSessionManifest(worktree.session_manifest);
-  const next = removeWorktreeSessionManifestSessions(current.entries, sessionIds);
-  if (next.length === current.entries.length) return;
-  await tx
-    .update(cloud_agent_worktrees)
-    .set({ session_manifest: next })
-    .where(eq(cloud_agent_worktrees.worktree_id, workspaceId));
 }

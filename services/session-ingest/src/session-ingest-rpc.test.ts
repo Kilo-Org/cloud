@@ -2969,6 +2969,7 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
       from: vi.fn(() => select),
       where: vi.fn(() => select),
       limit: vi.fn(() => select),
+      for: vi.fn(() => select),
       then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
     };
     const db = {
@@ -2976,6 +2977,7 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
       delete: deleteFn,
       transaction: vi.fn(async callback => callback(db)),
     };
+    db.transaction.mockImplementation(async (run: (tx: typeof db) => Promise<unknown>) => run(db));
     return { db, selectResult, deleteFn };
   }
 

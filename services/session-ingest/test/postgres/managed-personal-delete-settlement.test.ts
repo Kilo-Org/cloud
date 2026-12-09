@@ -1,0 +1,219 @@
+import type * as DbClient from '@kilocode/db/client';
+import { sql } from 'drizzle-orm';
+import { Hono } from 'hono';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class DurableObject {},
+  WorkerEntrypoint: class WorkerEntrypoint {
+    env: unknown;
+    ctx: unknown;
+
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+vi.mock('@kilocode/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof DbClient>();
+  return { ...actual, getWorkerDb: vi.fn() };
+});
+
+const notifySessionEvent = vi.fn(async () => undefined);
+vi.mock('../../src/dos/UserConnectionDO', () => ({
+  getUserConnectionDO: vi.fn(() => ({ notifySessionEvent })),
+}));
+
+vi.mock('../../src/services/session-local-state', () => ({
+  clearSessionLocalState: vi.fn(async () => undefined),
+}));
+
+const lifecycle = vi.hoisted(() => ({ tombstone: vi.fn() }));
+vi.mock('../../src/services/session-sync-hosted-lifecycle', () => ({
+  tombstoneSessionSyncSession: lifecycle.tombstone,
+  updateSessionSyncMetadata: vi.fn(),
+}));
+
+import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
+import type { Env } from '../../src/env';
+import { api } from '../../src/routes/api';
+import { tombstoneSessionSyncSession } from '../../src/services/session-sync-hosted-lifecycle';
+
+const owner = 'oauth/managed-delete-owner';
+const rootSessionId = 'ses_manageddeletemanageddelet1';
+const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+
+let client: ReturnType<typeof createDrizzleClient>;
+let testSchema: string;
+
+beforeAll(async () => {
+  const connectionString = process.env.POSTGRES_URL;
+  if (!connectionString) throw new Error('Set POSTGRES_URL to a local test database');
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)) {
+    throw new Error('The managed delete tests require a local PostgreSQL database');
+  }
+  const schema = `managed_delete_${crypto.randomUUID().replaceAll('-', '')}`;
+  client = createDrizzleClient({
+    connectionString,
+    poolConfig: { max: 2, options: `-c search_path=${schema}` },
+    ssl: false,
+  });
+  testSchema = schema;
+  vi.mocked(getWorkerDb).mockReturnValue(client.db);
+  await client.db.execute(sql`CREATE SCHEMA ${sql.identifier(schema)}`);
+  await client.db.execute(sql`
+    CREATE TABLE cloud_agent_worktrees (
+      worktree_id text PRIMARY KEY,
+      kilo_user_id text NOT NULL,
+      organization_id uuid,
+      deletion_started_at timestamptz,
+      deletion_completed_at timestamptz,
+      session_manifest jsonb NOT NULL DEFAULT '[]'::jsonb
+    );
+    CREATE TABLE cli_sessions_v2 (
+      session_id text NOT NULL,
+      kilo_user_id text NOT NULL,
+      organization_id uuid,
+      parent_session_id text,
+      cloud_agent_session_id text,
+      cloud_agent_session_scope_id text,
+      cloud_agent_worktree_id text,
+      git_url text,
+      git_branch text,
+      created_on_platform text NOT NULL DEFAULT 'unknown',
+      PRIMARY KEY (session_id, kilo_user_id)
+    );
+    CREATE TABLE cli_session_retirements (
+      kilo_user_id text NOT NULL,
+      session_id text NOT NULL,
+      retired_at timestamptz NOT NULL DEFAULT now(),
+      erase_root_session_id text NOT NULL,
+      erase_after timestamptz,
+      PRIMARY KEY (kilo_user_id, session_id)
+    );
+    CREATE TABLE operation_ledgers (
+      id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+      kilo_user_id text NOT NULL,
+      domain text NOT NULL,
+      intent text NOT NULL,
+      operation_key text NOT NULL,
+      resource_key text,
+      organization_id uuid,
+      taxonomy text NOT NULL DEFAULT 'safe-retry',
+      canonical_result jsonb,
+      status text NOT NULL DEFAULT 'admitted',
+      outcome_code text,
+      settled_at timestamptz,
+      lease_expires_at timestamptz NOT NULL DEFAULT now() + interval '2 minutes',
+      expires_at timestamptz NOT NULL DEFAULT now() + interval '30 days',
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+  `);
+});
+
+afterAll(async () => {
+  if (testSchema) await client.db.execute(sql`DROP SCHEMA ${sql.identifier(testSchema)} CASCADE`);
+  if (client) await client.pool.end();
+});
+
+beforeEach(async () => {
+  vi.mocked(tombstoneSessionSyncSession).mockReset();
+  notifySessionEvent.mockClear();
+  await client.db.execute(sql`
+    TRUNCATE cli_sessions_v2, cli_session_retirements, operation_ledgers, cloud_agent_worktrees
+  `);
+  await client.db.execute(sql`
+    INSERT INTO cli_sessions_v2 (
+      session_id, kilo_user_id, cloud_agent_session_id, organization_id,
+      parent_session_id, cloud_agent_worktree_id
+    ) VALUES (${rootSessionId}, ${owner}, ${cloudAgentSessionId}, NULL, NULL, NULL)
+  `);
+  await client.db.execute(sql`
+    INSERT INTO cli_session_retirements (kilo_user_id, session_id, erase_root_session_id)
+    VALUES (${owner}, ${rootSessionId}, ${rootSessionId})
+  `);
+  await client.db.execute(sql`
+    INSERT INTO operation_ledgers (
+      kilo_user_id, domain, intent, operation_key, resource_key, organization_id,
+      canonical_result, status
+    ) VALUES (
+      ${owner}, 'session', 'delete_managed_personal_session', ${rootSessionId},
+      ${cloudAgentSessionId}, NULL,
+      ${JSON.stringify({ kiloSessionId: rootSessionId, generation: null, runtimeAcknowledged: true })}::jsonb,
+      'admitted'
+    )
+  `);
+});
+
+function makeApp() {
+  const app = new Hono<{
+    Bindings: Env;
+    Variables: { user_id: string };
+  }>();
+  app.use('*', async (c, next) => {
+    c.set('user_id', owner);
+    await next();
+  });
+  app.route('/api', api);
+  return app;
+}
+
+function boundEnv(): Env {
+  return { HYPERDRIVE: { connectionString: 'postgres://unused' } } as unknown as Env;
+}
+
+const url = `/api/session/${rootSessionId}/managed-personal?cloudAgentSessionId=${cloudAgentSessionId}`;
+
+async function ledgerStatus(): Promise<string | undefined> {
+  const [row] = (
+    await client.db.execute<{ status: string }>(sql`
+      SELECT status FROM operation_ledgers
+      WHERE kilo_user_id = ${owner} AND intent = 'delete_managed_personal_session'
+    `)
+  ).rows;
+  return row?.status;
+}
+
+describe('managed personal delete settlement', () => {
+  it('keeps the ledger open when the tombstone fails and settles on the retry', async () => {
+    vi.mocked(tombstoneSessionSyncSession)
+      .mockResolvedValueOnce('failed')
+      .mockResolvedValueOnce('deleted');
+    const app = makeApp();
+
+    const first = await app.request(url, { method: 'DELETE' }, boundEnv());
+    expect(first.status).toBe(503);
+    await expect(first.json()).resolves.toEqual({
+      success: false,
+      error: 'session_sync_tombstone_pending',
+    });
+    // The delete notification is a PostgreSQL-side effect and is not held back by the dependency.
+    expect(notifySessionEvent).toHaveBeenCalledTimes(1);
+    expect(await ledgerStatus()).toBe('admitted');
+    expect(tombstoneSessionSyncSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: owner,
+        organizationId: null,
+        kiloSessionId: rootSessionId,
+        cloudAgentSessionId,
+      })
+    );
+
+    const second = await app.request(url, { method: 'DELETE' }, boundEnv());
+    expect(second.status).toBe(200);
+    expect(await ledgerStatus()).toBe('completed');
+    expect(tombstoneSessionSyncSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles after a successful tombstone', async () => {
+    vi.mocked(tombstoneSessionSyncSession).mockResolvedValue('deleted');
+    const app = makeApp();
+
+    const response = await app.request(url, { method: 'DELETE' }, boundEnv());
+
+    expect(response.status).toBe(200);
+    expect(await ledgerStatus()).toBe('completed');
+  });
+});

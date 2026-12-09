@@ -135,8 +135,10 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         'ingest-binding',
         false,
         // The uploaded session may be a sibling root of the handle's own chat; the Session DO
-        // reads that session's own lease for the verified incarnation.
-        sessionID
+        // reads that session's own lease for the verified incarnation. The explicit intent keeps
+        // the lease out of legacy ingest, root export and identity-only grants.
+        sessionID,
+        'session-sync'
       )
     );
     if (

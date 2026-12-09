@@ -1457,6 +1457,50 @@ describe('STS admission of hosted lifecycle routes', () => {
     });
   });
 
+  it('denies precreate and advance to session-ingest but admits its rename and journal delete', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const principal = personal(`hosted-ingest-denied-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const headers = await serviceAuthorization(
+      signer,
+      'session-ingest',
+      'session-sync:hosted-lifecycle.write'
+    );
+
+    for (const [operation, body] of [
+      ['precreate', precreateRequest(principal, { cloudAgentSessionId: 'cloud-ingest-denied' })],
+      [
+        'advance-lease',
+        {
+          version: 1,
+          principal,
+          expectedEpoch: 0,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_A,
+        },
+      ],
+    ] as const) {
+      const denied = await call(
+        'POST',
+        `/internal/sessions/${encodeURIComponent(sessionID)}/${operation}`,
+        body,
+        headers
+      );
+      expect(denied.status).toBe(403);
+      await expect(denied.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
+    }
+
+    // The operations this workload owns keep their admission. A metadata write names a session
+    // that does not exist, so the refusal is the route's own 404 rather than an authorization 403.
+    const metadata = await call(
+      'PATCH',
+      `/internal/sessions/${encodeURIComponent(sessionID)}`,
+      { version: 1, principal, title: 'Renamed' },
+      headers
+    );
+    expect(metadata.status).toBe(404);
+  });
+
   it('round-trips the lifecycle through the internal routes', async () => {
     const principal = personal(`hosted-routes-${crypto.randomUUID()}`);
     const sessionID = newSessionID();

@@ -479,7 +479,7 @@ describe('retired control-plane runtime recovery', () => {
     });
   });
 
-  it('treats a completed root hydration that omitted rows as undecided, not Kilo v2', async () => {
+  it('treats a completed root hydration that omitted rows as Kilo v1, not Kilo v2', async () => {
     const sessionId = newSessionId();
     const sandboxId = isolatedSandboxId();
     const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
@@ -503,8 +503,10 @@ describe('retired control-plane runtime recovery', () => {
     await withIngest(stub, omittedRootIngest({ sessionId, kiloSessionId: kiloId }), async () => {
       await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
     });
-    // An omitted row may hold the v1 transcript, so nothing may start.
-    expect(await messageStatus(stub, messageId)).toBe('queued');
+    // The omitted row is an ingest message, which is Kilo v1 history: the
+    // session is read-only instead of waiting for a verdict that cannot change.
+    expect(await messageStatus(stub, messageId)).toBe('failed');
+    expect(await readMessageReason(stub, messageId)).toBe(KILO_V1_RUNTIME_RETIRED_MESSAGE);
     expect(peer.prepareCalls).toEqual([]);
     expect(peer.deliverCalls).toEqual([]);
     await runInDurableObject(stub, async (_instance, state) => {

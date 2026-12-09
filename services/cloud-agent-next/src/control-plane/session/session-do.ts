@@ -5989,13 +5989,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (readConversationSource({ queries: this.eventQueries, kiloSessionId }) !== undefined)
       return 'kilo2';
     if (this.eventQueries.hasKiloV1RootMessage(this.sessionId, kiloSessionId)) return 'kilo';
-    // A completed root hydration decides only when it imported every row: a
-    // session created here has no ingest history, and an ingested one would
-    // have imported its rows. An omitted row may hold the v1 transcript.
+    // A completed root hydration decides, and it is not read again: a session
+    // created here has no ingest history, and an ingested one imported its rows.
+    // An omitted row was too large to stage; ingest holds only v1 history, so a
+    // completed hydration with an omission is Kilo v1, not an undecided wait
+    // that can never resolve.
     const hydration = readHistoryHydration(this.ctx.storage);
-    return hydration?.phase === 'complete' && hydration.omittedItemCount === 0
-      ? 'kilo2'
-      : undefined;
+    if (hydration?.phase !== 'complete') return undefined;
+    return hydration.omittedItemCount > 0 ? 'kilo' : 'kilo2';
   }
 
   /**

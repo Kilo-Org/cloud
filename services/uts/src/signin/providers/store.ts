@@ -21,6 +21,7 @@ import {
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
+import { readIssuerBrowserSession } from '../../bff/issuer-session';
 import { sessionAccountIdByToken } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
@@ -359,6 +360,13 @@ export type ProviderSignInStore = {
     organization: string | null;
     appOrganizationId: string | null;
   } | null>;
+  /**
+   * The live issuer session a token hash names, when one may still act: the callback compares it
+   * with a renewal's bound session before it offers a form bound to that session. Reads only.
+   */
+  readRenewalSession?(
+    tokenHash: Uint8Array
+  ): Promise<{ sessionId: string; accountId: string } | null>;
   completeFlow(input: CompleteFlowInput): Promise<CompleteFlowResult>;
   localSignInOwner(provider: FlowProvider | 'email', subject: string): Promise<string | undefined>;
   startEmail(input: StartEmailInput): Promise<StartEmailResult>;
@@ -489,6 +497,10 @@ export function identityStoreProviderSignIn(
       freshSso === null ? null : await ssoAuthorityForConnection(freshSso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
+    readRenewalSession: async tokenHash => {
+      const live = await store.drizzle(db => readIssuerBrowserSession(db, tokenHash));
+      return live === null ? null : { sessionId: live.sessionId, accountId: live.accountId };
+    },
     completeFlow: async input => {
       const authority =
         input.provider === 'workos' &&

@@ -354,6 +354,8 @@ function methodsWith(
       (async () => {
         throw new Error('unexpected readFlow call');
       }),
+    // A callback compares a renewal's bound session with this read; the default finds none.
+    readRenewalSession: implementation.readRenewalSession ?? (async () => null),
     completeFlow: record('completeFlow', implementation.completeFlow),
     localSignInOwner:
       implementation.localSignInOwner ??
@@ -1283,8 +1285,22 @@ describe('SSO routes', () => {
       verifiedDomains: ['example.test'],
       enforcement: 'required',
     };
+    const identityOf = async () => ({
+      status: 'ok' as const,
+      identity: {
+        subject: 'workos-other-account',
+        email: 'other@example.test',
+        emailProven: false,
+        workosConnectionId: 'conn_1',
+        workosOrganizationId: 'org_1',
+      },
+    });
     const { methods } = methodsWith({
       readFlow: async () => flow,
+      readRenewalSession: async () => ({
+        sessionId: binding.sessionId,
+        accountId: binding.accountId,
+      }),
       ssoAuthorityOf: async () => authority,
       completeFlow: async () => refusedResult,
     });
@@ -1308,16 +1324,7 @@ describe('SSO routes', () => {
         methods,
         'workos',
         state,
-        async () => ({
-          status: 'ok' as const,
-          identity: {
-            subject: 'workos-other-account',
-            email: 'other@example.test',
-            emailProven: false,
-            workosConnectionId: 'conn_1',
-            workosOrganizationId: 'org_1',
-          },
-        })
+        identityOf
       )
     );
     await expectRecovery(
@@ -1340,6 +1347,30 @@ describe('SSO routes', () => {
     );
     if (cancelled === null) throw new Error('expected the callback page');
     await expectRecovery(cancelled);
+
+    // Another tab's session on this callback gets no form bound to it: only the plain way back.
+    const { methods: otherTab } = methodsWith({
+      readFlow: async () => flow,
+      readRenewalSession: async () => ({
+        sessionId: crypto.randomUUID(),
+        accountId: 'oauth/another-account',
+      }),
+      ssoAuthorityOf: async () => authority,
+      completeFlow: async () => refusedResult,
+    });
+    const stranger = await finishFlow(
+      new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
+        headers: { Cookie: cookie },
+      }),
+      otherTab,
+      'workos',
+      state,
+      identityOf
+    );
+    const strangerHtml = await stranger.text();
+    expect(strangerHtml).not.toContain('action="/device/sign-out"');
+    expect(strangerHtml).not.toContain('name="approval_session"');
+    expect(strangerHtml).toContain('class="back-link"');
   });
 
   it('keeps the tab code on an ordinary WorkOS sign-in that returns to /device', async () => {
@@ -1501,8 +1532,7 @@ describe('SSO routes', () => {
     expect(html).toContain('action="/device/sign-out"');
     expect(html).toContain(`name="approval_session" value="${approval}"`);
     expect(html).toContain('id="device-sign-in-again"');
-    // The form ends this session; a Back link to /device would only start it again.
-    expect(html).not.toContain('class="back-link"');
+    expect(html).toContain('class="back-link"');
   });
 
   it('offers that sign-in again when the SSO start is unavailable', async () => {

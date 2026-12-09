@@ -23,6 +23,7 @@ import type { TurnstileCheck } from './email/turnstile';
 import { clientGeoContext, type ClientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { mailAddress, maskedAddress } from './email/address';
 import {
+  type DeviceRenewalBinding,
   approvalSession,
   continuedReturnPath,
   isDeviceFlow,
@@ -818,6 +819,26 @@ export async function cancelledFlowPage(
 }
 
 /**
+ * The proof a failure page may offer for a renewal: only while the browser still carries the
+ * session the renewal was bound to. Another tab's session (or a revoked one) gets no form.
+ */
+async function renewalRecovery(
+  methods: SignInMethods,
+  binding: DeviceRenewalBinding,
+  cookie: string
+): Promise<string | null> {
+  const tokenHash = await sha256(cookie);
+  const live = await methods
+    .store(async store =>
+      store.readRenewalSession === undefined ? null : await store.readRenewalSession(tokenHash)
+    )
+    .catch(() => null);
+  if (live === null || live.sessionId !== binding.sessionId || live.accountId !== binding.accountId)
+    return null;
+  return await approvalSession(cookie);
+}
+
+/**
  * The session-bound recovery form for a callback that never reached `finishFlow` (the provider
  * reported an error instead of a code): only a flow whose stored return path is a device renewal
  * gets one, and only while the browser still carries the session it was bound to.
@@ -832,14 +853,19 @@ export async function deviceRecoveryOfRequest(
   const binder = flowBinder(request, flowCookieName(stateHash), true);
   if (binder === null) return null;
   const binderHash = await sha256(binder);
+  let binding: DeviceRenewalBinding | null = null;
   try {
     const flow = await methods.store(store => store.readFlow(stateHash, binderHash, 'workos'));
-    if (flow === null || readDeviceRenewal(flow.returnTo)?.kind !== 'bound') return null;
+    if (flow === null) return null;
+    const renewal = readDeviceRenewal(flow.returnTo);
+    if (renewal?.kind !== 'bound') return null;
+    binding = renewal.binding;
   } catch {
     return null;
   }
+  if (binding === null) return null;
   const cookie = sessionCookieValue(request);
-  return cookie === null ? null : await approvalSession(cookie);
+  return cookie === null ? null : await renewalRecovery(methods, binding, cookie);
 }
 
 /**
@@ -924,16 +950,18 @@ export async function finishFlow(
   const renewal = readDeviceRenewal(rawReturnTo);
   const storedReturnTo = renewal?.returnTo ?? rawReturnTo;
   const currentSession = sessionCookieValue(request);
-  // A failed renewal gets the one way out that cannot bounce: end the stale session and sign in
-  // again from the page that session was actually shown on.
+  // A failed renewal gets the one way out that cannot bounce: end the session it was bound to and
+  // sign in again. Only that session's cookie may be offered: another tab's session must not be
+  // signed out by a page this renewal did not start.
+  const binding = renewal?.kind === 'bound' ? renewal.binding : null;
   const deviceRecovery =
-    renewal?.kind === 'bound' && currentSession !== null
-      ? await approvalSession(currentSession)
+    binding !== null && currentSession !== null
+      ? await renewalRecovery(methods, binding, currentSession)
       : null;
+  const pageBack = (path: string | null) =>
+    deviceRecovery === null && path !== null ? plainReturnPath(path) : null;
   if (renewal?.kind === 'invalid')
-    return withCleared(
-      refusalPage('invalid_state', plainReturnPath(storedReturnTo), deviceRecovery)
-    );
+    return withCleared(refusalPage('invalid_state', pageBack(storedReturnTo), deviceRecovery));
   if (renewal?.kind === 'bound' && currentSession === null)
     return withCleared(refusalPage('invalid_state', plainReturnPath(storedReturnTo)));
   const currentSessionTokenHash =
@@ -951,7 +979,7 @@ export async function finishFlow(
     return cancelledFlowPage(
       state,
       'The single sign-on was not completed.',
-      plainReturnPath(storedReturnTo),
+      pageBack(storedReturnTo),
       deviceRecovery
     );
   const secrets = await flowSecrets(binder);
@@ -967,10 +995,10 @@ export async function finishFlow(
       );
     } catch (error) {
       classifyFailure(error, 'signin_authority');
-      return unavailablePage(true, plainReturnPath(storedReturnTo), deviceRecovery);
+      return unavailablePage(true, pageBack(storedReturnTo), deviceRecovery);
     }
     if (authority === null || authority.kind === 'unavailable') {
-      return unavailablePage(true, plainReturnPath(storedReturnTo), deviceRecovery);
+      return unavailablePage(true, pageBack(storedReturnTo), deviceRecovery);
     }
   }
   const identity = await identityOf(secrets);
@@ -987,7 +1015,7 @@ export async function finishFlow(
         [cleared]
       );
     }
-    const back = plainReturnPath(storedReturnTo);
+    const back = pageBack(storedReturnTo);
     return withCleared(
       kind === 'retryable'
         ? upstreamFailurePage(true, back, identity.failure.retryAfterSeconds, deviceRecovery)
@@ -1027,7 +1055,7 @@ export async function finishFlow(
             flow.organization !== proved.workosOrganizationId
           ) {
             return withCleared(
-              refusalPage('sso_refused', plainReturnPath(storedReturnTo), deviceRecovery)
+              refusalPage('sso_refused', pageBack(storedReturnTo), deviceRecovery)
             );
           }
           result = await resolve({
@@ -1093,7 +1121,7 @@ export async function finishFlow(
       return withCleared(
         unavailablePage(
           classifyFailure(error, 'signin_resolve') === 'retryable',
-          plainReturnPath(storedReturnTo),
+          pageBack(storedReturnTo),
           deviceRecovery
         )
       );
@@ -1129,7 +1157,7 @@ export async function finishFlow(
       );
     }
     return withCleared(
-      unavailablePage(failure === 'retryable', plainReturnPath(storedReturnTo), deviceRecovery)
+      unavailablePage(failure === 'retryable', pageBack(storedReturnTo), deviceRecovery)
     );
   }
   if (sessionBeforeSso !== null && result.outcome !== 'signed_in') {
@@ -1165,9 +1193,7 @@ export async function finishFlow(
       return redirectWithCookies(completedReturnPath(back.returnTo), [cleared, ...back.cookies]);
     }
     case 'account_missing':
-      return withCleared(
-        refusalPage('link_required', plainReturnPath(result.returnTo), deviceRecovery)
-      );
+      return withCleared(refusalPage('link_required', pageBack(result.returnTo), deviceRecovery));
     case 'invalid_state':
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
       return withCleared(refusalPage('invalid_state', null, deviceRecovery));
@@ -1175,11 +1201,9 @@ export async function finishFlow(
       // The provider's code is already spent, so this callback cannot finish. End the binder so
       // the retry starts a fresh sign-in instead of replaying a dead callback.
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
-      return withCleared(unavailablePage(true, plainReturnPath(storedReturnTo), deviceRecovery));
+      return withCleared(unavailablePage(true, pageBack(storedReturnTo), deviceRecovery));
     default:
       await logSignInOutcome(request, 'flow', provider, result.outcome, methods.clientGeoHashKey);
-      return withCleared(
-        refusalPage(result.outcome, plainReturnPath(result.returnTo), deviceRecovery)
-      );
+      return withCleared(refusalPage(result.outcome, pageBack(result.returnTo), deviceRecovery));
   }
 }

@@ -604,12 +604,8 @@ export function messagePage(
   back: string | null,
   deviceRecoveryApprovalSession: string | null = null
 ): Response {
-  // A session-bound recovery replaces the way back: a Back link to the device page would start
-  // the same stale SSO session again, so the form that ends it is the only way forward.
   const link =
-    back === null || deviceRecoveryApprovalSession !== null
-      ? ''
-      : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
+    back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
   const notice = status >= 400 ? ' class="notice notice-error" role="alert"' : '';
   return page(
     title,
@@ -1124,9 +1120,7 @@ export function unavailablePage(
   deviceRecoveryApprovalSession: string | null = null
 ): Response {
   const link =
-    back === null || deviceRecoveryApprovalSession !== null
-      ? ''
-      : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
+    back === null ? '' : `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`;
   const response = page(
     'Kilo sign-in',
     'unavailable',

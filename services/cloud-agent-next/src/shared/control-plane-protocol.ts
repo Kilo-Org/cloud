@@ -2126,6 +2126,8 @@ export const sandboxPrepareSpecSchema = z
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .optional(),
     roots: z.array(controlPlaneWorkspaceRootSchema).min(1).max(100).optional(),
+    /** A verified root that may still need preparation. */
+    retainedAllocationId: z.string().min(1).max(256).optional(),
     workspaceSnapshot: z
       .object({
         sourceAllocationId: z.string().min(1).max(256),
@@ -2140,6 +2142,10 @@ export const sandboxPrepareSpecSchema = z
   })
   .strict()
   .superRefine(checkRootsInsideDirectory)
+  .refine(spec => spec.workspaceSnapshot === undefined || spec.retainedAllocationId === undefined, {
+    path: ['retainedAllocationId'],
+    message: 'preparation must use one disk source',
+  })
   .refine(
     spec =>
       spec.roots?.every(root =>

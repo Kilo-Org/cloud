@@ -2124,6 +2124,16 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       await mkdir(input.directory);
       await mkdir(home);
       const result = await withWorkspaceLock(input.directory, async () => {
+        if (input.retainedAllocationId !== undefined && (await readStamp(input.directory))) {
+          // A lost prepare reply can leave a valid stamp on the verified root.
+          // Use the strict restore path for that stamp. An unstamped root still
+          // needs preparation on this disk.
+          routeSpec.workspaceSnapshot = {
+            sourceAllocationId: input.retainedAllocationId,
+            workspaceId: input.workspaceId,
+            directory: input.directory,
+          };
+        }
         const prepared = await prepareWorkspace(
           routeSpec,
           roots,
@@ -2163,7 +2173,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       return {
         outcome: input.mode === 'blank' ? 'blank' : result.outcome,
         setupExecuted:
-          input.workspaceSnapshot === undefined && result.outcome !== 'same' && commands > 0,
+          routeSpec.workspaceSnapshot === undefined && result.outcome !== 'same' && commands > 0,
         commandFailures: result.commandFailures.length,
         home,
       };

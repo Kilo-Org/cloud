@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   env,
   evictDurableObject,
@@ -554,8 +555,8 @@ describe('sandbox v1 workspace spec', () => {
     const { stub, provider } = await adoptedStub({ idleTimeoutMs });
     const { wrapper } = await prepareToReady(stub, provider);
     expect(provider.launchOptions[0]?.leaseAtLeastMs).toBe(leaseMs);
+    await waitFor(() => expect(provider.leases).toEqual([leaseMs]));
     await runInDurableObject(stub, async instance => {
-      await instance['runLease']();
       const state = await instance.getAllocationState();
       const at = Date.now();
       await instance['writeAllocation']({ ...state, lastActivityAt: at - 12 * 60_000 }, state);
@@ -611,6 +612,63 @@ describe('sandbox v1 workspace spec', () => {
       expect(instance['workspaceIdleDue'](state, oldDeadline)).toBe(false);
       expect(instance['workspaceIdleDue'](state, state.lastActivityAt! + idleTimeoutMs)).toBe(true);
     });
+  });
+
+  it('renews the managed lease on accepted preparation and the first exit between heartbeats', async () => {
+    const idleTimeoutMs = 30 * 60_000;
+    const leaseMs = idleTimeoutMs + DEADLINE_MS.idleStopLeaseMargin;
+    const { stub, provider } = await adoptedStub({ idleTimeoutMs });
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    await waitFor(() => expect(provider.leases).toEqual([leaseMs]));
+    const prepared = await stub.getAllocationState();
+    const started = stub.startWorkspaceProcess({
+      processId: 'p-between-heartbeats',
+      argv: ['true'],
+      timeoutMs: 5_000,
+    });
+    const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('expected start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: true,
+      result: { processId: start.processId },
+    });
+    await expect(started).resolves.toMatchObject({ ok: true });
+    const exit = { type: 'sandbox.process.exit' as const, processId: start.processId, exitCode: 0 };
+    wrapper.send(exit);
+    await waitFor(() => expect(provider.leases).toEqual([leaseMs, leaseMs]));
+    const completed = await stub.getAllocationState();
+    expect(completed.lastFrameAt).toBe(prepared.lastFrameAt);
+    expect(completed.lastActivityAt).toBeGreaterThan(prepared.lastActivityAt!);
+    await runInDurableObject(stub, async instance => {
+      expect(
+        instance['workspaceIdleDue'](completed, prepared.lastActivityAt! + idleTimeoutMs)
+      ).toBe(false);
+      expect(
+        instance['workspaceIdleDue'](completed, completed.lastActivityAt! + idleTimeoutMs)
+      ).toBe(true);
+    });
+
+    const assertReplayDoesNotRenew = async (peer: FakeWrapper) => {
+      const before = (await stub.getAllocationState()).lastFrameAt!;
+      await waitFor(() => expect(Date.now()).toBeGreaterThan(before));
+      peer.send(exit);
+      // Wait until the socket has processed the exit. An inactive heartbeat does not renew.
+      peer.heartbeat(false, false, []);
+      await waitFor(async () => {
+        expect((await stub.getAllocationState()).lastFrameAt).toBeGreaterThan(before);
+      });
+      expect((await stub.getAllocationState()).lastActivityAt).toBe(completed.lastActivityAt);
+      expect(provider.leases).toEqual([leaseMs, leaseMs]);
+    };
+    await assertReplayDoesNotRenew(wrapper);
+    wrapper.close();
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
+    const { wrapper: resumed } = await connect(provider);
+    await resumed.hello({ wrapperId: 'wr_new', allocationId, sandboxV1: true });
+    await assertReplayDoesNotRenew(resumed);
+    resumed.close();
   });
 
   it('reconciles the process table from the wrapper inventory', async () => {
@@ -1046,17 +1104,21 @@ describe('sandbox v1 lifecycle and eviction', () => {
     next.wrapper.close();
   });
 
-  it('waits through the persisted reconnect window after eviction, then wakes the verified retained root', async () => {
+  it('retries a verification timeout across eviction and wakes the verified retained root', async () => {
     const { stub, provider } = await adoptedStub();
     let retained = false;
     const verify: string[] = [];
     const retainedStops: string[] = [];
     let otherStops = 0;
     Object.assign(provider.adapter, {
+      create: async (intent: ProviderCreateIntent) => ({
+        providerRef: retained ? retainedStops[0]! : `mem_${intent.intentId}`,
+      }),
       retainedWorkspace: {
-        available: async () => retained,
+        available: async (ref?: string) => retained && ref === retainedStops[0],
         verifyCurrentDisk: async (ref: string) => {
           verify.push(ref);
+          if (verify.length === 1) return new Promise<boolean>(() => {});
           return true;
         },
         stopVerified: async (ref: string) => {
@@ -1074,16 +1136,25 @@ describe('sandbox v1 lifecycle and eviction', () => {
     wrapper.close();
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
     const disconnected = await stub.getAllocationState();
-    await evictDurableObject(stub);
-    await runInDurableObject(stub, async (instance, state) => {
+    const reattachProvider = async (instance: SandboxControlV2) => {
       await instance.getAllocationState();
       installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
         RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2ReleaseDescriptor(),
       });
+      const timers = instance['sandboxTimers']();
       Object.assign(instance, {
         provider: provider.adapter,
         createProviderAdapter: () => provider.adapter,
+        sandboxTimers: () => ({
+          ...timers,
+          providerStopAttemptMs: 100,
+          providerStopLadderMs: [60_000],
+        }),
       });
+    };
+    await evictDurableObject(stub);
+    const retryAt = await runInDurableObject(stub, async (instance, state) => {
+      await reattachProvider(instance);
       const current = await instance.getAllocationState();
       expect(current.lastFrameAt).toBe(disconnected.lastFrameAt);
       const reconnectMs = instance['sandboxTimers']().reconnectMs;
@@ -1094,11 +1165,33 @@ describe('sandbox v1 lifecycle and eviction', () => {
       expect(verify).toEqual([]);
       const expired = Date.now() - reconnectMs;
       await instance['writeAllocation']({ ...current, lastFrameAt: expired }, current);
-      await state.storage.setAlarm(Date.now() + 10_000);
+      await instance['applyEvent']({ type: 'tick', at: Date.now() });
+      await expect(instance['workspaceStopFlight']).resolves.toBe(false);
+      const afterTimeout = await instance.getAllocationState();
+      expect(afterTimeout.lastFrameAt).toBe(expired);
+      expect(verify).toEqual([disconnected.providerRef]);
+      expect(retainedStops).toEqual([]);
+      const retryAt = instance['allocationAlarmAt'](afterTimeout)!;
+      expect(await state.storage.getAlarm()).toBe(retryAt);
+      return retryAt;
     });
-    await runDurableObjectAlarm(stub);
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
+      preparing: false,
+      error: { code: 'disk_recovery_pending' },
+    });
+    expect(provider.launchEnvs).toHaveLength(1);
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, async instance => {
+      await reattachProvider(instance);
+      expect(instance['allocationAlarmAt'](await instance.getAllocationState())).toBe(retryAt);
+      await instance['applyEvent']({ type: 'tick', at: retryAt - 1 });
+      expect(instance['workspaceStopFlight']).toBeNull();
+      expect(verify).toEqual([disconnected.providerRef]);
+      await instance['applyEvent']({ type: 'tick', at: retryAt });
+      await expect(instance['workspaceStopFlight']).resolves.toBe(true);
+    });
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
-    expect(verify).toEqual([disconnected.providerRef]);
+    expect(verify).toEqual([disconnected.providerRef, disconnected.providerRef]);
     expect(retainedStops).toEqual([disconnected.providerRef]);
     expect(otherStops).toBe(0);
     await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
@@ -1121,7 +1214,89 @@ describe('sandbox v1 lifecycle and eviction', () => {
         },
       },
     });
+    expect((await stub.getAllocationState()).providerRef).toBe(disconnected.providerRef);
     resumed.wrapper.close();
+  });
+
+  it('explicit Stop resumes only the recorded EC2 stop after the stop ladder is exhausted', async () => {
+    const { stub, provider } = await adoptedStub();
+    const verify: string[] = [];
+    const verifiedStops: string[] = [];
+    const genericStops: Array<string | null> = [];
+    let confirm = false;
+    Object.assign(provider.adapter, {
+      retainedWorkspace: {
+        available: async () => false,
+        verifyCurrentDisk: async (ref: string) => {
+          verify.push(ref);
+          return true;
+        },
+        stopVerified: async (ref: string) => {
+          verifiedStops.push(ref);
+          return confirm ? 'terminal' : 'retryable';
+        },
+      },
+      stop: async (ref: string | null) => {
+        genericStops.push(ref);
+        return 'terminal';
+      },
+    });
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    wrapper.close();
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
+    const { providerRef } = await stub.getAllocationState();
+    await runInDurableObject(stub, async instance => {
+      const timers = instance['sandboxTimers']();
+      Object.assign(instance, { sandboxTimers: () => ({ ...timers, providerStopLadderMs: [] }) });
+      const state = await instance.getAllocationState();
+      const at = Date.now();
+      await instance['writeAllocation']({ ...state, lastFrameAt: at - timers.reconnectMs }, state);
+      await instance['applyEvent']({ type: 'tick', at });
+      await expect(instance['workspaceStopFlight']).resolves.toBe(true);
+    });
+    await waitFor(async () =>
+      expect(await stub.getAllocationState()).toMatchObject({
+        kind: 'stopped',
+        unconfirmedProviderRef: providerRef,
+      })
+    );
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
+      preparing: false,
+      error: { code: 'disk_recovery_pending' },
+    });
+    expect(provider.launchEnvs).toHaveLength(1);
+    const verifiedDisk = await runInDurableObject(stub, async (instance, state) => {
+      expect((await instance['readWorkspaceStop']()).retainedDisk).toEqual({
+        providerRef,
+        allocationId,
+      });
+      // A physical provider ref can also be used by a newer allocation.
+      const db = drizzle(state.storage, { logger: false });
+      const disk = readWorkspaceSnapshotAllocation(db)!;
+      writeWorkspaceSnapshotAllocation(db, { ...disk, allocationId: 'newer-allocation' });
+      return disk;
+    });
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({
+      stopRequested: false,
+      error: { code: 'capture_failed', retryable: true },
+    });
+    expect(verifiedStops).toEqual([providerRef]);
+    expect(genericStops).toEqual([]);
+    await runInDurableObject(stub, async (_instance, state) => {
+      writeWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }), verifiedDisk);
+    });
+    confirm = true;
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () =>
+      expect(await stub.getAllocationState()).toMatchObject({
+        kind: 'stopped',
+        unconfirmedProviderRef: null,
+      })
+    );
+    expect(verify).toEqual([providerRef]);
+    expect(verifiedStops).toEqual([providerRef, providerRef]);
+    expect(genericStops).toEqual([]);
+    expect(provider.launchEnvs).toHaveLength(1);
   });
 
   it.each([
@@ -1129,13 +1304,19 @@ describe('sandbox v1 lifecycle and eviction', () => {
     'stale',
     'older-managed',
     'current-managed',
+    'exhausted-verification',
     'reconnect',
     'changed-allocation',
+    'reconnect-during-transient-failure',
+    'changed-allocation-during-transient-failure',
   ] as const)('fences reconnect expiry stop with %s disk proof', async mode => {
     const { stub, provider } = await adoptedStub();
     const { wrapper, allocationId } = await prepareToReady(stub, provider);
     const managed = mode === 'older-managed' || mode === 'current-managed';
     const safe = mode === 'current-managed';
+    const reconnected = mode.startsWith('reconnect');
+    const replaced = mode.startsWith('changed-allocation');
+    const exhausted = mode === 'exhausted-verification';
     const stopCalls: string[] = [];
     let checks = 0;
     const stop = async () => {
@@ -1145,6 +1326,12 @@ describe('sandbox v1 lifecycle and eviction', () => {
     wrapper.close();
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
     await runInDurableObject(stub, async (instance, state) => {
+      if (exhausted) {
+        const timers = instance['sandboxTimers']();
+        Object.assign(instance, {
+          sandboxTimers: () => ({ ...timers, providerStopLadderMs: [60_000] }),
+        });
+      }
       const db = drizzle(state.storage, { logger: false });
       const disk = readWorkspaceSnapshotAllocation(db)!;
       const descriptor = {
@@ -1176,11 +1363,12 @@ describe('sandbox v1 lifecycle and eviction', () => {
               checks++;
               if (mode === 'missing') return false;
               if (mode === 'stale') throw new Error('Root no longer matches the allocation');
+              if (exhausted) throw new AwsRequestError(503, 'ServiceUnavailable');
               // Model a newer authenticated connection or allocation arriving during the provider read.
               await instance['enqueue'](async () => {
                 const current = await instance.getAllocationState();
                 await instance['writeAllocation'](
-                  mode === 'reconnect'
+                  reconnected
                     ? { ...current, kind: 'connected', connectionId: 'connection-fixture' }
                     : {
                         ...current,
@@ -1190,28 +1378,32 @@ describe('sandbox v1 lifecycle and eviction', () => {
                   current
                 );
               });
+              if (mode.endsWith('transient-failure'))
+                throw new AwsRequestError(503, 'ServiceUnavailable');
               return true;
             },
           },
         });
       const current = await instance.getAllocationState();
       const at = Date.now();
-      await instance['writeAllocation'](
-        {
-          ...current,
-          lastFrameAt: at - instance['sandboxTimers']().reconnectMs,
-        },
-        current
-      );
+      const expired = { ...current, lastFrameAt: at - instance['sandboxTimers']().reconnectMs };
+      await instance['writeAllocation'](expired, current);
       await instance['applyEvent']({ type: 'tick', at });
       const flight = instance['workspaceStopFlight'];
       expect(flight).not.toBeNull();
       await expect(flight).resolves.toBe(safe);
+      if (exhausted) {
+        const retryAt = instance['allocationAlarmAt'](await instance.getAllocationState())!;
+        expect(retryAt).toBeGreaterThan(at);
+        await instance['applyEvent']({ type: 'tick', at: retryAt });
+        await expect(instance['workspaceStopFlight']).resolves.toBe(false);
+      }
       expect(readWorkspaceSnapshot(db, WORKSPACE_ID)).toEqual(descriptor);
       if (safe) return;
       const latest = await instance.getAllocationState();
-      if (mode === 'reconnect') expect(latest.connectionId).toBe('connection-fixture');
-      else if (mode === 'changed-allocation') expect(latest.allocationId).not.toBe(allocationId);
+      expect(instance['workspaceReconnectRetry'](expired)).toBeUndefined();
+      if (reconnected) expect(latest.connectionId).toBe('connection-fixture');
+      else if (replaced) expect(latest.allocationId).not.toBe(allocationId);
       else {
         expect(latest.allocationId).toBe(allocationId);
         expect(latest.lastFrameAt).toBeNull();
@@ -1220,14 +1412,14 @@ describe('sandbox v1 lifecycle and eviction', () => {
         expect(instance['workspaceStopFlight']).toBeNull();
       }
     });
-    expect(checks).toBe(managed ? 0 : 1);
+    expect(checks).toBe(managed ? 0 : exhausted ? 2 : 1);
     if (safe) {
       await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
       expect(stopCalls).toEqual(['stop']);
     } else {
       expect(stopCalls).toEqual([]);
     }
-    if (mode !== 'reconnect' && !safe)
+    if (!reconnected && !safe)
       await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
         preparing: false,
         error: { code: 'disk_recovery_pending', retryable: true },
@@ -1238,17 +1430,26 @@ describe('sandbox v1 lifecycle and eviction', () => {
   it.each([true, false])(
     'connected failed preparation requires retained root proof (%s)',
     async proof => {
-      const { stub, provider } = await adoptedStub();
+      const { stub, provider } = await adoptedStub({
+        mode: 'repository',
+        repositories: [{ fullName: 'o/r' }],
+      });
       const calls: string[] = [];
+      let retainedRef: string | undefined;
       Object.assign(provider.adapter, {
+        workspaceSnapshots: { provider: 'aws-ec2' },
+        create: async (intent: ProviderCreateIntent) => ({
+          providerRef: retainedRef ?? `mem_${intent.intentId}`,
+        }),
         retainedWorkspace: {
-          available: async () => false,
+          available: async (ref?: string) => ref !== undefined && retainedRef === ref,
           verifyCurrentDisk: async () => {
             calls.push('verify');
             return proof;
           },
-          stopVerified: async () => {
+          stopVerified: async (ref: string) => {
             calls.push('retain');
+            retainedRef = ref;
             return 'terminal';
           },
         },
@@ -1257,7 +1458,10 @@ describe('sandbox v1 lifecycle and eviction', () => {
           return 'terminal';
         },
       });
-      await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
+      await stub.prepareWorkspaceSandbox({
+        spec: { ...prepareSpec, mode: 'repository', git: { url: 'https://github.com/o/r' } },
+        credentials: { sessionId: prepareSpec.sessionId, git: { token: 'initial-git-fixture' } },
+      });
       const { wrapper, allocationId } = await connect(provider);
       await wrapper.hello({ wrapperId: 'wr_failed', allocationId, sandboxV1: true });
       const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
@@ -1277,6 +1481,49 @@ describe('sandbox v1 lifecycle and eviction', () => {
       if (proof) {
         await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
         expect(calls).toEqual(['verify', 'retain']);
+        await runInDurableObject(stub, async (_instance, state) => {
+          const db = drizzle(state.storage, { logger: false });
+          const disk = readWorkspaceSnapshotAllocation(db)!;
+          writeWorkspaceSnapshot(db, {
+            ...disk.owner,
+            provider: 'aws-ec2',
+            snapshotId: 'older-image-fixture',
+            sourceAllocationId: 'older-allocation',
+            baseImage: 'fixture-base',
+            runtimeIdentity: disk.runtimeIdentity,
+            capturedAt: Date.now(),
+          });
+        });
+        await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
+          preparing: false,
+          error: { code: 'credential_expired', retryable: true },
+        });
+        expect(provider.launchEnvs).toHaveLength(1);
+        await expect(
+          stub.wakeWorkspaceSandbox({
+            credentials: { sessionId: prepareSpec.sessionId, git: { token: 'fresh-git-fixture' } },
+          })
+        ).resolves.toMatchObject({ preparing: true });
+        const resumed = await connect(provider, 1);
+        await resumed.wrapper.hello({
+          wrapperId: 'wr_wake_failed',
+          allocationId: resumed.allocationId,
+          sandboxV1: true,
+        });
+        const retry = await resumed.wrapper.nextSkipping([
+          'heartbeat_ack',
+          'sandbox.process.credit',
+        ]);
+        if (retry?.type !== 'sandbox.prepare') throw new Error('expected sandbox.prepare');
+        expect(retry.spec).toMatchObject({
+          retainedAllocationId: allocationId,
+          directory: DIRECTORY,
+        });
+        expect(retry.spec).not.toHaveProperty('workspaceSnapshot');
+        expect(retry.credentials).toMatchObject({ git: { token: 'fresh-git-fixture' } });
+        expect(provider.launchOptions[1]).not.toHaveProperty('snapshot');
+        expect((await stub.getAllocationState()).providerRef).toBe(retainedRef);
+        resumed.wrapper.close();
       } else {
         expect(stopped.error).toMatchObject({ code: 'capture_failed', retryable: true });
         expect((await stub.getAllocationState()).kind).toBe('connected');

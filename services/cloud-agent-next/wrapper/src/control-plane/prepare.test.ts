@@ -14,6 +14,7 @@ import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
   ControlPlaneWrapperFrame,
+  SandboxPrepareSpec,
 } from '../../../src/shared/control-plane-protocol.js';
 import { controlPlaneWrapperFrameSchema } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
@@ -28,11 +29,12 @@ import { createKiloHarness } from './kilo-harness.js';
 import * as processUtils from '../utils.js';
 import {
   createPreparationManager,
+  SandboxPrepareError,
   stackedBaseMismatchError,
   type PrepareRuntimePort,
   type PrepareDeps,
 } from './prepare.js';
-import type { WorkspaceStamp } from './workspace-stamp.js';
+import { readWorkspaceStamp, workspaceStampPath, type WorkspaceStamp } from './workspace-stamp.js';
 import { directoryHome } from './workspace-home.js';
 
 const NOW = 1_800_000_000_000;
@@ -816,6 +818,8 @@ function createHarness(
     hasGit?: boolean;
     beforeEnsure?: () => Promise<void>;
     homeRoot?: string;
+    allocationId?: string;
+    realWorkspaceStamps?: boolean;
     beforeInstall?: () => Promise<void>;
     recoverWorktree?: typeof restoreWorktreeRecovery;
     beforeWorkspace?: () => Promise<void>;
@@ -1015,7 +1019,7 @@ function createHarness(
     spawnSetup: options.spawnSetup,
     inheritedEnv: options.inheritedEnv ?? {},
     homeRoots: homeRootsFor(options.homeRoot ?? '/tmp/prepare-test-homes'),
-    allocationId: 'alloc-current',
+    allocationId: options.allocationId ?? 'alloc-current',
     readRecentHistory: options.readRecentHistory,
     readHistoryPage: options.readHistoryPage,
     ...(options.releaseCleanupDeadlineMs === undefined
@@ -1035,6 +1039,7 @@ function createHarness(
       stamp = value;
     },
     mkdir: async () => undefined,
+    ...(options.realWorkspaceStamps ? { readStamp: undefined, writeStamp: undefined } : {}),
     configureGitAuthor: async (_directory, _runGit, author) => {
       authorCalls.push(author);
     },
@@ -5854,6 +5859,90 @@ describe('release cleanup with no live runtime client', () => {
 });
 
 describe('workspace-first preparation reuse', () => {
+  it.each(['unstamped after failure', 'stamped after a lost reply'] as const)(
+    'prepares the same retained root when it is %s',
+    async mode => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-retained-root-'));
+      const directory = path.join(root, 'workspace');
+      const file = path.join(directory, 'workspace-output');
+      const stampTemp = `${workspaceStampPath(directory, false)}.tmp`;
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
+      const spec: SandboxPrepareSpec = {
+        workspaceId,
+        sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        directory,
+        rootAlias: '/workspace',
+        mode: 'blank',
+        specRevision: 1,
+        attemptId: 'prepare-initial',
+        setupCommands: ['fixture-setup'],
+      };
+      try {
+        await fs.mkdir(directory);
+        const disk = await fs.stat(directory);
+        const first = createHarness(FAST_TIMERS, {
+          homeRoot: root,
+          allocationId: 'alloc-initial',
+          realWorkspaceStamps: true,
+          runSetup: async () => {
+            await fs.writeFile(file, 'workspace data');
+            return result(0);
+          },
+        });
+        const unstamped = mode === 'unstamped after failure';
+        if (unstamped) {
+          // Simulate a prepare failure during the atomic stamp write.
+          await fs.mkdir(stampTemp);
+          const failed = await first.manager.prepareSandbox(spec, undefined).catch(error => error);
+          expect(failed).toBeInstanceOf(SandboxPrepareError);
+          await fs.rmdir(stampTemp);
+          expect(await readWorkspaceStamp(directory)).toBeNull();
+        } else {
+          // The prepare handler finished but the control plane lost its reply.
+          await first.manager.prepareSandbox(spec, undefined);
+          expect(await readWorkspaceStamp(directory)).toMatchObject({
+            allocationId: 'alloc-initial',
+          });
+        }
+        expect(first.setupCalls).toEqual(['fixture-setup']);
+        const resumed = createHarness(FAST_TIMERS, {
+          homeRoot: root,
+          allocationId: 'alloc-wake',
+          realWorkspaceStamps: true,
+        });
+        const provenance = { sourceAllocationId: 'alloc-initial', workspaceId, directory };
+        const rejected = await resumed.manager
+          .prepareSandbox(
+            unstamped
+              ? { ...spec, workspaceSnapshot: provenance }
+              : { ...spec, retainedAllocationId: 'unrelated-allocation' },
+            undefined
+          )
+          .catch(error => error);
+        expect(rejected).toBeInstanceOf(SandboxPrepareError);
+        expect(rejected).toMatchObject({
+          message: 'Workspace snapshot provenance does not match the prepared workspace',
+        });
+        expect(resumed.setupCalls).toEqual([]);
+        const prepared = await resumed.manager.prepareSandbox(
+          { ...spec, attemptId: 'prepare-wake', retainedAllocationId: 'alloc-initial' },
+          undefined
+        );
+        expect(prepared).toMatchObject({ outcome: 'blank', setupExecuted: unstamped });
+        expect(resumed.setupCalls).toEqual(unstamped ? ['fixture-setup'] : []);
+        expect(await fs.stat(directory)).toMatchObject({ dev: disk.dev, ino: disk.ino });
+        expect(await fs.readFile(file, 'utf8')).toBe('workspace data');
+        expect(await readWorkspaceStamp(directory)).toMatchObject({
+          allocationId: 'alloc-wake',
+          workspaceId,
+          directory,
+        });
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
   it('prepares a blank workspace and skips duplicate setup for the first chat', async () => {
     const harness = createHarness(FAST_TIMERS);
     const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';

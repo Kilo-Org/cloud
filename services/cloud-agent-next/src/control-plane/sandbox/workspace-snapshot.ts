@@ -47,6 +47,8 @@ const allocationSchema = z.object({
    * so only a prepared allocation can become the next retained restore source.
    */
   prepared: z.literal(true).optional(),
+  /** Verified retained root whose previous preparation did not report success. */
+  retainedAllocationId: z.string().min(1).optional(),
   restore: z
     .object({
       sourceAllocationId: z.string().min(1),
@@ -172,9 +174,7 @@ export function retainedWorkspaceRestore(
   if (previous.prepared !== true && previous.restore?.confirmed === true) {
     return { sourceAllocationId: previous.restore.sourceAllocationId, confirmed: true };
   }
-  // The provider proved this root belongs to the previous allocation. The
-  // wrapper must still check the stamp, including after a lost prepare reply.
-  return verified ? { sourceAllocationId: previous.allocationId, confirmed: true } : undefined;
+  return undefined;
 }
 
 /**
@@ -184,7 +184,13 @@ export function retainedWorkspaceRestore(
 export function discardedWorkspaceDisk(
   disk: WorkspaceSnapshotAllocation
 ): WorkspaceSnapshotAllocation {
-  return { ...disk, restore: undefined, recovery: undefined, prepared: undefined };
+  return {
+    ...disk,
+    restore: undefined,
+    recovery: undefined,
+    prepared: undefined,
+    retainedAllocationId: undefined,
+  };
 }
 
 /** Record that a ready route on this allocation stamped the owner workspace. */

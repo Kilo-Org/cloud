@@ -1267,8 +1267,12 @@ describe('secret-crud producer stamps', () => {
     // The ref-sourced entry is this folder's local alias row being read, so it counts for
     // an own-folder tail; only the direct shared fallback (source 'shared') is excluded.
     expect((await stub.secretCrudDeliveryTail('ALIASED_KEY', 0, true)).deliveriesNamingKey).toBe(1);
-    expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, true)).deliveriesNamingKey).toBe(0);
-    expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, false)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, true)).deliveriesNamingKey).toBe(
+      0
+    );
+    expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, false)).deliveriesNamingKey).toBe(
+      1
+    );
     expect((await stub.secretCrudDeliveryTail('OWN_KEY', 0, true)).deliveriesNamingKey).toBe(1);
     // Short or missing provenance counts (fail closed) for an own-folder target.
     expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0, true)).deliveriesNamingKey).toBe(1);

@@ -1,7 +1,8 @@
-import { and, eq, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { browserSessions, refreshGrants, revocations, workflowGrants } from '../db/schema';
 import { endGrant } from '../grants/end';
+import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
@@ -237,44 +238,37 @@ export async function endBrowserSessionsOf(tx: UtsDb, subject: string, reason: R
 
 /**
  * Still-live revocation-feed entries of this subject's revoked browser sessions and `kilo-web`
- * grants. Merged into a subject-wide `end-browser-sessions` batch so a fresh confirmation after a
- * failed feed publish never reports success while the feed is still unavailable or missing the
- * earlier entries.
+ * grants, read in one constant-bind query starting from unexpired `uts.revocations` rows. Merged
+ * into a subject-wide `end-browser-sessions` batch so a fresh confirmation after a failed feed
+ * publish never reports success while the feed is still unavailable or missing the earlier entries.
  */
 export async function liveBrowserSessionFeedEntries(tx: UtsDb, subject: string) {
-  const [sessions, grants] = await Promise.all([
-    tx
-      .select({ id: browserSessions.id })
-      .from(browserSessions)
-      .where(and(eq(browserSessions.accountId, subject), eq(browserSessions.status, 'revoked'))),
-    tx
-      .select({ id: refreshGrants.id })
-      .from(refreshGrants)
-      .where(
-        and(
-          eq(refreshGrants.accountId, subject),
-          eq(refreshGrants.clientId, 'kilo-web'),
-          eq(refreshGrants.status, 'revoked')
+  const rows = await tx
+    .select({
+      kind: revocations.kind,
+      id: revocations.subjectId,
+      revoked_before: sql`floor(extract(epoch FROM ${revocations.revokedBefore}) * 1000)::float8`,
+      revoked_at: sql`floor(extract(epoch FROM ${revocations.revokedAt}) * 1000)::float8`,
+      expires_at: sql`floor(extract(epoch FROM ${revocations.feedExpiresAt}) * 1000)::float8`,
+    })
+    .from(revocations)
+    .where(
+      and(
+        gt(revocations.feedExpiresAt, sql`now()`),
+        or(
+          and(
+            eq(revocations.kind, 'session'),
+            sql`EXISTS (SELECT 1 FROM ${browserSessions} bs WHERE bs.id::text = ${revocations.subjectId} AND bs.account_id = ${subject} AND bs.status = 'revoked')`
+          ),
+          and(
+            eq(revocations.kind, 'grant'),
+            sql`EXISTS (SELECT 1 FROM ${refreshGrants} rg WHERE rg.id::text = ${revocations.subjectId} AND rg.account_id = ${subject} AND rg.client_id = 'kilo-web' AND rg.status = 'revoked')`
+          )
         )
-      ),
-  ]);
-  const [sessionEntries, grantEntries] = await Promise.all([
-    sessions.length > 0
-      ? liveFeedEntries(
-          tx,
-          'session',
-          sessions.map(row => row.id)
-        )
-      : [],
-    grants.length > 0
-      ? liveFeedEntries(
-          tx,
-          'grant',
-          grants.map(row => row.id)
-        )
-      : [],
-  ]);
-  return [...sessionEntries, ...grantEntries];
+      )
+    )
+    .orderBy(revocations.id);
+  return rows.map(row => StoredFeedEntrySchema.parse(row));
 }
 
 export async function endDeviceGrantsOf(tx: UtsDb, subject: string, reason: RevokeReason) {

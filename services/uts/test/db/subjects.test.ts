@@ -1650,10 +1650,12 @@ describe('uts.apply_subject_operation', () => {
     expect(kindsOf(pats.feedEntries)).toEqual(['pat']);
     expect(await statuses(accountId)).toMatchObject({ pat: 'revoked', family: 'active' });
     expect((await accountRow(accountId))?.revoked_before).toBeNull();
-    // Nothing left to end: the effect already holds.
-    expect(await operation('end-browser-sessions', accountId, 'staff_signout', 4)).toEqual({
+    // Nothing active left to end, while the still-live browser session revocation stays in the
+    // publish batch (and never includes device grants or PATs).
+    const again = await operation('end-browser-sessions', accountId, 'staff_signout', 4);
+    expect(again).toEqual({
       outcome: 'already_applied',
-      feedEntries: [],
+      feedEntries: browser.feedEntries,
     });
     await expect(
       operation('end-device-sessions', accountId, 'staff_signout', 5)
@@ -2688,6 +2690,27 @@ describe('round-3 review fixes', () => {
     ).toBe(true);
     expect(
       afterSignIn.feedEntries.some(entry => entry.kind === 'session' && entry.id === secondSession)
+    ).toBe(true);
+    // Expired revocation entries are excluded from the publish batch.
+    await owner.query(
+      `UPDATE uts.revocations SET feed_expires_at = now() - interval '1 minute' WHERE kind = 'session' AND subject_id = $1`,
+      [firstSession]
+    );
+    const afterExpiry = await operation(
+      'end-browser-sessions',
+      accountId,
+      'sign_out',
+      0,
+      randomUUID()
+    );
+    if (afterExpiry.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${afterExpiry.outcome}`);
+    }
+    expect(
+      afterExpiry.feedEntries.some(entry => entry.kind === 'session' && entry.id === firstSession)
+    ).toBe(false);
+    expect(
+      afterExpiry.feedEntries.some(entry => entry.kind === 'session' && entry.id === secondSession)
     ).toBe(true);
   });
 });

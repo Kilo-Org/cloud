@@ -1258,14 +1258,17 @@ describe('secret-crud producer stamps', () => {
           now
         );
       insert({
-        secrets: ['SHARED_KEY:1', 'OWN_KEY:1', 'LEGACY_KEY:1'],
+        secrets: ['ALIASED_KEY:1', 'OWN_KEY:1', 'LEGACY_KEY:1'],
         sources: ['ref:/shared/SHARED_KEY', 'own'],
       });
       insert({ secrets: ['NOPROV_KEY:1'] });
+      insert({ secrets: ['FALLBACK_KEY:1'], sources: ['shared'] });
     });
-    // The shared-sourced entry reads /shared's copy, never this folder's own copy.
-    expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, true)).deliveriesNamingKey).toBe(0);
-    expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, false)).deliveriesNamingKey).toBe(1);
+    // The ref-sourced entry is this folder's local alias row being read, so it counts for
+    // an own-folder tail; only the direct shared fallback (source 'shared') is excluded.
+    expect((await stub.secretCrudDeliveryTail('ALIASED_KEY', 0, true)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, false)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('OWN_KEY', 0, true)).deliveriesNamingKey).toBe(1);
     // Short or missing provenance counts (fail closed) for an own-folder target.
     expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0, true)).deliveriesNamingKey).toBe(1);

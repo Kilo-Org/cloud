@@ -68,17 +68,19 @@ export function deleteGateApl(
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
   ];
   if (folder !== '/shared' && ownerWorkload !== undefined && ownerWorkload.length > 0) {
-    // An own-folder secret can only ever be delivered to its one owning workload, and only
-    // an entry whose aligned source is not shared provenance reads this folder's copy:
-    // another workload (or this workload's shared alias) reading a same-named key never
-    // blocks retiring it. A short or missing sources array pads to 'unknown', which counts.
+    // An own-folder secret can only ever be delivered to its one owning workload. Entries
+    // are matched index-aligned (`with_itemindex`, the form Axiom APL supports): only a
+    // direct shared fallback (`src == 'shared'`, the resolver serving `/shared/<key>` for
+    // a name the own folder never held) is excluded. A `ref:/shared/...` source on a
+    // same-named entry is this folder's local alias row being read, so it counts, as do
+    // missing and 'unknown' provenances (fail closed).
     return [
       ...head,
       `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
       `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
-      `| extend sources_padded = iif(array_length(sources_arr) < array_length(secrets_arr), array_concat(sources_arr, repeat('unknown', array_length(secrets_arr) - array_length(sources_arr))), sources_arr)`,
-      `| mv-expand pair = zip(secrets_arr, sources_padded)`,
-      `| where tostring(pair[0]) startswith '${key}:' and tostring(pair[1]) != 'shared' and not(tostring(pair[1]) startswith 'ref:/shared/')`,
+      `| mv-expand with_itemindex=idx secrets_arr`,
+      `| extend src = tostring(sources_arr[toint(idx)])`,
+      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared'`,
       `| summarize reads = dcount(id)`,
     ].join(' ');
   }

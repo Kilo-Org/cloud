@@ -20,7 +20,11 @@ import { RELAY_DELAY_MS } from '../constants';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
-import { checkProductionWriteTarget, checkZeroPolicyRefs } from '../secret-crud/gates';
+import {
+  checkLiteralWriteTarget,
+  checkProductionWriteTarget,
+  checkZeroPolicyRefs,
+} from '../secret-crud/gates';
 import { errorName } from './common';
 import {
   applyApproval,
@@ -319,9 +323,21 @@ export class SecretCrudDO extends DurableObject<Env> {
   /**
    * One Worker-side secret-CRUD record (a dev operation, a metadata listing, or a
    * refusal the Worker decided before reaching this ledger). The record type carries no
-   * value field, so nothing a caller passes can put a secret into the stream.
+   * value field, so nothing a caller passes can put a secret into the stream. A record
+   * claiming a successful or attempted dev operation must come from staff this object
+   * itself recognizes while CRUD is enabled — a direct caller cannot forge a clean dev
+   * history — while denial and failure records always land, even while disabled, so a
+   * refusal is never lost with the switch that caused it.
    */
   async recordAudit(record: SecretCrudAuditRecord): Promise<void> {
+    if (record.action.startsWith('dev_') && record.outcome === 'success') {
+      if (this.#crudDisabled()) {
+        throw new Error('secret-crud dev audit refused: CRUD is not configured');
+      }
+      if (!this.#staff().includes(record.actorSub)) {
+        throw new Error('secret-crud dev audit refused: actor is not staff');
+      }
+    }
     await this.#commitAudit([record]);
   }
 
@@ -814,6 +830,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     // target the current policy no longer declares.
     const writeGate = checkProductionWriteTarget(this.#policies(), row.folder, row.key);
     if (!writeGate.ok) return { ok: false, reason: writeGate.reason };
+    const literalGate = checkLiteralWriteTarget(this.#policies(), row.folder, row.key);
+    if (!literalGate.ok) return { ok: false, reason: literalGate.reason };
     // The claim and its audit row commit atomically BEFORE the Worker may call
     // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
     // the slot token nor its hash ever enters the record.

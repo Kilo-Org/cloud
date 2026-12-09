@@ -11,6 +11,8 @@
 /scripts/jsonc.mjs                         @Kilo-Org/cloud-codeowners
 /scripts/deploy-bundle.mjs                 @Kilo-Org/cloud-codeowners
 /scripts/sts-deployment-watch.mjs          @Kilo-Org/cloud-codeowners
+/scripts/prepare.sh                        @Kilo-Org/cloud-codeowners
+/scripts/check-pnpm.mjs                    @Kilo-Org/cloud-codeowners
 /services/o11y/package.json                @Kilo-Org/cloud-codeowners
 # A Worker config binds STS and other Workers through caller props, so every one is reviewed.
 **/wrangler*.jsonc                         @Kilo-Org/cloud-codeowners

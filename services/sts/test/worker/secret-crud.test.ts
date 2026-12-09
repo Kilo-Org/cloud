@@ -706,18 +706,23 @@ describe('axiom delete gate', () => {
   it('scopes an own-folder delete gate to the owning workload, never for /shared', () => {
     const own = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production', null, 'fly-app');
     expect(own).toContain(`data.attributes.workload', '')) == 'fly-app'`);
-    // Secrets and sources are matched pairwise: a shared-sourced entry does not count, a
-    // short sources array pads to 'unknown' (which still counts, fail closed), and the
-    // scanned window carries the 24 h revalidation-sample margin on top of 720 h.
-    expect(own).toContain('zip(secrets_arr, sources_padded)');
-    expect(own).toContain(`repeat('unknown'`);
-    expect(own).toContain(`tostring(pair[1]) != 'shared'`);
+    // Secrets and sources are matched index-aligned in the form Axiom APL supports: only a
+    // direct shared fallback (src == 'shared') is excluded, so an own-folder local alias
+    // row (ref:/shared/...) still counts as a read of that row, and a short or missing
+    // sources array reads as empty provenance, which counts too (fail closed). The scanned
+    // window carries the 24 h revalidation-sample margin on top of 720 h.
+    expect(own).toContain('mv-expand with_itemindex=idx secrets_arr');
+    expect(own).toContain('extend src = tostring(sources_arr[toint(idx)])');
+    expect(own).toContain(`src != 'shared'`);
+    expect(own).not.toContain('zip(');
+    expect(own).not.toContain('repeat(');
+    expect(own).not.toContain('mv-expand pair');
     expect(own).toContain('ago(744h)');
     const unscoped = deleteGateApl('/workloads/fly-app', 'POSTGRES_URL', 'production');
     expect(unscoped).not.toContain('data.attributes.workload');
     const shared = deleteGateApl('/shared', 'POSTGRES_URL', 'production', null, 'fly-app');
     expect(shared).not.toContain('data.attributes.workload');
-    expect(shared).not.toContain('zip(');
+    expect(shared).not.toContain('with_itemindex');
   });
 
   const NOW = Date.parse('2026-12-08T12:00:00.000Z');
@@ -2657,6 +2662,105 @@ describe('secret-crud serve flow', () => {
         d
       )
     ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
+  });
+
+  it('the ledger refuses a literal claim over a newly declared local-only alias', async () => {
+    const aliasIndex = loadPolicies({
+      'alias-app.yaml': `
+workload: alias-app
+environments: [production]
+identity:
+  kind: fly-oidc
+  org: acme
+  orgId: '1111'
+  app: alias-app
+  appId: '3333'
+secrets: [ALIASED_KEY]
+localOnlySecrets: [ALIASED_KEY]
+environmentGrants:
+  production:
+    aliases: { ALIASED_KEY: SHARED_KEY }
+`,
+    });
+    const stub = getSecretCrudStub(env, config);
+    const submitted = await stub.submit({
+      id: crypto.randomUUID(),
+      operation: 'update',
+      folder: '/workloads/alias-app',
+      key: 'ALIASED_KEY',
+      reasonCode: 'key_rotation',
+      ticketRef: 'PR#88',
+      requesterSub: 'requester-serve',
+      now: Date.now(),
+    });
+    if (!submitted.ok) throw new Error('alias submit failed');
+    const requestId = submitted.request.id;
+    // Approve and open the slot under the alias policies, as a live deployment would.
+    SecretCrudDO.policyIndexOverride = aliasIndex;
+    const d = deps([]);
+    d.policies = aliasIndex.forEnvironment('production');
+    await approveVia(d, 'admin-1', requestId);
+    await approveVia(d, 'admin-2', requestId);
+    const slot = await serveSecretCrud(
+      STS_SECRET_CRUD_OPEN_SLOT_PATH,
+      { requestId },
+      staff('requester-serve'),
+      d
+    );
+    if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('alias slot failed');
+    const consumed = await stub.consumeSlot({
+      requestId,
+      requesterSub: 'requester-serve',
+      slotTokenHash: await sha256Hex(slot.slotToken),
+      now: Date.now(),
+    });
+    expect(consumed).toEqual({ ok: false, reason: 'invalid_reference_value' });
+  });
+
+  it('the ledger stores no forged dev success record, while denial records always land', async () => {
+    const stub = getSecretCrudStub(env, config);
+    await expect(
+      stub.recordAudit({
+        action: 'dev_read',
+        actorSub: 'ordinary-customer',
+        outcome: 'success',
+        targetEnvironment: 'dev',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+      })
+    ).rejects.toThrow(/actor is not staff/);
+    // A denial record from the same non-staff actor still lands in the stream.
+    await stub.recordAudit({
+      action: 'denied',
+      actorSub: 'ordinary-customer',
+      outcome: 'denied',
+      attemptedAction: 'dev_read',
+      targetEnvironment: 'dev',
+      refusalReason: 'not_staff',
+    });
+    const disabled = await runInDurableObject(stub, async (_instance, state) => {
+      const ledger = new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' });
+      const forged = await ledger
+        .recordAudit({
+          action: 'dev_export',
+          actorSub: 'requester-serve',
+          outcome: 'success',
+          targetEnvironment: 'dev',
+        })
+        .then(() => 'stored')
+        .catch((error: unknown) => String(error));
+      // Denial recording keeps working while disabled.
+      await ledger.recordAudit({
+        action: 'denied',
+        actorSub: 'requester-serve',
+        outcome: 'denied',
+        attemptedAction: 'dev_export',
+        targetEnvironment: 'dev',
+        refusalReason: 'not_configured',
+      });
+      return forged;
+    });
+    expect(disabled).toMatch(/not configured/);
   });
 
   it('routes every declared path type', () => {

@@ -130,19 +130,18 @@ export class AuditLog {
       const secrets = attributes.secrets;
       const sources = attributes.sources;
       // `secrets` and `sources` are index-aligned (bundleDeliveredEvent): for an own-folder
-      // target only an entry whose aligned source is not shared provenance reads this
-      // folder's copy; a missing or 'unknown' source still counts (fail closed). For a
-      // `/shared` target either array naming the key counts, as before.
+      // target only a direct shared fallback (`source === 'shared'`, the resolver serving
+      // `/shared/<key>` for a name this folder never held) is excluded. A `ref:/shared/...`
+      // source is this folder's local alias row being read and counts, as do missing and
+      // 'unknown' sources (fail closed). For a `/shared` target either array naming the
+      // key counts, as before.
       const namesKey =
         Array.isArray(secrets) &&
         secrets.some((name, index) => {
           if (!String(name).startsWith(`${key}:`)) return false;
           if (!ownFolderOnly) return true;
           const source = Array.isArray(sources) ? sources[index] : undefined;
-          return !(
-            source === 'shared' ||
-            (typeof source === 'string' && source.startsWith('ref:/shared/'))
-          );
+          return source !== 'shared';
         });
       const referencesShared =
         !ownFolderOnly &&

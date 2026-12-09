@@ -272,18 +272,26 @@ async function runRead(
       ]);
       state.incompleteStartedAt = startedAt;
     }
-    state.served = servedSet(state, Date.now(), state.incomplete);
+    const now = Date.now();
+    state.served = servedSet(state, now, state.incomplete);
     if (state.served !== null) {
       outcome = { status: 'succeeded', startedAt };
     } else {
-      // No signer or feed has keys: a refused signer or feed object is a deploy error, anything
-      // else transient.
-      const refused =
-        result.answer.signers.some(entry => entry.status === 'misconfigured') ||
+      // Classify deploy-error misconfiguration only within the key group that prevented the set
+      // from being served: an unrelated misconfigured feed must not turn a transient all-signers
+      // outage into a non-retryable 500 when another feed still holds live keys.
+      const hasLive = (entries: ReadonlyArray<HeldSigner | null>) =>
+        entries.some(entry => entry !== null && now - entry.readAt < UTS_SIGNER_KEYS_HOLD_MS);
+      const signerRefused =
+        !hasLive(state.signers) &&
+        result.answer.signers.some(entry => entry.status === 'misconfigured');
+      const feedRefused =
+        !hasLive(state.feeds) &&
         (result.answer.feeds?.some(entry => entry.status === 'misconfigured') ?? false);
-      const failure: KeySetFailure = refused
-        ? { status: 'misconfigured', reason: 'signer_refused' }
-        : { status: 'unavailable' };
+      const failure: KeySetFailure =
+        signerRefused || feedRefused
+          ? { status: 'misconfigured', reason: 'signer_refused' }
+          : { status: 'unavailable' };
       outcome = { status: 'failed', startedAt, failure };
     }
   } else {

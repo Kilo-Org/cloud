@@ -739,4 +739,33 @@ describe('incomplete signers and missing feed keys', () => {
     expect(held.status).toBe(200);
     expect(held.headers.get('Kilo-Key-Set-Incomplete-Signers')).toBe('7');
   });
+
+  it('classifies misconfigured only from the key group that prevented serving', async () => {
+    const transientSignersWithOneMisconfiguredFeed = mintBinding(async () => ({
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => ({
+          signer,
+          status: 'unavailable' as const,
+        })),
+        feeds: [feedEntry(0, 0, T0), { feed: 1, status: 'misconfigured' }],
+      },
+    }));
+    const retryable = await get(transientSignersWithOneMisconfiguredFeed, T0);
+    expect(retryable.status).toBe(503);
+
+    resetJwksState();
+    const allFeedsMisconfigured = mintBinding(async () => ({
+      status: 'answered',
+      answer: {
+        signers: allSigners(0, T0),
+        feeds: [
+          { feed: 0, status: 'misconfigured' },
+          { feed: 1, status: 'misconfigured' },
+        ],
+      },
+    }));
+    const deployError = await get(allFeedsMisconfigured, T0);
+    expect(deployError.status).toBe(500);
+  });
 });

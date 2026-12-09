@@ -168,10 +168,7 @@ export async function enrollBitbucketCodeReviewGrant(input: {
         .where(
           and(
             eq(bitbucket_code_review_grants.organization_id, input.organizationId),
-            eq(
-              bitbucket_code_review_grants.platform_integration_id,
-              input.workspace.integrationId
-            )
+            eq(bitbucket_code_review_grants.platform_integration_id, input.workspace.integrationId)
           )
         )
         .for('update');
@@ -240,9 +237,7 @@ export async function enrollBitbucketCodeReviewGrant(input: {
     throw error;
   }
   await Promise.allSettled(
-    oldGrantIds.map(grantId =>
-      endBitbucketCodeReviewWorkflowGrant(grantId, input.organizationId)
-    )
+    oldGrantIds.map(grantId => endBitbucketCodeReviewWorkflowGrant(grantId, input.organizationId))
   );
   return { kind: 'enrolled' };
 }

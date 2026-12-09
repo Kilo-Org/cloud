@@ -122,7 +122,10 @@ export function utsBrowserSessionFingerprint(headers: Headers): string | null {
   for (const pair of cookie.split(';')) {
     const separator = pair.indexOf('=');
     if (separator === -1) continue;
-    const name = pair.slice(0, separator).trim().replace(/^__Host-/, '');
+    const name = pair
+      .slice(0, separator)
+      .trim()
+      .replace(/^__Host-/, '');
     if (!name.startsWith(AUTHORITY_COOKIE_PREFIX)) continue;
     const value = pair.slice(separator + 1).trim();
     if (value.length === 0) continue;
@@ -397,10 +400,7 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
     const organizationId = row.organizationId;
     if (organizationId === null) continue;
     if (Date.now() >= context.deadlineAt) break;
-    if (
-      blocked.has(deniedKeys[index] ?? '') ||
-      blocked.has(errorKeys[index] ?? '')
-    ) {
+    if (blocked.has(deniedKeys[index] ?? '') || blocked.has(errorKeys[index] ?? '')) {
       continue;
     }
     let mintedGrantId: string | null = null;
@@ -480,12 +480,7 @@ async function enrollBitbucketWorkspace(context: AutoEnrollContext): Promise<Pla
       } else {
         counts.failed += 1;
       }
-      await setBackoff(
-        context.redis,
-        errorKeys[index] ?? '',
-        ERROR_BACKOFF_SECONDS,
-        'error'
-      );
+      await setBackoff(context.redis, errorKeys[index] ?? '', ERROR_BACKOFF_SECONDS, 'error');
     }
   }
   return { counts, candidates: candidates.length };
@@ -531,9 +526,7 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
     )
     .limit(MAX_CANDIDATES_PER_PASS);
 
-  const candidates = rows.filter(
-    row => row.organizationId !== null && row.workspaceUuid !== null
-  );
+  const candidates = rows.filter(row => row.organizationId !== null && row.workspaceUuid !== null);
   const deniedKeys = candidates.map(row =>
     deniedBackoffKey({
       sessionFingerprint: context.sessionFingerprint,
@@ -636,12 +629,7 @@ async function enrollBitbucketCodeReview(context: AutoEnrollContext): Promise<Pl
       } else {
         counts.failed += 1;
       }
-      await setBackoff(
-        context.redis,
-        errorKeys[index] ?? '',
-        ERROR_BACKOFF_SECONDS,
-        'error'
-      );
+      await setBackoff(context.redis, errorKeys[index] ?? '', ERROR_BACKOFF_SECONDS, 'error');
     }
   }
   return { counts, candidates: candidates.length };

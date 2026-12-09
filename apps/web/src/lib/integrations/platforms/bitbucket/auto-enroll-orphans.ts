@@ -2,15 +2,9 @@ import 'server-only';
 
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import {
-  bitbucket_code_review_grants,
-  platform_integrations,
-} from '@kilocode/db/schema';
+import { bitbucket_code_review_grants, platform_integrations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  getDeferredRedisClient,
-  type RedisClient,
-} from '@kilocode/web-shared/lib/redis';
+import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   endBitbucketCodeReviewWorkflowGrant,

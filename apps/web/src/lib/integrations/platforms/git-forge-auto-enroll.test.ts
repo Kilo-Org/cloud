@@ -50,19 +50,21 @@ const mockRedisSet =
 const mockMget = jestGlobals.fn<(keys: string[]) => Promise<(string | null)[]>>();
 const mockHset = jestGlobals.fn<(key: string, kv: Record<string, string>) => Promise<number>>();
 const mockHdel = jestGlobals.fn<(key: string, field: string) => Promise<number>>();
-const mockHscan = jestGlobals.fn<
-  (key: string, cursor: string, options: unknown) => Promise<[string, (string | number)[]]>
->();
+const mockHscan =
+  jestGlobals.fn<
+    (key: string, cursor: string, options: unknown) => Promise<[string, (string | number)[]]>
+  >();
 const mockGetRedis = jestGlobals.fn<() => Promise<unknown>>();
-const mockEnrollWorkspaceBind = jestGlobals.fn<
-  (input: {
-    organizationId: string;
-    integrationId: string;
-    userId: string;
-    grantId: string;
-    lockTimeoutMs?: number;
-  }) => Promise<'enrolled' | 'skipped'>
->();
+const mockEnrollWorkspaceBind =
+  jestGlobals.fn<
+    (input: {
+      organizationId: string;
+      integrationId: string;
+      userId: string;
+      grantId: string;
+      lockTimeoutMs?: number;
+    }) => Promise<'enrolled' | 'skipped'>
+  >();
 
 const redisClient = {
   set: mockRedisSet,
@@ -456,17 +458,17 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     const { manager, integrationId } = await workspaceFixture();
     const minted = randomUUID();
     mockEnrollWorkspaceBind.mockImplementation(async input => {
-        await db
-          .update(platform_integrations)
-          .set({
-            metadata: {
-              displayName: 'Acme',
-              [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: input.grantId,
-              [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: input.userId,
-            },
-          })
-          .where(eq(platform_integrations.id, input.integrationId));
-        throw new Error('connection reset after commit');
+      await db
+        .update(platform_integrations)
+        .set({
+          metadata: {
+            displayName: 'Acme',
+            [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: input.grantId,
+            [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: input.userId,
+          },
+        })
+        .where(eq(platform_integrations.id, input.integrationId));
+      throw new Error('connection reset after commit');
     });
     mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: minted });
 
@@ -760,17 +762,14 @@ describe('Bitbucket disconnect fencing', () => {
       }
       expect(waiting).toBeGreaterThan(0);
 
-      await holder.query(
-        `UPDATE platform_integrations SET metadata = $1::jsonb WHERE id = $2`,
-        [
-          JSON.stringify({
-            displayName: 'Acme',
-            [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: bound,
-            [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: manager.id,
-          }),
-          integrationId,
-        ]
-      );
+      await holder.query(`UPDATE platform_integrations SET metadata = $1::jsonb WHERE id = $2`, [
+        JSON.stringify({
+          displayName: 'Acme',
+          [BITBUCKET_WORKSPACE_GRANT_ID_KEY]: bound,
+          [BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY]: manager.id,
+        }),
+        integrationId,
+      ]);
       await holder.query('COMMIT');
       await disconnect;
 

@@ -3,11 +3,12 @@ import { webhook_event_signatures, webhook_events, webhook_events_v2 } from '@ki
 import { and, eq } from 'drizzle-orm';
 import { after } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { withWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
 import {
   putWebhookEventObject,
+  WebhookEventsCredentialsNotConfiguredError,
   webhookEventObjectKey,
   webhookEventsBucketName,
 } from '@/lib/r2/webhook-events';
@@ -18,6 +19,29 @@ import {
  * passed back exactly as it was written or read.
  */
 export type WebhookEventRef = { id: string; createdAt: string };
+
+/**
+ * Unicode NUL (\u0000) is not representable in PostgreSQL text, so a payload or
+ * header value that contains one makes the jsonb insert fail with 22P05. Webhook
+ * bodies are external JSON, so strip NULs recursively before insert rather than
+ * rejecting the whole event. NULs are replaced with the empty string so the rest
+ * of the field is preserved.
+ */
+function stripNulBytes(value: unknown): unknown {
+  if (typeof value === 'string') return value.replaceAll('\u0000', '');
+  if (Array.isArray(value)) return value.map(stripNulBytes);
+  if (value !== null && typeof value === 'object') {
+    // Object.fromEntries defines own properties, so a '__proto__' key survives
+    // instead of being routed through the inherited setter and dropped.
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key.replaceAll('\u0000', ''),
+        stripNulBytes(entry),
+      ])
+    );
+  }
+  return value;
+}
 
 /**
  * Whether the pre-partitioning `webhook_events` table already holds this
@@ -64,18 +88,29 @@ export function newWebhookEventRef(): WebhookEventRef {
   return { id: crypto.randomUUID(), createdAt: new Date().toISOString() };
 }
 
+type WebhookEventBody = { payload: unknown; headers: unknown };
+
+/** Stores the payload and headers in the row, where R2 storage is not configured yet. */
+async function storeWebhookEventBodyInTable(event: WebhookEventRef, body: WebhookEventBody) {
+  // Matches no row when the event was released or its owner deleted meanwhile.
+  await db
+    .update(webhook_events_v2)
+    .set({ payload: stripNulBytes(body.payload), headers: stripNulBytes(body.headers) })
+    .where(
+      and(eq(webhook_events_v2.id, event.id), eq(webhook_events_v2.created_at, event.createdAt))
+    );
+}
+
 /**
  * Uploads the payload and headers to R2 after the response, so the upload
- * adds no latency or failure to the webhook. Failures are reported, never
- * thrown. Objects are never deleted here: the bucket's lifecycle rule expires
- * them, including those of released events and deleted users.
+ * adds no latency or failure to the webhook. When the bucket's access key is
+ * not configured yet, the row stores them instead. Other failures are
+ * reported, never thrown. Objects are never deleted here: the bucket's
+ * lifecycle rule expires them, including those of released events and
+ * deleted users.
  */
-function scheduleWebhookEventObjectUpload(
-  event: WebhookEventRef,
-  body: { payload: unknown; headers: unknown }
-) {
-  if (!webhookEventsBucketName()) return;
-  const report = (stage: 'schedule' | 'upload', error: unknown) => {
+function scheduleWebhookEventObjectUpload(event: WebhookEventRef, body: WebhookEventBody) {
+  const report = (stage: 'schedule' | 'upload' | 'table_fallback', error: unknown) => {
     errorExceptInTest(`Failed to ${stage} webhook event object:`, event.id, error);
     captureException(error, {
       tags: { source: 'webhook_event_object', stage },
@@ -89,7 +124,20 @@ function scheduleWebhookEventObjectUpload(
       try {
         await putWebhookEventObject(webhookEventObjectKey(event), serialized);
       } catch (error) {
-        report('upload', error);
+        if (!(error instanceof WebhookEventsCredentialsNotConfiguredError)) {
+          report('upload', error);
+          return;
+        }
+        warnExceptInTest(
+          'Webhook events R2 access key is not configured; storing the payload and headers in webhook_events_v2:',
+          event.id,
+          error.message
+        );
+        try {
+          await storeWebhookEventBodyInTable(event, body);
+        } catch (fallbackError) {
+          report('table_fallback', fallbackError);
+        }
       }
     });
   } catch (error) {
@@ -98,8 +146,9 @@ function scheduleWebhookEventObjectUpload(
 }
 
 /**
- * Logs a webhook event. The row holds NULL payload and headers; both are
- * stored in R2 once the row is committed.
+ * Logs a webhook event. With the webhook events bucket configured, the row
+ * holds NULL payload and headers, and both are stored in R2 once the row is
+ * committed. Until then, the row stores them.
  * Returns isDuplicate=true if the delivery signature was already accepted
  */
 export async function logWebhookEvent(data: {
@@ -112,6 +161,13 @@ export async function logWebhookEvent(data: {
   event_signature: string;
 }): Promise<{ event?: WebhookEventRef; isDuplicate: boolean }> {
   const event = newWebhookEventRef();
+  const storeInR2 = webhookEventsBucketName() !== undefined;
+  if (!storeInR2) {
+    warnExceptInTest(
+      'R2_WEBHOOK_EVENTS_BUCKET_NAME is not set; storing the webhook payload and headers in webhook_events_v2:',
+      event.id
+    );
+  }
 
   const result = await withWebhookEventPartitions(db, () =>
     db.transaction(async tx => {
@@ -132,8 +188,8 @@ export async function logWebhookEvent(data: {
         platform: data.platform,
         event_type: data.event_type,
         event_action: data.event_action,
-        payload: null,
-        headers: null,
+        payload: storeInR2 ? null : stripNulBytes(data.payload),
+        headers: storeInR2 ? null : stripNulBytes(data.headers),
         event_signature: data.event_signature,
       });
 
@@ -141,7 +197,7 @@ export async function logWebhookEvent(data: {
     })
   );
 
-  if (result.event) {
+  if (storeInR2 && result.event) {
     scheduleWebhookEventObjectUpload(result.event, {
       payload: data.payload,
       headers: data.headers,

@@ -24,6 +24,9 @@ or change it.
   partitions. The lifecycle rule is the only deletion, so a deleted user's
   payloads stay in the bucket for up to 60 days after upload.
 - `WEBHOOK_EVENTS_RETENTION_DAYS` matches the rule; change both together.
+- Until the bucket name and its access key are configured, rows store the
+  payload and headers instead, with a warning per event. Readers must check
+  the row before R2.
 - Readers must handle a missing object (`NoSuchKey`): uploads are best effort
   and objects expire.
 

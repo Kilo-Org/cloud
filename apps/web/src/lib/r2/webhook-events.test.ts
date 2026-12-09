@@ -3,6 +3,7 @@ import type {
   putWebhookEventObject as PutWebhookEventObject,
   webhookEventObjectKey as WebhookEventObjectKey,
   webhookEventsBucketName as WebhookEventsBucketName,
+  WebhookEventsCredentialsNotConfiguredError,
 } from './webhook-events';
 
 type Credentials = { accessKeyId: string; secretAccessKey: string };
@@ -24,6 +25,18 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client-reader', () => ({
     mockCreateR2ClientReader(readCredentials),
 }));
 
+const mockReadServerSecrets = jest.fn(async (names: readonly string[]) =>
+  names.map(name => process.env[name] ?? '')
+);
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  readServerSecrets: (names: readonly string[]) => mockReadServerSecrets(names),
+}));
+
+/** Shaped like the secrets client's error, which this module reads structurally. */
+function secretUnavailable(reason: string) {
+  return Object.assign(new Error(`secret ${reason}`), { name: 'SecretUnavailableError', reason });
+}
+
 jest.mock('@aws-sdk/client-s3', () => ({
   PutObjectCommand: jest
     .fn()
@@ -34,6 +47,7 @@ let putWebhookEventObject: typeof PutWebhookEventObject;
 let webhookEventObjectKey: typeof WebhookEventObjectKey;
 let webhookEventsBucketName: typeof WebhookEventsBucketName;
 let readCredentials: () => Promise<Credentials>;
+let NotConfiguredError: typeof WebhookEventsCredentialsNotConfiguredError;
 
 const ENV_NAMES = [
   'R2_WEBHOOK_EVENTS_BUCKET_NAME',
@@ -52,6 +66,7 @@ describe('webhook events R2 storage', () => {
     putWebhookEventObject = webhookEvents.putWebhookEventObject;
     webhookEventObjectKey = webhookEvents.webhookEventObjectKey;
     webhookEventsBucketName = webhookEvents.webhookEventsBucketName;
+    NotConfiguredError = webhookEvents.WebhookEventsCredentialsNotConfiguredError;
     const captured = mockCreateR2ClientReader.mock.calls[0]?.[0];
     if (!captured) throw new Error('createR2ClientReader was not called at module load');
     readCredentials = captured;
@@ -119,14 +134,37 @@ describe('webhook events R2 storage', () => {
       });
     });
 
-    it('throws when the access key id is missing', async () => {
+    it('reports a missing access key id as not configured', async () => {
       delete process.env.R2_WEBHOOK_EVENTS_ACCESS_KEY_ID;
-      await expect(readCredentials()).rejects.toThrow('R2_WEBHOOK_EVENTS_ACCESS_KEY_ID');
+      const result = readCredentials();
+      await expect(result).rejects.toThrow('R2_WEBHOOK_EVENTS_ACCESS_KEY_ID');
+      await expect(result).rejects.toBeInstanceOf(NotConfiguredError);
     });
 
-    it('throws when the secret access key is missing', async () => {
+    it('reports a missing secret access key as not configured', async () => {
       delete process.env.R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY;
-      await expect(readCredentials()).rejects.toThrow('R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY');
+      const result = readCredentials();
+      await expect(result).rejects.toThrow('R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY');
+      await expect(result).rejects.toBeInstanceOf(NotConfiguredError);
+    });
+
+    it.each(['missing', 'not_granted'])(
+      'reports a key STS answers %s for as not configured',
+      async reason => {
+        const cause = secretUnavailable(reason);
+        mockReadServerSecrets.mockRejectedValueOnce(cause);
+
+        const result = readCredentials();
+        await expect(result).rejects.toBeInstanceOf(NotConfiguredError);
+        await expect(result).rejects.toMatchObject({ cause });
+      }
+    );
+
+    it('rethrows an STS outage unchanged', async () => {
+      const outage = secretUnavailable('unavailable');
+      mockReadServerSecrets.mockRejectedValueOnce(outage);
+
+      await expect(readCredentials()).rejects.toBe(outage);
     });
   });
 

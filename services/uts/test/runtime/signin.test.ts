@@ -80,8 +80,11 @@ describe('returnPathOf for the apps page', () => {
       '/signin/apps?account=account-a'
     );
     expect(returnPathOf('/signin/apps?account=account-a&account=account-b')).toBe('/signin/apps');
-    expect(returnPathOf(`/signin/apps?account=${'a'.repeat(129)}`)).toBe('/signin/apps');
-    expect(returnPathOf('/signin/apps?account=account%20a')).toBe('/signin/apps');
+    const longSubject = 'a'.repeat(200);
+    expect(returnPathOf(`/signin/apps?account=${longSubject}`)).toBe(
+      `/signin/apps?account=${longSubject}`
+    );
+    expect(returnPathOf(`/signin/apps?account=${'a'.repeat(256)}`)).toBe('/signin/apps');
     expect(returnPathOf('/signin/apps')).toBe('/signin/apps');
   });
 });

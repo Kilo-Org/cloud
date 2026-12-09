@@ -1,4 +1,5 @@
 import {
+  SubjectSchema,
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
@@ -147,9 +148,9 @@ const RETURN_PATHS = new Set([
 ]);
 const MAX_RETURN_LENGTH = 4096;
 
-/** An account id a request may name (the `uts.account_id` domain): short, with no whitespace or control characters. */
+/** An account id a request may name: matches the canonical UTS subject contract (1..255 chars). */
 export function isValidAccountParam(value: string): boolean {
-  return value.length >= 1 && value.length <= 128 && !/[\s\p{Cc}\p{Cf}]/u.test(value);
+  return SubjectSchema.safeParse(value).success;
 }
 
 /**

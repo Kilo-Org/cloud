@@ -1630,9 +1630,34 @@ describe('the apps page', () => {
       (await handleAppsPage(getApps(`${APPS_URL}?account=a&account=b`), deps(store.access))).status
     ).toBe(400);
     expect(
-      (await handleAppsPage(getApps(`${APPS_URL}?account=a%20b`), deps(store.access))).status
+      (await handleAppsPage(getApps(`${APPS_URL}?account=${'a'.repeat(256)}`), deps(store.access)))
+        .status
     ).toBe(400);
     expect(store.calls).toEqual([]);
+  });
+
+  it('accepts valid UTS subject IDs up to 255 characters on GET and POST', async () => {
+    const longSubject = 'u'.repeat(200);
+    const store = fakeStore({
+      listConsents: async () => accountConsents([listing], longSubject, EMAIL_A),
+      withdrawConsent: async () => ({
+        outcome: 'withdrawn',
+        endedFamilies: 1,
+        feedEntries: [entry()],
+      }),
+    });
+    const shown = await handleAppsPage(
+      getApps(`${APPS_URL}?account=${longSubject}`),
+      deps(store.access)
+    );
+    expect(shown.status).toBe(200);
+    expect(await shown.text()).toContain(`name="expected_account" value="${longSubject}"`);
+    const post = await handleAppsPage(
+      withdrawPost(CONSENT_ID, ORIGIN, longSubject),
+      deps(store.access)
+    );
+    expect(post.status).toBe(200);
+    expect(await post.text()).toContain('Access withdrawn');
   });
 
   it('withdraws a consent, publishes its families feed entries, then lists the rest', async () => {
@@ -1664,8 +1689,27 @@ describe('the apps page', () => {
     const html = await page.text();
     expect(html).not.toContain('Access withdrawn');
     expect(html).toContain(`You are signed in as ${EMAIL_B}, which is a different account.`);
+    expect(html).toContain(`/signin/apps?account=${ACCOUNT_A}`);
     expect(publisher.batches).toEqual([]);
     expect(store.calls.map(call => call.method)).toEqual(['withdrawConsent']);
+  });
+
+  it('preserves the withdrawal confirmation and account binding if another tab switched sessions before reload', async () => {
+    const publisher = recordingPublisher();
+    const store = fakeStore({
+      withdrawConsent: async () => ({
+        outcome: 'withdrawn',
+        endedFamilies: 1,
+        feedEntries: [entry()],
+      }),
+      listConsents: async () => accountConsents([], ACCOUNT_B, EMAIL_B),
+    });
+    const page = await handleAppsPage(withdrawPost(CONSENT_ID), deps(store.access, publisher));
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('Access withdrawn. The app can no longer act for you.');
+    expect(html).toContain(`You are signed in as ${EMAIL_B}, which is a different account.`);
+    expect(html).toContain(`/signin/apps?account=${ACCOUNT_A}`);
   });
 
   it('refuses a withdrawal without an expected account, before any statement', async () => {

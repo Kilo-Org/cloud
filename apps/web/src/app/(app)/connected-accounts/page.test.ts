@@ -1,8 +1,9 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockGetUserFromAuthOrRedirect = jest.fn();
-const mockUtsConnectedAppsUrl = jest.fn();
+const mockGetUserFromAuthOrRedirect =
+  jest.fn<() => Promise<{ id: string; google_user_email: string }>>();
+const mockUtsConnectedAppsUrl = jest.fn<(accountId?: string) => string | null>();
 const mockLoginMethodsWrapper = jest.fn(() => null);
 const mockConnectedAppsCard = jest.fn(() => null);
 

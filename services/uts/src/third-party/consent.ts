@@ -381,14 +381,15 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
     return messagePage('Apps with access', 'Open this page again.', 400, UTS_APPS_PAGE_PATH);
   }
   const expectedQueryAccount = accountParam.status === 'present' ? accountParam.value : null;
-  const returnPath =
-    expectedQueryAccount === null
+  const appsReturnPath = (account: string | null) =>
+    account === null
       ? UTS_APPS_PAGE_PATH
-      : `${UTS_APPS_PAGE_PATH}?${new URLSearchParams({ account: expectedQueryAccount }).toString()}`;
+      : `${UTS_APPS_PAGE_PATH}?${new URLSearchParams({ account }).toString()}`;
+  const returnPath = appsReturnPath(expectedQueryAccount);
   const wrongAccountNotice = (primaryEmail: string) =>
     `You are signed in as ${primaryEmail}, which is a different account. Sign in to the account you opened settings from to manage its connected apps.`;
-  const signIn = (notice?: string) => {
-    const choices = signInChoices(deps.methods, request, returnPath);
+  const signIn = (notice?: string, nextReturnPath = returnPath) => {
+    const choices = signInChoices(deps.methods, request, nextReturnPath);
     return signInPage(notice === undefined ? choices : { ...choices, notice });
   };
   const cookie = sessionCookieValue(request);
@@ -426,9 +427,13 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
           expectedAccountId,
         })
       );
-      if (withdrawn.outcome === 'no_session') return signIn();
+      if (withdrawn.outcome === 'no_session')
+        return signIn(undefined, appsReturnPath(expectedAccountId));
       if (withdrawn.outcome === 'wrong_account') {
-        return signIn(wrongAccountNotice(withdrawn.primaryEmail));
+        return signIn(
+          wrongAccountNotice(withdrawn.primaryEmail),
+          appsReturnPath(expectedAccountId)
+        );
       }
       if (withdrawn.outcome === 'not_found') {
         message = 'That app had no access left.';
@@ -440,10 +445,16 @@ export async function handleAppsPage(request: Request, deps: AppsPageDeps): Prom
       }
     }
     const listing = await deps.thirdParty(store => store.listConsents(sessionTokenHash));
-    if (listing === null) return signIn();
     const boundAccount = expectedQueryAccount ?? expectedAccount;
+    if (listing === null) {
+      return signIn(message ?? undefined, appsReturnPath(boundAccount));
+    }
     if (boundAccount !== null && listing.accountId !== boundAccount) {
-      return signIn(wrongAccountNotice(listing.primaryEmail));
+      const mismatch = wrongAccountNotice(listing.primaryEmail);
+      return signIn(
+        message === null ? mismatch : `${message} ${mismatch}`,
+        appsReturnPath(boundAccount)
+      );
     }
     const apps: AppListing[] = listing.consents.map(consent => ({
       consentId: consent.consentId,

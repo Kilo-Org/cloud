@@ -1236,22 +1236,39 @@ function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<s
  */
 export function consentPage(view: ConsentView): Response {
   const requiresStepUp = view.state === 'gate' || view.stepUp === true;
-  // The organization the picker preselects, or the request's own. One that holds this exact
-  // consent needs no tier B check, because the store reuses the consent before its gate runs.
-  const initialOrg = view.picker === undefined ? view.orgId : view.picker.selected;
+  // The option a browser actually selects: the listed organization the picker names, else the
+  // first option, which is Personal account when it is offered, else the disabled placeholder.
+  // A stale or former organization hint is never a selection, though the picker still carries it.
+  const picker = view.picker;
+  const listed =
+    picker === undefined
+      ? null
+      : (picker.organizations.find(org => org.id === picker.selected) ?? null);
+  const initialOrg =
+    picker === undefined
+      ? view.orgId
+      : listed !== null
+        ? listed.id
+        : picker.organizations.length === 0 || picker.allowPersonal
+          ? null
+          : undefined;
+  // One that holds this exact consent needs no tier B check, because the store reuses the consent
+  // before its gate runs. A gate refused the organization it re-rendered, so it stays armed.
   const initialConsented =
     view.state !== 'gate' &&
     view.consentedOrgs !== undefined &&
-    (view.picker === undefined || view.picker.selected !== null || view.picker.allowPersonal) &&
+    initialOrg !== undefined &&
     view.consentedOrgs.has(initialOrg);
   const initialNeedsStepUp = requiresStepUp && !initialConsented;
   const notices = {
+    // The visible stale-sign-in notice is a passkey control too: a browser that cannot run the
+    // ceremony hides it beside Allow, and the script moves it with the organization selection.
     ask: requiresStepUp
-      ? `<p id="consent-step-up-notice" class="notice" role="status"${initialNeedsStepUp ? '' : ' hidden'}>You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n`
+      ? `<p id="consent-step-up-notice" class="notice" role="status"${initialNeedsStepUp ? ' data-passkey' : ' hidden'}>You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n`
       : '',
     untick:
       '<p class="notice notice-error" role="alert">Tick each box to allow this access, or deny it.</p>\n',
-    gate: '<p class="notice notice-warning" role="alert">You signed in more than 10 minutes ago. Select Allow with passkey to confirm.</p>\n',
+    gate: '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>You signed in more than 10 minutes ago. Select Allow with passkey to confirm.</p>\n',
   } as const;
   const org =
     view.orgId === null

@@ -1365,7 +1365,11 @@ const SCRIPT = `'use strict';
         allowButton.removeAttribute('data-passkey');
         allowButton.textContent = 'Allow';
       }
-      if (stepUpNotice) stepUpNotice.hidden = !needed;
+      if (stepUpNotice) {
+        stepUpNotice.hidden = !needed || passkeysUnavailable;
+        if (needed) stepUpNotice.setAttribute('data-passkey', '');
+        else stepUpNotice.removeAttribute('data-passkey');
+      }
       // A browser that cannot run the ceremony keeps Allow only for the organization that needs
       // no passkey; the notice stands in for the one that does.
       if (passkeysUnavailable) {

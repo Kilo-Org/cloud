@@ -921,7 +921,9 @@ describe('consent step-up per organization', () => {
     expect(html).toContain(
       'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
     );
-    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status">');
+    expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" data-passkey>'
+    );
     expect(html).toContain(
       '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
     );
@@ -947,10 +949,38 @@ describe('consent step-up per organization', () => {
       'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
     );
     expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>You signed in more than 10 minutes ago. Select Allow with passkey to confirm.</p>'
+    );
+    expect(html).toContain(
       '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
     );
-    // The gate's own warning stands where the first-view notice would be.
-    expect(html).not.toContain('id="consent-step-up-notice"');
+  });
+
+  it('treats an organization the picker does not list as the personal selection', async () => {
+    const former = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const html = await page({
+      picker: { organizations, selected: former, allowPersonal: true },
+      consentedOrgs: new Set([null]),
+    });
+    // No listed option carries `selected`, so a browser selects the first one, Personal account,
+    // whose exact consent makes the page plain.
+    expect(html).toContain('<option value="personal">Personal account</option>');
+    expect(html).not.toContain(' selected');
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+  });
+
+  it('marks each stale-sign-in notice as a passkey control only while it is visible', async () => {
+    expect(await page()).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" data-passkey>'
+    );
+    expect(await page({ consentedOrgs: new Set([null]) })).toContain(
+      '<p id="consent-step-up-notice" class="notice" role="status" hidden>'
+    );
+    expect(await page({ state: 'gate' })).toContain(
+      '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>'
+    );
   });
 
   it('does not pre-arm a fresh session even with consented organizations', async () => {

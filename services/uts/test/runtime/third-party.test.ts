@@ -1,4 +1,3 @@
-Finished in 6ms on 1 files using 8 threads.
 import {
   DeviceAuthorizationResponseSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -876,7 +875,7 @@ describe('the consent screen', () => {
       'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
     );
     expect(html).toContain(
-      '<p id="consent-step-up-notice" class="notice" role="status">You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>'
+      '<p id="consent-step-up-notice" class="notice" role="status" data-passkey>You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>'
     );
     expect(html).toContain(
       '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
@@ -1045,6 +1044,98 @@ describe('the consent screen', () => {
     if (freshShown.status !== 'interaction') throw new Error('expected the consent page');
     expect(await freshShown.response.text()).toContain('id="consent-allow">Allow</button>');
     expect(fresh.calls.map(call => call.method)).toEqual(['findConsent', 'consentOrganizations']);
+  });
+
+  it('keeps a plain Allow when the hidden picker posts a personal choice already consented', async () => {
+    const former = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      consentOrganizations: async () => [],
+      exactConsentedOrganizations: async () => new Set<string | null>([null]),
+    });
+    const shown = await consentStep(
+      {
+        config,
+        thirdParty: store.access,
+        scopes: testScopes,
+        organizationPickerEnabled: true,
+        now: () => NOW,
+      },
+      noSignInMethods
+    )(new Request(authorizeUrl), { ...pending, orgHint: former }, stale);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    expect(shown.response.status).toBe(200);
+    const html = await shown.response.text();
+    // The picker lists no organization, so its hidden field posts the personal choice; the stale
+    // organization hint never decides the button.
+    expect(html).toContain(
+      `<input type="hidden" name="organization" value="${PERSONAL_ORG_VALUE}">`
+    );
+    expect(html).toContain('id="consent-allow">Allow</button>');
+    expect(html).not.toContain('data-passkey');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).toContain('<p id="consent-step-up-notice" class="notice" role="status" hidden>');
+    expect(store.calls.at(-1)).toEqual({
+      method: 'exactConsentedOrganizations',
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+    });
+  });
+
+  it('keeps a consented alternate option plain on the gate it re-rendered for another one', async () => {
+    const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const refused = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const store = fakeStore({
+      consentOrganizations: async () => [
+        { id: prior, name: 'Prior Org', lastConsented: false },
+        { id: refused, name: 'Refused Org', lastConsented: true },
+      ],
+      exactConsentedOrganizations: async () => new Set<string | null>([prior]),
+      grantConsent: async () => ({ outcome: 'gate_required' }),
+    });
+    const result = await consentStep(
+      {
+        config,
+        thirdParty: store.access,
+        scopes: testScopes,
+        organizationPickerEnabled: true,
+        now: () => NOW,
+      },
+      noSignInMethods
+    )(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: refused,
+        confirmation: await confirmationFor(stale),
+      }),
+      pending,
+      stale
+    );
+    if (result.status !== 'interaction') throw new Error('expected the gate page');
+    expect(result.response.status).toBe(403);
+    const html = await result.response.text();
+    // The refused organization stays armed, while the alternate one the store would reuse allows
+    // without a passkey when the user switches to it.
+    expect(html).toContain(
+      'id="consent-allow" data-step-up data-passkey>Allow with passkey</button>'
+    );
+    expect(html).toContain(
+      '<p id="consent-step-up-notice" class="notice notice-warning" role="alert" data-passkey>You signed in more than 10 minutes ago. Select Allow with passkey to confirm.</p>'
+    );
+    expect(html).toContain(`<option value="${prior}">Prior Org</option>`);
+    expect(html).toContain(
+      `<option value="${refused}" selected data-step-up="true">Refused Org</option>`
+    );
+    expect(html).toContain(
+      `<option value="${PERSONAL_ORG_VALUE}" data-step-up="true">Personal account</option>`
+    );
+    expect(store.calls.at(-1)).toEqual({
+      method: 'exactConsentedOrganizations',
+      input: [session.accountId, CLIENT_ID, [KILO_MCP_CATALOG_READ_SCOPE]],
+    });
   });
 
   it('keeps an explicit personal choice personal under the request organization hint', async () => {

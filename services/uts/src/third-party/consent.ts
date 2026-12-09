@@ -155,13 +155,10 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             )));
         // The picker's preselected organization may already hold this exact consent, which the
         // store reuses without the tier B check, so the page must not demand a passkey for it.
-        // Only a listed organization can be reused: a gate already found the submitted one
-        // wanting, and every other page has no choice of organization to consult.
+        // Any listed organization can be reused, including one beside a refused or stale choice,
+        // and a personal choice the hidden picker posts is null like one the picker shows.
         const consentedOrgs =
-          sessionNeedsStepUp &&
-          state !== 'gate' &&
-          picker !== undefined &&
-          picker.organizations.length > 0
+          sessionNeedsStepUp && picker !== undefined
             ? await deps.thirdParty(store =>
                 store.exactConsentedOrganizations(
                   session.accountId,

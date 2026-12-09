@@ -1607,6 +1607,25 @@ describe('consent step-up per organization', () => {
     await page.submitForm('consent-form', 'consent-allow');
     expect(page.element('consent-form').submits).toBe(1);
   });
+
+  it('keeps the stale-sign-in notice hidden with Allow in a browser without passkeys', async () => {
+    const page = await load(picked(null), { capabilities: { relatedOrigins: false } });
+    // The armed Allow and its notice are both passkey controls of this page.
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    expect(page.element('passkey-unavailable').hidden).toBe(false);
+    page.element('consent-organization').value = ORG_B;
+    await page.fire('consent-organization', 'change');
+    // Another organization that needs the ceremony keeps both out.
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    // The consent the store reuses brings Allow back without re-showing the stale-sign-in notice.
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    expect(page.element('passkey-unavailable').hidden).toBe(true);
+  });
 });
 
 describe('passkey step-up page', () => {

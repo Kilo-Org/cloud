@@ -232,7 +232,7 @@ GET https://uts.kiloapps.io/authorize
 | `resource` | Recommended | `https://ai-gateway.kilo.ai` |
 | `code_challenge` | Yes | `BASE64URL(SHA256(ASCII(code_verifier)))`, 43 characters. |
 | `code_challenge_method` | Yes | `S256` |
-| `state` | Recommended | At most 1024 characters, returned unchanged on the callback. |
+| `state` | Recommended | A fresh unpredictable value per attempt, at most 1024 characters, returned unchanged on the callback. |
 | `org` | No | A Kilo organization UUID to preselect on the consent screen, used when the user has no earlier active consent for your app. |
 
 Every parameter may appear at most once, except `resource`, which may repeat. A parameter sent
@@ -245,18 +245,24 @@ authorization attempt:
 CODE_VERIFIER=$(openssl rand -base64 64 | tr -d '=+/\n' | cut -c1-64)
 CODE_CHALLENGE=$(printf %s "$CODE_VERIFIER" | openssl dgst -sha256 -binary | openssl base64 -A \
   | tr '+/' '-_' | tr -d '=')
+STATE=$(openssl rand -base64 24 | tr '+/' '-_' | tr -d '=')
 ```
 
-A complete authorization URL, built from the challenge above in the same shell:
+A complete authorization URL, built from the challenge and state above in the same shell:
 
 ```bash
 AUTHORIZE_URL="https://uts.kiloapps.io/authorize?response_type=code\
 &client_id=https%3A%2F%2Fapp.example.com%2Foauth%2Fclient.json\
 &redirect_uri=https%3A%2F%2Fapp.example.com%2Foauth%2Fcallback\
 &scope=kilo-gateway%3Ainference&resource=https%3A%2F%2Fai-gateway.kilo.ai\
-&code_challenge=$CODE_CHALLENGE&code_challenge_method=S256&state=6f1c2d9a"
+&code_challenge=$CODE_CHALLENGE&code_challenge_method=S256&state=$STATE"
 printf '%s\n' "$AUTHORIZE_URL"
 ```
+
+Store `STATE` next to the `CODE_VERIFIER` of the same attempt, one pair per authorization attempt.
+On the callback, compare the returned `state` with the stored value, reject a mismatch, and consume
+the pair so it cannot be replayed. A `state` reused across attempts lets a callback for one attempt
+complete another.
 
 Do not send:
 
@@ -293,6 +299,11 @@ request without another passkey check in any of these cases:
 - the approved organization already holds an active consent for your app that covers the requested
   scopes.
 
+Two checks decide reuse, and they tolerate different scope sets. The request is approved with no
+page when an active consent for its organization covers the requested scopes. Writing a new consent
+reuses an existing one only when the requested scope set matches it exactly, so a consent that holds
+more scopes never stands in for a narrower request.
+
 Otherwise the page says the sign-in is stale and labels its button `Allow with passkey`: one click
 runs the passkey check and then submits the form. On a browser that cannot run that check for this
 page's relying-party domain (no related-origin passkey support), or for an account with no registered
@@ -320,9 +331,9 @@ a bad parameter from turning the authorization endpoint into an open redirector.
 
 | Error | Status | Cause |
 |---|---|---|
-| `invalid_request` | 400 | A missing, repeated or malformed parameter: `client_id`, `redirect_uri`, `state`, PKCE, `org`, or a `dpop_jkt` on a third-party client. |
+| `invalid_request` | 400 | A missing or repeated `client_id` or `redirect_uri`; a missing, repeated or malformed `code_challenge` or `code_challenge_method`; a repeated `state`, a `state` over 1024 characters, a repeated or malformed `org`; or a `dpop_jkt` on a third-party client. |
 | `invalid_request` | 400 | `redirect_uri` is not one of your registered URIs. |
-| `invalid_client` | 401 | Unknown `client_id`, or your document could not be fetched or is invalid. |
+| `invalid_client` | 401 | A `client_id` that is not an HTTPS document URL, or your document could not be fetched or is invalid. |
 | `unsupported_response_type` | 400 | `response_type` is not `code`. |
 | `invalid_scope` | 400 | `scope` is empty, repeated, malformed, names more than 8 scopes, or names a scope your client may not hold. |
 | `invalid_target` | 400 | `resource` names no Kilo service, or a scope's audience is not among the named resources. |
@@ -333,10 +344,11 @@ a bad parameter from turning the authorization endpoint into an open redirector.
 
 Once the browser is inside the sign-in and consent hand-off, Kilo answers the browser, not your app:
 a failure there renders an HTML page for the user and never JSON or a redirect. That covers an
-unavailable identity store (`503`), a form post from another origin (`403`), a form post that lacks
-the page's confirmation field or leaves a scope box unticked (`400`), a passkey requirement the
-session cannot satisfy (`403`), and a sign-in request too long to resume (`400`). Your app sees none
-of these responses; the browser does.
+unavailable identity store (`503`), a form post from another origin (`403`), a passkey requirement
+the session cannot satisfy (`403`), a malformed form body (`400`), a sign-in request too long to
+resume (`400`), and an unticked required scope box (`400`). A missing or mismatched confirmation
+field is not an error page: Kilo re-renders the consent page, or the "Continue to the app" page, with
+`200` under the current session. Your app sees none of these responses; the browser does.
 
 After the user acts, errors return to your `redirect_uri` as query parameters with `state` and `iss`:
 `access_denied` (the user denied, or the requested organization binding cannot be minted),
@@ -353,7 +365,7 @@ parameters:
 | Parameter | Meaning |
 |---|---|
 | `code` | The single-use authorization code. |
-| `state` | Your `state`, unchanged. Reject the callback when it does not match. |
+| `state` | Your `STATE`, unchanged. Compare it with the value stored for this attempt, reject a mismatch, and consume it so the callback cannot be replayed. |
 | `iss` | `https://uts.kiloapps.io`. Reject the callback when it differs (RFC 9207). |
 
 A denial or a post-consent error arrives as `error` and `error_description` instead of `code`, plus
@@ -524,7 +536,7 @@ where it is present, `error.code`. One literal string is not enough. The bodies 
 | `403` | `{"success":false,"error":"org_mismatch"}` | The organization header or the token's binding does not match. |
 | `403` | `{"success":false,"error":"access_denied"}`, or `{"success":false,"error":"Access denied (R1)"}` and its `R0` form | SSO is required, or the account or its domain is blocked. The blocked cases put a message in `error`, so branch on the status. |
 | `429` | `{"error":"Rate limit exceeded","error_type":"rate_limit_exceeded",...}`, or a promotion-limit envelope with `error.code` | Back off and retry. |
-| `503` | `{"success":false,"error":"temporarily_unavailable"}`, or `{"error":"Service Unavailable","error_type":"temporarily_unavailable"}` | The account or policy check, or the upstream service, is unavailable. Retry after `Retry-After`. |
+| `503` | `{"success":false,"error":"temporarily_unavailable"}` with `Retry-After`; or `{"error":"Service Unavailable","error_type":"temporarily_unavailable"}` with no `Retry-After` | The account or policy check is unavailable, or the upstream service is. The first carries `Retry-After`; for the second, back off on your own schedule. |
 
 Public free models can admit a request that sends no `Authorization` header at all, so a `401` for a
 missing credential only appears on models that need a signed-in caller.
@@ -778,9 +790,10 @@ the same token response as the authorization code flow.
 | `invalid_grant` | 400 | The code is unknown or was already redeemed, or the user approved it and the tokens could not be issued. Start a new device authorization. |
 
 The device code is single use. Redeeming it twice revokes the grant family, exactly like a replayed
-authorization code. Do not retry a successful poll whose response you lost. A signer failure after
-the approval is consumed answers `400 invalid_grant` for the same reason, rather than a retryable
-status, so a retry never looks like reuse.
+authorization code. That includes the case where the first redemption consumed the code and the
+tokens could not be issued: the poll then answers `400 invalid_grant` with a description saying the
+sign-in must start again, but the code is already spent, so retrying it is reuse and revokes the
+family. Start a new device authorization instead, and never retry a poll whose response you lost.
 
 `/device_authorization` can itself answer `429 slow_down` with `Retry-After` when one address has too
 many pending device codes. Wait and try again.

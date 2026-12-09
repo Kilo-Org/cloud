@@ -735,7 +735,8 @@ describe('provider routes', () => {
               clientId: 'client_workos',
               clientIp: undefined,
             }
-          : { provider, subject: 'unknown-subject', emailHint: email }
+          : { provider, subject: 'unknown-subject', emailHint: email },
+        provider === 'workos' ? undefined : { providerClientId: undefined }
       );
     }
   );

@@ -1035,18 +1035,17 @@ describe('lazy import refusal', () => {
   });
 
   it("keeps the device tab's flow on the SSO continuation, and no code with it", async () => {
+    const flow = 'f'.repeat(32);
     const response = lazyImportRefusal(
       'sso_required',
-      `/device?flow=${'F'.repeat(43)}&user_code=ABCD-EFGH`,
+      `/device?flow=${flow}&user_code=ABCD-EFGH`,
       'person@example.test',
       true,
       'signup_unavailable',
       true
     );
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain(
-      `name="return_to" value="/device?flow=${'F'.repeat(43)}"`
-    );
+    expect(await response.text()).toContain(`name="return_to" value="/device?flow=${flow}"`);
   });
 
   it('keeps the SSO refusal when this sign-in proved no address', async () => {

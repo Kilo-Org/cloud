@@ -1028,7 +1028,9 @@ export async function finishFlow(
               flow.returnTo,
               email,
               methods.email.status === 'on',
-              !proved.emailProven || email === undefined ? 'unverified_email' : 'signup_unavailable',
+              !proved.emailProven || email === undefined
+                ? 'unverified_email'
+                : 'signup_unavailable',
               methods.settings.sso.status === 'on'
             )
           );

@@ -915,7 +915,15 @@ async function settleIdentity(
         return refusal('invalid_grant', 'the sign-in was refused');
       }
       if (verified.outcome !== 'redeemed_email') return signInRefusal(verified.outcome);
-      const expectedAccount = await resolvedAccount(deps, store, 'email', email, email);
+      const expectedAccount = await resolvedAccount(
+        deps,
+        store,
+        'email',
+        email,
+        email,
+        true,
+        undefined
+      );
       if (expectedAccount instanceof Response) {
         // The code is already consumed: a retryable account-read failure cannot be retried with
         // the same OTP. Tell the app to replace the code instead of inviting a doomed retry.

@@ -501,13 +501,21 @@ export async function reconcileWebAccount(
     (account?.emailVersion === version && account.primaryEmail !== email)
   )
     return conflict;
-  if (account && account.status !== request.status) {
-    const result = await applySubjectOperation(
-      tx,
-      request.status === 'blocked'
-        ? { ...operation, operation: 'revoke', reason: 'access_block' }
-        : { ...operation, operation: 'unblock', reason: 'access_unblock' }
-    );
+  // A block applies at once. An unblock is deferred until after the credential removals
+  // below: when a removal lands the account in credential recovery, no unblocked_account
+  // row is ever written beside the recovery block in the same transaction (both would
+  // stamp in the same millisecond and the feed could merge them either way), and the
+  // final status the snapshot asked for never briefly holds.
+  const unblockDeferred =
+    account && account.status !== request.status && request.status !== 'blocked'
+      ? ({ ...operation, operation: 'unblock', reason: 'access_unblock' } as const)
+      : null;
+  if (account && account.status !== request.status && request.status === 'blocked') {
+    const result = await applySubjectOperation(tx, {
+      ...operation,
+      operation: 'revoke',
+      reason: 'access_block',
+    });
     if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
     if (result.outcome === 'refused') return conflict;
   }
@@ -669,6 +677,11 @@ export async function reconcileWebAccount(
       authority.unmirrored
     );
     if (result.outcome === 'refused') recovery = true;
+  }
+  if (unblockDeferred !== null && !recovery) {
+    const result = await applySubjectOperation(tx, unblockDeferred);
+    if (result.outcome === 'retry_later') return { outcome: 'unavailable' };
+    if (result.outcome === 'refused') return conflict;
   }
   if (recovery) {
     const feedEntries = await feedEntriesOfTransaction(tx);

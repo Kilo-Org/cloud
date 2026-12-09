@@ -2,6 +2,10 @@ import { z } from 'zod';
 
 export const MAX_BITBUCKET_WORKSPACES = 500;
 
+/** The two metadata keys a bound workspace grant writes; either key means the row enrolled. */
+export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';
+export const BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY = 'workflowGrantSubjectId';
+
 const NonEmptyMetadataStringSchema = z
   .string()
   .min(1)

@@ -7,10 +7,12 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
 import { hasDirectOrganizationManagerRole } from './workspace-access-token-organization-authorization';
+import { settleBitbucketAutoEnrollMint } from './auto-enroll-orphans';
 
 /** The Bitbucket workspace a code-review grant or token-service call is bound to. */
 export type BitbucketCodeReviewWorkspaceIdentity = {
@@ -138,9 +140,6 @@ export async function enrollBitbucketCodeReviewGrant(input: {
   workspace: BitbucketCodeReviewWorkspaceIdentity;
   keepLive: boolean;
 }): Promise<BitbucketCodeReviewEnrollment> {
-  if (input.keepLive && (await liveBitbucketCodeReviewGrant(input)) !== null) {
-    return { kind: 'enrolled' };
-  }
   const created = await createGitForgeGrant(input.headers, input.userId, {
     scopes: Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
     org: input.organizationId,
@@ -149,47 +148,102 @@ export async function enrollBitbucketCodeReviewGrant(input: {
     // The browser consent mint never reports a revoked subject; only the audited migration does.
     return created.kind === 'unavailable' ? created : { kind: 'denied' };
   }
-  await db.transaction(async tx => {
-    // The exact lifecycle lock a disable and the background auto-enroll bind take, so an
-    // interactive save never collides with either on the live-integration unique index.
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(input.workspace.integrationId)}, 0))`
-    );
-    // Ending the live grants inside this section keeps the unique live row free between the
-    // revoke and the insert; a failed retirement aborts the transaction and keeps both.
-    const grants = await tx
-      .select({ id: bitbucket_code_review_grants.grant_id })
-      .from(bitbucket_code_review_grants)
-      .where(
-        and(
-          eq(bitbucket_code_review_grants.organization_id, input.organizationId),
-          eq(bitbucket_code_review_grants.platform_integration_id, input.workspace.integrationId),
-          isNull(bitbucket_code_review_grants.revoked_at)
-        )
-      )
-      .for('update');
-    if (grants.length > 0) {
-      await Promise.all(
-        grants.map(({ id }) => endBitbucketCodeReviewWorkflowGrant(id, input.organizationId))
+
+  let newGrantId: string | null = created.grantId;
+  let oldGrantIds: string[] = [];
+  try {
+    const result = await db.transaction(async tx => {
+      // The exact lifecycle lock a disable and the background auto-enroll bind take, so an
+      // interactive save never collides with either on the live-integration unique index.
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(input.workspace.integrationId)}, 0))`
       );
-      await tx
-        .update(bitbucket_code_review_grants)
-        .set({ revoked_at: sql`now()` })
+      const grants = await tx
+        .select({
+          grantId: bitbucket_code_review_grants.grant_id,
+          workspaceUuid: bitbucket_code_review_grants.workspace_uuid,
+          revokedAt: bitbucket_code_review_grants.revoked_at,
+        })
+        .from(bitbucket_code_review_grants)
         .where(
-          inArray(
-            bitbucket_code_review_grants.grant_id,
-            grants.map(({ id }) => id)
+          and(
+            eq(bitbucket_code_review_grants.organization_id, input.organizationId),
+            eq(
+              bitbucket_code_review_grants.platform_integration_id,
+              input.workspace.integrationId
+            )
           )
-        );
-    }
-    await tx.insert(bitbucket_code_review_grants).values({
-      grant_id: created.grantId,
-      organization_id: input.organizationId,
-      platform_integration_id: input.workspace.integrationId,
-      workspace_uuid: input.workspace.workspaceUuid,
-      kilo_user_id: input.userId,
+        )
+        .for('update');
+      const live = grants.filter(grant => grant.revokedAt === null);
+      // Rechecked under the lock: a live grant another writer bound first keeps the save from
+      // replacing it. The interactive mint is retired after this transaction instead.
+      if (
+        input.keepLive &&
+        live.some(grant => grant.workspaceUuid === input.workspace.workspaceUuid)
+      ) {
+        return { kind: 'kept_live' as const, oldGrantIds: [] as string[] };
+      }
+      // The database swaps the binding atomically: the live rows become revoked and the new one
+      // is inserted in one transaction. UTS retirement runs only after this commits.
+      if (live.length > 0) {
+        await tx
+          .update(bitbucket_code_review_grants)
+          .set({ revoked_at: sql`now()` })
+          .where(
+            inArray(
+              bitbucket_code_review_grants.grant_id,
+              live.map(grant => grant.grantId)
+            )
+          );
+      }
+      await tx.insert(bitbucket_code_review_grants).values({
+        grant_id: created.grantId,
+        organization_id: input.organizationId,
+        platform_integration_id: input.workspace.integrationId,
+        workspace_uuid: input.workspace.workspaceUuid,
+        kilo_user_id: input.userId,
+      });
+      return { kind: 'replaced' as const, oldGrantIds: live.map(grant => grant.grantId) };
     });
-  });
+    newGrantId = null;
+    if (result.kind === 'kept_live') {
+      // The winning live row stays; the unused interactive mint is settled like any failed bind.
+      await settleBitbucketAutoEnrollMint({
+        redis: await getDeferredRedisClient().catch(() => null),
+        record: {
+          platform: 'bitbucketCodeReview',
+          organizationId: input.organizationId,
+          integrationId: input.workspace.integrationId,
+          userId: input.userId,
+          grantId: created.grantId,
+        },
+      });
+    } else {
+      oldGrantIds = result.oldGrantIds;
+    }
+  } catch (error) {
+    if (newGrantId !== null) {
+      // The transaction rolled back, so the old live grant was never revoked in UTS. The
+      // database decides whether this mint bound (it cannot have) before it is retired.
+      await settleBitbucketAutoEnrollMint({
+        redis: await getDeferredRedisClient().catch(() => null),
+        record: {
+          platform: 'bitbucketCodeReview',
+          organizationId: input.organizationId,
+          integrationId: input.workspace.integrationId,
+          userId: input.userId,
+          grantId: newGrantId,
+        },
+      });
+    }
+    throw error;
+  }
+  await Promise.allSettled(
+    oldGrantIds.map(grantId =>
+      endBitbucketCodeReviewWorkflowGrant(grantId, input.organizationId)
+    )
+  );
   return { kind: 'enrolled' };
 }
 
@@ -242,10 +296,12 @@ export async function enrollUnenrolledBitbucketCodeReviewGrant(input: {
   workspaceUuid: string;
   userId: string;
   grantId: string;
+  lockTimeoutMs?: number;
 }): Promise<BitbucketCodeReviewGrantEnrollment> {
+  const lockTimeoutMs = Math.min(3_000, Math.max(1, Math.floor(input.lockTimeoutMs ?? 3_000)));
   return db.transaction(async tx => {
     // A contended lock must fail within the pass budget instead of waiting it out.
-    await tx.execute(sql`SET LOCAL lock_timeout = '3000ms'`);
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`));
     // The exact lifecycle lock a disable takes, so a disable serializes with this commit.
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${bitbucketCodeReviewerLifecycleLockKey(input.integrationId)}, 0))`

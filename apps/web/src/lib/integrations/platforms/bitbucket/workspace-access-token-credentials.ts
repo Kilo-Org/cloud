@@ -29,7 +29,11 @@ import {
   type BitbucketWorkspaceAccessTokenRepository,
   type BitbucketWorkspaceAccessTokenValidation,
 } from './workspace-access-token-adapter';
-import { BitbucketWorkspaceAccessTokenMetadataSchema } from './metadata';
+import {
+  BITBUCKET_WORKSPACE_GRANT_ID_KEY,
+  BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY,
+  BitbucketWorkspaceAccessTokenMetadataSchema,
+} from './metadata';
 import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
   hasDirectOrganizationManagerRole,
@@ -251,11 +255,54 @@ export async function disconnectBitbucketWorkspaceAccessToken(
 ): Promise<{ integrationId: string }> {
   const organizationId = canonicalizeOrganizationId(input.organizationId);
   await preauthorizeOrganizationManager(organizationId, input.actorUserId, input.authority);
+
+  // Phase 1 retires the bound grant and fences the row, all under the organization lock. A bind
+  // that committed while this waited is read here and retired. `auth_invalid_at` then keeps both
+  // the backfill and the auto-enroll from binding a new grant before phase 2 deletes the row.
+  await db.transaction(async tx => {
+    await acquireOrganizationCredentialLock(tx, organizationId);
+    await requireOrganizationManager(tx, organizationId, input.actorUserId, input.authority);
+    const [integration] = await tx
+      .select({ id: platform_integrations.id, metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.id, input.integrationId),
+          eq(platform_integrations.owned_by_organization_id, organizationId),
+          eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
+          eq(
+            platform_integrations.integration_type,
+            BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
+          )
+        )
+      )
+      .for('update');
+    if (!integration) {
+      throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
+    }
+    const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(integration.metadata);
+    const workflowGrantId = metadata.success ? metadata.data.workflowGrantId : undefined;
+    if (workflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
+      // The binding row is what UTS admits a release against. A failure aborts here, leaving the
+      // row (and its Code Reviewer state) untouched for a clean retry.
+      await input.retireWorkflowGrant(workflowGrantId);
+    }
+    await tx
+      .update(platform_integrations)
+      .set({ auth_invalid_at: sql`now()`, auth_invalid_reason: 'disconnecting' })
+      .where(
+        and(
+          eq(platform_integrations.id, input.integrationId),
+          eq(platform_integrations.owned_by_organization_id, organizationId)
+        )
+      );
+  });
+
+  // Only a retired binding reaches the destructive cleanup: webhook deletion and disabling the
+  // Code Reviewer never run while a live workspace grant remains.
   await input.beforeDisconnect?.();
 
   return db.transaction(async tx => {
-    // The same lock the auto-enroll bind takes. A grant bound while this disconnect waited is
-    // therefore read below and retired, never deleted with a live consent behind it.
     await acquireOrganizationCredentialLock(tx, organizationId);
     const actor = await requireOrganizationManager(
       tx,
@@ -269,6 +316,7 @@ export async function disconnectBitbucketWorkspaceAccessToken(
         metadata: platform_integrations.metadata,
         workspaceUuid: platform_integrations.platform_account_id,
         workspaceSlug: platform_integrations.platform_account_login,
+        authInvalidReason: platform_integrations.auth_invalid_reason,
       })
       .from(platform_integrations)
       .where(
@@ -286,12 +334,14 @@ export async function disconnectBitbucketWorkspaceAccessToken(
     if (!integration || !integration.workspaceUuid || !integration.workspaceSlug) {
       throw new BitbucketWorkspaceAccessTokenCredentialError('not_connected');
     }
-
-    // The binding row is what UTS admits a release against, so the grant must be dead before the
-    // row goes. A failed retirement aborts the transaction, leaving both for the retry to find.
+    if (integration.authInvalidReason !== 'disconnecting') {
+      // Another writer changed the fence between the phases: never delete under an unknown state.
+      throw new BitbucketWorkspaceAccessTokenCredentialError('credential_conflict');
+    }
     const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(integration.metadata);
     const workflowGrantId = metadata.success ? metadata.data.workflowGrantId : undefined;
     if (workflowGrantId !== undefined && input.retireWorkflowGrant !== undefined) {
+      // Defensive: no auto-enroll can bind now, but a direct metadata write still could.
       await input.retireWorkflowGrant(workflowGrantId);
     }
 
@@ -669,10 +719,6 @@ export async function connectBitbucketWorkspaceAccessToken(
   }
 }
 
-/** The two metadata keys a bound workspace grant writes; either key means the row enrolled. */
-export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';
-export const BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY = 'workflowGrantSubjectId';
-
 export type BitbucketWorkspaceAccessTokenGrantEnrollment = 'enrolled' | 'skipped';
 
 /**
@@ -687,11 +733,13 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
   integrationId: string;
   userId: string;
   grantId: string;
+  lockTimeoutMs?: number;
 }): Promise<BitbucketWorkspaceAccessTokenGrantEnrollment> {
   const organizationId = canonicalizeOrganizationId(input.organizationId);
+  const lockTimeoutMs = Math.min(3_000, Math.max(1, Math.floor(input.lockTimeoutMs ?? 3_000)));
   return db.transaction(async tx => {
     // A contended lock must fail within the pass budget instead of waiting it out.
-    await tx.execute(sql`SET LOCAL lock_timeout = '3000ms'`);
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`));
     await acquireOrganizationCredentialLock(tx, organizationId);
     if (!(await hasDirectOrganizationManagerRole(tx, organizationId, input.userId)))
       return 'skipped';

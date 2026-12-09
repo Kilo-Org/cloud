@@ -153,9 +153,11 @@ it.each(['denied', 'unavailable'] as const)(
 it('replaces the grant on enable, keeps it on a settings save, and ends it on disable', async () => {
   const { bot, manager, other, organization, workspace } = await setup();
   const first = crypto.randomUUID();
+  const keptMint = crypto.randomUUID();
   const second = crypto.randomUUID();
   mockCreateGrant
     .mockResolvedValueOnce({ kind: 'created', grantId: first })
+    .mockResolvedValueOnce({ kind: 'created', grantId: keptMint })
     .mockResolvedValueOnce({ kind: 'created', grantId: second });
   const enroll = (userId: string, keepLive: boolean) =>
     enrollBitbucketCodeReviewGrant({
@@ -176,7 +178,9 @@ it('replaces the grant on enable, keeps it on a settings save, and ends it on di
 
   await enroll(manager.id, false);
   await enroll(other.id, true);
-  expect(mockCreateGrant).toHaveBeenCalledTimes(1);
+  // A settings save re-mints, then keeps the winning live row and retires its unused mint.
+  expect(mockCreateGrant).toHaveBeenCalledTimes(2);
+  expect(mockEndGrant).toHaveBeenCalledWith(keptMint, organization.id);
   await expect(live(binding(first))).resolves.toBe(true);
 
   await enroll(other.id, false);

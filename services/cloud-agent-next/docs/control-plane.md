@@ -755,8 +755,14 @@ These keep their current owners and evidence; the rewrite ports them, it does no
   stop returns the logical deletion as successful with `cleanup: 'pending'`, retains the deletion
   journal and runtime locations and writes no completion tombstone. A retry of the same worktree
   resumes that journal; only confirmed cleanup of every location writes the tombstone and returns
-  `cleanup: 'complete'`. Pending cleanup is explicit and requires a retry; no background reconciler
-  is implied.
+  `cleanup: 'complete'`. The 5-minute scheduled sweep also resumes a pending deletion from that
+  journal, so a provider that confirms asynchronously finishes without another user request. The
+  sweep takes only a deletion that started at least two minutes ago and whose content removal
+  already committed (no session row remains) and that still has a runtime location, so a rejected
+  request is never deleted later; it retries for at most six hours after the deletion started, and
+  a deletion older than that needs an explicit retry. Every step of a resumed deletion is
+  idempotent, and hard authorization or identity failures stay hard failures instead of becoming
+  cleanup retries.
 
 ### Environment snapshots
 

@@ -1656,6 +1656,21 @@ describe('consent step-up per organization', () => {
     expect(page.element('consent-organization').disabled).toBe(false);
     expect(page.element('consent-form').submits).toBe(0);
   });
+
+  it('reconciles the step-up state on load when the browser restores a different organization', async () => {
+    // Server rendered ORG_B as selected (armed), then the browser restored ORG_A (consented)
+    // before the deferred script ran.
+    const html = (await picked(ORG_B).text())
+      .replace(`value="${ORG_B}" selected`, `value="${ORG_B}"`)
+      .replace(`value="${ORG_A}"`, `value="${ORG_A}" selected`);
+    const page = await load(
+      new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+      { capabilities: { relatedOrigins: true } }
+    );
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('consent-allow').hasAttribute('data-passkey')).toBe(false);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+  });
 });
 
 describe('passkey step-up page', () => {

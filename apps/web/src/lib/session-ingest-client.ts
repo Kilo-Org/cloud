@@ -232,12 +232,13 @@ type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unsha
  * key set refuses this way: the worker names a retry window, the router answers
  * with it unchanged and counts the occurrence, and the server `beforeSend`
  * keeps the answer out of the error tracker. Share publication also answers a
- * fixed 503 when its own database cannot serve the request. Every other
- * endpoint keeps reporting its 503.
+ * fixed 503 when its own database cannot serve the request, and so does share
+ * revocation. Every other endpoint keeps reporting its 503.
  */
 const SANITIZED_UNAVAILABLE_ENDPOINTS: ReadonlySet<SessionIngestFailureEndpoint> = new Set([
   'messagesPage',
   'share',
+  'unshare',
 ]);
 
 /**

@@ -247,6 +247,43 @@ function shareIngestStub() {
   };
 }
 
+/**
+ * Runs one unshare whose database read or write fails and checks the fixed retryable answer, the
+ * single fixed log line, and that no console call carries an owner or session identifier.
+ */
+async function expectUnshareFailure(reason: string): Promise<void> {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/unshare', {
+        method: 'POST',
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({
+      success: false,
+      error: 'share_unavailable',
+      reason: 'database_error',
+    });
+    expect(errorSpy.mock.calls).toStrictEqual([['share_unavailable', { reason }]]);
+    const logged = [...errorSpy.mock.calls, ...warnSpy.mock.calls, ...logSpy.mock.calls]
+      .flat()
+      .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+      .join('\n');
+    expect(logged).not.toContain('usr_test');
+    expect(logged).not.toContain('ses_12345678901234567890123456');
+    expect(logged).not.toContain('failed for');
+  } finally {
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
+    logSpy.mockRestore();
+  }
+}
+
 function prepareIngestRoute(
   ingest: ReturnType<typeof vi.fn> = vi.fn(async () => ({ accepted: true, changes: [] }))
 ) {
@@ -5481,6 +5518,79 @@ describe('api routes', () => {
     expect(fns.updateSet).toHaveBeenCalled();
     expect(ingestStub.deleteShareInfo).toHaveBeenCalledWith('retired-generation');
     expect(fns.selectFor).toHaveBeenCalledWith('update');
+  });
+
+  it('answers a retryable 503 with one fixed log line when unshare authorization cannot read', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select * from cli_sessions_v2 where kilo_user_id = $1 and session_id = $2',
+      ['usr_test', sessionId],
+      new Error(`authorization read failed for usr_test ${sessionId}`)
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+
+    await expectUnshareFailure('unshare_authorization_failed');
+  });
+
+  it('answers a retryable 503 with one fixed log line when the share-table read cannot read', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select * from shared_cloud_agent_sessions where kilo_user_id = $1',
+      ['usr_test'],
+      new Error(`share-table read failed for usr_test ${sessionId}`)
+    );
+    fns.selectResult.mockResolvedValueOnce([{ publicId: null }]).mockRejectedValueOnce(failure);
+
+    await expectUnshareFailure('unshare_failed');
+  });
+
+  it('answers a retryable 503 with one fixed log line when the revocation update cannot write', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'update shared_cloud_agent_sessions set revoked_at = $1 where kilo_user_id = $2',
+      ['now()', 'usr_test'],
+      new Error(`revocation failed for usr_test ${sessionId}`)
+    );
+    fns.selectResult.mockResolvedValueOnce([{ publicId: 'retired-generation' }]);
+    fns.updateResult.mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
+    vi.mocked(getSessionIngestDO).mockImplementation(() => {
+      throw new Error('An unshare that rolled back must not clean a snapshot up');
+    });
+
+    await expectUnshareFailure('unshare_failed');
+    // The transaction rolled back, so no generation was revoked and no snapshot is touched.
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('keeps a real cancellation on the unshare transaction instead of answering 503', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const controller = new AbortController();
+    controller.abort();
+    fns.transaction.mockRejectedValueOnce(controller.signal.reason);
+    const app = makeApiApp();
+    app.onError(error => {
+      throw error;
+    });
+
+    const outcome = Promise.resolve(
+      app.fetch(
+        new Request(`http://local/session/${sessionId}/unshare`, {
+          method: 'POST',
+          signal: controller.signal,
+        }),
+        makeTestEnv()
+      )
+    ).catch((error: unknown) => error);
+
+    await expect(outcome).resolves.toBe(controller.signal.reason);
   });
 
   it('GET /sessions/active returns sessions from UserConnectionDO', async () => {

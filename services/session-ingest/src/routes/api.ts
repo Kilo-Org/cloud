@@ -337,7 +337,12 @@ function isRequestAbort(signal: AbortSignal, error: unknown): boolean {
   return error === signal.reason || (error instanceof DOMException && error.name === 'AbortError');
 }
 
-type ShareDatabaseFailureReason = 'authorization_failed' | 'identity_failed' | 'publication_failed';
+type ShareDatabaseFailureReason =
+  | 'authorization_failed'
+  | 'identity_failed'
+  | 'publication_failed'
+  | 'unshare_authorization_failed'
+  | 'unshare_failed';
 
 /**
  * One fixed log event for a share database failure. The caught error, its message and every
@@ -2121,66 +2126,82 @@ api.post('/session/:sessionId/unshare', async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const kiloUserId = c.get('user_id');
   const personalOnly = c.get('userBearer') === 'uts';
-  const accessibleSession = await resolveAccessibleKiloSession(c.env, {
-    kiloUserId,
-    kiloSessionId: parsed.data,
-    ...(personalOnly && { personalOnly }),
-  });
+  let accessibleSession: Awaited<ReturnType<typeof resolveAccessibleKiloSession>>;
+  try {
+    accessibleSession = await resolveAccessibleKiloSession(c.env, {
+      kiloUserId,
+      kiloSessionId: parsed.data,
+      ...(personalOnly && { personalOnly }),
+    });
+  } catch (error) {
+    // A canceled request observes its own abort; any other failure is retryable.
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    logShareUnavailable('unshare_authorization_failed');
+    return shareUnavailableResponse(c);
+  }
 
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  const previous = await db.transaction(async tx => {
-    const [session] = await tx
-      .select({ publicId: cli_sessions_v2.public_id })
-      .from(cli_sessions_v2)
-      .where(
-        and(
-          eq(cli_sessions_v2.session_id, parsed.data),
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-          personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
-        )
-      )
-      .limit(1)
-      .for('update');
-    const [liveShared] = await tx
-      .select({ publicId: shared_cloud_agent_sessions.public_id })
-      .from(shared_cloud_agent_sessions)
-      .where(
-        and(
-          eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
-          eq(shared_cloud_agent_sessions.session_id, parsed.data),
-          isNull(shared_cloud_agent_sessions.revoked_at)
-        )
-      )
-      .orderBy(desc(shared_cloud_agent_sessions.created_at))
-      .limit(1)
-      .for('update');
-    if (!session && !liveShared) return null;
-    if (session) {
-      await tx
-        .update(cli_sessions_v2)
-        .set({ public_id: null })
+  let previous: { publicId: string | null } | null;
+  try {
+    previous = await db.transaction(async tx => {
+      const [session] = await tx
+        .select({ publicId: cli_sessions_v2.public_id })
+        .from(cli_sessions_v2)
         .where(
           and(
             eq(cli_sessions_v2.session_id, parsed.data),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+            personalOnly ? isNull(cli_sessions_v2.organization_id) : undefined
+          )
+        )
+        .limit(1)
+        .for('update');
+      const [liveShared] = await tx
+        .select({ publicId: shared_cloud_agent_sessions.public_id })
+        .from(shared_cloud_agent_sessions)
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+            eq(shared_cloud_agent_sessions.session_id, parsed.data),
+            isNull(shared_cloud_agent_sessions.revoked_at)
+          )
+        )
+        .orderBy(desc(shared_cloud_agent_sessions.created_at))
+        .limit(1)
+        .for('update');
+      if (!session && !liveShared) return null;
+      if (session) {
+        await tx
+          .update(cli_sessions_v2)
+          .set({ public_id: null })
+          .where(
+            and(
+              eq(cli_sessions_v2.session_id, parsed.data),
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+            )
+          );
+      }
+      // Revocation is atomic with clearing the legacy generation, so neither link resolves after it.
+      await tx
+        .update(shared_cloud_agent_sessions)
+        .set({ revoked_at: sql`now()` })
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+            eq(shared_cloud_agent_sessions.session_id, parsed.data),
+            isNull(shared_cloud_agent_sessions.revoked_at)
           )
         );
-    }
-    // Revocation is atomic with clearing the legacy generation, so neither link resolves after it.
-    await tx
-      .update(shared_cloud_agent_sessions)
-      .set({ revoked_at: sql`now()` })
-      .where(
-        and(
-          eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
-          eq(shared_cloud_agent_sessions.session_id, parsed.data),
-          isNull(shared_cloud_agent_sessions.revoked_at)
-        )
-      );
-    return { publicId: session?.publicId ?? liveShared?.publicId ?? null };
-  });
+      return { publicId: session?.publicId ?? liveShared?.publicId ?? null };
+    });
+  } catch (error) {
+    // The transaction rolled back, so both generations are unchanged and the retry is safe.
+    if (isRequestAbort(c.req.raw.signal, error)) throw error;
+    logShareUnavailable('unshare_failed');
+    return shareUnavailableResponse(c);
+  }
   if (!previous) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }

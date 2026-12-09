@@ -804,7 +804,49 @@ describe('public session route', () => {
     });
   });
 
-  it('fails closed when Session Sync cannot serve a hosted share', async () => {
+  it('serves a pre-cutover frozen hosted share from its captured ingest snapshot', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '11111111-1111-4111-8111-111111111111';
+    selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        organizationId: null,
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        ownerName: 'Shared owner',
+        createdAt: '2026-08-19T09:00:00.000Z',
+      },
+    ]);
+    const stub = {
+      getSharedSessionStream: vi.fn(async () => new Response('{"mode":"legacy-snapshot"}').body!),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
+    // A frozen token without a publication revision predates the Session Sync cutover.
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+      include_new_messages: false,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}`,
+      {},
+      {
+        ...defaultEnv,
+        SESSION_SYNC: { fetch: async () => Response.json({}) } as unknown as Fetcher,
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ mode: 'legacy-snapshot' });
+    expect(stub.getSharedSessionStream).toHaveBeenCalledWith({
+      publicId,
+      ingestedBeforeMs: expect.any(Number),
+    });
+  });
+
+  it('fails closed when Session Sync cannot serve a native hosted share', async () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const publicId = '11111111-1111-4111-8111-111111111111';

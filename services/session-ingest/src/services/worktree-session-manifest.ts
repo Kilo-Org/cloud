@@ -1,10 +1,10 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { cloud_agent_worktrees } from '@kilocode/db/schema';
+import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import {
   worktreeSessionManifestEntrySchema,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { WorktreeTransaction } from './worktree-deletion.js';
@@ -148,6 +148,36 @@ export async function findHostedSessionBinding(
   return entry === undefined
     ? null
     : { cloudAgentSessionId: entry.cloudAgentSessionId, organizationId: row.organizationId };
+}
+
+/**
+ * The hosted identity of a chat, for the share routes. The workspace manifest is the authority; a
+ * chat the manifest does not carry (a standalone hosted chat, or a workspace row that predates the
+ * registry) keeps its Cloud Agent runtime id from the legacy row.
+ */
+export async function findHostedShareIdentity(
+  db: Pick<WorkerDb, 'select'>,
+  params: { kiloUserId: string; kiloSessionId: string }
+): Promise<{ cloudAgentSessionId: string; organizationId: string | null } | null> {
+  const binding = await findHostedSessionBinding(db, params);
+  if (binding !== null) return binding;
+  const [row] = await db
+    .select({
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      organizationId: cli_sessions_v2.organization_id,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.session_id, params.kiloSessionId),
+        eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+        isNotNull(cli_sessions_v2.cloud_agent_session_id)
+      )
+    )
+    .limit(1);
+  return row?.cloudAgentSessionId
+    ? { cloudAgentSessionId: row.cloudAgentSessionId, organizationId: row.organizationId }
+    : null;
 }
 
 /** The repository a hosted session's workspace has checked out, for public share metadata. */

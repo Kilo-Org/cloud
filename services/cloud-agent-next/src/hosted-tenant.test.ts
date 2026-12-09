@@ -11,6 +11,22 @@ import type { HonoContext } from './hono-context.js';
 import type { Env } from './types.js';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+// The PG reads in this suite are only tenant predicates; the real queries have their own tests.
+vi.mock('./db/pg.js', () => ({
+  getPgDb: () => ({
+    select: () => {
+      const chain: Record<string, unknown> = {
+        from: () => chain,
+        leftJoin: () => chain,
+        where: () => chain,
+        limit: async () => [],
+        orderBy: async () => [],
+        then: (resolve: (value: unknown) => unknown) => resolve([]),
+      };
+      return chain;
+    },
+  }),
+}));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
 // The caller is a member of both organizations: membership alone must never admit a request.
 vi.mock('@kilocode/worker-utils', async importOriginal => ({
@@ -100,6 +116,7 @@ function sessionIngest() {
 
 async function harness() {
   const ingest = sessionIngest();
+  const sessionSyncTenants: unknown[] = [];
   const env = {
     NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
     INTERNAL_API_SECRET: { get: async () => 'synthetic-internal-secret' },
@@ -109,6 +126,28 @@ async function harness() {
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     SESSION_INGEST: ingest,
+    STS: {
+      mintTokens: async () => ({
+        status: 'ok',
+        tokens: [
+          {
+            status: 'issued',
+            audience: 'session-sync',
+            scope: 'session-sync:summaries.read',
+            token: 'summary-token',
+            jti: 'summary-jti',
+            expiresAt: 9_999_999_999,
+          },
+        ],
+      }),
+    },
+    SESSION_SYNC: {
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        if (body?.tenant !== undefined) sessionSyncTenants.push(body.tenant);
+        return Response.json({ summaries: [], nextCursor: null });
+      },
+    },
   } as unknown as Env;
   const app = new Hono<HonoContext>();
   app.use('/trpc/*', authMiddleware);
@@ -146,7 +185,7 @@ async function harness() {
       },
       env
     );
-  return { ingest, call };
+  return { ingest, call, sessionSyncTenants };
 }
 
 const fetchSpy = vi.fn(async (_url: string, _init: RequestInit) =>
@@ -210,7 +249,7 @@ describe('hosted CLI tenant', () => {
   });
 
   it('reads workspaces and sessions only in the bound tenant', async () => {
-    const { ingest, call } = await harness();
+    const { ingest, call, sessionSyncTenants } = await harness();
     const boundA = await mint('read', organizationA);
 
     const detail = await call(
@@ -233,9 +272,8 @@ describe('hosted CLI tenant', () => {
     ]);
 
     expect((await call(boundA, '/kilo/session', { org: organizationA })).status).toBe(200);
-    expect(ingest.listTenantCloudAgentRootSessions.mock.calls.map(([org]) => org)).toEqual([
-      organizationA,
-    ]);
+    // The bound read addresses the token's tenant, not the caller's personal index.
+    expect(sessionSyncTenants).toEqual([{ type: 'organization', id: organizationA }]);
     expect((await call(boundA, `/kilo/session/${rootB}`, { org: organizationA })).status).toBe(404);
     expect(ingest.resolveTenantCloudAgentRootSession).toHaveBeenCalledWith(organizationA, {
       kiloUserId: userId,

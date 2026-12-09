@@ -254,9 +254,13 @@ app.get('/session/:shareToken', async c => {
     });
   }
 
-  // A hosted session's transcript lives in Session Sync, and only there: the ingest object does
-  // not hold the publication this link names, so every unavailable sync read fails closed.
-  if (sharedSession.hosted) {
+  // A native hosted publication lives in Session Sync and only there, so an unavailable read fails
+  // closed. A frozen hosted token without a publication revision predates the cutover: its
+  // verified snapshot stays in the ingest object, which is the path below.
+  const readsSessionSync =
+    sharedSession.hosted &&
+    (sharedSession.includeNewMessages || sharedSession.syncRevision !== null);
+  if (readsSessionSync) {
     const transcript = await readHostedShareTranscript(
       c.env,
       {

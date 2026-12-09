@@ -572,14 +572,12 @@ function manifestChatOf(
   sessionId: string,
   manifestCreatedAt: string,
   summary: SessionSummary | undefined,
-  run: SessionRunOutcome | undefined,
-  summariesOk: boolean
-): ManifestChat | null {
+  run: SessionRunOutcome | undefined
+): ManifestChat {
   const openRun = hasRecentOpenRun(run);
   if (summary === undefined) {
-    // A missing summary can be a placeholder the control plane never wrote. After a failed read it
-    // says nothing, so the chat stays visible and the workspace still renders.
-    if (summariesOk) return null;
+    // A pending summary leaves the chat visible: the manifest is the membership authority and a
+    // precreated chat may simply not have its summary yet, or the write may retry.
     return {
       sessionId,
       title: null,
@@ -595,14 +593,6 @@ function manifestChatOf(
       latestRunTerminalAt: run?.latestRunTerminalAt ?? null,
       hasOpenRun: false,
     };
-  }
-  if (
-    summariesOk &&
-    summary.title === null &&
-    summary.status === null &&
-    (summary.createdOnPlatform ?? 'unknown') === 'unknown'
-  ) {
-    return null;
   }
   return {
     sessionId,
@@ -656,8 +646,7 @@ async function loadManifestWorkspaces(
           entry.sessionId,
           entry.createdAt,
           summaries.get(entry.sessionId),
-          runs.get(entry.cloudAgentSessionId),
-          read.ok
+          runs.get(entry.cloudAgentSessionId)
         );
         return chat === null ? [] : [chat];
       })
@@ -1031,14 +1020,16 @@ export async function readWorkspaceChatPage(
   if (row === undefined || row.manifest.length === 0) {
     return readLegacyWorkspaceChatPage(scope, input);
   }
-  const loaded = await loadManifestWorkspaces(scope, registry, [row]);
-  const workspace = loaded[0];
-  if (workspace === undefined) return { chats: [], nextCursor: null };
-  return manifestChatPage(workspace, input);
+  return manifestChatPage(scope, row, input);
 }
 
+/**
+ * The manifest chat page. The page is sliced from the manifest entries before any summary read, so
+ * a later page reads only its own chats instead of hydrating every tab on every page.
+ */
 async function manifestChatPage(
-  workspace: ManifestWorkspace,
+  scope: WorkspaceReadScope,
+  row: WorkspaceRegistryRow,
   input: {
     worktreeId: string;
     limit: number;
@@ -1047,7 +1038,6 @@ async function manifestChatPage(
     sessionId?: string;
   }
 ) {
-  const { row, chats } = workspace;
   const closedSessionIds = row.closedSessionIds;
   const tabOrder = row.tabOrder;
   const positionOf = (sessionId: string): number => {
@@ -1087,17 +1077,17 @@ async function manifestChatPage(
         input.cursor.sessionId,
       ]
     : null;
-  const filtered = chats
-    .filter(chat => {
-      const closed = closedSessionIds.includes(chat.sessionId);
+  const filtered = row.manifest
+    .filter(entry => {
+      const closed = closedSessionIds.includes(entry.sessionId);
       if (input.tabState === 'closed' && !closed) return false;
       if (input.tabState === 'open' && closed) return false;
-      if (input.sessionId !== undefined && chat.sessionId !== input.sessionId) return false;
+      if (input.sessionId !== undefined && entry.sessionId !== input.sessionId) return false;
       if (cursorTuple !== null) {
         const tuple: [number, number, string] = [
-          positionOf(chat.sessionId),
-          Date.parse(chat.createdAt),
-          chat.sessionId,
+          positionOf(entry.sessionId),
+          Date.parse(entry.createdAt),
+          entry.sessionId,
         ];
         const comparison =
           tuple[0] !== cursorTuple[0]
@@ -1122,9 +1112,30 @@ async function manifestChatPage(
 
   const hasMore = filtered.length > input.limit;
   const page = hasMore ? filtered.slice(0, input.limit) : filtered;
+
+  const read = await getHostedSessionSummaries(
+    scope,
+    page.map(entry => entry.sessionId)
+  );
+  if (!read.ok) logHostedSummaryFallback('worktree_details', scope);
+  const summaries = new Map(read.ok ? read.value.map(summary => [summary.sessionID, summary]) : []);
+  const runs = await readLatestSessionRuns(
+    scopeDb(),
+    page.map(entry => entry.cloudAgentSessionId)
+  );
+  const chats = page.flatMap(entry => {
+    const chat = manifestChatOf(
+      entry.sessionId,
+      entry.createdAt,
+      summaries.get(entry.sessionId),
+      runs.get(entry.cloudAgentSessionId)
+    );
+    return chat === null ? [] : [chat];
+  });
+
   const last = page.at(-1);
   return {
-    chats: page.map(chat => {
+    chats: chats.map(chat => {
       const tabIndex = tabOrder.indexOf(chat.sessionId);
       const closedIndex = closedSessionIds.indexOf(chat.sessionId);
       return {
@@ -1137,7 +1148,7 @@ async function manifestChatPage(
     nextCursor:
       hasMore && last !== undefined
         ? {
-            createdAt: last.rawCreatedAt,
+            createdAt: last.createdAt,
             sessionId: last.sessionId,
             ...(tabOrderVersion === null ? {} : { tabOrderVersion }),
           }

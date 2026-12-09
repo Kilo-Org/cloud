@@ -3,14 +3,23 @@ import {
   cloud_agent_session_runs,
   cloud_agent_worktrees,
   github_branch_pull_requests,
+  organization_memberships,
+  organizations,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
 import {
   worktreeSessionManifestEntrySchema,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
-import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import {
+  activeOrganizationAccessSql,
+  organizationMembershipJoinCondition,
+  parentOrganizationJoinCondition,
+  parentOrganizationMembershipJoinCondition,
+  parentOrganizationsTable,
+  parentOrganizationMembershipsTable,
+} from '@kilocode/worker-utils/organization-membership';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 
 /**
@@ -62,6 +71,35 @@ function scopeConditions(scope: WorkspaceScope): SQL[] {
     isNull(cloud_agent_worktrees.deletion_started_at),
     isNull(cloud_agent_worktrees.deletion_completed_at),
   ];
+}
+
+/**
+ * Every live organization the caller can reach, directly or through a permitted parent role. A
+ * multi-tenant read addresses one Session Sync tenant per organization, so this bounds that fan-out.
+ */
+export async function readAccessibleOrganizationIds(
+  database: Database,
+  userId: string
+): Promise<string[]> {
+  const rows = await database
+    .select({ id: organizations.id })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: userId,
+        organizationIdColumn: organizations.id,
+      })
+    )
+    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .leftJoin(parentOrganizationMembershipsTable, parentOrganizationMembershipJoinCondition(userId))
+    .where(
+      and(
+        isNull(organizations.deleted_at),
+        or(isNotNull(organization_memberships.id), isNotNull(parentOrganizationMembershipsTable.id))
+      )
+    );
+  return [...new Set(rows.map(row => row.id))];
 }
 
 /** Every live workspace of one scope, with its manifest and tab state. */

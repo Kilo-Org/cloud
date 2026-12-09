@@ -10,6 +10,7 @@ import {
   organization_user_limits,
   cli_sessions_v2,
   external_side_effect_outbox,
+  shared_cloud_agent_sessions,
   claude_billing_connections,
   uts_web_authority_outbox,
 } from '@kilocode/db/schema';
@@ -49,6 +50,8 @@ describe('removeUserFromOrganization', () => {
   });
 
   afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(shared_cloud_agent_sessions);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(cli_sessions_v2);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -95,6 +98,30 @@ describe('removeUserFromOrganization', () => {
         created_by: member.id,
       }),
     ]);
+  });
+
+  test("revokes the removed member's public shares in the organization", async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const organization = await createOrganization('Share revocation', owner.id);
+    await addUserToOrganization(organization.id, member.id, 'member');
+    const publicId = crypto.randomUUID();
+    await db.insert(shared_cloud_agent_sessions).values({
+      public_id: publicId,
+      kilo_user_id: member.id,
+      organization_id: organization.id,
+      session_id: `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`,
+      cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+    });
+
+    await removeUserFromOrganization(organization.id, member.id, owner.id);
+
+    const rows = await db
+      .select()
+      .from(shared_cloud_agent_sessions)
+      .where(eq(shared_cloud_agent_sessions.public_id, publicId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.revoked_at).not.toBeNull();
   });
 
   test('should remove user from organization', async () => {

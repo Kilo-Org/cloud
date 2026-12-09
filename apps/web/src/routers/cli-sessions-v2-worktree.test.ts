@@ -159,6 +159,33 @@ jest.mock('@/lib/cloud-agent/session-events', () => ({
   queueWorkspaceUpdates: jest.fn(),
 }));
 
+// A manifest-only workspace takes its titles and status from Session Sync; this suite fixes the
+// answer so the database shape stays the subject.
+jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
+  const actual = jest.requireActual('@/lib/cloud-agent/session-sync-summaries') as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...actual,
+    getHostedSessionSummaries: async (_scope: unknown, ids: readonly string[]) => ({
+      ok: true,
+      value: ids.map(id => ({
+        sessionID: id,
+        tenant: { type: 'user', id: 'user-1' },
+        title: `title ${id}`,
+        status: 'idle',
+        statusUpdatedAt: null,
+        createdAt: 1,
+        updatedAt: 2,
+        lastActivityAt: 2,
+        cloudAgentSessionId: null,
+        createdOnPlatform: 'cloud-agent-web',
+      })),
+    }),
+  };
+});
+
 jest.mock('next/server', () => ({
   after: (callback: () => void | Promise<void>) => {
     afterCallbacks.push(callback);
@@ -284,6 +311,7 @@ beforeEach(async () => {
       )
     );
   await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.kilo_user_id, userIds));
+  await db.delete(operation_ledgers).where(inArray(operation_ledgers.kilo_user_id, userIds));
   await db
     .delete(cloud_agent_worktrees)
     .where(inArray(cloud_agent_worktrees.kilo_user_id, userIds));
@@ -504,6 +532,35 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
       workspaceId: WORKTREE_ID,
       sessionId: WORKSPACE_ID,
       cleanup: 'pending',
+    });
+
+    await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).resolves.toEqual({
+      success: true,
+      session_id: SESSION_ID,
+      cleanup: 'pending',
+    });
+
+    expect(mockRuntimeDelete).not.toHaveBeenCalled();
+    expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+  });
+
+  it('answers a rowless retry from the committed hosted delete ledger', async () => {
+    const { sql } = await import('drizzle-orm');
+    await db
+      .delete(cli_sessions_v2)
+      .where(
+        and(eq(cli_sessions_v2.session_id, SESSION_ID), eq(cli_sessions_v2.kilo_user_id, user.id))
+      );
+    await db.insert(operation_ledgers).values({
+      kilo_user_id: user.id,
+      domain: 'session',
+      intent: 'delete_hosted_session',
+      operation_key: `delete_hosted:${SESSION_ID}`,
+      taxonomy: 'safe-retry',
+      status: 'admitted',
+      canonical_result: { kiloSessionId: SESSION_ID, eraseCommitted: true, hostedBindings: [] },
+      lease_expires_at: sql`now() + interval '2 minutes'`,
+      expires_at: sql`now() + interval '30 days'`,
     });
 
     await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).resolves.toEqual({
@@ -895,6 +952,42 @@ describe('cliSessionsV2 latest run outcomes', () => {
       expect(mockGetRuntimeSession).not.toHaveBeenCalled();
     }
   );
+
+  it('returns a workspace whose chats exist only in the manifest', async () => {
+    const manifestWorktreeId = 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const manifestSessionId = 'ses_cccccccccccccccccccccccccc';
+    const manifestCloudId = 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: manifestWorktreeId,
+      kilo_user_id: user.id,
+      name: 'Manifest only workspace',
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/manifest',
+      session_manifest: [
+        {
+          sessionId: manifestSessionId,
+          cloudAgentSessionId: manifestCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [manifestWorktreeId],
+      organizationId: null,
+    });
+
+    expect(details.worktrees[manifestWorktreeId]).toMatchObject({
+      name: 'Manifest only workspace',
+      branch: 'feature/manifest',
+      sessions: [
+        expect.objectContaining({
+          sessionId: manifestSessionId,
+          sessionStatus: 'idle',
+        }),
+      ],
+    });
+  });
 
   it('returns nulls without run telemetry or a cloud session and isolates sibling outcomes', async () => {
     const sibling = await insertSession({ cloud_agent_session_id: null });

@@ -14,8 +14,21 @@ import {
   type CloudAgentRootSessionsPage,
   type CloudAgentRootSessionSummary,
 } from '@kilocode/session-ingest-contracts';
-import { cloud_agent_worktrees } from '@kilocode/db/schema';
-import { and, eq, isNull } from 'drizzle-orm';
+import {
+  cli_sessions_v2,
+  cloud_agent_worktrees,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
+import {
+  activeOrganizationAccessSql,
+  organizationMembershipJoinCondition,
+  parentOrganizationJoinCondition,
+  parentOrganizationMembershipJoinCondition,
+  parentOrganizationsTable,
+  parentOrganizationMembershipsTable,
+} from '@kilocode/worker-utils/organization-membership';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
 import { logger } from './logger.js';
@@ -40,8 +53,8 @@ type RootSessionEnv = Pick<Env, 'SESSION_SYNC' | 'STS' | 'HYPERDRIVE'>;
 
 type RootSessionsParams = {
   userId: string;
-  /** The tenant scope; `null` is the user's personal tenant. */
-  organizationId: string | null;
+  /** The tenant scope; `null` is personal and `undefined` every accessible tenant. */
+  organizationId: string | null | undefined;
   limit?: number;
   cursor?: string;
   workspaceId?: string;
@@ -64,6 +77,32 @@ function tenantOf(organizationId: string | null, userId: string): SessionSyncTen
   return organizationId === null
     ? { type: 'user', id: userId }
     : { type: 'organization', id: organizationId };
+}
+
+/** Every live organization the caller can reach; the bound tenant path never calls this. */
+async function readAccessibleOrganizationIds(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  userId: string
+): Promise<string[]> {
+  const rows = await getPgDb(env)
+    .select({ id: organizations.id })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: userId,
+        organizationIdColumn: organizations.id,
+      })
+    )
+    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .leftJoin(parentOrganizationMembershipsTable, parentOrganizationMembershipJoinCondition(userId))
+    .where(
+      and(
+        isNull(organizations.deleted_at),
+        or(isNotNull(organization_memberships.id), isNotNull(parentOrganizationMembershipsTable.id))
+      )
+    );
+  return [...new Set(rows.map(row => row.id))];
 }
 
 function logUnavailable(reason: string): void {
@@ -99,30 +138,40 @@ async function readSummaries(
     token: read.token,
     fetch: (input, init) => binding.fetch(input, init),
   });
-  const tenant = tenantOf(params.organizationId, params.userId);
+  const tenants =
+    params.organizationId === undefined
+      ? [
+          tenantOf(null, params.userId),
+          ...(await readAccessibleOrganizationIds(env, params.userId)).map(organizationId =>
+            tenantOf(organizationId, params.userId)
+          ),
+        ]
+      : [tenantOf(params.organizationId, params.userId)];
   const summaries = [];
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await client.listSessionSummaries(params.userId, {
-      version: 1,
-      tenant,
-      cloudAgentOnly: true,
-      limit: SESSION_SYNC_LIST_MAX_LIMIT,
-      ...(cursor === undefined ? {} : { cursor }),
-    });
-    if (!page.ok) {
-      logUnavailable(page.code);
-      return null;
+  for (const tenant of tenants) {
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await client.listSessionSummaries(params.userId, {
+        version: 1,
+        tenant,
+        cloudAgentOnly: true,
+        limit: SESSION_SYNC_LIST_MAX_LIMIT,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      if (!page.ok) {
+        logUnavailable(page.code);
+        return null;
+      }
+      summaries.push(...page.value.summaries);
+      if (page.value.nextCursor === null) break;
+      if (summaries.length >= ROOT_SESSION_ROW_CAP) {
+        logger
+          .withFields({ logTag: 'session_sync_root_sessions', reason: 'row_cap' })
+          .warn('Cloud Agent root sessions are truncated');
+        return summaries;
+      }
+      cursor = page.value.nextCursor;
     }
-    summaries.push(...page.value.summaries);
-    if (page.value.nextCursor === null) break;
-    if (summaries.length >= ROOT_SESSION_ROW_CAP) {
-      logger
-        .withFields({ logTag: 'session_sync_root_sessions', reason: 'row_cap' })
-        .warn('Cloud Agent root sessions are truncated');
-      break;
-    }
-    cursor = page.value.nextCursor;
   }
   return summaries;
 }
@@ -142,9 +191,11 @@ async function readWorkspacePlacements(
     .where(
       and(
         eq(cloud_agent_worktrees.kilo_user_id, params.userId),
-        params.organizationId === null
-          ? isNull(cloud_agent_worktrees.organization_id)
-          : eq(cloud_agent_worktrees.organization_id, params.organizationId),
+        params.organizationId === undefined
+          ? activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.userId)
+          : params.organizationId === null
+            ? isNull(cloud_agent_worktrees.organization_id)
+            : eq(cloud_agent_worktrees.organization_id, params.organizationId),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )
@@ -162,6 +213,49 @@ async function readWorkspacePlacements(
   return placements;
 }
 
+type LegacyDiscoveryFields = {
+  profileId: string | null;
+  gitUrl: string | null;
+  gitBranch: string | null;
+};
+
+/**
+ * The fields only the retired session row still carries for a chat no workspace places: the
+ * environment profile and the repository a standalone chat reported. A manifest placement wins.
+ */
+async function readLegacyDiscoveryFields(
+  env: Pick<Env, 'HYPERDRIVE'>,
+  params: RootSessionsParams,
+  sessionIds: readonly string[]
+): Promise<Map<string, LegacyDiscoveryFields>> {
+  if (sessionIds.length === 0) return new Map();
+  const rows = await getPgDb(env)
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      profileId: cli_sessions_v2.profile_id,
+      gitUrl: cli_sessions_v2.git_url,
+      gitBranch: cli_sessions_v2.git_branch,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.kilo_user_id, params.userId),
+        inArray(cli_sessions_v2.session_id, [...sessionIds]),
+        params.organizationId === undefined
+          ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.userId)
+          : params.organizationId === null
+            ? isNull(cli_sessions_v2.organization_id)
+            : eq(cli_sessions_v2.organization_id, params.organizationId)
+      )
+    );
+  return new Map(
+    rows.map(row => [
+      row.sessionId,
+      { profileId: row.profileId, gitUrl: row.gitUrl, gitBranch: row.gitBranch },
+    ])
+  );
+}
+
 /**
  * One page of the caller's Cloud Agent root sessions, ordered by `(updatedAt, sessionId)` desc.
  * `null` means Session Sync could not answer; each caller decides whether to fail or keep its
@@ -174,7 +268,14 @@ export async function listHostedRootSessions(
 ): Promise<CloudAgentRootSessionsPage | null> {
   const summaries = await readSummaries(env, ctx, params);
   if (summaries === null) return null;
-  const placements = await readWorkspacePlacements(env, params);
+  const [placements, legacyFields] = await Promise.all([
+    readWorkspacePlacements(env, params),
+    readLegacyDiscoveryFields(
+      env,
+      params,
+      summaries.map(summary => summary.sessionID)
+    ),
+  ]);
   const start = params.start === undefined ? undefined : new Date(params.start).getTime();
   const cursor =
     params.cursor === undefined ? undefined : decodeCloudAgentRootSessionsCursor(params.cursor);
@@ -183,6 +284,7 @@ export async function listHostedRootSessions(
     .flatMap(summary => {
       if (summary.cloudAgentSessionId === null) return [];
       const placement = placements.get(summary.cloudAgentSessionId);
+      const legacy = legacyFields.get(summary.sessionID);
       const workspaceId = placement
         ? cloudAgentWorktreeIdSchema.safeParse(placement.worktreeId)
         : null;
@@ -192,11 +294,11 @@ export async function listHostedRootSessions(
           cloudAgentSessionId: summary.cloudAgentSessionId,
           workspaceId: workspaceId?.success ? workspaceId.data : null,
           userId: params.userId,
-          organizationId: params.organizationId,
+          organizationId: summary.tenant.type === 'organization' ? summary.tenant.id : null,
           title: summary.title?.slice(0, MAX_TITLE_CHARACTERS) ?? null,
-          gitUrl: placement?.gitUrl ?? null,
-          gitBranch: placement?.gitBranch ?? null,
-          profileId: null,
+          gitUrl: placement?.gitUrl ?? legacy?.gitUrl ?? null,
+          gitBranch: placement?.gitBranch ?? legacy?.gitBranch ?? null,
+          profileId: legacy?.profileId ?? null,
           createdOnPlatform: summary.createdOnPlatform ?? 'unknown',
           created: summary.createdAt,
           updated: summary.updatedAt,

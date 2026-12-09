@@ -565,6 +565,93 @@ describe('session share tokens', () => {
     });
   });
 
+  it('reads a later rename only for a live hosted share, never for a frozen one', async () => {
+    const resolvedRow = {
+      sessionId: SESSION_ID,
+      kiloUserId: 'usr_123',
+      organizationId: null,
+      cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      title: 'Legacy alpha title',
+      ownerName: 'Shared owner',
+      gitUrl: null,
+      gitBranch: null,
+      createdAt: '2026-08-19T10:00:00.000Z',
+    };
+    const select = {
+      from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
+      where: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      then: vi.fn((resolve: (value: unknown) => unknown) => resolve([resolvedRow])),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => select) } as never);
+
+    const summaryCalls: string[] = [];
+    const env: SessionShareTokenEnv = {
+      ...makeEnv(),
+      STS: {
+        ...testSts({ SESSION_SHARE_JWT_SECRET: SECRET }),
+        mintTokens: async () => ({
+          status: 'ok' as const,
+          tokens: [
+            {
+              status: 'issued' as const,
+              audience: 'session-sync',
+              scope: 'session-sync:summaries.read',
+              token: 'summary-token',
+              jti: 'summary-jti',
+              expiresAt: 9_999_999_999,
+            },
+          ],
+        }),
+      } as unknown as SessionShareTokenEnv['STS'],
+      SESSION_SYNC: {
+        fetch: async (input: RequestInfo | URL) => {
+          summaryCalls.push(String(input instanceof Request ? input.url : input));
+          return Response.json({
+            sessionID: SESSION_ID,
+            tenant: { type: 'user', id: 'usr_123' },
+            title: 'Renamed after publish',
+            status: null,
+            statusUpdatedAt: null,
+            createdAt: NOW_MS,
+            updatedAt: NOW_MS,
+            lastActivityAt: NOW_MS,
+            cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+            createdOnPlatform: null,
+          });
+        },
+      } as unknown as Fetcher,
+    };
+
+    const frozen = await signSessionShareToken(
+      makeEnv(),
+      {
+        sessionId: SESSION_ID,
+        publicId: PUBLIC_ID,
+        include_new_messages: false,
+        syncRevision: 4,
+      },
+      FIXED_CLOCK
+    );
+    await expect(resolveSessionShareToken(env, frozen, FIXED_CLOCK)).resolves.toMatchObject({
+      hosted: true,
+      title: null,
+    });
+    expect(summaryCalls).toEqual([]);
+
+    const live = await signSessionShareToken(
+      makeEnv(),
+      { sessionId: SESSION_ID, publicId: PUBLIC_ID, include_new_messages: true },
+      FIXED_CLOCK
+    );
+    await expect(resolveSessionShareToken(env, live, FIXED_CLOCK)).resolves.toMatchObject({
+      hosted: true,
+      title: 'Renamed after publish',
+    });
+    expect(summaryCalls).toHaveLength(1);
+  });
+
   it('keeps a version-1 hosted link a live share', async () => {
     const selectResult = vi.fn(async () => [
       {

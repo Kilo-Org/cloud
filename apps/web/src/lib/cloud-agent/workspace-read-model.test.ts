@@ -232,6 +232,27 @@ describe('manifest workspace directory', () => {
     expect(rows.find(row => row.worktreeId === LEGACY_WORKTREE)?.searchMatch).toBe(false);
   });
 
+  it('keeps a registered chat visible while its summary is pending', async () => {
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        if (id === SESSION_2) return [];
+        const found = summaries.get(id);
+        return found === undefined ? [] : [found];
+      }),
+    }));
+
+    const rows = await readWorkspaceDirectory(scope);
+    expect(rows.some(row => row.worktreeId === WORKTREE)).toBe(true);
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      sessionId: SESSION_2,
+    });
+    expect(page.chats).toHaveLength(1);
+    expect(page.chats[0]).toMatchObject({ sessionId: SESSION_2, title: null });
+  });
+
   it('keeps every manifest chat visible when Session Sync cannot answer', async () => {
     mockGetSummaries.mockResolvedValue({
       ok: false,
@@ -288,6 +309,8 @@ describe('manifest tab paging', () => {
     });
     expect(second.chats.map(chat => chat.sessionId)).toEqual([SESSION_1]);
     expect(second.nextCursor).toBeNull();
+    // Each page hydrates only its own chats; page two never reads the whole tab strip.
+    expect(mockGetSummaries.mock.calls.map(call => call[1])).toEqual([[SESSION_2], [SESSION_1]]);
 
     const closed = await readWorkspaceChatPage(scope, {
       worktreeId: WORKTREE,

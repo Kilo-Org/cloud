@@ -1,5 +1,5 @@
 import { jwtVerify, SignJWT } from 'jose';
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
@@ -289,36 +289,73 @@ export async function resolveSessionShareToken(
   // A hosted session shared without a legacy row resolves through the share table. The row is the
   // generation authority: a rotated predecessor is revoked and a revoked link has no live row.
   // Membership is the one live-organization check every org-scoped share applies.
-  const row =
-    rows[0] ??
-    (
-      await db
-        .select({
-          sessionId: shared_cloud_agent_sessions.session_id,
-          kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
-          organizationId: shared_cloud_agent_sessions.organization_id,
-          cloudAgentSessionId: shared_cloud_agent_sessions.cloud_agent_session_id,
-          ownerName: kilocode_users.google_user_name,
-          createdAt: shared_cloud_agent_sessions.created_at,
-        })
-        .from(shared_cloud_agent_sessions)
-        .leftJoin(kilocode_users, eq(shared_cloud_agent_sessions.kilo_user_id, kilocode_users.id))
+  let shareRow: {
+    sessionId: string;
+    kiloUserId: string;
+    organizationId: string | null;
+    cloudAgentSessionId: string | null;
+    ownerName: string | null;
+    createdAt: string;
+  } | null = null;
+  if (rows[0] === undefined) {
+    shareRow =
+      (
+        await db
+          .select({
+            sessionId: shared_cloud_agent_sessions.session_id,
+            kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
+            organizationId: shared_cloud_agent_sessions.organization_id,
+            cloudAgentSessionId: shared_cloud_agent_sessions.cloud_agent_session_id,
+            ownerName: kilocode_users.google_user_name,
+            createdAt: shared_cloud_agent_sessions.created_at,
+          })
+          .from(shared_cloud_agent_sessions)
+          .leftJoin(kilocode_users, eq(shared_cloud_agent_sessions.kilo_user_id, kilocode_users.id))
+          .where(
+            and(
+              eq(shared_cloud_agent_sessions.public_id, payload.jti),
+              eq(shared_cloud_agent_sessions.session_id, payload.sub),
+              isNull(shared_cloud_agent_sessions.revoked_at),
+              payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
+                ? isNull(shared_cloud_agent_sessions.organization_id)
+                : activeOrganizationAccessSql(
+                    shared_cloud_agent_sessions.organization_id,
+                    shared_cloud_agent_sessions.kilo_user_id
+                  )
+            )
+          )
+          .limit(1)
+      )[0] ?? null;
+    if (shareRow !== null) {
+      // While a legacy generation exists for this chat, it is authoritative. A backfilled share row
+      // must never revive a token that generation cleared (unshare) or rotated out. Revoke the stale
+      // row while refusing it, so a later request cannot see it as live either.
+      const [legacyGeneration] = await db
+        .select({ publicId: cli_sessions_v2.public_id })
+        .from(cli_sessions_v2)
         .where(
           and(
-            eq(shared_cloud_agent_sessions.public_id, payload.jti),
-            eq(shared_cloud_agent_sessions.session_id, payload.sub),
-            isNull(shared_cloud_agent_sessions.revoked_at),
-            payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
-              ? isNull(shared_cloud_agent_sessions.organization_id)
-              : activeOrganizationAccessSql(
-                  shared_cloud_agent_sessions.organization_id,
-                  shared_cloud_agent_sessions.kilo_user_id
-                )
+            eq(cli_sessions_v2.session_id, payload.sub),
+            eq(cli_sessions_v2.kilo_user_id, shareRow.kiloUserId)
           )
         )
-        .limit(1)
-    )[0] ??
-    null;
+        .limit(1);
+      if (legacyGeneration !== undefined && legacyGeneration.publicId !== payload.jti) {
+        await db
+          .update(shared_cloud_agent_sessions)
+          .set({ revoked_at: sql`now()` })
+          .where(
+            and(
+              eq(shared_cloud_agent_sessions.public_id, payload.jti),
+              eq(shared_cloud_agent_sessions.session_id, payload.sub),
+              isNull(shared_cloud_agent_sessions.revoked_at)
+            )
+          );
+        return null;
+      }
+    }
+  }
+  const row = rows[0] ?? shareRow;
   if (row === null) return null;
 
   const cloudAgentSessionId = row.cloudAgentSessionId ?? null;
@@ -346,14 +383,13 @@ export async function resolveSessionShareToken(
   if (cloudAgentSessionId === null) return resolved;
 
   // A hosted share shows the effective hosted title and repository, never the stale legacy copy.
-  // A frozen share prefers the title signed when it was published, so a later rename cannot reach
-  // it; an older frozen token without one falls back to the current summary title.
+  // A frozen share uses only the title signed when it was published: a later rename must never
+  // reach it, and a publication without a title stays untitled. A live share reads the summary.
   const frozenTitle =
     payload.version === SESSION_SHARE_TOKEN_VERSION ? (payload.frozen_title ?? null) : null;
   const [title, repository] = await Promise.all([
-    frozenTitle !== null
-      ? Promise.resolve(frozenTitle)
-      : readHostedShareTitle(
+    includeNewMessages
+      ? readHostedShareTitle(
           env,
           {
             sessionId: resolved.sessionId,
@@ -361,7 +397,8 @@ export async function resolveSessionShareToken(
             organizationId: row.organizationId ?? null,
           },
           ctx
-        ),
+        )
+      : Promise.resolve(frozenTitle),
     findHostedSessionRepository(db, {
       kiloUserId: resolved.kiloUserId,
       cloudAgentSessionId,

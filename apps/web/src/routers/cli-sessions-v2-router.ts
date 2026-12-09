@@ -171,9 +171,14 @@ import {
 } from '@/lib/control-plane-read-budget';
 import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
+  getHostedSessionSummaries,
   hostedSummariesConfigured,
   logHostedSummaryFallback,
 } from '@/lib/cloud-agent/session-sync-summaries';
+import {
+  readLatestSessionRuns,
+  readWorkspaceRegistryRows,
+} from '@/lib/cloud-agent/worktree-session-manifest';
 import {
   readHostedSessionCandidates,
   readHostedSessionRow,
@@ -1237,6 +1242,74 @@ export const cliSessionsV2Router = createTRPCRouter({
         prSession: prSessions.get(session.worktreeId) ?? null,
       };
     }
+
+    // A workspace whose chats exist only in the manifest still returns its detail. The manifest is
+    // the membership authority and Session Sync supplies status; the legacy read above remains the
+    // transition fallback for a workspace whose manifest is still empty.
+    const registry = await readWorkspaceRegistryRows(
+      db,
+      { userId: ctx.user.id, organizationId: input.organizationId },
+      input.worktreeIds
+    );
+    const manifestRows = registry.filter(row => row.manifest.length > 0);
+    if (manifestRows.length > 0) {
+      const summaries = await getHostedSessionSummaries(
+        { userId: ctx.user.id, organizationId: input.organizationId },
+        manifestRows.flatMap(row => row.manifest.map(entry => entry.sessionId))
+      );
+      if (!summaries.ok) {
+        logHostedSummaryFallback('worktree_details', {
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+        });
+      } else {
+        const summaryById = new Map(summaries.value.map(summary => [summary.sessionID, summary]));
+        const runs = await readLatestSessionRuns(
+          db,
+          manifestRows.flatMap(row => row.manifest.map(entry => entry.cloudAgentSessionId))
+        );
+        for (const row of manifestRows) {
+          const chats = row.manifest.flatMap(entry => {
+            const summary = summaryById.get(entry.sessionId);
+            if (summary === undefined) return [];
+            const run = runs.get(entry.cloudAgentSessionId);
+            return [
+              {
+                sessionId: entry.sessionId,
+                sessionStatus: summary.status,
+                sessionStatusUpdatedAt:
+                  summary.statusUpdatedAt === null
+                    ? null
+                    : new Date(summary.statusUpdatedAt).toISOString(),
+                latest_run_status: run?.latestRunStatus ?? null,
+                latest_run_failure_kind: run?.latestRunFailureKind ?? null,
+                latest_run_terminal_at: run?.latestRunTerminalAt ?? null,
+                updatedAt: new Date(summary.updatedAt).toISOString(),
+              },
+            ];
+          });
+          const firstSummary = row.manifest
+            .map(entry => summaryById.get(entry.sessionId))
+            .find(summary => summary !== undefined);
+          worktrees[row.worktreeId] = {
+            name: row.name,
+            defaultTitle:
+              firstSummary?.title?.trim() && !isDefaultSessionTitle(firstSummary.title)
+                ? firstSummary.title
+                : null,
+            branch: row.gitBranch ?? prSessions.get(row.worktreeId)?.git_branch ?? null,
+            folderId: row.folderId,
+            sidebarPosition: row.sidebarPosition,
+            parentWorktreeId: row.parentWorktreeId,
+            baseBranch: row.baseBranch,
+            baseSha: row.baseSha,
+            createdAt: row.createdAt,
+            sessions: chats.sort((left, right) => left.sessionId.localeCompare(right.sessionId)),
+            prSession: prSessions.get(row.worktreeId) ?? null,
+          };
+        }
+      }
+    }
     const hasPendingPrRows = Object.values(worktrees).some(
       worktree => worktree.prSession?.associatedPr?.reviewDecisionPending === true
     );
@@ -1594,7 +1667,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
 
       const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
-      const hostedScope = { userId: ctx.user.id, organizationId: organizationId ?? null };
+      // No organization filter reads every tenant the caller can reach, so an organization chat
+      // is never dropped from the merged list.
+      const hostedScope = { userId: ctx.user.id, organizationId };
       const hostedAvailable =
         hostedSummariesConfigured() &&
         !sharedOnly &&
@@ -1772,8 +1847,10 @@ export const cliSessionsV2Router = createTRPCRouter({
         whereConditions.push(sql`(${sql.join(matchArms, sql` OR `)})`);
       }
 
-      const hostedScope = { userId: ctx.user.id, organizationId: organizationId ?? null };
-      const hostedAvailable = hostedSummariesConfigured() && !sharedOnly;
+      const hostedScope = { userId: ctx.user.id, organizationId };
+      // `#` and blank input match nothing: the legacy arm already answers zero rows, so the
+      // hosted read must not add recent matches for an empty needle.
+      const hostedAvailable = hostedSummariesConfigured() && !sharedOnly && needle.length > 0;
       // Session Sync answers hosted matches, including a title match older than the page; the
       // legacy arm then holds only local CLI rows. A failed read falls back to the full legacy
       // search with a counted fallback event.
@@ -3184,6 +3261,37 @@ export const cliSessionsV2Router = createTRPCRouter({
       // an internal defect.
       try {
         if (!session) {
+          // A generic hosted DELETE commits its operation in the shared ledger before the session
+          // row disappears. A retry answers from that record; it never forwards another delete.
+          const [hostedDelete] = await db
+            .select({
+              status: operation_ledgers.status,
+              outcomeCode: operation_ledgers.outcome_code,
+            })
+            .from(operation_ledgers)
+            .where(
+              and(
+                eq(operation_ledgers.kilo_user_id, ctx.user.id),
+                eq(operation_ledgers.domain, 'session'),
+                eq(operation_ledgers.intent, 'delete_hosted_session'),
+                eq(operation_ledgers.operation_key, `delete_hosted:${session_id}`)
+              )
+            )
+            .limit(1);
+          if (hostedDelete !== undefined) {
+            if (hostedDelete.status === 'failed') {
+              throw new TRPCError({
+                code: 'CONFLICT',
+                message: hostedDelete.outcomeCode ?? 'session_deletion_failed',
+              });
+            }
+            return {
+              success: true,
+              session_id,
+              cleanup:
+                hostedDelete.status === 'completed' ? ('complete' as const) : ('pending' as const),
+            };
+          }
           const [retirement] = await db
             .select({ id: cli_session_retirements.session_id })
             .from(cli_session_retirements)

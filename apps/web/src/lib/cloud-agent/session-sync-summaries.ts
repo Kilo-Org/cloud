@@ -67,7 +67,11 @@ export function hostedSummaryTenant(scope: HostedSummaryScope): SessionSyncTenan
     : { type: 'organization', id: scope.organizationId };
 }
 
-function summaryScopeLabel(scope: HostedSummaryScope): 'personal' | 'organization' {
+/** The scope kind a log line names; `undefined` is a read across every accessible tenant. */
+type HostedSummaryLogScope = { userId: string; organizationId: string | null | undefined };
+
+function summaryScopeLabel(scope: HostedSummaryLogScope): 'personal' | 'organization' | 'all' {
+  if (scope.organizationId === undefined) return 'all';
   return scope.organizationId === null ? 'personal' : 'organization';
 }
 
@@ -103,7 +107,7 @@ function logDegraded(
  */
 export function logHostedSummaryFallback(
   operation: 'workspaces' | 'worktree_details' | 'session_list' | 'session_search' | 'session_get',
-  scope: HostedSummaryScope
+  scope: HostedSummaryLogScope
 ): void {
   console.warn(
     JSON.stringify({

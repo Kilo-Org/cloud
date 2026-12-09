@@ -74,7 +74,7 @@ import {
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
-import { findHostedSessionBinding } from '../services/worktree-session-manifest';
+import { findHostedShareIdentity } from '../services/worktree-session-manifest';
 import { readHostedSessionRevision, readHostedShareTitle } from '../services/hosted-share';
 import {
   applyReportedSessionTitle,
@@ -1832,9 +1832,10 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  // The hosted binding makes the share resolvable without a session row: the public token maps to
-  // `shared_cloud_agent_sessions` and the transcript stays in the session stores.
-  const hosted = await findHostedSessionBinding(db, {
+  // The hosted identity is resolved before the transcript source is chosen: a manifest chat and a
+  // standalone hosted chat both read Session Sync, and the public token maps to
+  // `shared_cloud_agent_sessions` so it resolves without a session row.
+  const hosted = await findHostedShareIdentity(db, {
     kiloUserId,
     kiloSessionId: parsed.data,
   });

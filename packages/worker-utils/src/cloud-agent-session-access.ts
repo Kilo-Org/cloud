@@ -102,10 +102,11 @@ function organizationScope(
 ): SQL {
   if (expectedOrganizationId === null) return assertSql(isNull(organizationIdColumn));
   if (expectedOrganizationId !== undefined) {
+    // `activeOrganizationAccessSql` is self-contained: it carries its own EXISTS joins, so it
+    // works on a query that joins no membership table. The joined-form predicate cannot.
     return assertSql(
       and(
         eq(organizationIdColumn, expectedOrganizationId),
-        personalOrInheritedOrganizationCondition(organizationIdColumn),
         activeOrganizationAccessSql(organizationIdColumn, kiloUserId)
       )
     );

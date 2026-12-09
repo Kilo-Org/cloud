@@ -50,6 +50,23 @@ async function insertShared(publicId: string, revokedAt: string | null) {
   `);
 }
 
+async function insertLegacyGeneration(publicId: string | null) {
+  await client.db.execute(sql`
+    INSERT INTO cli_sessions_v2
+      (session_id, kilo_user_id, organization_id, cloud_agent_session_id, title, public_id, created_at)
+    VALUES
+      (${SESSION_ID}, ${USER_ID}, NULL, ${CLOUD_SESSION_ID}, 'Legacy title', ${publicId}::uuid, now())
+  `);
+}
+
+async function shareRowRevoked(publicId: string): Promise<boolean> {
+  const result = await client.db.execute(sql`
+    SELECT revoked_at FROM shared_cloud_agent_sessions WHERE public_id = ${publicId}::uuid
+  `);
+  const [row] = result.rows as { revoked_at: string | null }[];
+  return row?.revoked_at !== null && row?.revoked_at !== undefined;
+}
+
 beforeAll(async () => {
   const connectionString = process.env.POSTGRES_URL;
   if (!connectionString) throw new Error('Set POSTGRES_URL to a local test database');
@@ -147,6 +164,26 @@ describe('shared_cloud_agent_sessions share lookup', () => {
     ).resolves.toBeNull();
   });
 
+  it('does not revive a backfilled share after the legacy generation is cleared', async () => {
+    await insertShared(LIVE_PUBLIC_ID, null);
+    await insertLegacyGeneration(null);
+
+    await expect(
+      resolveSessionShareToken(makeEnv(), await tokenFor(LIVE_PUBLIC_ID), { now: () => NOW })
+    ).resolves.toBeNull();
+    await expect(shareRowRevoked(LIVE_PUBLIC_ID)).resolves.toBe(true);
+  });
+
+  it('does not revive a backfilled share after the legacy generation rotates', async () => {
+    await insertShared(LIVE_PUBLIC_ID, null);
+    await insertLegacyGeneration(ROTATED_PUBLIC_ID);
+
+    await expect(
+      resolveSessionShareToken(makeEnv(), await tokenFor(LIVE_PUBLIC_ID), { now: () => NOW })
+    ).resolves.toBeNull();
+    await expect(shareRowRevoked(LIVE_PUBLIC_ID)).resolves.toBe(true);
+  });
+
   it('does not resolve the old token after a rotation, but resolves the new one', async () => {
     const rotatedAt = NOW.toISOString();
     await insertShared(LIVE_PUBLIC_ID, rotatedAt);
@@ -158,6 +195,51 @@ describe('shared_cloud_agent_sessions share lookup', () => {
     await expect(
       resolveSessionShareToken(makeEnv(), await tokenFor(ROTATED_PUBLIC_ID), { now: () => NOW })
     ).resolves.toMatchObject({ publicId: ROTATED_PUBLIC_ID, hosted: true });
+  });
+
+  it('keeps an organization share revoked after the removed member rejoins', async () => {
+    const organizationId = '44444444-4444-4444-8444-444444444444';
+    const membershipId = crypto.randomUUID();
+    await client.db.execute(sql`
+      INSERT INTO organizations (id) VALUES (${organizationId}::uuid)
+    `);
+    await client.db.execute(sql`
+      INSERT INTO organization_memberships (id, organization_id, kilo_user_id, role)
+      VALUES (${membershipId}::uuid, ${organizationId}::uuid, ${USER_ID}, 'member')
+    `);
+    await client.db.execute(sql`
+      INSERT INTO shared_cloud_agent_sessions
+        (public_id, kilo_user_id, organization_id, session_id, cloud_agent_session_id, created_at, revoked_at)
+      VALUES
+        (${LIVE_PUBLIC_ID}::uuid, ${USER_ID}, ${organizationId}::uuid, ${SESSION_ID}, ${CLOUD_SESSION_ID}, now(), NULL)
+    `);
+
+    await expect(
+      resolveSessionShareToken(makeEnv(), await tokenFor(LIVE_PUBLIC_ID), { now: () => NOW })
+    ).resolves.toMatchObject({ publicId: LIVE_PUBLIC_ID, organizationId });
+
+    // The removal transaction revokes the share row and clears the membership; a later rejoin
+    // must not restore the link.
+    await client.db.execute(sql`
+      UPDATE shared_cloud_agent_sessions SET revoked_at = now()
+      WHERE organization_id = ${organizationId}::uuid
+    `);
+    await client.db.execute(sql`
+      DELETE FROM organization_memberships WHERE organization_id = ${organizationId}::uuid
+    `);
+    await client.db.execute(sql`
+      INSERT INTO organization_memberships (id, organization_id, kilo_user_id, role)
+      VALUES (${crypto.randomUUID()}::uuid, ${organizationId}::uuid, ${USER_ID}, 'member')
+    `);
+
+    await expect(
+      resolveSessionShareToken(makeEnv(), await tokenFor(LIVE_PUBLIC_ID), { now: () => NOW })
+    ).resolves.toBeNull();
+
+    await client.db.execute(sql`
+      DELETE FROM organization_memberships WHERE organization_id = ${organizationId}::uuid
+    `);
+    await client.db.execute(sql`DELETE FROM organizations WHERE id = ${organizationId}::uuid`);
   });
 
   it('still resolves a legacy cli_sessions_v2 generation', async () => {

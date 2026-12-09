@@ -385,6 +385,7 @@ function mapHostedCandidate(candidate: HostedSessionCandidate): ActiveSession {
     updatedAt: new Date(summary.updatedAt).toISOString(),
     lastActivityAt: new Date(summary.lastActivityAt).toISOString(),
     organizationId: summary.tenant.type === 'organization' ? summary.tenant.id : null,
+    ...(candidate.worktreeId === null ? {} : { worktreeId: candidate.worktreeId }),
   };
   if (summary.statusUpdatedAt !== null && status === summary.status) {
     mapped.statusUpdatedAt = new Date(summary.statusUpdatedAt).toISOString();
@@ -512,6 +513,14 @@ async function withinRemainingBudget<T>(
 
 /** One read's result: the rows it returned, or the error that kept it from answering. */
 type PhaseOutcome<T> = { ok: true; rows: T } | { ok: false; error: unknown };
+
+/** A hosted summary read that did not answer. The reason is a fixed code, never an error text. */
+class HostedCandidatesReadError extends Error {
+  constructor(readonly reason: 'summaries_unavailable') {
+    super(reason);
+    this.name = 'HostedCandidatesReadError';
+  }
+}
 
 /**
  * Start one read and settle it into a {@link PhaseOutcome}. This is what lets
@@ -861,14 +870,17 @@ export async function listActiveSessions({
   let hostedRead: Promise<PhaseOutcome<HostedSessionCandidate[]>> | undefined;
   if (includeCloudAgentSessions && organizationId !== undefined) {
     hostedRead = startPhase(
-      () =>
-        readHostedSessionCandidates(db, {
+      async () => {
+        const result = await readHostedSessionCandidates(db, {
           userId,
           organizationId,
           // Session Sync caps one summary page at 200; the reader follows nextCursor for the rest.
           limit: SESSION_SYNC_LIST_MAX_LIMIT,
           activeOrRecentSince: Date.now() - 15 * 60_000,
-        }).then(result => result.candidates),
+        });
+        if (!result.ok) throw new HostedCandidatesReadError('summaries_unavailable');
+        return result.candidates;
+      },
       mergeDeadlineAt,
       'hosted cloud-agent candidates',
       'cloud_candidates'
@@ -1050,11 +1062,29 @@ export async function listActiveSessions({
   if (hostedRead) {
     const hosted = await hostedRead;
     if (!hosted.ok) {
-      console.warn('[active-sessions] hosted candidates read failed:', hosted.error);
+      // A structured line with a fixed reason: a database error can carry parameters, including
+      // identifiers, so the caught error never reaches the log.
+      const reason =
+        hosted.error instanceof HostedCandidatesReadError
+          ? hosted.error.reason
+          : hosted.error instanceof ActiveSessionsBudgetError
+            ? 'budget_exhausted'
+            : 'read_failed';
+      console.warn(JSON.stringify({ event: 'active_sessions_hosted_unavailable', reason }));
+      // A snapshot caller must not take a partial tray for an authoritative one.
+      if (requireCompleteSnapshot) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Active sessions are unavailable',
+          cause: hosted.error,
+        });
+      }
     } else {
-      const seen = new Set(sessions.map(session => session.id));
+      // Session Sync owns a hosted chat's status and title, so its summary wins over a stale
+      // legacy row for the same chat.
+      const hostedIds = new Set(hosted.rows.map(candidate => candidate.summary.sessionID));
+      sessions = sessions.filter(session => !hostedIds.has(session.id));
       for (const candidate of hosted.rows) {
-        if (seen.has(candidate.summary.sessionID)) continue;
         sessions.push(mapHostedCandidate(candidate));
       }
     }

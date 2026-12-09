@@ -35,6 +35,7 @@ import {
   modelStats,
   cliSessions,
   cli_sessions_v2,
+  cloud_agent_worktrees,
   credit_transactions,
   kiloclaw_subscriptions,
   kiloclaw_subscription_change_log,
@@ -47,6 +48,8 @@ import {
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
+import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
+import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import {
   fetchSessionIngestHistory,
   fetchSessionTranscript,
@@ -3159,7 +3162,7 @@ export const adminRouter = createTRPCRouter({
       .input(z.object({ session_id: sessionIdSchema, reason: sessionViewReasonSchema }))
       .query(async ({ input, ctx }) => {
         if (isNewSession(input.session_id)) {
-          const [session] = await db
+          let [session] = await db
             .select({
               sessionId: cli_sessions_v2.session_id,
               userId: cli_sessions_v2.kilo_user_id,
@@ -3170,6 +3173,44 @@ export const adminRouter = createTRPCRouter({
             .from(cli_sessions_v2)
             .where(eq(cli_sessions_v2.session_id, input.session_id))
             .limit(1);
+
+          if (!session) {
+            // A hosted chat can exist only in the workspace manifest and Session Sync. Admin
+            // support reads it there; the legacy row is only the transition fallback.
+            const [placement] = await db
+              .select({
+                userId: cloud_agent_worktrees.kilo_user_id,
+                organizationId: cloud_agent_worktrees.organization_id,
+                sessionManifest: cloud_agent_worktrees.session_manifest,
+              })
+              .from(cloud_agent_worktrees)
+              .where(
+                and(
+                  isNull(cloud_agent_worktrees.deletion_started_at),
+                  isNull(cloud_agent_worktrees.deletion_completed_at),
+                  sql`EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+                    WHERE entry->>'sessionId' = ${input.session_id}
+                  )`
+                )
+              )
+              .limit(1);
+            const entry =
+              placement === undefined
+                ? undefined
+                : readWorktreeSessionManifest(placement.sessionManifest).find(
+                    candidate => candidate.sessionId === input.session_id
+                  );
+            if (placement !== undefined && entry !== undefined) {
+              session = {
+                sessionId: input.session_id,
+                userId: placement.userId,
+                organizationId: placement.organizationId,
+                version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+                cloudAgentSessionId: entry.cloudAgentSessionId,
+              };
+            }
+          }
 
           if (!session) {
             throw new TRPCError({

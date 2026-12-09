@@ -216,6 +216,26 @@ function r2StagingStub(env: Parameters<typeof getSessionIngestDO>[0]) {
   };
 }
 
+/** A frozen hosted share reads its publication revision from Session Sync. */
+function shareCreationEnv(): TestBindings {
+  return makeTestEnv({
+    SESSION_SYNC: {
+      fetch: async () =>
+        Response.json({
+          version: 1,
+          sessionID: 'ses_12345678901234567890123456',
+          deleted: false,
+          position: 0,
+          revision: 4,
+        }),
+    } as unknown as Fetcher,
+    STS: testSts({
+      SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+      NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes',
+    }),
+  });
+}
+
 function shareIngestStub() {
   return {
     captureShareInfo: vi.fn(async (_publicId: string, _duration: string) => Date.now()),
@@ -1127,6 +1147,74 @@ describe('api routes', () => {
         NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes',
       }),
     });
+    const response = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/share', { method: 'POST' }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { share_token: string };
+    await expect(verifySessionShareToken(env, body.share_token)).resolves.toMatchObject({
+      include_new_messages: false,
+      sync_revision: 4,
+    });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('shares a rowless personal session with a scoped browser bearer', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([
+      {
+        organizationId: null,
+        sessionManifest: [
+          {
+            sessionId: 'ses_12345678901234567890123456',
+            cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+            createdAt: '2026-08-19T10:00:00.000Z',
+          },
+        ],
+      },
+    ]);
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
+    });
+    vi.mocked(getSessionIngestDO).mockImplementation(() => {
+      throw new Error('The ingest object must not be touched for a hosted share');
+    });
+    const env = shareCreationEnv();
+
+    const response = await makeApiApp({ userBearer: 'uts' }).fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/share', { method: 'POST' }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { share_token: string };
+    await expect(verifySessionShareToken(env, body.share_token)).resolves.toMatchObject({
+      include_new_messages: false,
+      sync_revision: 4,
+    });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('shares a hosted standalone session through Session Sync', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    // No workspace manifest carries the chat; the legacy row still names its runtime id.
+    fns.selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        organizationId: null,
+      },
+    ]);
+    vi.mocked(getSessionIngestDO).mockImplementation(() => {
+      throw new Error('The ingest object must not be touched for a hosted share');
+    });
+    const env = shareCreationEnv();
+
     const response = await makeApiApp().fetch(
       new Request('http://local/session/ses_12345678901234567890123456/share', { method: 'POST' }),
       env

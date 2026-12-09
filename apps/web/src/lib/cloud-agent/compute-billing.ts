@@ -11,7 +11,10 @@ import {
 } from '@kilocode/db/schema';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { CLOUD_AGENT_CONTAINER_SKUS } from '@kilocode/worker-utils/cloud-agent-compute';
-import { findManifestWorkspaceForSession } from './worktree-session-manifest';
+import {
+  findManifestWorkspaceForSession,
+  readWorkspaceRegistryRows,
+} from './worktree-session-manifest';
 
 type Database = typeof defaultDb;
 export const COMPUTE_CHARGE_PAGE_SIZE = 100;
@@ -86,17 +89,18 @@ export async function readSessionComputeCharges(
   }
   if (!cloudAgentSessionId) return null;
 
-  const sessions = database
-    .select({ id: cli_sessions_v2.cloud_agent_session_id })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        scope,
-        worktreeId === null
-          ? eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId)
-          : eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId)
-      )
+  // The sandbox bill belongs to every chat the workspace manifest names, whether or not a retired
+  // session row still exists for it.
+  let memberRuntimeIds = [cloudAgentSessionId];
+  if (worktreeId !== null) {
+    const [workspace] = await readWorkspaceRegistryRows(
+      database,
+      { userId: input.userId, organizationId: input.organizationId },
+      [worktreeId]
     );
+    const manifestRuntimeIds = workspace?.manifest.map(entry => entry.cloudAgentSessionId) ?? [];
+    if (manifestRuntimeIds.length > 0) memberRuntimeIds = manifestRuntimeIds;
+  }
   const interval = container_usage_interval;
   const charge = compute_usage_charge;
   const chargedRuns = database
@@ -126,7 +130,7 @@ export async function readSessionComputeCharges(
     )
     .where(
       and(
-        inArray(interval.session_id, sessions),
+        inArray(interval.session_id, memberRuntimeIds),
         input.organizationId === null
           ? eq(charge.user_id, input.userId)
           : and(

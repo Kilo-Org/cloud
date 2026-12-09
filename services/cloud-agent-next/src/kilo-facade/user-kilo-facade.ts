@@ -2063,7 +2063,9 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     if (!this.subscribers.has(subscriberId)) return;
     const page = await listHostedRootSessions(this.env, undefined, {
       userId,
-      organizationId: null,
+      // An unbound subscriber tails every root it can reach, as the retired reader did. Each
+      // bound request stays scoped to its tenant.
+      organizationId: undefined,
       limit: 100,
     });
     // An unavailable list must not close a live tail: keep what the subscriber already has.

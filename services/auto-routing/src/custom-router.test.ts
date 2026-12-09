@@ -2511,7 +2511,7 @@ describe('custom router user bearer acceptance', () => {
       async (_db: unknown, params: { ssoOrganizationId?: string }) =>
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
     );
-    const decide = (tokenClaims: Record<string, unknown>) =>
+    const decide = async (tokenClaims: Record<string, unknown>) =>
       post(
         CUSTOM_ROUTER_DECIDE_PATH,
         decideBody({ model: 'kilo-auto/custom/org/team' }),

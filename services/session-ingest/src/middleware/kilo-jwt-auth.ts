@@ -511,6 +511,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
               }),
             }
           );
+        } catch {
           return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
             'cache-control': 'no-store',
             'retry-after': '5',

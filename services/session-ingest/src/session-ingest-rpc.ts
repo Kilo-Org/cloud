@@ -2028,36 +2028,9 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const erased = await commitPersonalSessionErase(db, kiloUserId, sessionId, cloudAgentSessionId);
     if (erased.kind === 'workspace_conflict') throw new Error(WORKSPACE_IDENTITY_CONFLICT);
-    // A personal session's tenant is its user. The tombstone runs even when the row was already
-    // deleted, so a retry of the authorized erase still finishes the Session Sync deletion.
-    assertTombstoneSettled(
-      await tombstoneSessionSyncSession({
-        env: this.env,
-        ctx: this.ctx,
-        kiloUserId,
-        organizationId: null,
-        kiloSessionId: sessionId,
-        cloudAgentSessionId,
-      })
-    );
-    if (erased.kind === 'deleted') {
-      for (const row of erased.rows) {
-        if (row.cloud_agent_session_id === null || row.session_id === sessionId) continue;
-        assertTombstoneSettled(
-          await tombstoneSessionSyncSession({
-            env: this.env,
-            ctx: this.ctx,
-            kiloUserId,
-            organizationId: null,
-            kiloSessionId: row.session_id,
-            cloudAgentSessionId: row.cloud_agent_session_id,
-          })
-        );
-      }
-    }
-    // The ledger settles only after every tombstone above succeeded. A refusal leaves it open,
-    // so the background reconciliation retries the erase and finishes the hosted transcripts.
-    await settleManagedPersonalSessionErase(db, { kiloUserId, sessionId, cloudAgentSessionId });
+    // Notifications describe the PostgreSQL deletion that already committed, so they are sent
+    // before the hosted tombstone: a Session Sync failure must not lose them, and a retry with no
+    // rows does not repeat them.
     if (erased.kind === 'deleted') {
       const deletedAt = new Date().toISOString();
       for (const row of erased.rows) {
@@ -2082,6 +2055,21 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         );
       }
     }
+    // The committed delete records its exact bindings, so the tombstone runs even after the rows
+    // and their local cleanup are gone. The ledger settles only after every tombstone succeeds.
+    for (const binding of erased.kind === 'deleted' ? erased.bindings : []) {
+      assertTombstoneSettled(
+        await tombstoneSessionSyncSession({
+          env: this.env,
+          ctx: this.ctx,
+          kiloUserId,
+          organizationId: binding.organizationId,
+          kiloSessionId: binding.kiloSessionId,
+          cloudAgentSessionId: binding.cloudAgentSessionId,
+        })
+      );
+    }
+    await settleManagedPersonalSessionErase(db, { kiloUserId, sessionId, cloudAgentSessionId });
     await drainSessionErases(this.env, 'rpc_session_delete', Date.now() + 3_000, {
       kiloUserId,
       rootSessionId: sessionId,

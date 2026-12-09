@@ -1490,15 +1490,43 @@ describe('STS admission of hosted lifecycle routes', () => {
       await expect(denied.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
     }
 
-    // The operations this workload owns keep their admission. A metadata write names a session
-    // that does not exist, so the refusal is the route's own 404 rather than an authorization 403.
+    // The operations this workload owns keep their admission. Create a real hosted session with
+    // the control-plane credential, then exercise the registered rename and journal-delete
+    // routes with the session-ingest credential.
+    const cloudAgentSessionId = 'cloud-ingest-owned';
+    const created = await call(
+      'POST',
+      `/internal/sessions/${encodeURIComponent(sessionID)}/precreate`,
+      precreateRequest(principal, { cloudAgentSessionId }),
+      await serviceAuthorization(signer, 'cloud-agent-next', 'session-sync:hosted-lifecycle.write')
+    );
+    expect(created.status).toBe(200);
+
     const metadata = await call(
       'PATCH',
-      `/internal/sessions/${encodeURIComponent(sessionID)}`,
-      { version: 1, principal, title: 'Renamed' },
+      `/internal/sessions/${encodeURIComponent(sessionID)}/metadata`,
+      { version: 1, principal, title: 'Renamed by session-ingest' },
       headers
     );
-    expect(metadata.status).toBe(404);
+    expect(metadata.status).toBe(200);
+    await expect(metadata.json()).resolves.toMatchObject({
+      session: { sessionID, title: 'Renamed by session-ingest' },
+    });
+
+    const deleted = await call(
+      'DELETE',
+      `/internal/sessions/${encodeURIComponent(sessionID)}`,
+      {
+        version: 1,
+        principal,
+        cleanup: { mode: 'authorized_journal', cloudAgentSessionId },
+      },
+      headers
+    );
+    expect(deleted.status).toBe(200);
+    await expect(deleted.json()).resolves.toMatchObject({
+      session: { sessionID, deleted: true, cloudAgentSessionId },
+    });
   });
 
   it('round-trips the lifecycle through the internal routes', async () => {

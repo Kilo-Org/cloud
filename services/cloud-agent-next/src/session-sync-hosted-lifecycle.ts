@@ -126,13 +126,20 @@ async function lifecycleClient(
  * Agent create: the PostgreSQL ownership row remains the authority, and the backfill reconciles a
  * session whose precreate did not reach Session Sync.
  */
+export type HostedPrecreateResult =
+  | 'created'
+  | 'already_hosted'
+  | 'session_deleted'
+  | 'unconfigured'
+  | 'failed';
+
 export async function precreateHostedSession(
   env: HostedLifecycleEnv,
   ctx: SecretsExecutionContext | undefined,
   input: HostedSessionIdentity & { createdOnPlatform?: string | null; title?: string }
-): Promise<boolean> {
+): Promise<HostedPrecreateResult> {
   const sync = await lifecycleClient(env, 'precreate', ctx, input);
-  if (sync === null) return false;
+  if (sync === null) return 'unconfigured';
   const request: HostedPrecreateRequest = {
     version: 1,
     principal: hostedPrincipal(input.userId, input.organizationId),
@@ -141,9 +148,10 @@ export async function precreateHostedSession(
     ...(input.title ? { title: input.title } : {}),
   };
   const result = await sync.precreateHostedSession(input.kiloSessionId, request);
-  if (result.ok) return true;
+  if (result.ok) return result.value.created ? 'created' : 'already_hosted';
   logFailure('precreate', failureCode(result), input);
-  return false;
+  // The tombstone proves that no hosted row exists, so retrying it forever cannot help.
+  return result.code === 'session_deleted' ? 'session_deleted' : 'failed';
 }
 
 /**

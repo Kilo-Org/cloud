@@ -44,6 +44,7 @@ import { SESSION_SYNC_LEASE_KEY } from '../../src/session-sync-hosted-lease.js';
 import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
 import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
+
 import {
   createFakeCredentialBroker,
   FAKE_SANDBOX_CONTAINERS_NAMESPACE,
@@ -1482,5 +1483,130 @@ describe('explicit Session Sync upload intent', () => {
       hostedProducer: { allocationID: fence.allocationId, producerEpoch: 3 },
     });
     expect(bind).toHaveBeenCalledOnce();
+  });
+});
+
+describe('identity exchange and named upload intent', () => {
+  it('keeps identity exchange independent of the lease and binds only a named upload', async () => {
+    const scope = await createSharedScope(1);
+    const [creator] = scope.members;
+    if (!creator) throw new Error('Expected one scope member');
+    const fence = await currentFence(scope.sandbox);
+    const bind = vi.fn().mockResolvedValue({
+      kind: 'bound',
+      allocationID: fence.allocationId,
+      wrapperInstanceID: fence.wrapperInstanceId,
+      producerEpoch: 2,
+    });
+    await runInDurableObject(scope.sandbox, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'ensureSessionSyncLeaseForSession'
+      ).mockImplementation(bind);
+    });
+
+    const service = new SessionSyncAuthorization(createExecutionContext(), env as never);
+
+    // An identity exchange names no transcript. It must succeed without asking the sandbox for
+    // a lease, even when that dependency is unavailable.
+    await expect(
+      service.authorizeUpload({ handle: creator.handle, originProof: scope.origin })
+    ).resolves.toMatchObject({ userID: USER_ID });
+    expect(bind).not.toHaveBeenCalled();
+
+    // A named upload asks the sandbox and carries the committed producer.
+    await expect(
+      service.authorizeUpload({
+        handle: creator.handle,
+        originProof: scope.origin,
+        sessionID: creator.kiloId,
+      })
+    ).resolves.toMatchObject({
+      userID: USER_ID,
+      allocationID: fence.allocationId,
+      producerEpoch: 2,
+    });
+    expect(bind).toHaveBeenCalledOnce();
+  });
+});
+
+describe('hosted precreate recovery', () => {
+  it('recovers a failed sibling precreate on a settled registration replay', async () => {
+    const scope = await createSharedScope(1);
+    const siblingId = newSessionId();
+    const siblingKiloId = kiloSessionId();
+    const stub = sessions.getByName(sessionDoName(USER_ID, siblingId));
+    const precreateCalls: unknown[] = [];
+    const auth = await sealedRuntimeAuthorization(siblingId);
+    const input = {
+      metadata: metadata({
+        sessionId: siblingId,
+        kiloSessionIdValue: siblingKiloId,
+        sandboxId: scope.sandboxId,
+        kiloToken: auth.token,
+        worktreeId: scope.worktreeId,
+      }),
+      runtimeAuthorizationSeal: auth.seal,
+      sandboxSelection: {
+        provider: 'vercel' as const,
+        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
+      },
+    };
+
+    const first = await runInDurableObject(stub, async (instance, state) => {
+      instance.env.WORKER_URL = WORKER_URL;
+      (instance as unknown as { hostedPrecreate: unknown }).hostedPrecreate = async (
+        _env: unknown,
+        _ctx: unknown,
+        request: unknown
+      ) => {
+        precreateCalls.push(request);
+        return 'failed';
+      };
+      const registered = await instance.registerSessionFromMetadata(input);
+      await (
+        instance as unknown as { retryHostedPrecreate: () => Promise<void> }
+      ).retryHostedPrecreate();
+      // The retry keeps the pending flag and backs off; make the replay immediate for the test.
+      state.storage.kv.put('hosted_precreate_retry_at', 0);
+      return {
+        registered,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+      };
+    });
+    expect(first.registered).toEqual({ success: true });
+    expect(first.pending).toBe(true);
+
+    // The settled sibling replay runs through the shared registration step, which retries the
+    // precreate with the same identity; no separate sibling handler is involved.
+    const replay = await runInDurableObject(stub, async (instance, state) => {
+      (instance as unknown as { hostedPrecreate: unknown }).hostedPrecreate = async (
+        _env: unknown,
+        _ctx: unknown,
+        request: unknown
+      ) => {
+        precreateCalls.push(request);
+        return 'created';
+      };
+      const registered = await instance.registerSessionFromMetadata(input);
+      await (
+        instance as unknown as { retryHostedPrecreate: () => Promise<void> }
+      ).retryHostedPrecreate();
+      return {
+        registered,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+      };
+    });
+    expect(replay.registered).toEqual({ success: true });
+    expect(replay.pending).toBeUndefined();
+    expect(precreateCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of precreateCalls) {
+      expect(call).toMatchObject({
+        kiloSessionId: siblingKiloId,
+        cloudAgentSessionId: siblingId,
+        userId: USER_ID,
+        organizationId: ORG_ID,
+      });
+    }
   });
 });

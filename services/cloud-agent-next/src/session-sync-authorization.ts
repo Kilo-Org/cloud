@@ -135,10 +135,11 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         'ingest-binding',
         false,
         // The uploaded session may be a sibling root of the handle's own chat; the Session DO
-        // reads that session's own lease for the verified incarnation. The explicit intent keeps
-        // the lease out of legacy ingest, root export and identity-only grants.
+        // reads that session's own lease for the verified incarnation. Only a named upload
+        // carries the upload intent: an identity exchange has no transcript to write and must
+        // not depend on the lease, just as legacy ingest and root export do not.
         sessionID,
-        'session-sync'
+        ...(sessionID === undefined ? [] : (['session-sync'] as const))
       )
     );
     if (

@@ -141,48 +141,97 @@ export type HostedPrecreateAnswer =
   | { ok: true; created: boolean; adopted: boolean }
   | { ok: false; code: string; authRefused?: boolean };
 
+/** The exact binding one cleanup obligation removes; never only the session id. */
+export type HostedCleanupObligation = {
+  sessionId: string;
+  kiloUserId: string;
+  organizationId: string | null;
+  cloudAgentSessionId: string;
+};
+
 /**
  * Reconciles one PostgreSQL-verified hosted root, coordinated with the root's lifetime.
  *
  * A deletion can commit between the scan and the Session Sync call. The pre-check skips a root
- * that is already gone, and the post-check removes a hosted row this call created or adopted, so
- * a deleted workspace never keeps a hosted transcript and summary. A refusal for a root that is
- * still live stays a failure: an operator must look at it.
+ * that is already gone. Before the call, `recordObligation` writes the exact binding to a durable
+ * journal, so a lost reply or a failed compensation can be replayed after a restart. The
+ * post-check clears the obligation only when the root is still live or the compensating delete
+ * succeeded.
+ *
+ * Only `session_deleted` proves that the precreate did not commit and needs no compensation. For
+ * every other non-auth error on a root that disappeared meanwhile, the exact tombstone runs: an
+ * uncertain reply may have created or adopted the hosted row.
  */
 export async function reconcileHostedRoot(input: {
   sessionId: string;
   cloudAgentSessionId: string;
   readLiveness: () => Promise<HostedRootLiveness>;
+  recordObligation: () => Promise<void>;
+  clearObligation: () => Promise<void>;
   precreate: () => Promise<HostedPrecreateAnswer>;
-  deleteHosted: () => Promise<{ ok: boolean; code?: string }>;
-}): Promise<{ outcome: HostedReconciliationOutcome; failureCode?: string }> {
+  deleteHosted: () => Promise<{ ok: boolean; code?: string; authRefused?: boolean }>;
+}): Promise<{ outcome: HostedReconciliationOutcome; failureCode?: string; authRefused?: boolean }> {
   if ((await input.readLiveness()) === 'deleted') return { outcome: 'skipped_deleted' };
+  await input.recordObligation();
   const answer = await input.precreate();
+  const deleted = async () => (await input.readLiveness()) === 'deleted';
   if (!answer.ok) {
-    if (answer.authRefused) return { outcome: 'failed', failureCode: answer.code };
-    if ((await input.readLiveness()) === 'deleted') return { outcome: 'skipped_deleted' };
-    return { outcome: 'failed', failureCode: answer.code };
+    if (answer.authRefused)
+      return { outcome: 'failed', failureCode: answer.code, authRefused: true };
+    if (answer.code.endsWith('session_deleted')) {
+      await input.clearObligation();
+      return (await deleted())
+        ? { outcome: 'skipped_deleted' }
+        : { outcome: 'failed', failureCode: answer.code };
+    }
+    if (!(await deleted())) {
+      await input.clearObligation();
+      return { outcome: 'failed', failureCode: answer.code };
+    }
+    const removed = await input.deleteHosted();
+    if (!removed.ok) {
+      return {
+        outcome: 'failed',
+        failureCode: `deletion_compensation_failed:${removed.code}`,
+        ...(removed.authRefused ? { authRefused: true } : {}),
+      };
+    }
+    await input.clearObligation();
+    return { outcome: 'skipped_deleted' };
   }
   const classified = classifyHostedPrecreate({
     ok: true,
     value: { created: answer.created, adopted: answer.adopted },
   });
-  if ((await input.readLiveness()) === 'deleted') {
+  if (await deleted()) {
     const removed = await input.deleteHosted();
     if (!removed.ok) {
-      return { outcome: 'failed', failureCode: `deletion_compensation_failed:${removed.code}` };
+      return {
+        outcome: 'failed',
+        failureCode: `deletion_compensation_failed:${removed.code}`,
+        ...(removed.authRefused ? { authRefused: true } : {}),
+      };
     }
+    await input.clearObligation();
     return { outcome: 'skipped_deleted' };
   }
+  await input.clearObligation();
   return classified;
 }
 
-/** One row of the Session Sync reconciliation scan. */
+/**
+ * One row of the Session Sync reconciliation scan. The complete binding travels with the row:
+ * PostgreSQL keys a session by session id and owner, so two owners can hold the same session id
+ * and every liveness, precreate and compensation call must name its own row.
+ */
 export type HostedRootCandidate = {
   sessionId: string;
   kiloUserId: string;
   organizationId: string | null;
   cloudAgentSessionId: string;
+  title: string | null;
+  createdOnPlatform: string;
+  lastActivityAt: string | null;
 };
 
 export type HostedRootCursor = { sessionId: string; kiloUserId: string };

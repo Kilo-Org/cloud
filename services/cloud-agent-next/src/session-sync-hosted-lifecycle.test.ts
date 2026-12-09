@@ -109,7 +109,7 @@ describe('hosted precreate', () => {
         ...identity,
         createdOnPlatform: 'cloud-agent',
       })
-    ).resolves.toBe(true);
+    ).resolves.toBe('created');
     expect(requests[0]?.url).toContain(`/internal/sessions/${identity.kiloSessionId}/precreate`);
     expect(requests[0]?.body).toMatchObject({
       version: 1,

@@ -244,10 +244,40 @@ type DeletedSessionRow = Pick<
   | 'git_branch'
   | 'created_on_platform'
 >;
+/** One hosted session a committed managed delete still has to tombstone. */
+export type HostedDeleteBinding = {
+  kiloSessionId: string;
+  organizationId: string | null;
+  cloudAgentSessionId: string;
+};
+
 export type PersonalSessionEraseOutcome =
   | { kind: 'not_found' }
   | { kind: 'workspace_conflict' }
-  | { kind: 'deleted'; ids: string[]; rows: DeletedSessionRow[] };
+  | {
+      kind: 'deleted';
+      ids: string[];
+      rows: DeletedSessionRow[];
+      /** The bindings the committed delete recorded; a retry reads them from the ledger. */
+      bindings: HostedDeleteBinding[];
+    };
+
+function readHostedBindings(canonical: Record<string, unknown> | null): HostedDeleteBinding[] {
+  const raw = canonical?.hostedBindings;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(value => {
+    if (typeof value !== 'object' || value === null) return [];
+    const { kiloSessionId, organizationId, cloudAgentSessionId } = value as Record<string, unknown>;
+    if (
+      typeof kiloSessionId !== 'string' ||
+      typeof cloudAgentSessionId !== 'string' ||
+      !(organizationId === null || typeof organizationId === 'string')
+    ) {
+      return [];
+    }
+    return [{ kiloSessionId, organizationId: organizationId ?? null, cloudAgentSessionId }];
+  });
+}
 
 export function commitPersonalSessionErase(
   db: WorkerDb,
@@ -262,14 +292,52 @@ export function commitPersonalSessionErase(
       (tree.kind === 'not_found' && expectedCloudSessionId === undefined)
     )
       return tree;
+    let managedIntent: Awaited<ReturnType<typeof findManagedDelete>> | undefined = undefined;
     if (expectedCloudSessionId !== undefined) {
       const intent = await findManagedDelete(tx, {
         kiloUserId,
         sessionId,
         cloudAgentSessionId: expectedCloudSessionId,
       });
-      if (tree.kind === 'not_found' && (intent === undefined || intent.status === 'completed'))
-        return tree;
+      managedIntent = intent;
+      if (tree.kind === 'not_found') {
+        if (intent === undefined || intent.status === 'completed') return tree;
+        if (
+          intent.canonical_result?.runtimeAcknowledged !== true ||
+          (intent.status !== 'admitted' && intent.status !== 'reconcile_pending')
+        ) {
+          return { kind: 'workspace_conflict' } as const;
+        }
+        // The committed erase recorded (or now records) its exact hosted bindings. A retry reads
+        // them from the ledger, so pending local cleanup (a non-null `erase_after`) cannot block
+        // the tombstone.
+        const recorded = readHostedBindings(intent.canonical_result);
+        const bindings: HostedDeleteBinding[] =
+          recorded.length > 0
+            ? recorded
+            : [
+                {
+                  kiloSessionId: sessionId,
+                  organizationId: null,
+                  cloudAgentSessionId: expectedCloudSessionId,
+                },
+              ];
+        await tx
+          .update(operation_ledgers)
+          .set({
+            canonical_result: sql`coalesce(${operation_ledgers.canonical_result}, '{}'::jsonb) || ${JSON.stringify(
+              { eraseCommitted: true, hostedBindings: bindings }
+            )}::jsonb`,
+          })
+          .where(eq(operation_ledgers.id, intent.id));
+        // Arm the local cleanup worklist; it no longer gates the hosted retry.
+        await tx.execute(sql`
+          UPDATE ${cli_session_retirements} SET erase_after = now()
+          WHERE kilo_user_id = ${kiloUserId} AND erase_root_session_id = ${sessionId}
+            AND erase_after IS NULL
+        `);
+        return { kind: 'deleted', ids: [], rows: [], bindings };
+      }
       if (
         intent?.canonical_result?.runtimeAcknowledged !== true ||
         (intent.status !== 'admitted' && intent.status !== 'reconcile_pending')
@@ -282,28 +350,13 @@ export function commitPersonalSessionErase(
         RETURNING session_id
       `);
       const reservedIds = new Set(erase.rows.map(row => row.session_id));
-      if (tree.kind === 'ok') {
-        if (reservedIds.size !== tree.ids.length || tree.ids.some(id => !reservedIds.has(id))) {
-          throw new SessionDeleteRaceError();
-        }
-      } else {
-        if (!reservedIds.has(sessionId)) throw new SessionDeleteRaceError();
-        const [remaining] = await tx
-          .select({ id: cli_sessions_v2.session_id })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-              inArray(cli_sessions_v2.session_id, [...reservedIds])
-            )
-          )
-          .limit(1);
-        if (remaining) throw new SessionDeleteRaceError();
+      if (reservedIds.size !== tree.ids.length || tree.ids.some(id => !reservedIds.has(id))) {
+        throw new SessionDeleteRaceError();
       }
       // The ledger settles only after Session Sync accepts the tombstone, so a retry or the
       // background reconciliation can still finish a hosted transcript the commit did not reach.
     }
-    if (tree.kind === 'not_found') return { kind: 'deleted', ids: [], rows: [] };
+    if (tree.kind === 'not_found') return { kind: 'deleted', ids: [], rows: [], bindings: [] };
     const owned = and(
       eq(cli_sessions_v2.kilo_user_id, kiloUserId),
       sql`${cli_sessions_v2.session_id} = ANY(${sql.param(tree.ids)}::text[])`
@@ -341,7 +394,33 @@ export function commitPersonalSessionErase(
       SET erase_root_session_id = excluded.erase_root_session_id,
           erase_after = excluded.erase_after
     `);
-    return { kind: 'deleted', ids: tree.ids, rows } as const;
+    const bindings: HostedDeleteBinding[] = rows.flatMap(row =>
+      row.cloud_agent_session_id === null
+        ? []
+        : [
+            {
+              kiloSessionId: row.session_id,
+              organizationId: row.organization_id,
+              cloudAgentSessionId: row.cloud_agent_session_id,
+            },
+          ]
+    );
+    if (managedIntent !== undefined) {
+      // Record the committed phase and every remaining binding in the same transaction that
+      // removed the rows, so a tombstone retry never depends on the local cleanup worklist.
+      await tx
+        .update(operation_ledgers)
+        .set({
+          canonical_result: sql`coalesce(${operation_ledgers.canonical_result}, '{}'::jsonb) || ${JSON.stringify(
+            {
+              eraseCommitted: true,
+              hostedBindings: bindings,
+            }
+          )}::jsonb`,
+        })
+        .where(eq(operation_ledgers.id, managedIntent.id));
+    }
+    return { kind: 'deleted', ids: tree.ids, rows, bindings } as const;
   });
 }
 

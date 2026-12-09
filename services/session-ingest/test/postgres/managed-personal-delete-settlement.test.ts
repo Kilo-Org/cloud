@@ -39,6 +39,7 @@ vi.mock('../../src/services/session-sync-hosted-lifecycle', () => ({
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import type { Env } from '../../src/env';
 import { api } from '../../src/routes/api';
+import { clearSessionLocalState } from '../../src/services/session-local-state';
 import { tombstoneSessionSyncSession } from '../../src/services/session-sync-hosted-lifecycle';
 
 const owner = 'oauth/managed-delete-owner';
@@ -120,6 +121,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   vi.mocked(tombstoneSessionSyncSession).mockReset();
+  vi.mocked(clearSessionLocalState).mockReset().mockResolvedValue(undefined);
   notifySessionEvent.mockClear();
   await client.db.execute(sql`
     TRUNCATE cli_sessions_v2, cli_session_retirements, operation_ledgers, cloud_agent_worktrees
@@ -177,10 +179,13 @@ async function ledgerStatus(): Promise<string | undefined> {
 }
 
 describe('managed personal delete settlement', () => {
-  it('keeps the ledger open when the tombstone fails and settles on the retry', async () => {
+  it('retries the tombstone from the ledger while local cleanup is still pending', async () => {
     vi.mocked(tombstoneSessionSyncSession)
       .mockResolvedValueOnce('failed')
       .mockResolvedValueOnce('deleted');
+    // The local cleanup dependency stays unavailable, so the retirement worklist keeps its
+    // erase_after set. The retry must not depend on that state.
+    vi.mocked(clearSessionLocalState).mockRejectedValue(new Error('cleanup pending'));
     const app = makeApp();
 
     const first = await app.request(url, { method: 'DELETE' }, boundEnv());
@@ -192,6 +197,13 @@ describe('managed personal delete settlement', () => {
     // The delete notification is a PostgreSQL-side effect and is not held back by the dependency.
     expect(notifySessionEvent).toHaveBeenCalledTimes(1);
     expect(await ledgerStatus()).toBe('admitted');
+    const [retirement] = (
+      await client.db.execute<{ erase_after: string | null }>(sql`
+        SELECT erase_after FROM cli_session_retirements
+        WHERE kilo_user_id = ${owner} AND session_id = ${rootSessionId}
+      `)
+    ).rows;
+    expect(retirement?.erase_after).not.toBeNull();
     expect(tombstoneSessionSyncSession).toHaveBeenCalledWith(
       expect.objectContaining({
         kiloUserId: owner,
@@ -202,7 +214,9 @@ describe('managed personal delete settlement', () => {
     );
 
     const second = await app.request(url, { method: 'DELETE' }, boundEnv());
-    expect(second.status).toBe(200);
+    // The hosted delete finished; the answer still reports the pending local cleanup.
+    expect(second.status).toBe(202);
+    await expect(second.json()).resolves.toEqual({ success: true, cleanup: 'pending' });
     expect(await ledgerStatus()).toBe('completed');
     expect(tombstoneSessionSyncSession).toHaveBeenCalledTimes(2);
   });

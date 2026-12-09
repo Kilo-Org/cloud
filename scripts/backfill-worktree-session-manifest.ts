@@ -32,12 +32,14 @@
  *   --verbose               Name each unresolved row on stderr.
  *   --session-sync-max-rows <n>     Process at most n roots, then report a resume cursor.
  *   --session-sync-start-after <json> Resume after {"sessionId":"...","kiloUserId":"..."}.
+ *   --session-sync-obligations <path> Durable cleanup journal (default
+ *                            .backfill-session-sync-obligations.json in the working directory).
  *
  * A Session Sync token expires. A run that stops at its row bound, or on an authorization
  * refusal, prints the last processed row as `sessionSync.nextCursor` and exits non-zero; rerun
  * with `--session-sync-start-after` and a fresh token to continue exactly there.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import process from 'node:process';
 
@@ -51,6 +53,7 @@ import {
   backfillWorktreeSessionManifest,
   reconcileHostedRoot,
   runHostedReconciliation,
+  type HostedCleanupObligation,
   type HostedReconciliationRun,
   type HostedRootLiveness,
 } from '@kilocode/db/worktree-session-manifest-backfill';
@@ -100,6 +103,10 @@ const reportPath = getArg(args, '--report');
 const runManifest = !args.includes('--skip-manifest');
 const runShared = !args.includes('--skip-shared');
 const runSessionSync = !args.includes('--skip-session-sync');
+const obligationsPath = resolve(
+  process.cwd(),
+  getArg(args, '--session-sync-obligations') ?? '.backfill-session-sync-obligations.json'
+);
 const sessionSyncStartAfter = parseCursor(getArg(args, '--session-sync-start-after'));
 const maxRowsValue = getArg(args, '--session-sync-max-rows');
 const sessionSyncMaxRows = maxRowsValue === undefined ? undefined : Number(maxRowsValue);
@@ -314,12 +321,108 @@ async function readRootLiveness(
   return 'live';
 }
 
+/**
+ * The durable pre-RPC cleanup journal. A precreate may commit while its reply is lost, and the
+ * PostgreSQL row can be gone by the next scan, so every exact binding is written here before the
+ * call and cleared only once the root is live or its tombstone succeeded.
+ */
+function obligationKey(entry: HostedCleanupObligation): string {
+  return JSON.stringify([entry.sessionId, entry.kiloUserId, entry.cloudAgentSessionId]);
+}
+
+function readObligations(): HostedCleanupObligation[] {
+  if (!existsSync(obligationsPath)) return [];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(obligationsPath, 'utf8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap(value => {
+      if (typeof value !== 'object' || value === null) return [];
+      const record = value as Record<string, unknown>;
+      const { sessionId, kiloUserId, organizationId, cloudAgentSessionId } = record;
+      if (
+        typeof sessionId !== 'string' ||
+        typeof kiloUserId !== 'string' ||
+        typeof cloudAgentSessionId !== 'string' ||
+        !(organizationId === null || typeof organizationId === 'string')
+      ) {
+        return [];
+      }
+      return [
+        {
+          sessionId,
+          kiloUserId,
+          organizationId: organizationId ?? null,
+          cloudAgentSessionId,
+        },
+      ];
+    });
+  } catch {
+    return [];
+  }
+}
+
+function writeObligations(entries: readonly HostedCleanupObligation[]): void {
+  const temporary = `${obligationsPath}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(entries, null, 2)}\n`);
+  renameSync(temporary, obligationsPath);
+}
+
+function recordObligation(entry: HostedCleanupObligation): void {
+  const entries = readObligations();
+  const key = obligationKey(entry);
+  if (entries.some(candidate => obligationKey(candidate) === key)) return;
+  writeObligations([...entries, entry]);
+}
+
+function clearObligation(entry: HostedCleanupObligation): void {
+  const key = obligationKey(entry);
+  const entries = readObligations();
+  const next = entries.filter(candidate => obligationKey(candidate) !== key);
+  if (next.length !== entries.length) writeObligations(next);
+}
+
+function obligationPrincipal(entry: HostedCleanupObligation): SessionSyncPrincipal {
+  return {
+    userID: entry.kiloUserId,
+    tenant: entry.organizationId
+      ? { type: 'organization', id: entry.organizationId }
+      : { type: 'user', id: entry.kiloUserId },
+  };
+}
+
+/** Replays every journal entry; the exact binding is the tombstone fence. */
+async function replayObligations(
+  client: SessionSyncInternalClient
+): Promise<{ replayed: number; failed: number; authRefused: boolean }> {
+  let replayed = 0;
+  let failed = 0;
+  for (const entry of readObligations()) {
+    const removal = await client.deleteHostedSession(entry.sessionId, {
+      version: 1,
+      principal: obligationPrincipal(entry),
+      cleanup: { mode: 'authorized_journal', cloudAgentSessionId: entry.cloudAgentSessionId },
+    });
+    if (
+      removal.ok ||
+      removal.code === 'session_not_found' ||
+      removal.code === 'session_type_conflict'
+    ) {
+      replayed += 1;
+      clearObligation(entry);
+      continue;
+    }
+    failed += 1;
+    if (removal.status === 401 || removal.status === 403)
+      return { replayed, failed, authRefused: true };
+  }
+  return { replayed, failed, authRefused: false };
+}
+
 async function reconcileSessionSync(
   db: ReturnType<typeof createDrizzleClient>['db'],
   client: SessionSyncInternalClient,
   options: { startAfter: RootCursor; maxRows?: number }
 ): Promise<HostedReconciliationRun> {
-  const details = new Map<string, RootRow>();
   const readPage = async (after: RootCursor, limit: number) => {
     const rows = await db
       .select({
@@ -343,21 +446,15 @@ async function reconcileSessionSync(
       .limit(limit);
     return rows.flatMap(row => {
       if (row.cloudAgentSessionId === null) return [];
-      details.set(row.sessionId, {
-        sessionId: row.sessionId,
-        kiloUserId: row.kiloUserId,
-        organizationId: row.organizationId,
-        cloudAgentSessionId: row.cloudAgentSessionId,
-        title: row.title,
-        createdOnPlatform: row.createdOnPlatform,
-        lastActivityAt: row.lastActivityAt,
-      });
       return [
         {
           sessionId: row.sessionId,
           kiloUserId: row.kiloUserId,
           organizationId: row.organizationId,
           cloudAgentSessionId: row.cloudAgentSessionId,
+          title: row.title,
+          createdOnPlatform: row.createdOnPlatform,
+          lastActivityAt: row.lastActivityAt,
         },
       ];
     });
@@ -368,14 +465,20 @@ async function reconcileSessionSync(
     ...(options.maxRows === undefined ? {} : { maxRows: options.maxRows }),
     startAfter: options.startAfter,
     readPage,
-    reconcile: async candidate => {
-      const root = details.get(candidate.sessionId);
-      if (root === undefined) return { outcome: 'failed', failureCode: 'details_missing' };
+    reconcile: async root => {
       const activityAt = root.lastActivityAt === null ? undefined : Date.parse(root.lastActivityAt);
+      const obligation: HostedCleanupObligation = {
+        sessionId: root.sessionId,
+        kiloUserId: root.kiloUserId,
+        organizationId: root.organizationId,
+        cloudAgentSessionId: root.cloudAgentSessionId,
+      };
       let authRefused = false;
       const result = await reconcileHostedRoot({
-        ...candidate,
-        readLiveness: () => readRootLiveness(db, candidate),
+        ...root,
+        recordObligation: async () => recordObligation(obligation),
+        clearObligation: async () => clearObligation(obligation),
+        readLiveness: () => readRootLiveness(db, root),
         precreate: async () => {
           const answer = await client.precreateHostedSession(root.sessionId, {
             version: 1,
@@ -409,12 +512,14 @@ async function reconcileSessionSync(
             principal: principalFor(root),
             cleanup: { mode: 'authorized_journal', cloudAgentSessionId: root.cloudAgentSessionId },
           });
-          return removal.ok
-            ? { ok: true }
-            : {
-                ok: false,
-                code: removal.status === null ? removal.code : `${removal.status}:${removal.code}`,
-              };
+          if (removal.ok) return { ok: true };
+          const deleteAuthRefused = removal.status === 401 || removal.status === 403;
+          if (deleteAuthRefused) authRefused = true;
+          return {
+            ok: false,
+            code: removal.status === null ? removal.code : `${removal.status}:${removal.code}`,
+            ...(deleteAuthRefused ? { authRefused: true } : {}),
+          };
         },
       });
       if (result.outcome === 'failed' && verbose) {
@@ -438,12 +543,17 @@ async function main(): Promise<void> {
         'Set SESSION_SYNC_INTERNAL_URL and SESSION_SYNC_INTERNAL_TOKEN, or pass --skip-session-sync'
       );
     }
+    // Replay cleanup obligations first: a lost adoption reply or a failed compensation from an
+    // earlier run must be settled before the scan advances past the rows that proved it.
+    const obligations = sessionSync === null ? null : await replayObligations(sessionSync);
     report = {
       dryRun,
       manifest: runManifest ? await backfillManifests(client.db) : null,
       sharedSessions: runShared ? await backfillSharedSessions(client.db) : null,
+      cleanupObligations:
+        obligations === null ? null : { ...obligations, pending: readObligations().length },
       sessionSync:
-        sessionSync === null
+        sessionSync === null || obligations?.authRefused
           ? null
           : await (async () => {
               const run = await reconcileSessionSync(client.db, sessionSync, {
@@ -474,14 +584,33 @@ async function main(): Promise<void> {
     | null;
   const manifest = report.manifest as ManifestSummary | null;
   if (sessionSync !== null && !sessionSync.complete) {
-    console.error(
-      `Session Sync reconciliation stopped early (${sessionSync.stop}); resume with ` +
-        `--session-sync-start-after '${JSON.stringify(sessionSync.nextCursor)}'.`
-    );
+    if (sessionSync.nextCursor === null) {
+      console.error(
+        `Session Sync reconciliation stopped early (${sessionSync.stop}); no row was processed, ` +
+          'so rerun without --session-sync-start-after.'
+      );
+    } else {
+      console.error(
+        `Session Sync reconciliation stopped early (${sessionSync.stop}); resume with ` +
+          `--session-sync-start-after '${JSON.stringify(sessionSync.nextCursor)}'.`
+      );
+    }
     process.exitCode = 1;
   }
   if ((sessionSync?.failed ?? 0) > 0 || (manifest?.unresolved ?? 0) > 0) {
     console.error('Backfill left unresolved rows; the read cutover is gated on a clean report.');
+    process.exitCode = 1;
+  }
+  const cleanup = report.cleanupObligations as {
+    replayed: number;
+    failed: number;
+    pending: number;
+  } | null;
+  if (cleanup !== null && (cleanup.failed > 0 || cleanup.pending > 0)) {
+    console.error(
+      `Backfill left ${cleanup.pending} hosted cleanup obligation(s) (${cleanup.failed} failed); ` +
+        `rerun with the same --session-sync-obligations path to retry them.`
+    );
     process.exitCode = 1;
   }
 }

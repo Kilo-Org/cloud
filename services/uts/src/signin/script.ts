@@ -166,6 +166,9 @@ const SCRIPT = `'use strict';
   // same-origin relative path is navigated to: another origin, a scheme, a backslash or a control
   // character a browser folds into one reloads the page instead.
   const SAFE_RETURN = /^\\/(?![\\/\\\\])[^\\x00-\\x20\\\\]*$/;
+  // The passkey step-up page returns to the absolute admin URL its server validated; only that
+  // shape is navigated to, so a rewritten attribute cannot leave for another origin.
+  const SAFE_ADMIN_RETURN = /^https?:\\/\\/[^/?#@\\\\]+\\/admin(?:[/?#]|$)/;
   const finishSignIn = () => {
     const returnTo = passkeyTile === null ? null : passkeyTile.dataset.returnTo;
     if (typeof returnTo === 'string' && SAFE_RETURN.test(returnTo)) {
@@ -198,6 +201,7 @@ const SCRIPT = `'use strict';
     const options = await post(OPTIONS, {
       ceremony,
       ...(request.mediation === 'conditional' ? { autofill: true } : {}),
+      ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
     });
     if (!options.ok) throw failure(options.data);
     stopIfAborted();
@@ -214,7 +218,11 @@ const SCRIPT = `'use strict';
     if (ceremony === 'sign_in' && owner !== null && !claimSignIn(owner)) {
       throw Object.assign(new Error('Aborted.'), { name: 'AbortError' });
     }
-    const verified = await post(VERIFY, { ceremony, response: assertionJson(credential) });
+    const verified = await post(VERIFY, {
+      ceremony,
+      response: assertionJson(credential),
+      ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
+    });
     // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
     // the page reports.
     if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
@@ -665,6 +673,45 @@ const SCRIPT = `'use strict';
       const finished = await post(CONFIRM_FINISH, { ...binding, response: assertionJson(credential) });
       if (!finished.ok) throw failure(finished.data);
       window.location.assign(finished.data.redirect_to);
+    });
+  }
+  if (PAGE === 'passkey-step-up') {
+    on('passkey-step-up-button', async () => {
+      const box = document.getElementById('passkey-step-up');
+      const expectedSessionId = box === null ? undefined : box.dataset.sessionId;
+      const fail = () => {
+        const button = document.getElementById('passkey-step-up-button');
+        const failed = document.getElementById('passkey-step-up-failed');
+        if (button) button.hidden = true;
+        if (failed) failed.hidden = false;
+        status('This sign-in cannot complete the passkey step-up.');
+      };
+      status('Verify with your passkey.');
+      let verified;
+      try {
+        verified = await assertion('step_up', { expectedSessionId });
+      } catch (error) {
+        // Another tab replaced or cleared the issuer cookie: this page's session is gone.
+        if (
+          error instanceof Error &&
+          (error.message === 'session_mismatch' || error.message === 'no_session')
+        ) {
+          fail();
+          return;
+        }
+        throw error;
+      }
+      // A handle-less session still completes the ceremony but cannot mint the staff token.
+      if (verified.handle_updated !== true) {
+        fail();
+        return;
+      }
+      const returnTo = box === null ? undefined : box.dataset.returnTo;
+      if (typeof returnTo === 'string' && SAFE_ADMIN_RETURN.test(returnTo)) {
+        window.location.assign(returnTo);
+        return;
+      }
+      window.location.reload();
     });
   }
   if (PAGE === 'device-approval' || PAGE === 'device-retry' || PAGE === 'device-message') {

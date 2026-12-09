@@ -7,6 +7,7 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_STEP_UP_PATH,
   UTS_PASSKEY_VERIFY_PATH,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_REVOKE_PATH,
@@ -57,6 +58,7 @@ import { anonymousWriteRetryAfter } from '../signin/limits';
 import { handleNativeSignInRequest } from '../signin/native/routes';
 import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
+import { handlePasskeyStepUpPage } from '../signin/passkey-step-up';
 import {
   handleSecretCrudConfirmFinish,
   secretCrudChallengeLookup,
@@ -481,6 +483,8 @@ export async function handleOAuthRequest(
       return await handlePasskeyOptions(request, signIn);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
+    case UTS_PASSKEY_STEP_UP_PATH:
+      return await handlePasskeyStepUpPage(request, signIn);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
     case UTS_SECRET_CRUD_CONFIRM_PATH:

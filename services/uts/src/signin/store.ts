@@ -148,11 +148,13 @@ export type SignInResult =
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
+  /** The session the page was rendered for; a replaced cookie must not complete its step-up. */
+  expectedSessionId?: string;
 };
 
 export type StepUpResult =
-  | { outcome: 'completed'; stepUpId: string; expiresAt: Date }
-  | { outcome: 'no_session' | 'challenge_used' | 'counter_conflict' };
+  | { outcome: 'completed'; stepUpId: string; expiresAt: Date; handleUpdated: boolean }
+  | { outcome: 'no_session' | 'challenge_used' | 'counter_conflict' | 'session_mismatch' };
 
 export type RegistrationInput = {
   environment: UtsEnvironment;

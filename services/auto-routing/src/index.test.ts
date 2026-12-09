@@ -1691,7 +1691,7 @@ describe('auto routing worker', () => {
               classifierCostCredits: classifierResult.cost,
               timings: {
                 classifierMs: first === 'classifier' ? 20 : 60,
-                cacheReadMs: 20,
+                cacheReadMs: first === 'classifier' ? null : 20,
                 totalMs: first === 'classifier' ? 20 : 60,
               },
             });
@@ -1711,6 +1711,139 @@ describe('auto routing worker', () => {
             classifierResult.cost ?? 0
           );
         }
+      );
+    });
+
+    async function startSpeculativeRace() {
+      mockStoredConversation();
+      const cache = Promise.withResolvers<TestConversationState>();
+      const classifier = Promise.withResolvers<ClassifierRunResult>();
+      const mode = Promise.withResolvers<null>();
+      modeConfigGet.mockImplementationOnce(() => ({
+        getMode: () => mode.promise,
+        readStoredSettings: vi.fn(async () => ({ mode: null, pool: null })),
+      }));
+      cacheReadConversationState.mockReturnValueOnce(cache.promise);
+      classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      let finished = false;
+      const pending = Promise.resolve(
+        decideRequest(mirrorPayload({ input: { ...normalizedInput, messageCount: 2 } }))
+      ).then(response => {
+        finished = true;
+        return response;
+      });
+      await vi.waitFor(() => {
+        expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
+        expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+      });
+      classifier.resolve(classifierResult);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(finished).toBe(false);
+      return { cache, mode, logSpy, pending, isFinished: () => finished };
+    }
+
+    it('preserves a sticky incumbent that settles while routing loads after the speculative win', async () => {
+      const race = await startSpeculativeRace();
+      race.cache.resolve(
+        conversationState(null, {
+          model: 'google/gemini-2.5-flash',
+          variant: null,
+          routeKey: 'implementation/feature_development',
+        })
+      );
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(race.isFinished()).toBe(false);
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash', sticky: true },
+        classifierResult: { classification: mockClassification },
+      });
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'speculative',
+        incumbentModel: 'google/gemini-2.5-flash',
+        switched: false,
+        timings: { cacheReadMs: 0 },
+      });
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0
+      );
+    });
+
+    it('returns without an incumbent when the DO read is still pending after routing loads', async () => {
+      const race = await startSpeculativeRace();
+      race.mode.resolve(null);
+      await expect((await race.pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: { model: 'google/gemini-2.5-flash-lite' },
+        classifierResult: { classification: mockClassification },
+      });
+      expect(race.isFinished()).toBe(true);
+      const [decisionLog] = decisionLogs(race.logSpy);
+      expect(decisionLog).toMatchObject({
+        classification: 'speculative',
+        incumbentModel: null,
+        timings: { cacheReadMs: null },
+      });
+      race.cache.resolve(conversationState());
+      await drainBackgroundTasks();
+      await expectClassifierUsage(
+        { ...normalizedInput, messageCount: 2 } as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0
+      );
+    });
+
+    it('waits for the DO read on the responses API despite messageCount 1', async () => {
+      mockStoredConversation();
+      const cache = Promise.withResolvers<TestConversationState>();
+      const classifier = Promise.withResolvers<ClassifierRunResult>();
+      cacheReadConversationState.mockReturnValueOnce(cache.promise);
+      classifyNormalizedInput.mockReturnValueOnce(classifier.promise);
+      const input = { ...normalizedInput, apiKind: 'responses', messageCount: 1 };
+      const stickyState = conversationState(null, {
+        model: 'google/gemini-2.5-flash-lite',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      });
+      let finished = false;
+      const pending = Promise.resolve(decideRequest(mirrorPayload({ input }))).then(response => {
+        finished = true;
+        return response;
+      });
+      try {
+        await vi.waitFor(() => {
+          expect(cacheReadConversationState).toHaveBeenCalledTimes(1);
+          expect(classifyNormalizedInput).toHaveBeenCalledTimes(1);
+        });
+        classifier.resolve(classifierResult);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(finished).toBe(false);
+        cache.resolve(stickyState);
+      } finally {
+        cache.resolve(stickyState);
+        classifier.resolve(classifierResult);
+        await pending;
+      }
+      await expect((await pending).json()).resolves.toMatchObject({
+        cost: 0,
+        decision: {
+          model: 'google/gemini-2.5-flash-lite',
+          routing: { labelSource: 'sticky', switched: false },
+        },
+        classifierResult: null,
+      });
+      await drainBackgroundTasks();
+      await expectClassifierUsage(
+        input as NormalizedClassifierInput,
+        'speculative',
+        classifierResult.cost ?? 0
       );
     });
 

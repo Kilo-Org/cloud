@@ -48,7 +48,7 @@ import {
   putCachedClassification,
   putStickyDecision,
 } from './decision-cache';
-import type { DecisionScope, StickyDecision } from './decision-cache';
+import type { ConversationState, DecisionScope, StickyDecision } from './decision-cache';
 import {
   computeDecision,
   computeShadowDecision,
@@ -163,7 +163,7 @@ export type DecisionTimings = {
   capabilitiesMs: number | null;
   tableMs: number | null;
   prepMs: number;
-  cacheReadMs: number;
+  cacheReadMs: number | null;
   classifierMs: number | null;
   totalMs: number;
 };
@@ -479,7 +479,7 @@ export async function runDecision(
     capabilitiesMs: null,
     tableMs: null,
     prepMs: 0,
-    cacheReadMs: 0,
+    cacheReadMs: null,
     classifierMs: null,
     totalMs: 0,
   };
@@ -503,6 +503,7 @@ export async function runDecision(
     };
     return classifyAndRecordUsage(c, payload, identity, usageCreatedAt);
   };
+  let settledCacheState: ConversationState | null = null;
 
   const preparedClassification = (async (): Promise<{
     ctx: DecisionContext;
@@ -567,9 +568,16 @@ export async function runDecision(
       classifierModel,
       scope
     );
+    const cacheReadSettled = cacheReadPromise.then(
+      state => {
+        settledCacheState = state;
+        timings.cacheReadMs = performance.now() - cacheReadStartedAt;
+      },
+      () => undefined
+    );
     let cached: ClassifierOutput | null = null;
     let sticky: StickyDecision | null = null;
-    if (speculative) {
+    if (speculative && payload.input.apiKind !== 'responses') {
       // A cold DO read costs more than the classifier on new sessions and
       // almost always returns nothing. A speculative error still waits below,
       // so a warm cached classification or sticky incumbent can rescue it.
@@ -578,18 +586,12 @@ export async function runDecision(
         speculative.promise.then(outcome => ({ kind: 'speculative' as const, outcome })),
       ]);
       if (first.kind === 'speculative' && first.outcome.kind === 'model') {
-        timings.cacheReadMs = performance.now() - cacheReadStartedAt;
-        c.executionCtx.waitUntil(
-          cacheReadPromise.then(
-            () => undefined,
-            () => undefined
-          )
-        );
+        c.executionCtx.waitUntil(cacheReadSettled);
         return { ctx, sticky: null, speculative, outcome: first.outcome };
       }
     }
     ({ classification: cached, sticky } = await cacheReadPromise);
-    timings.cacheReadMs = performance.now() - cacheReadStartedAt;
+    timings.cacheReadMs ??= performance.now() - cacheReadStartedAt;
     if (cached) {
       return {
         ctx,
@@ -654,7 +656,8 @@ export async function runDecision(
     shadowRoutingTable,
     customTable,
   } = routing;
-  const { ctx, sticky, speculative, outcome } = prepared;
+  const { ctx, sticky: preparedSticky, speculative, outcome } = prepared;
+  const sticky = settledCacheState?.sticky ?? preparedSticky;
   const incumbent = stickyToIncumbent(sticky);
   // Only Auto Efficient and Frontier decisions carry the routing record.
   const reported = (

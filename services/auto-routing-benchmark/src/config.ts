@@ -85,7 +85,7 @@ export async function saveBenchmarkConfig(
   const stamped: BenchmarkConfig = { ...config, updatedAt, updatedBy };
   const deciderModelRows = toDeciderModelRows(config.deciderModels);
 
-  await replaceConfig(
+  const committed = await replaceConfig(
     db,
     {
       min_accuracy: config.minAccuracy,
@@ -104,15 +104,13 @@ export async function saveBenchmarkConfig(
     options
   );
 
-  // Read back the committed row so atomically preserved overrides (omitted
-  // `accuracyShrinkK`) and server-owned `policyComputed` match D1. Fall back
-  // to `stamped` when a unit test stubs `replaceConfig` without updating reads.
-  const persisted = await getBenchmarkConfig(db, config.router);
+  // Read committed overrides and server-owned `policyComputed` directly from
+  // the write batch's RETURNING row without a second post-commit read.
   return {
     ...stamped,
-    ...(persisted && persisted.updatedAt === updatedAt
-      ? { policyOverrides: persisted.policyOverrides }
+    ...(committed
+      ? { policyOverrides: parseStoredPolicyOverrides(committed.policy_overrides) }
       : {}),
-    policyComputed: persisted?.policyComputed ?? null,
+    policyComputed: committed ? parseStoredPolicyComputed(committed.policy_computed) : null,
   };
 }

@@ -344,7 +344,7 @@ async function syncRegistryAfterConfigSave(
       policyChanged,
     });
     if (accuracyShrinkK === 0) {
-      if (published === null && policyChanged) {
+      if (published === null) {
         return {
           canDrain: true,
           warnings: [

@@ -16,6 +16,7 @@ import {
   routingTableKvKey,
   TAXONOMY_ROUTE_KEYS,
   type BenchmarkConfig,
+  type PolicySettingOverrides,
   type BenchmarkRun,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
@@ -967,15 +968,10 @@ describe('PUT /admin/config', () => {
         }))
       )
     );
-    let storedOverrides: unknown = storedRows.config.policy_overrides;
+    let storedOverrides: PolicySettingOverrides | null = storedRows.config.policy_overrides;
     vi.mocked(replaceConfig).mockImplementation(
       async (_db, config, _classifier, decider, _router, options) => {
-        const prevShrink =
-          storedOverrides !== null &&
-          typeof storedOverrides === 'object' &&
-          'accuracyShrinkK' in storedOverrides
-            ? Reflect.get(storedOverrides, 'accuracyShrinkK')
-            : undefined;
+        const prevShrink = storedOverrides?.accuracyShrinkK;
         storedOverrides =
           options?.preserveOmittedAccuracyShrinkK && typeof prevShrink === 'number'
             ? { ...(config.policy_overrides ?? {}), accuracyShrinkK: prevShrink }
@@ -985,6 +981,7 @@ describe('PUT /admin/config', () => {
           config: { ...storedRows.config, ...config, policy_overrides: storedOverrides },
           deciderModels: decider,
         });
+        return { policy_overrides: storedOverrides, policy_computed: null };
       }
     );
 
@@ -1039,6 +1036,89 @@ describe('PUT /admin/config', () => {
       'efficient',
       { preserveOmittedAccuracyShrinkK: false }
     );
+  });
+
+  it('rebuilds a still-pooled table when retrying accuracyShrinkK = 0 save', async () => {
+    const storedRows = {
+      ...TEST_CONFIG_ROWS,
+      config: { ...TEST_CONFIG_ROWS.config, policy_overrides: { accuracyShrinkK: 0 } },
+    };
+    vi.mocked(getConfigRows).mockResolvedValue(storedRows);
+    const pairs = TEST_CONFIG.deciderModels.map(model => ({ model: model.id, variant: null }));
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue(
+      pairs.map(pair => ({ ...pair, variant: '', run_id: 'run-a' }))
+    );
+    vi.mocked(listCurrentPlatformProfileStatuses).mockResolvedValue([]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue(
+      pairs.flatMap(pair =>
+        TAXONOMY_ROUTE_KEYS.map(routeKey => ({
+          ...pair,
+          runId: 'run-a',
+          routeKey,
+          accuracy: 0.9,
+          avgCostUsd: 0.001,
+          avgInputTokens: null,
+          avgCachedInputTokens: null,
+          avgOutputTokens: null,
+          avgReasoningTokens: null,
+          avgLatencyMs: 100,
+          p50LatencyMs: 90,
+          p95LatencyMs: 120,
+          cases: 5,
+          errors: 0,
+          timeouts: 0,
+          routeAccuracy: null,
+        }))
+      )
+    );
+    vi.mocked(replaceConfig).mockImplementation(async (_db, config, _classifier, decider) => {
+      vi.mocked(getConfigRows).mockResolvedValue({
+        ...storedRows,
+        config: { ...storedRows.config, ...config },
+        deciderModels: decider,
+      });
+      return { policy_overrides: config.policy_overrides ?? null, policy_computed: null };
+    });
+    vi.mocked(getLatestRoutingTable).mockResolvedValue({
+      table: {
+        version: 'still-pooled-version',
+        generatedAt: '2026-06-01T00:00:00.000Z',
+        minAccuracy: 0.7,
+        accuracyNoiseBand: 0.05,
+        switchCostFactor: 3,
+        bestAccuracySwitchThreshold: 0.05,
+        productionTokenProfile: null,
+        switchHorizonTurns: null,
+        lowConfidenceThreshold: null,
+        source: 'benchmark',
+        routes: Object.fromEntries(
+          TAXONOMY_ROUTE_KEYS.map(routeKey => [
+            routeKey,
+            pairs.map(pair => ({
+              model: pair.model,
+              accuracy: 0.9,
+              cases: 5,
+              avgCostUsd: 0.001,
+              meetsThreshold: true,
+            })),
+          ])
+        ),
+      },
+      publishedAt: '2026-06-01T00:00:00.000Z',
+      desiredPairs: pairs.map(benchmarkPairKey).sort(),
+    });
+
+    // Config already stores accuracyShrinkK = 0 (policyChanged === false),
+    // but the live table is still pooled: retry must rebuild and publish k = 0.
+    const retry = await authedPut('/admin/config', {
+      ...TEST_CONFIG,
+      policyOverrides: { accuracyShrinkK: 0 },
+    });
+    expect(retry.status).toBe(200);
+    await expect(retry.json()).resolves.toMatchObject({ warnings: [] });
+    expect(saveRoutingTable).toHaveBeenCalledOnce();
+    const [, rebuilt] = vi.mocked(saveRoutingTable).mock.calls[0];
+    expect(rebuilt.version).not.toBe('still-pooled-version');
   });
 
   it('warns when accuracyShrinkK = 0 save skips routing table publish', async () => {

@@ -852,12 +852,17 @@ export async function publishPlatformRoutingTable(
   // A served pair settling into a failure is a genuine post-cutover change, so it publishes even
   // though the desired membership did not move. Everything else about an unchanged pool stays a
   // no-op: a deploy replay or an untouched legacy configuration never rewrites the artifact.
+  const zeroRollbackRetry =
+    options.flushUnchangedTable === true &&
+    previous !== null &&
+    resolveEffectivePolicy(config).accuracyShrinkK === 0;
   if (
     !desiredChanged &&
     !freshlyMeasured &&
     !policyChanged &&
     settledDrops.length === 0 &&
-    !options.allowConfigOnlyPublish
+    !options.allowConfigOnlyPublish &&
+    !zeroRollbackRetry
   ) {
     // An unchanged pool is never rebuilt (rebuilding could narrow rev3 eligibility), but an
     // admin save still asked for the gateway cache to be repaired: reuse the live artifact,
@@ -873,26 +878,7 @@ export async function publishPlatformRoutingTable(
           version: previous.table.version,
         })
       );
-      const probesActive = router === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
-      let heldRoutes: TaxonomyRouteKey[] | undefined;
-      if (resolveEffectivePolicy(config).accuracyShrinkK === 0 && probesActive) {
-        const ineligible = await pairsMissingProbeResults(env.BENCH_DB, {
-          entries: readyEntries,
-          revision: PROBE_REVISION,
-        });
-        if (ineligible.size > 0) {
-          const runIds = [...new Set(readyEntries.map(r => r.runId))];
-          const summaries = await getSummariesForRuns(env.BENCH_DB, runIds);
-          const view = agenticEligibilityView({
-            active: true,
-            ineligible,
-            summaries: filterSummariesByProvenance(readyEntries, summaries),
-            perCaseResults: [],
-          });
-          if (view.heldRouteKeys.length > 0) heldRoutes = view.heldRouteKeys;
-        }
-      }
-      return { version: previous.table.version, ...(heldRoutes ? { heldRoutes } : {}) };
+      return { version: previous.table.version };
     }
     console.log(
       JSON.stringify({

@@ -233,6 +233,11 @@ function rollbackSafeLegacyFixedPolicy(router: AutoRouter) {
   };
 }
 
+export type ReplacedConfigPolicyState = {
+  policy_overrides: PolicySettingOverrides | null;
+  policy_computed: PolicySettingComputedMap | null;
+};
+
 export async function replaceConfig(
   db: D1Database,
   config: {
@@ -250,7 +255,7 @@ export async function replaceConfig(
   deciderModels: ConfigDeciderModelRow[],
   router: AutoRouter = 'efficient',
   options?: { preserveOmittedAccuracyShrinkK?: boolean }
-): Promise<void> {
+): Promise<ReplacedConfigPolicyState | undefined> {
   const orm = drizzle(db);
   const legacyFixedPolicy = rollbackSafeLegacyFixedPolicy(router);
   const incomingOverridesJson =
@@ -267,35 +272,40 @@ export async function replaceConfig(
         ELSE ${incomingOverridesJson}
       END`
     : config.policy_overrides;
-  const stmts: [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]] = [
-    orm
-      .insert(benchmarkConfig)
-      .values({
-        id: router === 'efficient' ? 1 : 2,
+  const upsertConfig = orm
+    .insert(benchmarkConfig)
+    .values({
+      id: router === 'efficient' ? 1 : 2,
+      ...config,
+      ...ROLLBACK_SAFE_LEGACY_LANE_BUDGETS,
+      ...legacyFixedPolicy,
+      router,
+    })
+    .onConflictDoUpdate({
+      target: benchmarkConfig.router,
+      set: {
         ...config,
         ...ROLLBACK_SAFE_LEGACY_LANE_BUDGETS,
         ...legacyFixedPolicy,
-        router,
-      })
-      .onConflictDoUpdate({
-        target: benchmarkConfig.router,
-        set: {
-          ...config,
-          ...ROLLBACK_SAFE_LEGACY_LANE_BUDGETS,
-          ...legacyFixedPolicy,
-          policy_overrides: policyOverridesSet,
-        },
-      }),
+        policy_overrides: policyOverridesSet,
+      },
+    })
+    .returning({
+      policy_overrides: benchmarkConfig.policy_overrides,
+      policy_computed: benchmarkConfig.policy_computed,
+    });
+  const rest: BatchItem<'sqlite'>[] = [
     orm.delete(configClassifierModels).where(eq(configClassifierModels.router, router)),
     orm.delete(configDeciderModels).where(eq(configDeciderModels.router, router)),
   ];
   for (const batch of batchRows(classifierModels)) {
-    stmts.push(orm.insert(configClassifierModels).values(batch.map(m => ({ model: m, router }))));
+    rest.push(orm.insert(configClassifierModels).values(batch.map(m => ({ model: m, router }))));
   }
   for (const batch of batchRows(deciderModels)) {
-    stmts.push(orm.insert(configDeciderModels).values(batch.map(row => ({ ...row, router }))));
+    rest.push(orm.insert(configDeciderModels).values(batch.map(row => ({ ...row, router }))));
   }
-  await orm.batch(stmts);
+  const [stored] = await orm.batch([upsertConfig, ...rest]);
+  return stored[0];
 }
 
 /** Which registry queue a run drains: the platform decider list, or owner pools. */

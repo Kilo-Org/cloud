@@ -8,6 +8,7 @@ import {
   saveBenchmarkConfig,
   toDeciderModelRows,
 } from './config';
+import { savePolicyComputed } from './db';
 
 const configRow = {
   min_accuracy: 0.85,
@@ -164,7 +165,10 @@ describe('platform model configuration', () => {
   it('preserves omitted accuracyShrinkK atomically in SQL and clears on null', async () => {
     const sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
-    const db = sqliteD1(sqlite);
+    let roundTrips = 0;
+    const db = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
     const base: BenchmarkConfig = {
       router: 'efficient',
       classifierModels: ['classifier/model'],
@@ -183,14 +187,25 @@ describe('platform model configuration', () => {
     await saveBenchmarkConfig(db, base, 'admin@example.com', {
       preserveOmittedAccuracyShrinkK: false,
     });
+    await savePolicyComputed(db, 'efficient', {
+      accuracyNoiseBand: {
+        value: 0.08,
+        computedAt: '2026-06-01T00:00:00.000Z',
+        source: 'held-out-grid',
+        evidence: 'fixture',
+      },
+    });
 
+    roundTrips = 0;
     const omittedNull = await saveBenchmarkConfig(
       db,
       { ...base, policyOverrides: null },
       'admin@example.com',
       { preserveOmittedAccuracyShrinkK: true }
     );
+    expect(roundTrips).toBe(1);
     expect(omittedNull.policyOverrides).toEqual({ accuracyShrinkK: 0 });
+    expect(omittedNull.policyComputed).toMatchObject({ accuracyNoiseBand: { value: 0.08 } });
 
     const omittedMerged = await saveBenchmarkConfig(
       db,

@@ -1,6 +1,9 @@
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  confirmUtsBrowserSessionEnd,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   browserSessionSetup,
   isAppOriginSubmission,
@@ -30,6 +33,25 @@ const LegacyRevocationBodySchema = z.strictObject({
   expectedUserId: z.string().min(1).max(255).optional(),
 });
 
+/**
+ * The revocation's optional account binding, read once for both branches. An absent body keeps the
+ * unbounded sign-out; a malformed one is refused rather than silently losing its binding.
+ */
+async function readExpectedUserId(
+  request: Request
+): Promise<{ ok: true; expectedUserId: string | undefined } | { ok: false }> {
+  const raw = await request.text();
+  if (raw.trim() === '') return { ok: true, expectedUserId: undefined };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false };
+  }
+  const body = LegacyRevocationBodySchema.safeParse(parsed);
+  return body.success ? { ok: true, expectedUserId: body.data.expectedUserId } : { ok: false };
+}
+
 export async function POST(request: Request) {
   // Browser-only and same-origin: a bearer never ends a browser session here, and a page of
   // another origin never asks this browser to. Both are refused before any cookie is inspected.
@@ -48,6 +70,14 @@ export async function POST(request: Request) {
     authAuditRequestFromHeaders(request.headers, '/api/auth/revoke-web-session'),
     attempt,
     async () => {
+      // Both branches read the binding before they touch a cookie or a pepper, so a retry for an
+      // account that is no longer the cookie's never rotates the newer account's session.
+      const requested = await readExpectedUserId(request);
+      if (!requested.ok) {
+        attempt.failureReason = 'invalid_request';
+        return NextResponse.json({ error: 'invalid_request' }, { status: 400 });
+      }
+      const expectedUserId = requested.expectedUserId;
       if (bound) {
         attempt.failureReason = 'browser_action_unavailable';
         if (servesUtsBrowserSignIn()) {
@@ -68,35 +98,47 @@ export async function POST(request: Request) {
           if (
             !auth.user ||
             auth.browserSessionFamily === 'uts' ||
-            auth.webSessionPepper === undefined ||
+            auth.webSessionPepper === undefined
+          ) {
+            return refused();
+          }
+          if (expectedUserId !== undefined && auth.user.id !== expectedUserId) {
+            // Another tab signed in as someone else between the check and this retry. Ending the
+            // binding now would sign the newer account out, so answer without touching either.
+            attempt.failureReason = 'session_changed';
+            return NextResponse.json({ error: 'session_changed' }, { status: 409 });
+          }
+          if (!(await confirmUtsBrowserSessionEnd(auth.user.id))) {
+            // Confirm UTS ended the account's sessions before rotating the legacy pepper so the
+            // browser's cookie stays valid for an account-bound retry.
+            attempt.failureReason = 'uts_revocation_unavailable';
+            return NextResponse.json(
+              { error: 'uts_revocation_unavailable', retryable: true },
+              { status: 503 }
+            );
+          }
+          if (
             !(await endInitialBrowserSession(
               cookie,
               secure,
               selected.authority,
               auth.user.id,
               auth.webSessionPepper,
-              true
+              true,
+              false
             ))
           ) {
             return refused();
           }
           delete attempt.failureReason;
           attempt.userId = auth.user.id;
-          return NextResponse.json(successResult());
+          return NextResponse.json(successResult({ revoked: true }));
         } catch {
           return refused();
         }
       }
-      // Only the legacy branch takes a body; an absent body stays the unbounded sign-out. A
-      // malformed one is refused rather than silently losing its binding.
-      const requested = LegacyRevocationBodySchema.safeParse(
-        await request.json().catch(() => ({}))
-      );
-      if (!requested.success) {
-        attempt.failureReason = 'invalid_request';
-        return NextResponse.json({ error: 'invalid_request' }, { status: 400 });
-      }
-      const expectedUserId = requested.data.expectedUserId;
+      // The legacy branch takes the binding parsed at the top; the initial-binding branch above
+      // takes the same one.
       const auth = await getUserFromAuth({
         adminOnly: false,
         DANGEROUS_allowBlockedUsers: true,
@@ -122,11 +164,25 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: 'session_changed' }, { status: 409 });
         }
         attempt.userId = user.id;
-        await revokeWebSessions(user.id, undefined, true);
+        if (!(await confirmUtsBrowserSessionEnd(user.id))) {
+          // Confirm UTS ended the account's sessions before rotating the legacy pepper so the
+          // browser's cookie stays valid for an account-bound retry.
+          attempt.failureReason = 'uts_revocation_unavailable';
+          return NextResponse.json(
+            { error: 'uts_revocation_unavailable', retryable: true },
+            { status: 503 }
+          );
+        }
+        const revocation = await revokeWebSessions(user.id, undefined, false);
+        if (revocation === null) {
+          // The account vanished between the session check and the rotation: nothing was revoked.
+          attempt.failureReason = 'no_session';
+          return NextResponse.json(successResult({ revoked: false }));
+        }
         return NextResponse.json(successResult({ revoked: true }));
       }
-      // The browser still signs out locally; the call had no session to end, and says so instead
-      // of answering exactly like a completed revocation.
+      // No live session existed to revoke; answer `revoked: false` so callers distinguish an empty
+      // revocation from a confirmed global sign-out.
       attempt.failureReason = 'no_session';
       return NextResponse.json(successResult({ revoked: false }));
     }

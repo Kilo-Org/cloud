@@ -393,9 +393,10 @@ export async function endInitialBrowserSession(
   expected: BrowserAuthority,
   userId: string,
   pepper: string | null,
-  revokeAll: boolean
+  revokeAll: boolean,
+  enqueueUtsEnd = true
 ): Promise<boolean> {
-  const copy = revokeAll && webAccountCopyEnabled();
+  const copy = revokeAll && enqueueUtsEnd && webAccountCopyEnabled();
   const end = async (tx: DrizzleTransaction) => {
     // Publication takes the account lock before the authority lock. Recheck both
     // snapshots under those locks before rotating the account pepper.

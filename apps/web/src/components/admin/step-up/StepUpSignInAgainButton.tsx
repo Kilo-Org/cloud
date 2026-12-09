@@ -4,6 +4,7 @@ import React from 'react';
 import { useState } from 'react';
 import {
   SignOutUnfinishedError,
+  confirmedRevocation,
   retryAfterSeconds,
   signOutBrowser,
   useBrowserSessionMode,
@@ -41,8 +42,9 @@ export function scrubbedReauthUrl(pathname: string, search: string, hash: string
  * Revoke every web session, then sign out this browser into a fresh sign-in.
  *
  * `nextauth`: a revocation that never answered still signs this browser out, as before. A
- * revocation answer that is not a 2xx is unfinished: the server session was not confirmed gone,
- * so neither this browser nor its cookies may be discarded before the operator retries.
+ * revocation answer that is not a 2xx, or a 2xx that does not name the revocation, is unfinished:
+ * the server session was not confirmed gone, so neither this browser nor its cookies may be
+ * discarded before the operator retries.
  * `uts`: the sign-out itself revokes and must have the revocation confirmed before it ends this
  * browser's session or leaves the page; an unconfirmed step throws with the page and every cookie
  * in place.
@@ -72,6 +74,10 @@ export async function performStepUpReauth(deps: {
     // sessions stay live. The page stays put with its button so the attempt can be repeated.
     if (revoked.status === 409) throw new SignOutUnfinishedError(null);
     if (!revoked.ok) throw new SignOutUnfinishedError(retryAfterSeconds(revoked));
+    // A 2xx that does not name the revocation (no live session, or a binding for another account)
+    // is not a confirmed global sign-out either.
+    const body: unknown = await revoked.json().catch(() => null);
+    if (!confirmedRevocation(body)) throw new SignOutUnfinishedError(null);
   }
   await deps.signOut({ callbackUrl });
 }

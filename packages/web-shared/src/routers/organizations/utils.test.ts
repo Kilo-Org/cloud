@@ -2554,40 +2554,51 @@ describe('organization credential binding', () => {
     ).resolves.toBeUndefined();
   });
 
-  test('the direct membership gate binds the signed organization', async () => {
+  test('the support-aware resolver binds the signed organization before the staff branch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const signed = await ownedOrganization(admin.id);
+    const other = await ownedOrganization(admin.id);
+
+    await expect(
+      ensureOrganizationAccess(utsCtx(admin, { signedOrganizationId: signed.id }), other.id)
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      ensureOrganizationAccess(utsCtx(admin, { signedOrganizationId: signed.id }), signed.id)
+    ).resolves.toBe('owner');
+  });
+
+  test('the support-aware resolver binds the signed organization for a plain member', async () => {
     const user = await insertTestUser({ is_admin: false });
     const signed = await ownedOrganization(user.id);
     const other = await ownedOrganization(user.id);
 
+    // Owning both organizations would admit either one on membership alone; the credential decides.
     await expect(
-      ensureMemberOrganizationAccess(
-        user,
-        other.id,
-        undefined,
-        utsCtx(user, { signedOrganizationId: signed.id })
-      )
+      ensureOrganizationAccess(utsCtx(user, { signedOrganizationId: signed.id }), other.id)
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { signedOrganizationId: signed.id }), signed.id)
+    ).resolves.toBe('owner');
   });
 
-  test('the direct membership gate enforces the organization SSO policy', async () => {
+  test('the support-aware resolver enforces the organization SSO policy', async () => {
     const user = await insertTestUser({ is_admin: false });
     const organization = await ownedOrganization(user.id);
     await requireSso(organization.id);
 
     await expect(
-      ensureMemberOrganizationAccess(
-        user,
-        organization.id,
-        undefined,
-        utsCtx(user, { utsInteractiveSso: { amr: undefined } })
+      ensureOrganizationAccess(
+        utsCtx(user, { utsInteractiveSso: { amr: undefined } }),
+        organization.id
       )
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
-      ensureMemberOrganizationAccess(
-        user,
-        organization.id,
-        undefined,
-        utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })
+      ensureOrganizationAccess(
+        utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }),
+        organization.id
       )
     ).resolves.toBe('owner');
   });

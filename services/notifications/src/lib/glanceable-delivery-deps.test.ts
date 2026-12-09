@@ -417,27 +417,37 @@ describe('glanceableDeliveryDeps widget targets', () => {
     expect(fakeDb.retired).toEqual([]);
   });
 
-  it('suppresses a chunk whose answer omits held, without retiring anything', async () => {
+  it('treats an answer without held as the earlier behaviour: revoked-only, live grants deliver', async () => {
     fakeDb.rows = [
       widgetRow({
         id: 'row-old-producer',
-        token: 'old-producer-token',
-        grant_id: 'grant-old',
+        token: 'live-token',
+        grant_id: 'grant-live',
         updated_at: '2026-11-28T00:00:01.000Z',
       }),
+      widgetRow({
+        id: 'row-revoked',
+        token: 'revoked-token',
+        grant_id: 'grant-revoked',
+        updated_at: '2026-11-28T00:00:02.000Z',
+      }),
     ];
-    // An earlier feed Worker omits `held` even though delivery asks for it: the grant could be
-    // masked, so the chunk is unavailable and no wake is sent during a hold.
-    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({ status: 'ok', revoked: [] });
+    // A feed Worker of an earlier release omits `held` even though delivery asks for it: it
+    // cannot name a masked grant, so the base behaviour stands. A live grant delivers as before,
+    // and a revoked one is still retired.
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: ['grant-revoked'],
+    });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
       await deps.sendIosWidgetHints?.('user-1', null);
-      expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([]);
-      expect(fakeDb.retired).toEqual([]);
-      expect(warn).toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
+      expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['live-token']);
+      expect(fakeDb.retired).toEqual([{ retired_at: expect.anything() }]);
+      expect(warn).not.toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
     } finally {
       fakeDb.rows = [];
       warn.mockRestore();

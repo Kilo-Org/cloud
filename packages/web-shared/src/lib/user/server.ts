@@ -464,10 +464,17 @@ async function resolveUtsBrowserSession(
     if (
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
-      bff.isBrowserSessionTouchDue(session) &&
-      (await bff.touchBrowserSession(setup, handle)) === 'ended'
+      bff.isBrowserSessionTouchDue(session)
     ) {
-      return ended('pending');
+      const touched = await bff.touchBrowserSession(setup, handle);
+      // A prepared hold masks the account even though this isolate still has the session read
+      // cached. Deny this request retryably and keep the cookie: the same cookie works once the
+      // hold aborts and UTS confirms the session again.
+      if (touched.kind === 'account_held') {
+        warnExceptInTest('UTS browser session touch held; served no session for this request');
+        return unavailable(touched.retryAfterSeconds);
+      }
+      if (touched.kind === 'ended') return ended('pending');
     }
     return {
       auth: {

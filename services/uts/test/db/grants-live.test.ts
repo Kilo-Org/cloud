@@ -127,7 +127,7 @@ describe('the grant liveness read', () => {
     expect(await read()(pairs)).toEqual({ live: [], held: [] });
   });
 
-  it('keeps a grant whose account a prepared hold masks, and leaves out one blocked before the hold', async () => {
+  it('names a grant whose account a prepared hold masks as held, and leaves out one blocked before the hold', async () => {
     const account = await insertAccount(owner);
     const grant = await insertGrant(account);
     const intentId = crypto.randomUUID();
@@ -142,18 +142,16 @@ describe('the grant liveness read', () => {
       [account]
     );
     const pair = { user_id: account, sid: grant };
-    // The hold clears on its own, so the grant is still the user's: a caller that did not ask
-    // keeps it live, and registration ownership never changes hands during the hold.
-    expect(await read()([pair])).toEqual({ live: [pair], held: [] });
-    // A caller that asks separates it, so delivery is suppressed without retiring the row.
-    expect(await read()([pair], { held: true })).toEqual({ live: [], held: [pair] });
+    // The read always separates a masked grant; the route keeps it live for the web app so
+    // registration ownership never changes hands, and suppresses delivery for a caller that
+    // asked for the separation.
+    expect(await read()([pair])).toEqual({ live: [], held: [pair] });
     // A hold that began on an already blocked account never makes the grant live.
     await owner.query(
       `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE intent_id = $1`,
       [intentId]
     );
     expect(await read()([pair])).toEqual({ live: [], held: [] });
-    expect(await read()([pair], { held: true })).toEqual({ live: [], held: [] });
   });
 
   it('fails when the store does not answer, rather than answering no live grant', async () => {

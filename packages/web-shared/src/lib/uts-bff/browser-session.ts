@@ -809,9 +809,13 @@ async function readIssuerSession(
   const read = await setup.client.readSession(handle);
   if (read.kind === 'ok') return { status: 'active', session: read.value, readAt: startedAt };
   if (read.kind === 'invalid_session') return { status: 'ended' };
+  const reason = failureCode(read);
+  // A prepared hold is authoritative on every read path, cached or not: drop what this isolate
+  // cached so no later request serves it until UTS confirms recovery.
+  if (reason === 'account_held') forgetHeldSessionRead(setup, handle);
   return {
     status: 'unavailable',
-    reason: failureCode(read),
+    reason,
     retryAfterSeconds: read.kind === 'retryable' ? read.retryAfterSeconds : null,
   };
 }
@@ -915,6 +919,15 @@ function sessionReadKey(setup: BrowserSessionSetup, handle: string): string {
   return `${setup.environment}\n${setup.issuer}\n${handle}`;
 }
 
+/**
+ * Every observation of a prepared authority hold drops the cached read for that handle: a cached
+ * `active` is proof from before the hold and must never answer it. The cached read, the uncached
+ * read and the touch all call this, from the one place each learns the hold.
+ */
+function forgetHeldSessionRead(setup: BrowserSessionSetup, handle: string): void {
+  invalidateSessionRead(sessionReadKey(setup, handle));
+}
+
 /** A session the issuer confirmed is only served while its own two deadlines hold. */
 function sessionIsLive(session: BrowserSession, now: number): boolean {
   const seconds = Math.floor(now / 1000);
@@ -960,9 +973,7 @@ async function readIssuerSessionWithGrace(
 ): Promise<IssuerSessionRead> {
   const read = await readIssuerSession(setup, handle);
   if (read.status === 'unavailable' && read.reason === 'account_held') {
-    // A prepared authority hold masks a live account. A cached `active` is proof from before the
-    // hold and must never answer it: drop it and any in-flight answer racing the hold.
-    invalidateSessionRead(key);
+    // The read itself already dropped the cached entry and any in-flight answer racing the hold.
     countedIssuerRefusalWarnings += 1;
     warnExceptInTest('UTS browser session read held; served no cached session');
     return { ...read, counted: true };
@@ -1107,22 +1118,39 @@ export function isBrowserSessionTouchDue(session: BrowserSession): boolean {
 }
 
 /**
+ * What an idle-clock touch found. `account_held`: UTS answered its prepared-hold 503, so the
+ * session must not answer this request even though this isolate's read is cached, and the cached
+ * entry is already dropped. `failed`: any other failure, which leaves the session as last read.
+ */
+export type BrowserSessionTouchResult =
+  | { kind: 'touched' }
+  | { kind: 'ended' }
+  | { kind: 'account_held'; retryAfterSeconds: number | null }
+  | { kind: 'failed' };
+
+/**
  * Moves an admitted session's idle clock. The caller touches only a session the app authorized
- * this request for. Only `ended` matters to it; any other failure leaves the session as read.
+ * this request for. `ended` and `account_held` retire the cached read; the other failures leave
+ * the session as read.
  */
 export async function touchBrowserSession(
   setup: BrowserSessionSetup,
   handle: string
-): Promise<'touched' | 'ended' | 'failed'> {
+): Promise<BrowserSessionTouchResult> {
   const touched = await setup.client.touchSession(handle);
   if (touched.kind === 'ok') {
     // The cached read still carries the old idle deadline; the next request reads the moved one.
     invalidateSessionRead(sessionReadKey(setup, handle));
-    return 'touched';
+    return { kind: 'touched' };
   }
-  if (touched.kind !== 'invalid_session') return 'failed';
+  if (touched.kind === 'retryable' && touched.reason === 'account_held') {
+    // UTS masks the account: a cached `active` must not answer this request or any next one.
+    forgetHeldSessionRead(setup, handle);
+    return { kind: 'account_held', retryAfterSeconds: touched.retryAfterSeconds };
+  }
+  if (touched.kind !== 'invalid_session') return { kind: 'failed' };
   invalidateSessionRead(sessionReadKey(setup, handle));
-  return 'ended';
+  return { kind: 'ended' };
 }
 
 /**

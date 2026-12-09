@@ -101,6 +101,13 @@ export function retryAfterSeconds(response: Response): number | null {
   return value !== null && /^\d{1,7}$/.test(value) ? Number(value) : null;
 }
 
+const revokedSchema = z.object({ revoked: z.literal(true) });
+
+/** Whether a revocation answer names the completed withdrawal it confirms, not just any 2xx. */
+export function confirmedRevocation(body: unknown): boolean {
+  return revokedSchema.safeParse(body).success;
+}
+
 const endedEndSchema = z.strictObject({ status: z.literal('ended') });
 const preparedEndSchema = z.strictObject({
   status: z.literal('prepared'),
@@ -196,6 +203,8 @@ export async function signOutBrowser(
           : undefined
       );
     }
+    const body: unknown = await response.json().catch(() => null);
+    if (!confirmedRevocation(body)) throw new SignOutUnfinishedError(null);
     await signOut({ callbackUrl });
     return;
   }

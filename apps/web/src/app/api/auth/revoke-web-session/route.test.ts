@@ -16,13 +16,21 @@ const mockAuth = jest.mocked(getUserFromAuth);
 
 let events: AuthActionEvent[];
 
+// The tracked test environment serves UTS browser sessions, which queues a UTS end for every
+// account. These cases audit the legacy revocation, whose pepper rotation is the whole sign-out
+// where no UTS end is queued.
+const savedSessions = process.env.UTS_BROWSER_SESSIONS;
+
 beforeEach(() => {
   events = [];
+  delete process.env.UTS_BROWSER_SESSIONS;
   setAuthActionSinkForTest(event => events.push(event));
 });
 
 afterEach(() => {
   setAuthActionSinkForTest(null);
+  if (savedSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = savedSessions;
 });
 
 function revokeRequest(body?: unknown) {

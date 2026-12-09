@@ -69,11 +69,11 @@ describe('POST /internal/grants/live', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ live: [PAIRS[0]] });
     }
-    expect(read).toHaveBeenCalledWith(PAIRS, undefined);
+    expect(read).toHaveBeenCalledWith(PAIRS);
   });
 
-  it('separates held grants only for a caller that asks', async () => {
-    const read = vi.fn(async (pairs: readonly GrantPair[], _options?: { held?: boolean }) => ({
+  it('separates held grants for a caller that asks, and keeps them live for the web app', async () => {
+    const read = vi.fn(async (pairs: readonly GrantPair[]) => ({
       live: [pairs[0]!],
       held: [pairs[1]!],
     }));
@@ -83,12 +83,34 @@ describe('POST /internal/grants/live', () => {
     });
     expect(asked.status).toBe(200);
     expect(await asked.json()).toEqual({ live: [PAIRS[0]], held: [PAIRS[1]] });
-    expect(read).toHaveBeenLastCalledWith(PAIRS, { held: true });
-    // A caller that did not ask never receives a field its strict parser would reject, and a
-    // masked grant stays live for it so registration ownership never changes hands.
-    const plain = await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read });
+    expect(read).toHaveBeenLastCalledWith(PAIRS);
+    // The web app did not ask, and a hold clears on its own: a masked grant stays live for it so
+    // registration ownership never changes hands during the hold.
+    const web = await call(post({ pairs: PAIRS }, 'web'), { serviceTokens: tokens, read });
+    expect(web.status).toBe(200);
+    expect(await web.json()).toEqual({ live: [PAIRS[0], PAIRS[1]] });
+  });
+
+  it('answers a retryable 503 rather than a held grant to an earlier notifications caller', async () => {
+    const heldRead = vi.fn(async (pairs: readonly GrantPair[]) => ({
+      live: [pairs[0]!],
+      held: [pairs[1]!],
+    }));
+    // An earlier notifications release sends no `held` and delivers every pair in `live`, so a
+    // masked grant handed to it would push content during a prepared hold. The batch is retried
+    // instead, and nothing is retired.
+    const held = await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read: heldRead });
+    expect(held.status).toBe(503);
+    expect(held.headers.get('Retry-After')).toBe('2');
+    expect(await held.json()).toEqual({ error: 'temporarily_unavailable' });
+    // No masked grant in the batch: the same caller answers the live subset, as before.
+    const plainRead = vi.fn(async (pairs: readonly GrantPair[]) => ({
+      live: [pairs[0]!],
+      held: [],
+    }));
+    const plain = await call(post({ pairs: PAIRS }), { serviceTokens: tokens, read: plainRead });
+    expect(plain.status).toBe(200);
     expect(await plain.json()).toEqual({ live: [PAIRS[0]] });
-    expect(read).toHaveBeenLastCalledWith(PAIRS, undefined);
   });
 
   it('refuses another workload, another scope and no credential before any read', async () => {

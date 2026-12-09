@@ -496,15 +496,17 @@ export function glanceableDeliveryDeps(
       for (let start = 0; start < sids.length; start += WIDGET_GRANT_STATUS_CHUNK) {
         const chunk = sids.slice(start, start + WIDGET_GRANT_STATUS_CHUNK);
         const check = await checkWidgetGrantRevocations(env, chunk);
-        // A chunk whose answer omits `held` came from a producer that cannot name a masked grant.
-        // Suppress it like an unreachable chunk instead of defaulting to "no holds", which would
-        // send a wake during a prepared hold; nothing is retired, so delivery resumes.
-        if (check.status !== 'ok' || check.held === undefined) {
+        // A chunk whose read failed is suppressed: a wake is never sent on an unconfirmed grant.
+        if (check.status !== 'ok') {
           for (const sid of chunk) unavailableSids.add(sid);
           console.warn('notifications_widget_grant_check_unavailable');
           continue;
         }
         for (const sid of check.revoked) revoked.add(sid);
+        // A chunk whose answer omits `held` came from a producer of an earlier release, which
+        // cannot name a masked grant. That is the behaviour before holds existed: deliver every
+        // grant it did not revoke, and suppress nothing.
+        if (check.held === undefined) continue;
         for (const sid of check.held) held.add(sid);
       }
       // A revoked grant is retired here so the suppression outlives the feed entry. A held grant

@@ -24,17 +24,14 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subject
 
 /**
  * The answer: the live subset of `pairs`, plus the grants a prepared hold masks for the length of
- * a credential removal when the caller asked for `held`. A caller that does not ask keeps those
- * grants in `live`, so registration ownership never changes hands during a hold that clears on its
- * own; a caller that asks suppresses their delivery without retiring anything.
+ * a credential removal. The read always separates them; the route decides what each caller sees,
+ * because a hold that clears on its own must never change registration ownership hands, and a
+ * caller that cannot read a separate list must not deliver content during the hold either.
  */
 export type GrantsLiveState = { live: GrantPair[]; held: GrantPair[] };
 
-/** The read of `pairs`; `held` separates the masks only when the caller asks for them. */
-export type GrantsLiveRead = (
-  pairs: readonly GrantPair[],
-  options?: { held?: boolean }
-) => Promise<GrantsLiveState>;
+/** The read of `pairs`: live grants and masked ones, always separated. */
+export type GrantsLiveRead = (pairs: readonly GrantPair[]) => Promise<GrantsLiveState>;
 
 /**
  * The route's own request and answer: the contract's schemas plus the request-gated `held` field,
@@ -64,7 +61,7 @@ export function identityStoreGrantsLive(
   connectionString: string,
   context: WaitUntil
 ): GrantsLiveRead {
-  return (pairs, options) =>
+  return pairs =>
     withIdentityStore(
       connectionString,
       context,
@@ -109,15 +106,15 @@ export function identityStoreGrantsLive(
                 gt(refreshGrants.expiresAt, sql`now()`)
               )
             );
-          // One snapshot decides both answers: a masked grant the caller asked to separate is
-          // `held` instead of `live`; one it did not ask about stays `live`, so a registration
-          // owned by that account is never taken over during a hold.
+          // One snapshot decides both answers: a masked grant is `held`, never `live`, so the
+          // route can keep it live for a caller that cannot read the separation and answer a
+          // retryable 503 to a caller that can only deliver what it is handed.
           const live: GrantPair[] = [];
           const held: GrantPair[] = [];
           for (const row of rows) {
             const pair = { user_id: row.user_id, sid: row.sid };
             if (row.accountActive) live.push(pair);
-            else if (row.accountHeld) (options?.held === true ? held : live).push(pair);
+            else if (row.accountHeld) held.push(pair);
           }
           return { live, held };
         }),
@@ -187,7 +184,7 @@ export async function handleGrantsLiveRequest(
   const deadline = Promise.withResolvers<typeof TIMED_OUT>();
   const timer = setTimeout(() => deadline.resolve(TIMED_OUT), GRANTS_LIVE_DEADLINE_MS);
   try {
-    const pending = deps.read(parsed.data.pairs, withHeld ? { held: true } : undefined);
+    const pending = deps.read(parsed.data.pairs);
     const settled = await Promise.race([pending, deadline.promise]);
     if (settled === TIMED_OUT) {
       void pending.catch(() => undefined);
@@ -214,9 +211,18 @@ export async function handleGrantsLiveRequest(
     clearTimeout(timer);
   }
   if (outcome instanceof Response) return outcome;
+  // A caller that asked for `held` suppresses those grants itself. The web app did not ask: a
+  // hold clears on its own, so its grants stay live and registration ownership never changes
+  // hands. The notifications Worker of an earlier release did not ask either, and delivers every
+  // pair in `live`: hand it a masked grant and content is pushed during a prepared hold, so the
+  // whole batch is retryable instead, and nothing is retired.
+  if (!withHeld && check.workload !== 'web' && outcome.held.length > 0) {
+    return unavailable(RETRY_AFTER_SECONDS);
+  }
   return jsonResponse(
     GrantsLiveAnswer.parse({
-      live: outcome.live,
+      live:
+        !withHeld && check.workload === 'web' ? [...outcome.live, ...outcome.held] : outcome.live,
       ...(withHeld ? { held: outcome.held } : {}),
     }),
     200

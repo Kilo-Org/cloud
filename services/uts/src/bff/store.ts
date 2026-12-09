@@ -53,6 +53,11 @@ export type WebCodeInput = {
 export type WebCodeResult =
   | ({ outcome: 'issued' } & SessionTokens)
   | { outcome: 'inspected'; subject: string }
+  /**
+   * A valid code whose account a prepared authority hold masks: retryable, and the code stays
+   * unconsumed so the same callback completes once the hold aborts.
+   */
+  | { outcome: 'account_held' }
   | { outcome: 'invalid_grant' | 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
 
 export type HandleInput = {

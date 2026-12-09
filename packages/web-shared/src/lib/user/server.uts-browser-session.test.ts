@@ -507,6 +507,45 @@ describe('outage', () => {
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
+  test('a held idle touch denies the current request retryably and evicts the cached session', async () => {
+    const user = await insertTestUser();
+    const cookie = await signInThroughUts(user);
+    requestWith(cookie);
+    // The first request caches the session; no touch is due yet.
+    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
+    // Eleven minutes later the idle clock is due to move, so the next request reads the aged
+    // session and touches it.
+    uts.ageIdle(11 * 60);
+    resetBrowserSessionReadCacheForTest();
+    uts.failNext(
+      '/account/browser-sessions/token',
+      503,
+      { error: 'account_held' },
+      { 'Retry-After': '3' }
+    );
+
+    const held = await getUserFromAuth({ adminOnly: false });
+    // The hold masks the account: this request is refused retryably, never answered as the user.
+    expect(held.user).toBeNull();
+    expect(held.authFailedResponse?.status).toBe(503);
+    expect(held.authFailedResponse?.headers.get('Retry-After')).toBe('3');
+    expect(held.authFailedResponse?.headers.get('set-cookie')).toBeNull();
+    expect(held.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
+    expect(held.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 3 });
+    expect(held.credentialsRejected).toBe(false);
+    expect(held.utsBrowserRefusal).toBe(true);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+
+    // The touch's hold dropped the cached positive read: once UTS sees the session ended, the
+    // same still-sent cookie is refused instead of reusing the cached user.
+    for (const session of uts.sessions.values()) session.ended = true;
+    const after = await getUserFromAuth({ adminOnly: false });
+    expect(after.user).toBeNull();
+    expect(after.authFailedResponse?.status).toBe(401);
+    expect(after.credentialsRejected).toBe(true);
+    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
+  });
+
   test('a page never redirects to sign-in during an outage', async () => {
     const user = await insertTestUser();
     const cookie = await signInThroughUts(user);

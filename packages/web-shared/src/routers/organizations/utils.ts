@@ -461,6 +461,9 @@ async function resolveAccess(
   options: ResolveOrganizationAccessOptions,
   readOrganization: boolean
 ): Promise<ResolvedOrganizationAccess> {
+  // The credential's own tenant decides before the membership read or any staff admission, so a
+  // credential bound elsewhere never reads or acts in this organization through any resolver.
+  assertSignedOrganizationTarget(ctx, organizationId);
   let rows: { role: OrganizationRole }[];
   let membershipObserved = true;
   if (options.membershipRows) {
@@ -709,27 +712,19 @@ export async function resolveOrganizationAccessWithRoles(
  * Membership-only gate for surfaces where a support grant can never stand in
  * (the fake `is_admin: false` contexts and credential issuers).
  *
- * Pass the request context as `credential` when the caller has one: the input target must then
- * equal the organization the credential signs, and an interactive UTS bearer answers to the target
- * organization's live SSO policy before a write runs. A non-SSO organization admits every
- * interactive credential, and a caller that passes no credential keeps the plain membership gate.
+ * The credential's own tenant constraints decide beside this call, not inside it: a resolver that
+ * names its organization in its input checks {@link assertSignedOrganizationTarget} before this
+ * read and applies {@link assertOrganizationSso} after it, so a production call passes the request
+ * context to both. A caller with no credential keeps the plain membership gate.
  */
 export async function ensureMemberOrganizationAccess(
   user: { id: string },
   organizationId: Organization['id'],
-  roles?: readonly OrganizationRole[],
-  credential?: {
-    signedOrganizationId?: string;
-    utsSignedOrganizationId?: string;
-    userBearerFamily?: 'uts';
-    utsInteractiveSso?: { amr: readonly string[] | undefined };
-  }
+  roles?: readonly OrganizationRole[]
 ): Promise<OrganizationRole> {
-  if (credential !== undefined) assertSignedOrganizationTarget(credential, organizationId);
   const rows = await loadEffectiveMembershipRows(user.id, organizationId);
   const role = effectiveMembershipRole(rows, roles);
   if (!role) throw await organizationRoleDeniedError(rows, organizationId);
-  if (credential !== undefined) await assertOrganizationSso(credential, organizationId);
   return role;
 }
 
@@ -960,7 +955,7 @@ async function loadReplicaMembershipRows(
  * legacy API token or a UTS bearer never acts in another organization. A personal credential
  * signs none and keeps its existing behavior.
  */
-function assertSignedOrganizationTarget(
+export function assertSignedOrganizationTarget(
   ctx: { signedOrganizationId?: string; utsSignedOrganizationId?: string },
   organizationId: string
 ): void {
@@ -981,7 +976,7 @@ function assertSignedOrganizationTarget(
  * keeps its grant-based admission; a non-SSO organization admits every interactive credential.
  * A failed policy read refuses with a retryable 503 rather than failing open.
  */
-async function assertOrganizationSso(
+export async function assertOrganizationSso(
   ctx: Pick<
     OrganizationAccessContext,
     'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId'

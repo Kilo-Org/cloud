@@ -1,5 +1,5 @@
 import { OrganizationDomainState, type WorkOS } from '@workos-inc/node';
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { beforeEach, describe, expect, test } from '@jest/globals';
 import { getWorkOsClient } from '@/lib/workos';
 import { lookupLiveSso, lookupSso } from './workos-authority';
 
@@ -8,15 +8,11 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   resolveEffectiveOrganizationSsoPolicy: jest.fn(),
 }));
 
-const mockGetOrganizationByExternalId = jest.fn<(...args: unknown[]) => Promise<unknown>>();
-const mockListConnections =
-  jest.fn<
-    (input: {
-      organizationId: string;
-      limit: number;
-      after?: string;
-    }) => Promise<{ data: Connection[]; listMetadata: { after?: string } }>
-  >();
+const mockGetOrganizationByExternalId = jest.fn<Promise<unknown>, unknown[]>();
+const mockListConnections = jest.fn<
+  Promise<{ data: Connection[]; listMetadata: { after?: string } }>,
+  [{ organizationId: string; limit: number; after?: string }]
+>();
 const workos = {
   organizations: { getOrganizationByExternalId: mockGetOrganizationByExternalId },
   sso: { listConnections: mockListConnections },

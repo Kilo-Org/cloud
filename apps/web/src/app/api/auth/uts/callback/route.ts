@@ -138,15 +138,16 @@ export async function GET(request: NextRequest): Promise<Response> {
         // reloading this callback finishes the sign-in the exchange already secured instead of
         // reporting a stale callback. The reservation is released only once its proof is back:
         // releasing it after a failed restore would destroy both the proof and the reservation.
-        // The row's own deadline bounds a reservation that stays behind.
-        if (claim !== undefined) {
-          let restored = true;
-          if (claim.continuation !== undefined) {
-            try {
-              await restoreBrowserContinuation(claim.continuation);
-            } catch {
-              restored = false;
-            }
+        // A reload that already owns the reservation has no separate continuation to restore, so
+        // it keeps that reservation instead; releasing it would leave the next reload nothing to
+        // claim. The row's own deadline bounds a reservation that stays behind.
+        if (claim !== undefined && claim.continuation !== undefined) {
+          let restored = false;
+          try {
+            await restoreBrowserContinuation(claim.continuation);
+            restored = true;
+          } catch {
+            // The proof never came back; the reservation is the only remaining record.
           }
           if (restored) {
             await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);

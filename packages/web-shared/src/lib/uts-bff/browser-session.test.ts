@@ -710,6 +710,33 @@ describe('completeBrowserSignIn', () => {
     expect(first.setCookies[0]).toBe(second.setCookies[0]);
   });
 
+  test('a UTS held answer keeps the transaction and the same callback completes after the hold', async () => {
+    const pending = start();
+    const params = { code: codeFor(pending), state: pending.state, iss: uts.issuer };
+    uts.failNext('/token', 503, { error: 'account_held' }, { 'Retry-After': '2' });
+    const held = await completeBrowserSignIn(
+      setup,
+      callbackRequest({ requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader }),
+      admitAll
+    );
+    // A prepared hold is retryable and clears nothing: the browser keeps its transaction cookie,
+    // and UTS kept the code it refused, so the same callback URL completes once the hold aborts.
+    expect(held).toEqual({
+      kind: 'retry',
+      reason: 'account_held',
+      retryAfterSeconds: 2,
+      setCookies: [],
+    });
+    expect(
+      await completeBrowserSignIn(
+        setup,
+        callbackRequest({ requestUrl: callbackUrl(params), cookieHeader: pending.cookieHeader }),
+        admitAll
+      )
+    ).toMatchObject({ kind: 'signed_in', location: 'http://localhost:3000/profile' });
+    expect(uts.calls.map(call => call.path)).toEqual(['/token', '/token']);
+  });
+
   test('a refused code, a malformed answer and a refused client fail without a session', async () => {
     const pending = start();
     const params = { code: codeFor(pending), state: pending.state, iss: uts.issuer };
@@ -909,10 +936,10 @@ describe('readBrowserSession, touch and end', () => {
     const aged = await readBrowserSession(setup, sessionCookie);
     if (aged.status !== 'active') throw new Error('expected active');
     expect(isBrowserSessionTouchDue(aged.session)).toBe(true);
-    expect(await touchBrowserSession(setup, aged.handle)).toBe('touched');
+    expect(await touchBrowserSession(setup, aged.handle)).toEqual({ kind: 'touched' });
     expect(uts.touches()).toBe(1);
     await endBrowserSession(setup, sessionCookie);
-    expect(await touchBrowserSession(setup, aged.handle)).toBe('ended');
+    expect(await touchBrowserSession(setup, aged.handle)).toEqual({ kind: 'ended' });
   });
 
   test('end clears the UTS and NextAuth cookies only once UTS confirms; repeats safely', async () => {
@@ -1231,6 +1258,55 @@ describe('readBrowserSessionForRequest', () => {
     expect(readCalls() - before).toBe(3);
   });
 
+  test('an uncached account_held read evicts the cached session too', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    const before = readCalls();
+    // The flow-level read asks the issuer each time; its hold must outrank the cached `active`.
+    uts.failNext(READ_PATH, 503, { error: 'account_held' }, { 'Retry-After': '4' });
+    expect(await readBrowserSession(setup, sessionCookie)).toEqual({
+      status: 'unavailable',
+      reason: 'account_held',
+      retryAfterSeconds: 4,
+    });
+    expect(readCalls() - before).toBe(1);
+    // The cached entry is gone, so the next ordinary read cannot serve it: the session UTS
+    // ended meanwhile is reported as ended, and the cookie is kept for that answer.
+    for (const session of uts.sessions.values()) session.ended = true;
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'ended',
+      wellFormedHandle: true,
+    });
+    expect(readCalls() - before).toBe(2);
+  });
+
+  test('a held touch answers account_held and drops the cached read', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    uts.ageIdle(11 * 60);
+    clock += BROWSER_SESSION_READ_REUSE_MS;
+    const aged = await readBrowserSessionForRequest(setup, sessionCookie);
+    if (aged.status !== 'active') throw new Error('expected active');
+    expect(isBrowserSessionTouchDue(aged.session)).toBe(true);
+    uts.failNext(
+      '/account/browser-sessions/token',
+      503,
+      { error: 'account_held' },
+      { 'Retry-After': '2' }
+    );
+    expect(await touchBrowserSession(setup, aged.handle)).toEqual({
+      kind: 'account_held',
+      retryAfterSeconds: 2,
+    });
+    expect(uts.touches()).toBe(0);
+    // The touch's hold retired the cached positive read: the next ordinary read asks UTS again.
+    for (const session of uts.sessions.values()) session.ended = true;
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'ended',
+      wellFormedHandle: true,
+    });
+  });
+
   test('a 503 or a 5xx serves the last good session only within the 60-second bound', async () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
@@ -1316,7 +1392,7 @@ describe('readBrowserSessionForRequest', () => {
     const aged = await readBrowserSessionForRequest(setup, sessionCookie);
     if (aged.status !== 'active') throw new Error('expected active');
     expect(isBrowserSessionTouchDue(aged.session)).toBe(true);
-    expect(await touchBrowserSession(setup, aged.handle)).toBe('touched');
+    expect(await touchBrowserSession(setup, aged.handle)).toEqual({ kind: 'touched' });
 
     const after = await readBrowserSessionForRequest(setup, sessionCookie);
     if (after.status !== 'active') throw new Error('expected active');

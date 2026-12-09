@@ -144,6 +144,35 @@ describe('performStepUpReauth', () => {
     expect((error as SignOutUnfinishedError).retryAfterSeconds).toBe(7);
     expect(signOut).not.toHaveBeenCalled();
   });
+
+  it('signs out after a confirmed revocation answer', async () => {
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    await performStepUpReauth({
+      mode: 'nextauth',
+      pathname: '/admin',
+      revoke: () => Promise.resolve(Response.json({ success: true, revoked: true })),
+      signOut,
+    });
+
+    expect(signOut).toHaveBeenCalledWith({
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin',
+    });
+  });
+
+  it('does not sign out after a 200 that names no revocation', async () => {
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    const error: unknown = await performStepUpReauth({
+      mode: 'nextauth',
+      pathname: '/admin',
+      revoke: () => Promise.resolve(Response.json({ success: true, revoked: false })),
+      signOut,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    expect(signOut).not.toHaveBeenCalled();
+  });
 });
 
 // The button mounted with the real `signOutBrowser` into a linkedom document; only `fetch`,
@@ -242,6 +271,9 @@ describe('StepUpSignInAgainButton', () => {
       }
       if (path === END && body?.action === 'commit') {
         return new Response(JSON.stringify({ status: 'ended' }), { status: 200 });
+      }
+      if (path === REVOKE) {
+        return new Response(JSON.stringify({ success: true, revoked: true }), { status: 200 });
       }
       return new Response('{}', { status: 200 });
     });

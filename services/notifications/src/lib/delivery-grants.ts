@@ -26,8 +26,8 @@ export type DeliveryGrantRow = { userId: string; utsSid: string | null };
 
 /**
  * UTS's answer as `pairKey`s. `held` names grants a prepared hold masks, which delivery skips
- * without retiring anything; `heldReported` is false when an earlier producer omitted the field
- * even though this caller asked for it, so a stamped row that is not live cannot be classified.
+ * without retiring anything; `heldReported` is false when the answer omitted the field, so a
+ * stamped row that is not live cannot be classified.
  */
 export type GrantLivenessAnswer = {
   live: ReadonlySet<string>;
@@ -60,7 +60,7 @@ export function pairKey(userId: string, sid: string): string {
 const PRODUCTION_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`;
 const DEVELOPMENT_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.development.issuer}${UTS_GRANTS_LIVE_PATH}`;
 
-/** How long one liveness call may take before its stamped rows are skipped. */
+/** How long each UTS request may take before its stamped rows are skipped. */
 const GRANTS_LIVE_TIMEOUT_MS = 5_000;
 
 export type DeliveryGrantsEnv = { STS?: MintBinding; WORKER_ENV?: string };
@@ -91,15 +91,24 @@ export function utsGrantLiveness(
         console.warn('delivery_grants_unavailable', { reason: read.reason });
         return null;
       }
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-        // Ask for the hold separation so a prepared credential removal suppresses delivery
-        // instead of retiring a registration that resumes when the hold aborts.
-        body: JSON.stringify({ pairs, held: true }),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(GRANTS_LIVE_TIMEOUT_MS),
-      });
+      const send = (body: unknown) =>
+        fetch(url, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(GRANTS_LIVE_TIMEOUT_MS),
+        });
+      // Ask for the hold separation so a prepared credential removal suppresses delivery
+      // instead of retiring a registration that resumes when the hold aborts. A UTS of an
+      // earlier release parses its body strictly and rejects the unknown field with 400, so ask
+      // once more in its own shape: its answer names no holds, which leaves a skipped stamped
+      // row retryable rather than retired.
+      let response = await send({ pairs, held: true });
+      if (response.status === 400) {
+        await response.body?.cancel();
+        response = await send({ pairs });
+      }
       if (response.status !== 200) {
         console.warn('delivery_grants_unavailable', { reason: 'status', status: response.status });
         return null;
@@ -154,7 +163,11 @@ export async function deliverableRows<Row extends DeliveryGrantRow>(
       asked.set(key, { user_id: row.userId, sid: row.utsSid });
     }
   }
-  if (asked.size === 0) return { rows: [...rows], unknown: false, held: false };
+  // Nothing to ask about: a malformed stamped sid (or a batch of only legacy rows) is never a
+  // target of its own, and only a null sid row may be sent to.
+  if (asked.size === 0) {
+    return { rows: rows.filter(row => row.utsSid === null), unknown: false, held: false };
+  }
   const answer = await liveness([...asked.values()]);
   if (answer === null) {
     const rowsKept = rows.filter(row => row.utsSid === null);

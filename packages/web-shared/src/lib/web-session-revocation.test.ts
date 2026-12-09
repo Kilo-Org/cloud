@@ -3,9 +3,15 @@ import {
   isWebSessionCurrent,
   readWebSessionPepper,
   revokeWebSessions,
+  webSessionEndConfirmed,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { kilocode_users, passkey_credentials, session_step_up_proofs } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  passkey_credentials,
+  session_step_up_proofs,
+  uts_web_authority_outbox,
+} from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 
@@ -123,5 +129,41 @@ describe('web session revocation', () => {
 
     expect(updated.web_session_pepper).toEqual(expect.any(String));
     expect(updated.web_session_pepper).not.toBe('old-web-pepper');
+  });
+
+  it('confirms the UTS end only once no live end operation is left', async () => {
+    const saved = process.env.UTS_WEB_ACCOUNT_COPY;
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    const user = await insertTestUser();
+    try {
+      // Nothing has queued an end for the account yet.
+      expect(await webSessionEndConfirmed(user.id)).toBe(true);
+
+      const [live] = await db
+        .insert(uts_web_authority_outbox)
+        .values({
+          operation_id: crypto.randomUUID(),
+          stream: 'user',
+          subject: user.id,
+          source_version: 1,
+          kind: 'end-browser-sessions',
+          body: { actor: `user:${user.id}`, reason: 'sign_out' },
+        })
+        .returning({ operation_id: uts_web_authority_outbox.operation_id });
+      expect(await webSessionEndConfirmed(user.id)).toBe(false);
+
+      // A dead operation can never be delivered, so it is not pending work.
+      await db
+        .update(uts_web_authority_outbox)
+        .set({ dead_reason: 'invalid_event' })
+        .where(eq(uts_web_authority_outbox.operation_id, live.operation_id));
+      expect(await webSessionEndConfirmed(user.id)).toBe(true);
+    } finally {
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id));
+      if (saved === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+      else process.env.UTS_WEB_ACCOUNT_COPY = saved;
+    }
   });
 });

@@ -218,7 +218,14 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
   expect((await mint()).outcome).toBe('temporarily_unavailable');
   // The hold masks the account, not the session: a read retries without losing the handle.
   expect((await sessions.read(handleInput(handle))).outcome).toBe('temporarily_unavailable');
-  expect((await exchange(pendingCode, token())).outcome).toBe('invalid_grant');
+  // A valid callback code behind the same hold answers its own retry and stays unconsumed, so
+  // the browser can reload the callback once the hold aborts.
+  expect(await exchange(pendingCode, token())).toEqual({ outcome: 'account_held' });
+  const stored = await owner.query<{ status: string }>(
+    'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
+    [sha256(pendingCode.code)]
+  );
+  expect(stored.rows).toEqual([{ status: 'issued' }]);
   expect(
     await subjects.authorityHold({
       environment,
@@ -233,6 +240,38 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
   ).toMatchObject({ outcome: 'aborted' });
   expect((await mint()).outcome).toBe('issued');
   expect((await sessions.read(handleInput(handle))).outcome).toBe('active');
+  // The same code completes the sign-in: the hold consumed and rotated nothing.
+  const exchangeHandle = token();
+  expect(await exchange(pendingCode, exchangeHandle)).toMatchObject({ outcome: 'issued' });
+  expect(await sessions.read(handleInput(exchangeHandle))).toMatchObject({ outcome: 'active' });
+});
+
+it('keeps expired, mismatched and spent callback codes terminal under a prepared hold', async () => {
+  const { accountId, sessionId } = await webSession();
+  const expired = await issueWebCode(accountId, sessionId);
+  await owner.query(
+    `UPDATE uts.authorization_codes SET created_at = now() - interval '2 minutes',
+       expires_at = now() - interval '1 minute' WHERE code_hash = $1`,
+    [sha256(expired.code)]
+  );
+  const mismatched = await issueWebCode(accountId, sessionId);
+  const spent = await issueWebCode(accountId, sessionId);
+  const spentHandle = token();
+  expect(await exchange(spent, spentHandle)).toMatchObject({ outcome: 'issued' });
+  const held = await prepareCredentialRemoval(accountId);
+  expect((await sessions.read(handleInput(spentHandle))).outcome).toBe('temporarily_unavailable');
+  // The hold answers only a code that is otherwise complete: a dead one stays terminal.
+  expect((await exchange(expired, token())).outcome).toBe('invalid_grant');
+  expect((await exchange(mismatched, token(), { challenge: token() })).outcome).toBe(
+    'invalid_grant'
+  );
+  // A spent code retried under another handle names no session, held or not.
+  expect((await exchange(spent, token())).outcome).toBe('invalid_grant');
+  // Its own retry is still a retry: the hold answers it without consuming what is already spent.
+  expect(await exchange(spent, spentHandle)).toEqual({ outcome: 'account_held' });
+  await abortCredentialRemoval(accountId, held);
+  expect((await sessions.read(handleInput(spentHandle))).outcome).toBe('active');
+  expect(await exchange(spent, spentHandle)).toMatchObject({ outcome: 'issued' });
 });
 
 it('answers a retryable 503 for a due-for-touch mint and ticket during a hold, and resumes after abort', async () => {

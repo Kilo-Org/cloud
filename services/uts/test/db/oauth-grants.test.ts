@@ -1121,9 +1121,13 @@ describe('first-party refresh', () => {
       event: { data: { outcome: 'denied', outcomeDetail: 'dpop key mismatch' } },
     });
     // A revoked grant stays terminal despite the same hold: the hold never revives it.
-    await owner.query(`UPDATE uts.refresh_grants SET status = 'revoked' WHERE id = $1`, [
-      grant.grantId,
-    ]);
+    // `refresh_grants_status_shape` requires both columns with the revoked status.
+    await owner.query(
+      `UPDATE uts.refresh_grants
+         SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [grant.grantId]
+    );
     expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
     expect(await introspect()).toEqual({ outcome: 'inactive' });
   });

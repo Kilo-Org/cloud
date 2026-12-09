@@ -523,6 +523,25 @@ describe('kilo-web code exchange', () => {
     expect(refused.status).toBe(400);
     expect(await errorOf(refused)).toBe('invalid_grant');
   });
+
+  it('answers a code exchange a prepared hold masks with its own retryable 503', async () => {
+    const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'account_held' }) });
+    const response = await call(
+      formRequest('/token', {
+        grant_type: 'authorization_code',
+        code: randomCredential(),
+        redirect_uri: REDIRECT,
+        code_verifier: randomCredential(),
+        ...(await assertionFields(TOKEN_URL)),
+      }),
+      webDeps(sessions)
+    );
+    // The browser keeps its transaction and reloads the same callback after the hold aborts.
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await errorOf(response)).toBe('account_held');
+  });
 });
 
 describe('browser-session API', () => {

@@ -1266,6 +1266,85 @@ describe('BYOK Router', () => {
     });
   });
 
+  /**
+   * A credential bound to one organization never acts in another, and the tenant decides before
+   * the resolver reads or writes the credential. Personal and matching-tenant calls keep working.
+   */
+  describe('credential-bound organization mutations', () => {
+    async function createOrgAKey() {
+      const caller = await createCallerForUser(ownerUser.id);
+      return caller.byok.create({
+        organizationId: organizationA.id,
+        provider_id: 'anthropic',
+        api_key: 'sk-ant-before',
+      });
+    }
+
+    test('update refuses a bearer signed for another organization without changing the key', async () => {
+      const created = await createOrgAKey();
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      await expect(
+        caller.byok.update({
+          organizationId: organizationB.id,
+          id: created.id,
+          api_key: 'sk-ant-after',
+        })
+      ).rejects.toThrow('Organization does not match the credential');
+
+      const [stored] = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.id, created.id));
+      expect(decryptStoredKey(stored)).toBe('sk-ant-before');
+    });
+
+    test('setEnabled refuses a bearer signed for another organization without toggling the key', async () => {
+      const created = await createOrgAKey();
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      await expect(
+        caller.byok.setEnabled({
+          organizationId: organizationB.id,
+          id: created.id,
+          is_enabled: false,
+        })
+      ).rejects.toThrow('Organization does not match the credential');
+
+      const [stored] = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.id, created.id));
+      expect(stored.is_enabled).toBe(true);
+    });
+
+    test('a matching-tenant bearer still updates the key', async () => {
+      const created = await createOrgAKey();
+      const caller = utsCaller({ signedOrganizationId: organizationA.id });
+
+      await expect(
+        caller.byok.update({
+          organizationId: organizationA.id,
+          id: created.id,
+          api_key: 'sk-ant-after',
+        })
+      ).resolves.toMatchObject({ id: created.id });
+    });
+
+    test('an unbound personal credential still toggles the key', async () => {
+      const created = await createOrgAKey();
+      const caller = await createCallerForUser(ownerUser.id);
+
+      await expect(
+        caller.byok.setEnabled({
+          organizationId: organizationA.id,
+          id: created.id,
+          is_enabled: false,
+        })
+      ).resolves.toMatchObject({ is_enabled: false });
+    });
+  });
+
   describe('update', () => {
     test('should update an existing BYOK key', async () => {
       const caller = await createCallerForUser(ownerUser.id);

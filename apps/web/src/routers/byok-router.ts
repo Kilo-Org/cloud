@@ -8,6 +8,8 @@ import {
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -742,21 +744,24 @@ export const byokRouter = createTRPCRouter({
   create: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(CreateBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides before the resolver reads or stores anything.
+      if (input.organizationId !== undefined) {
+        assertSignedOrganizationTarget(ctx, input.organizationId);
+      }
+      return next();
+    })
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, provider_id, api_key } = input;
 
       // Storing an organization credential needs a real owner or billing-manager
       // membership: no staff admission or support grant stands in. The credential's signed
-      // organization and the organization's live SSO policy decide first.
+      // organization decided above; the organization's live SSO policy decides below.
       const organizationRole = organizationId
-        ? await ensureMemberOrganizationAccess(
-            ctx.user,
-            organizationId,
-            ORGANIZATION_BILLING_ROLES,
-            ctx
-          )
+        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
         : null;
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       if (isByokPrivateProviderId(provider_id)) {
         throw new TRPCError({
@@ -862,21 +867,24 @@ export const byokRouter = createTRPCRouter({
   update: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(UpdateBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides before the resolver reads or stores anything.
+      if (input.organizationId !== undefined) {
+        assertSignedOrganizationTarget(ctx, input.organizationId);
+      }
+      return next();
+    })
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, api_key } = input;
 
       // Replacing an organization credential needs a real owner or billing-manager
       // membership: no staff admission or support grant stands in. The credential's signed
-      // organization and the organization's live SSO policy decide first.
+      // organization decided above; the organization's live SSO policy decides below.
       const organizationRole = organizationId
-        ? await ensureMemberOrganizationAccess(
-            ctx.user,
-            organizationId,
-            ORGANIZATION_BILLING_ROLES,
-            ctx
-          )
+        ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
         : null;
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       // Verify key exists and belongs to the organization or user
       const [existingKey] = await db
@@ -1583,21 +1591,24 @@ export const byokRouter = createTRPCRouter({
   delete: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(DeleteBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides before the resolver reads or deletes anything.
+      if (input.organizationId !== undefined) {
+        assertSignedOrganizationTarget(ctx, input.organizationId);
+      }
+      return next();
+    })
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ input, ctx }) => {
       const { organizationId, id } = input;
 
       // Removing an organization credential needs a real owner or billing-manager
       // membership: no staff admission or support grant stands in. The credential's signed
-      // organization and the organization's live SSO policy decide first.
+      // organization decided above; the organization's live SSO policy decides below.
       if (organizationId) {
-        await ensureMemberOrganizationAccess(
-          ctx.user,
-          organizationId,
-          ORGANIZATION_BILLING_ROLES,
-          ctx
-        );
+        await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES);
       }
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       // Verify key exists and belongs to the organization or user
       const [existingKey] = await db

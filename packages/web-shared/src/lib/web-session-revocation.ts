@@ -1,10 +1,11 @@
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, type User } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { kilocode_users, uts_web_authority_outbox, type User } from '@kilocode/db/schema';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { webAccountCopyEnabled } from './uts-bff/account-import-config';
+import { pushCommittedWebAuthority } from './uts-bff/web-authority-drain';
 import {
   advanceUserAuthorityVersion,
   enqueueUserAuthority,
@@ -82,4 +83,72 @@ export async function revokeWebSessions(
   }
   await revokeStepUpProofs(kiloUserId, 'session_revoked', fromDb);
   return revocation;
+}
+
+/**
+ * Whether UTS confirmed the account's sign-out everywhere. A copy-enabled deployment queues an
+ * `end-browser-sessions` operation on the same commit as the pepper rotation, and the writer's
+ * publication attempt is best-effort: a row that is still live means UTS has not ended the
+ * account's sessions yet, so a sign-out must answer retryable instead of reporting success. A
+ * copy-disabled deployment queues nothing, and its pepper rotation is the whole revocation.
+ */
+export async function webSessionEndConfirmed(kiloUserId: User['id']): Promise<boolean> {
+  if (!webAccountCopyEnabled()) return true;
+  // A dead operation can never be delivered, so it is not pending work; the outbox keeps it as
+  // the record of the terminal answer. Only a live row means the end has not reached UTS.
+  const [pending] = await db
+    .select({ subject: uts_web_authority_outbox.subject })
+    .from(uts_web_authority_outbox)
+    .where(
+      and(
+        eq(uts_web_authority_outbox.stream, 'user'),
+        eq(uts_web_authority_outbox.subject, kiloUserId),
+        eq(uts_web_authority_outbox.kind, 'end-browser-sessions'),
+        isNull(uts_web_authority_outbox.dead_reason)
+      )
+    )
+    .limit(1);
+  return pending === undefined;
+}
+
+/**
+ * Ensures UTS has confirmed ending the account's browser sessions before the legacy pepper
+ * rotates. If UTS is unreachable, the caller's cookie stays valid so a retry can flush the same
+ * pending outbox row without stranding the browser behind a rotated pepper.
+ */
+export async function confirmUtsBrowserSessionEnd(kiloUserId: User['id']): Promise<boolean> {
+  if (!webAccountCopyEnabled()) return true;
+  const pending = await db
+    .select({ operationId: uts_web_authority_outbox.operation_id })
+    .from(uts_web_authority_outbox)
+    .where(
+      and(
+        eq(uts_web_authority_outbox.stream, 'user'),
+        eq(uts_web_authority_outbox.subject, kiloUserId),
+        eq(uts_web_authority_outbox.kind, 'end-browser-sessions'),
+        isNull(uts_web_authority_outbox.dead_reason)
+      )
+    );
+  if (pending.length === 0) {
+    await withWebAuthorityWriter(async tx => {
+      await enqueueUserAuthority(tx, kiloUserId, {
+        kind: 'end-browser-sessions',
+        body: { actor: `user:${kiloUserId}`, reason: 'sign_out' },
+      });
+    });
+  } else {
+    const operationIds = pending.map(row => row.operationId);
+    await db
+      .update(uts_web_authority_outbox)
+      .set({ due_at: sql`now()` })
+      .where(
+        and(
+          inArray(uts_web_authority_outbox.operation_id, operationIds),
+          isNull(uts_web_authority_outbox.lease_id),
+          isNull(uts_web_authority_outbox.dead_reason)
+        )
+      );
+    await pushCommittedWebAuthority(operationIds);
+  }
+  return webSessionEndConfirmed(kiloUserId);
 }

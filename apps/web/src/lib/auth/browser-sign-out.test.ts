@@ -31,7 +31,7 @@ const setItem = jest.fn((_key: string, _value: string) => undefined);
 let fetchSpy: jest.SpiedFunction<typeof fetch>;
 
 function answer(status: number, headers: Record<string, string> = {}) {
-  return new Response(JSON.stringify({}), { status, headers });
+  return new Response(JSON.stringify({ success: true, revoked: true }), { status, headers });
 }
 
 const receipt = 'r'.repeat(43);
@@ -171,6 +171,23 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     // The retry carries the account it was bound to, so a newer sign-in is refused, not revoked.
     expect(signOutBodies()).toEqual([{ expectedUserId: 'user-a' }, { expectedUserId: 'user-a' }]);
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
+  });
+
+  test('a 200 without a confirmed revocation is not a completed global sign-out', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({ success: true, revoked: false }, { status: 200 })
+    );
+    const error = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    // Every cookie stays: a revocation the server did not report has not signed this browser out.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(postedPaths()).toEqual([REVOKE]);
   });
 });
 

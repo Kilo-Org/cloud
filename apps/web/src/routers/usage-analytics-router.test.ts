@@ -1133,6 +1133,23 @@ describe('scopes', () => {
     return createCaller({ user: testUser, userBearerFamily: 'uts' as const, ...extra });
   }
 
+  test('a scalar organizationId refuses a bearer signed for another organization', async () => {
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({
+        ...baseInput,
+        organizationId: orgB.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // The organization the bearer signs keeps the ordinary read.
+    await expect(
+      utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({
+        ...baseInput,
+        organizationId: orgA.id,
+      })
+    ).resolves.toMatchObject({ requestCount: 2 });
+  });
+
   test('organizationIds refuse a bearer signed for another organization', async () => {
     await expect(
       utsCallerFor(user, { signedOrganizationId: orgA.id }).getSummary({

@@ -63,15 +63,6 @@ export function subjectNotRevoked(db: UtsDb, subject: SQLWrapper, issued: SQLWra
   );
 }
 
-/** Whether the account still stands, UTS's own fact: a blocked account acts nowhere. */
-export async function subjectIsActive(db: UtsDb, accountId: string): Promise<boolean> {
-  const [account] = await db
-    .select({ status: accounts.status })
-    .from(accounts)
-    .where(eq(accounts.id, accountId));
-  return account?.status === 'active';
-}
-
 export type BrowserSessionState = {
   session: typeof browserSessions.$inferSelect;
   /** The session row and its device revocation fence are current, whatever the account says. */

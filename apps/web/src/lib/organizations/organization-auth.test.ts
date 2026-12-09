@@ -86,6 +86,9 @@ describe('getAuthorizedOrgContext', () => {
   let testOrganizationId: string;
 
   beforeEach(async () => {
+    // Every test starts without a previous test's warning or event, whichever describe ran last.
+    mockCaptureMessage.mockClear();
+    mockCaptureEvent.mockClear();
     const orgResult = await db
       .insert(organizations)
       .values({
@@ -1123,11 +1126,6 @@ describe('getAuthorizedOrgContext', () => {
         userBearerFamily: 'uts',
       });
     }
-
-    beforeEach(() => {
-      mockCaptureMessage.mockClear();
-      mockCaptureEvent.mockClear();
-    });
 
     const denialEvent = {
       message: 'UTS bearer refused: no qualifying organization membership',

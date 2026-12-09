@@ -165,6 +165,68 @@ describe('delivery grant liveness', () => {
     expect(kept.held).toBe(false);
   });
 
+  it('retries once without held against a UTS of an earlier release, leaving rows retryable', async () => {
+    const bodies: { pairs: GrantPair[]; held?: boolean }[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const body = (await new Request(input, init).json()) as {
+        pairs: GrantPair[];
+        held?: boolean;
+      };
+      bodies.push(body);
+      // A UTS of an earlier release parses `{ pairs }` strictly: the unknown field is a 400,
+      // and it has no idea that a grant may be masked.
+      if (body.held !== undefined) {
+        return Response.json({ error: 'invalid_request' }, { status: 400 });
+      }
+      return Response.json({
+        live: body.pairs.filter(pair => pair.sid === LIVE_SID && pair.user_id === 'user-a'),
+      });
+    });
+    const liveness = utsGrantLiveness({ STS: mintBinding(true), WORKER_ENV: 'production' }, ctx);
+
+    const kept = await deliverableRows(rows(), liveness);
+
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.held).toBe(true);
+    expect(bodies[1]).toHaveProperty('pairs');
+    expect(Object.hasOwn(bodies[1]!, 'held')).toBe(false);
+    expect(bodies[1]?.pairs).toEqual(bodies[0]?.pairs);
+    // The live row still delivers; the answer names no holds, so a skipped stamped row cannot be
+    // told from an ended one and stays retryable rather than being retired.
+    expect(kept.rows.map(row => row.token)).toEqual(['legacy', 'live']);
+    expect(kept.unknown).toBe(true);
+    expect(kept.held).toBe(false);
+  });
+
+  it('asks nothing and keeps nothing when every stamped row has a malformed sid', async () => {
+    const ask = vi.fn<GrantLiveness>(async () => ({
+      live: new Set<string>(),
+      held: new Set<string>(),
+      heldReported: true,
+    }));
+    const kept = await deliverableRows(
+      [{ token: 'bad', userId: 'user-a', utsSid: 'not-a-uuid' }],
+      ask
+    );
+    expect(ask).not.toHaveBeenCalled();
+    expect(kept).toEqual({ rows: [], unknown: false, held: false });
+  });
+
+  it('keeps only the legacy row of a malformed stamped row and a legacy row', async () => {
+    const ask = vi.fn<GrantLiveness>(async () => ({
+      live: new Set<string>(),
+      held: new Set<string>(),
+      heldReported: true,
+    }));
+    const legacy = { token: 'legacy', userId: 'user-a', utsSid: null };
+    const kept = await deliverableRows(
+      [{ token: 'bad', userId: 'user-a', utsSid: 'not-a-uuid' }, legacy],
+      ask
+    );
+    expect(ask).not.toHaveBeenCalled();
+    expect(kept).toEqual({ rows: [legacy], unknown: false, held: false });
+  });
+
   it('skips a held grant and reports it, and retries when a producer omits held', async () => {
     let heldReported = true;
     utsAnswers(pairs =>

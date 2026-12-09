@@ -705,13 +705,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     const superAdmins = this.#superAdmins(params);
     const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
-    const result = applyOpenSlot(
-      row,
-      params.requesterSub,
-      params.slotTokenHash,
-      now,
-      superAdmins
-    );
+    const result = applyOpenSlot(row, params.requesterSub, params.slotTokenHash, now, superAdmins);
     if (!result.ok) return result;
     // The slot token (and its hash) never enters the record: the opening alone is named.
     await this.#commitAudit(

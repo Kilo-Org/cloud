@@ -1431,7 +1431,12 @@ const SCRIPT = `'use strict';
       if (orgSelect !== null) orgSelect.disabled = true;
       try {
         status('Confirm with your passkey.');
-        await assertion('step_up');
+        // The step-up belongs to the session this page showed: another tab's cookie never
+        // completes it for the account named here.
+        const expectedSessionId = consentForm.dataset.sessionId;
+        await assertion('step_up', {
+          ...(typeof expectedSessionId === 'string' ? { expectedSessionId } : {}),
+        });
         if (orgSelect !== null && orgSelect.value !== selectedOrg) {
           release();
           return;

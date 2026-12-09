@@ -1306,6 +1306,7 @@ const consent = (state: 'ask' | 'gate', stepUp = false): Response =>
     orgId: null,
     redirectUri: 'https://app.example/callback',
     rpId: RP_ID,
+    sessionId: '11111111-1111-4111-8111-111111111111',
     state,
     stepUp,
   });
@@ -1399,10 +1400,11 @@ describe('one decision per form', () => {
       '/signin/passkey/verify',
     ]);
     // The consent page ignores `sso`: its step-up asks for no live SSO answer, and its request
-    // carries no device marker in either the header or the body.
+    // carries no device marker in either the header or the body. It does name the session the
+    // page rendered for, so another tab's cookie cannot complete the ceremony.
     expect(page.requests[0]).toEqual({
       path: '/signin/passkey/options',
-      body: { ceremony: 'step_up' },
+      body: { ceremony: 'step_up', expectedSessionId: '11111111-1111-4111-8111-111111111111' },
     });
     expect(page.requestHeaders[0]).toEqual({ 'Content-Type': 'application/json' });
     expect(page.element('consent-form').submits).toBe(1);
@@ -1523,6 +1525,7 @@ describe('consent step-up per organization', () => {
       },
       redirectUri: 'https://app.example/callback',
       rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
       state: 'ask',
       stepUp: true,
       consentedOrgs: new Set([ORG_A]),
@@ -1546,6 +1549,13 @@ describe('consent step-up per organization', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
+    // The ceremony names the session this page rendered for, on both of its calls.
+    expect(page.requests[0].body).toMatchObject({
+      expectedSessionId: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(page.requests[1].body).toMatchObject({
+      expectedSessionId: '11111111-1111-4111-8111-111111111111',
+    });
     expect(page.element('consent-form').submits).toBe(1);
   });
 

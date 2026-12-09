@@ -10,6 +10,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  bitbucket_grant_retirement_intents,
   kilocode_users,
   organization_audit_logs,
   organization_memberships,
@@ -986,13 +987,12 @@ describe('Bitbucket Workspace Access Token credentials', () => {
     });
   });
 
-  it('retires a grant whose connect transaction then fails, without hiding the failure', async () => {
+  it('settles a grant whose connect transaction then fails, without hiding the failure', async () => {
     const actor = await insertTestUser();
     const organization = await createTestOrganization('Failed Connect Organization', actor.id, 0);
     const grantId = 'b6e1599e-4917-4290-8545-53eb8599f17f';
     mockSuccessfulProviderValidation();
     mockCreateAuditLog.mockRejectedValueOnce(new Error('audit write failed'));
-    const retired = jest.fn(async () => {});
 
     await expect(
       connectBitbucketWorkspaceAccessToken({
@@ -1000,33 +1000,80 @@ describe('Bitbucket Workspace Access Token credentials', () => {
         actorUserId: actor.id,
         accessToken: ACCESS_TOKEN,
         createWorkflowGrant: async () => grantId,
-        retireWorkflowGrant: retired,
       })
     ).rejects.toThrow('audit write failed');
-    expect(retired).toHaveBeenCalledWith(grantId);
     await expect(
       db
         .select({ id: platform_integrations.id })
         .from(platform_integrations)
         .where(eq(platform_integrations.owned_by_organization_id, organization.id))
     ).resolves.toEqual([]);
+    // The unbound grant is not blindly retired: a durable retirement intent stands for it, so
+    // the drain retires it once UTS confirms and an ambiguous commit can never lose it.
+    await expect(
+      db.query.bitbucket_grant_retirement_intents.findFirst({
+        where: eq(bitbucket_grant_retirement_intents.grant_id, grantId),
+      })
+    ).resolves.toMatchObject({ grant_id: grantId, organization_id: organization.id });
 
-    // A retirement failure during cleanup is logged, never replacing the connect failure.
+    // A second ambiguous failure settles the same way and never replaces the connect failure.
     mockSuccessfulProviderValidation();
     mockCreateAuditLog.mockRejectedValueOnce(new Error('audit write failed again'));
-    const failing = jest.fn(async () => {
-      throw new Error('retirement unavailable');
-    });
     await expect(
       connectBitbucketWorkspaceAccessToken({
         organizationId: organization.id,
         actorUserId: actor.id,
         accessToken: ACCESS_TOKEN,
         createWorkflowGrant: async () => grantId,
-        retireWorkflowGrant: failing,
       })
     ).rejects.toThrow('audit write failed again');
-    expect(failing).toHaveBeenCalledWith(grantId);
+  });
+
+  it('never blindly retires on an ambiguous rotation: the bound grant stays, the new one settles by intent', async () => {
+    const actor = await insertTestUser();
+    const organization = await createTestOrganization(
+      'Ambiguous Rotation Organization',
+      actor.id,
+      0
+    );
+    const previousGrantId = 'c6e1599e-4917-4290-8545-53eb8599f17f';
+    const createdGrantId = 'd6e1599e-4917-4290-8545-53eb8599f17f';
+    mockSuccessfulProviderValidation();
+    const connected = await connectBitbucketWorkspaceAccessToken({
+      organizationId: organization.id,
+      actorUserId: actor.id,
+      accessToken: ACCESS_TOKEN,
+      createWorkflowGrant: async () => previousGrantId,
+    });
+    mockSuccessfulProviderValidation();
+    mockCreateAuditLog.mockRejectedValueOnce(new Error('audit write failed'));
+    await expect(
+      rotateBitbucketWorkspaceAccessToken({
+        organizationId: organization.id,
+        actorUserId: actor.id,
+        integrationId: connected.integrationId,
+        accessToken: 'ATCT-ambiguous-rotation-secret',
+        createWorkflowGrant: async () => createdGrantId,
+      })
+    ).rejects.toThrow('audit write failed');
+    // The transaction error does not prove rollback, so nothing is retired blindly: the row
+    // still binds the previous grant, no retirement intent names it, and the unbound new grant
+    // stands as a durable intent for binding-aware settlement.
+    const [integration] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integrationId));
+    expect(integration?.metadata).toMatchObject({ workflowGrantId: previousGrantId });
+    await expect(
+      db.query.bitbucket_grant_retirement_intents.findFirst({
+        where: eq(bitbucket_grant_retirement_intents.grant_id, previousGrantId),
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      db.query.bitbucket_grant_retirement_intents.findFirst({
+        where: eq(bitbucket_grant_retirement_intents.grant_id, createdGrantId),
+      })
+    ).resolves.toMatchObject({ grant_id: createdGrantId });
   });
 
   it('rolls back credential, cache, invalidation, and audit when rotation audit writing fails', async () => {

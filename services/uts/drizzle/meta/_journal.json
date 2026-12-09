@@ -460,8 +460,15 @@
     {
       "idx": 65,
       "version": "7",
-      "when": 1796834262270,
-      "tag": "0065_revocation_stamp_and_operator_audit",
+      "when": 1796853204530,
+      "tag": "0065_email_code_turnstile_passed",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796853204531,
+      "tag": "0066_revocation_stamp_and_operator_audit",
       "breakpoints": true
     }
   ]

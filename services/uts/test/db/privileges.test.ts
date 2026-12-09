@@ -1039,6 +1039,7 @@ describe('relation privileges', () => {
           'binder_hash',
           'return_to',
           'expires_at',
+          'turnstile_passed',
         ],
         sign_in_methods: [
           'account_id',

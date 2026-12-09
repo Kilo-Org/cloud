@@ -169,6 +169,7 @@ export type AllocationEvent =
       /** Distinguishes idle expiry from a caller-requested stop with the same reason. */
       trigger?: 'idle-heartbeat';
     }
+  | { type: 'resume-verified-stop'; at: number; allocationId: string; providerRef: string }
   | {
       type: 'stop-result';
       at: number;
@@ -495,6 +496,22 @@ export function reduceAllocation(
         return { state, effects: NO_EFFECTS };
       }
       return enterStopping(state, event.at, timers, event.reason);
+    }
+
+    case 'resume-verified-stop': {
+      if (state.kind !== 'stopped' || state.unconfirmedProviderRef !== event.providerRef)
+        return { state, effects: NO_EFFECTS };
+      return enterStopping(
+        {
+          ...state,
+          allocationId: event.allocationId,
+          providerRef: event.providerRef,
+          unconfirmedProviderRef: null,
+        },
+        event.at,
+        timers,
+        'sandbox_stopped'
+      );
     }
 
     case 'stop-result': {

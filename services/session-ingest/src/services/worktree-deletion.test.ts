@@ -81,6 +81,7 @@ function worktree(values: Partial<CloudAgentWorktree> = {}): CloudAgentWorktree 
     closed_session_ids: [],
     tab_order: [],
     last_activity_at: null,
+    session_manifest: [],
     ...values,
   };
 }
@@ -715,7 +716,9 @@ describe('durable worktree deletion journal', () => {
 
       // The refresh is held, yet delivery is already registered.
       expect(cacheCalls).toBe(2);
-      expect(f.notifications).toHaveLength(1);
+      // The deletion event is registered before the held refresh settles; the derived
+      // workspace.updated can land in the same batch.
+      expect(f.notifications.map(row => row.event.type)).toContain('session.deleted');
       expect(f.pendingNotifications).toHaveLength(1);
 
       refresh.resolve(undefined);
@@ -1399,7 +1402,7 @@ describe('durable worktree deletion journal', () => {
     expect(f.events).not.toContain('deleteRows');
   });
 
-  it('denies lost or soft-deleted organization membership on completed tombstone retries', async () => {
+  it('replays a completed tombstone without live membership but denies a new deletion', async () => {
     const f = database(0);
     f.worktrees[0] = worktree({
       organization_id: organizationId,
@@ -1409,6 +1412,15 @@ describe('durable worktree deletion journal', () => {
       deleted_session_ids: [kiloId(0)],
     });
     f.denyMembership();
+    // The journal was authorized when it started; a membership that ended since then must not
+    // stop the tombstone replay.
+    await expect(beginWorktreeDeletion(env, { ...params, organizationId })).resolves.toMatchObject({
+      completed: true,
+    });
+    expect(mocks.ingest).not.toHaveBeenCalled();
+
+    // A workspace whose journal never started is a new action and still needs live membership.
+    f.worktrees[0] = worktree({ organization_id: organizationId });
     await expect(beginWorktreeDeletion(env, { ...params, organizationId })).rejects.toThrow(
       'access_denied'
     );

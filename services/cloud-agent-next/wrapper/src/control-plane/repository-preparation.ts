@@ -128,6 +128,7 @@ export type CloneInput = {
   branchMode?: ControlPlaneRouteSpec['branchMode'];
   git: RepositoryGit | undefined;
   directory: string;
+  cloneCwd?: string;
   env: Record<string, string>;
   redact: (text: string) => string;
   signal: AbortSignal;
@@ -163,11 +164,15 @@ export type RepositoryPreparation = {
     signal: AbortSignal
   ) => Promise<ExecResult>;
   cloneRepository: (input: CloneInput) => Promise<void>;
-  runSetupCommands: (input: SetupCommandsInput) => Promise<ControlPlaneCommandFailure[]>;
+  runSetupCommands: (
+    input: SetupCommandsInput,
+    execute?: RunSetupCommand
+  ) => Promise<ControlPlaneCommandFailure[]>;
   headCommit: (
     directory: string,
     env: Record<string, string>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    execute?: RepositoryPreparationDeps['runGit']
   ) => Promise<string>;
 };
 
@@ -239,6 +244,7 @@ export function createRepositoryPreparation(
             directory,
           ],
           {
+            cwd: input.cloneCwd,
             env,
             inheritEnv: false,
             signal,
@@ -299,7 +305,8 @@ export function createRepositoryPreparation(
   }
 
   async function runSetupCommands(
-    input: SetupCommandsInput
+    input: SetupCommandsInput,
+    execute = runSetup
   ): Promise<ControlPlaneCommandFailure[]> {
     const { commands, kind, directory, env, redact, signal, onEvent, logContext } = input;
     const label = SETUP_COMMAND_LABEL[kind];
@@ -342,7 +349,7 @@ export function createRepositoryPreparation(
         }
       );
       const startedAt = Date.now();
-      const result = await runSetup(command, directory, env, output.onOutput, signal);
+      const result = await execute(command, directory, env, output.onOutput, signal);
       signal.throwIfAborted();
       output.flush();
       const elapsedMs = result.elapsedMs ?? Date.now() - startedAt;
@@ -397,10 +404,11 @@ export function createRepositoryPreparation(
   async function headCommit(
     directory: string,
     env: Record<string, string>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    execute = runGit
   ): Promise<string> {
     signal.throwIfAborted();
-    const result = await runGit(['rev-parse', 'HEAD'], {
+    const result = await execute(['rev-parse', 'HEAD'], {
       cwd: directory,
       env,
       inheritEnv: false,

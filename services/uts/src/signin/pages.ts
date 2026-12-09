@@ -1121,7 +1121,8 @@ export function confirmAppPage(
   redirectUri: string,
   scopes: readonly string[] = [],
   selected?: { organizationId: string; binding: string; allowDenial?: boolean },
-  confirmation?: string
+  confirmation?: string,
+  organizationId?: string
 ): Response {
   const access =
     scopes.length === 0
@@ -1130,9 +1131,11 @@ export function confirmAppPage(
           .map(scope => `<li><code>${escapeHtml(scope)}</code></li>`)
           .join('')}</ul>\n`;
   const organization =
-    selected === undefined
-      ? ''
-      : `<p>Selected organization: <code>${escapeHtml(selected.organizationId)}</code></p>`;
+    selected !== undefined
+      ? `<p>Selected organization: <code>${escapeHtml(selected.organizationId)}</code></p>`
+      : organizationId === undefined
+        ? ''
+        : `<p>Organization: <code>${escapeHtml(organizationId)}</code></p>`;
   const response = page(
     'Continue to the app',
     'confirm-app',
@@ -1289,6 +1292,8 @@ export type ConsentView = {
   redirectUri: string;
   rpId: string;
   confirmation?: string;
+  /** The browser session this page rendered for: its passkey step-up must name it. */
+  sessionId: string;
   /**
    * `ask`: the first view. `untick`: the form came back without every box ticked. `gate`: the
    * session's sign-in is older than 10 minutes, so allowing needs a passkey check first.
@@ -1375,7 +1380,7 @@ export function consentPage(view: ConsentView): Response {
 <dt>Registered at</dt><dd><code>${escapeHtml(view.clientId)}</code></dd>${org}
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>
 </dl>
-<form method="post" id="consent-form">
+<form method="post" id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
 ${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${consentBoxes(view.lines, view.checkedScopes)}
 <div class="actions">
 <button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${initialNeedsStepUp ? 'Allow with passkey' : 'Allow'}</button>
@@ -1418,7 +1423,8 @@ export function appsPage(
   message: string | null,
   status = 200,
   account?: { accountId: string; primaryEmail: string },
-  actionPath: string = UTS_APPS_PAGE_PATH
+  actionPath: string = UTS_APPS_PAGE_PATH,
+  nextPath: string | null = null
 ): Response {
   const notice =
     message === null ? '' : `<p class="notice" role="status">${escapeHtml(message)}</p>\n`;
@@ -1449,12 +1455,14 @@ ${expected}<button type="submit">Withdraw access</button>
 </li>`;
     })
     .join('\n');
+  const older =
+    nextPath === null ? '' : `\n<p><a href="${escapeHtml(nextPath)}">Older apps</a></p>`;
   const body =
     apps.length === 0
       ? '<p>No app has access to your Kilo account.</p>'
       : `<p>These apps can act for you within the access you allowed. Withdrawing ends their access within a minute.</p>
 <ul class="app-list" role="list">
 ${items}
-</ul>`;
+</ul>${older}`;
   return page('Apps with access', 'apps', `${notice}${identity}${body}`, status);
 }

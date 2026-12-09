@@ -129,6 +129,7 @@ export async function ssoConnectionCard(
  */
 export async function ssoDispatchOf(sso: SsoAuthority, domain: string): Promise<SsoDispatch> {
   const authority = await ssoAuthorityForDomain(sso, domain);
+  if (authority.kind === 'unavailable') return 'unavailable';
   if (authority.kind !== 'ok') return 'none';
   return authority.enforcement === 'required' ? 'sso' : 'optional';
 }

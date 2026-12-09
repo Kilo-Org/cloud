@@ -63,6 +63,9 @@ type SandboxUnit = {
   sandboxId: string;
   env: Record<string, string>;
   provider: Pick<ProviderAdapter, 'launch' | 'environmentSnapshots'>;
+  operations: { tail: Promise<unknown> };
+  workspaceSpec: () => null;
+  workspaceStopFlight: null;
   readAllocation: () => Promise<{ kind: string; allocationId: string }>;
   stopRef: () => Promise<{ confirmed: boolean; errorName: string; cause: string }>;
   startSnapshotRetry: (
@@ -81,6 +84,9 @@ function unit(launch: ProviderAdapter['launch']) {
   sandbox.sandboxId = SANDBOX_ID;
   sandbox.env = {};
   sandbox.provider = { launch };
+  sandbox.operations = { tail: Promise.resolve() };
+  sandbox.workspaceSpec = () => null;
+  sandbox.workspaceStopFlight = null;
   sandbox.readAllocation = async () => ({ kind: 'creating', allocationId: ALLOCATION_ID });
   sandbox.stopRef = vi.fn(async () => ({
     confirmed: true,
@@ -355,29 +361,13 @@ describe('SandboxControlV2 snapshot start diagnostics', () => {
     ]);
   });
 
-  it('does not stop or relaunch an allocation owned by a connected wrapper', async () => {
-    const fields = vi.spyOn(logger, 'withFields');
-    const launch = vi.fn(async () => {
-      throw new TypeError('provider rejected start');
-    });
+  it('does not dispatch a launch or stop when the wrapper is already connected', async () => {
+    const launch = vi.fn<ProviderAdapter['launch']>();
     const sandbox = unit(launch);
     sandbox.readAllocation = async () => ({ kind: 'connected', allocationId: ALLOCATION_ID });
     await expect(sandbox.launchWithSnapshotRetry(input)).resolves.toMatchObject({ owned: true });
     expect(sandbox.stopRef).not.toHaveBeenCalled();
-    expect(launch).toHaveBeenCalledTimes(1);
-    expect(
-      fields.mock.calls
-        .map(([record]) => record)
-        .filter(record => record.diagnosticEvent === 'snapshot_launch_failed')
-    ).toEqual([
-      expect.objectContaining({
-        failureStage: 'allocation_owned',
-        reason: 'allocation_owned',
-        errorName: 'TypeError',
-        cause: 'provider_rejected_start',
-        attempt: 1,
-      }),
-    ]);
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it('keeps the same snapshot and gives the bounded second attempt its own deadline', async () => {

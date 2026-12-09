@@ -36,7 +36,7 @@ import {
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../../subjects/selected-sso';
-import { declaresDeviceGrant } from '../../third-party/store';
+import { allowsRefreshGrant, declaresDeviceGrant } from '../../third-party/store';
 import { base64url } from '../../token/credentials';
 import { accessTokenLifetimeSeconds } from '../../token/mint';
 import { bytes, col, requireInputs } from '../identity-settlement';
@@ -419,6 +419,7 @@ async function exchangeThirdPartyDeviceCode(
       connection: familyTable.selectedSsoConnection,
       organization: familyTable.selectedSsoOrganization,
       activation: thirdPartyConsents.selectedSsoActivation,
+      refreshToken: allowsRefreshGrant,
     })
     .from(familyTable)
     .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, familyTable.clientId))
@@ -497,7 +498,9 @@ async function exchangeThirdPartyDeviceCode(
     .update(code)
     .set({ status: 'consumed', consumedAt: now, grantId: id })
     .where(eq(code.id, id));
-  const deadline = await createThirdPartyRefresh(tx, id, refreshTokenHash);
+  const deadline = family.refreshToken
+    ? await createThirdPartyRefresh(tx, id, refreshTokenHash)
+    : null;
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
   await writeSignInAudit(
     tx,
@@ -534,6 +537,6 @@ async function exchangeThirdPartyDeviceCode(
     amr,
     tokenIds,
     scopes: chosen.scopes,
-    refreshExpiresAt: new Date(deadline),
+    refreshExpiresAt: deadline === null ? null : new Date(deadline),
   };
 }

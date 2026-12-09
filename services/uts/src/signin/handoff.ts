@@ -527,7 +527,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.redirectUri,
           pending.scopes,
           selected,
-          confirmation
+          confirmation,
+          approval.orgId ?? undefined
         ),
       };
     }
@@ -545,7 +546,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.redirectUri,
           pending.scopes,
           undefined,
-          confirmation
+          confirmation,
+          approval.orgId ?? undefined
         ),
       };
     }

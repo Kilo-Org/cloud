@@ -58,7 +58,7 @@ export async function selectedOrgMcpGrantIsCurrent(
     .from(family)
     .innerJoin(client, eq(client.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
-    .innerJoin(token, eq(token.familyId, family.id))
+    .leftJoin(token, eq(token.familyId, family.id))
     .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
     .where(
       and(
@@ -68,7 +68,8 @@ export async function selectedOrgMcpGrantIsCurrent(
         eq(family.orgId, orgId),
         eq(family.scopes, scopes),
         eq(family.status, 'active'),
-        sql`now() < least(${family.expiresAt}, ${token.idleExpiresAt})`,
+        sql`now() < ${family.expiresAt}`,
+        sql`(${token.familyId} is null or now() < ${token.idleExpiresAt})`,
         eq(client.status, 'active'),
         eq(consent.status, 'active'),
         eq(consent.accountId, accountId),

@@ -245,7 +245,13 @@ describe('browser sessions', () => {
     const session = await browserSession(accountId);
     const other = await browserSession(accountId);
     const { userCodeHash, deviceCodeId } = await deviceCode();
-    const entry = { userCodeHash, deviceCodeId, sessionTokenHash: session.hash, clientIp: null };
+    const entry = {
+      userCodeHash,
+      deviceCodeId,
+      sessionTokenHash: session.hash,
+      clientIp: null,
+      rpId: RP_ID,
+    };
     expect(await signIn.readDeviceCode(entry)).toMatchObject({ outcome: 'pending' });
 
     const feed = await signIn.endSession(environment, session.hash);
@@ -656,7 +662,11 @@ describe('passkey step-up', () => {
   it('needs a passkey of the account and records a 10-minute gate step-up of the session', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId, 30);
-    expect((await challenge('step_up', session.hash)).result).toEqual({ outcome: 'no_passkey' });
+    expect((await challenge('step_up', session.hash)).result).toEqual({
+      outcome: 'no_passkey',
+      recent: false,
+      sso: false,
+    });
     const passkey = await storedPasskey(accountId, 1);
     const { hash, result } = await challenge('step_up', session.hash);
     expect(result).toMatchObject({ outcome: 'created', registration: null });
@@ -912,6 +922,7 @@ async function enterWrongCodes(sessionHash: Buffer, clientIp: string, count: num
       userCodeHash: randomBytes(32),
       sessionTokenHash: sessionHash,
       clientIp,
+      rpId: RP_ID,
     });
     expect(read.outcome).toBe('unknown_code');
   }
@@ -1010,7 +1021,7 @@ describe('device grant', () => {
     const second = await browserSession(accountId);
     const { userCodeHash, deviceCodeId } = await deviceCode();
     const read = (sessionHash: Buffer, clientIp: string | null = ownNetwork()(1)) =>
-      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: sessionHash, clientIp });
+      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: sessionHash, clientIp, rpId: RP_ID });
     expect(await read(randomBytes(32))).toEqual({ outcome: 'no_session' });
     expect(await read(first.hash)).toMatchObject({
       outcome: 'pending',
@@ -1028,6 +1039,7 @@ describe('device grant', () => {
       userCodeHash: randomBytes(32),
       sessionTokenHash: second.hash,
       clientIp: null,
+      rpId: RP_ID,
     });
     expect(withoutAddress.outcome).toBe('unknown_code');
     const third = await browserSession(accountId);
@@ -1056,6 +1068,36 @@ describe('device grant', () => {
     expect((await read(third.hash)).outcome).toBe('pending');
   });
 
+  it('names the session state the approval decision will check', async () => {
+    const accountId = await insertAccount(owner);
+    const fresh = await browserSession(accountId, 2);
+    const stale = await browserSession(accountId, 30);
+    const other = await browserSession(accountId, 2);
+    const { userCodeHash } = await deviceCode();
+    const read = (session: { hash: Buffer }, rpId = RP_ID) =>
+      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: session.hash, clientIp: null, rpId });
+    expect(await read(fresh)).toMatchObject({
+      outcome: 'pending',
+      recent: true,
+      sso: false,
+      hasPasskey: false,
+      hasFreshStepUp: false,
+    });
+    expect(await read(stale)).toMatchObject({ outcome: 'pending', recent: false, sso: false });
+    // The passkey counts only for the relying party the approval page was rendered for.
+    const passkey = await storedPasskey(accountId);
+    expect(await read(stale)).toMatchObject({ hasPasskey: true });
+    expect(await read(stale, 'another.example')).toMatchObject({ hasPasskey: false });
+    // A gate step-up of this session counts; another session's does not.
+    await owner.query(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')`,
+      [accountId, stale.id, passkey.id]
+    );
+    expect(await read(stale)).toMatchObject({ hasFreshStepUp: true });
+    expect(await read(other)).toMatchObject({ hasFreshStepUp: false });
+  });
+
   it('allows a client network 30 wrong codes per hour over all its accounts', async () => {
     const host = ownNetwork();
     const { userCodeHash } = await deviceCode();
@@ -1066,7 +1108,7 @@ describe('device grant', () => {
     }
     const fresh = await browserSession(await insertAccount(owner));
     const read = (clientIp: string) =>
-      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: fresh.hash, clientIp });
+      signIn.readDeviceCode({ userCodeHash, sessionTokenHash: fresh.hash, clientIp, rpId: RP_ID });
     expect((await read(host(200))).outcome).toBe('too_many_attempts');
     expect((await read(ownNetwork()(200))).outcome).toBe('pending');
     const counted = await owner.query<{ network: string; failures: number }>(
@@ -1111,10 +1153,13 @@ describe('device grant', () => {
         `INSERT INTO uts.${counter.table} (${counter.key}, failures, window_started_at) VALUES ($1, $2, now())`,
         [counter.id, counter.max - 1]
       );
-      expect(
-        (await signIn.readDeviceCode({ userCodeHash, sessionTokenHash: first.hash, clientIp }))
-          .outcome
-      ).toBe('pending');
+      const firstLookup = await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash: first.hash,
+        clientIp,
+        rpId: RP_ID,
+      });
+      expect(firstLookup.outcome).toBe('pending');
 
       const blocker = await db.connectAsOwner();
       const {
@@ -1132,6 +1177,7 @@ describe('device grant', () => {
             userCodeHash: randomBytes(32),
             sessionTokenHash: index === 0 ? first.hash : second.hash,
             clientIp,
+            rpId: RP_ID,
           })
         )
       );

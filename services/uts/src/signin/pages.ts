@@ -790,10 +790,14 @@ export function deviceCodeEntryPage(message: string | null, handoff: string | nu
 
 /**
  * A device sign-in waiting for the user (RFC 8628 section 5.4): what asks, from where. `source`
- * goes back with the decision: a code from a link needs a passkey check to approve, so the page
- * tells a user without a passkey to type the code on the plain device page instead, and a browser
- * that cannot use the relying party's passkeys here does not offer to approve it (design 5.14).
- * A typed code needs a passkey check only when the sign-in is older than 10 minutes.
+ * goes back with the decision: a code from a link needs a passkey check to approve, and a typed
+ * code needs one when the sign-in is older than 10 minutes.
+ *
+ * An approval that needs a check the session cannot pass renders `#device-no-passkey-notice`
+ * with the one recovery that can: typing the code instead for a fresh link page, SSO or a new
+ * sign-in otherwise. The page also renders it hidden for a session that can approve now, so the
+ * script can show it when a passkey is removed or the sign-in ages past 10 minutes before the
+ * press. `ssoAvailable` is whether this deployment can start SSO at all.
  */
 export function deviceApprovalPage(
   userCode: string,
@@ -802,6 +806,7 @@ export function deviceApprovalPage(
   device: PendingDevice,
   rpId: string,
   approvalSession: string,
+  ssoAvailable: boolean,
   thirdParty?: {
     deviceCodeId: string;
     page: string;
@@ -821,25 +826,67 @@ export function deviceApprovalPage(
     thirdParty !== undefined &&
     !thirdParty.picker.allowPersonal &&
     thirdParty.picker.organizations.length === 0;
+  // The decision passes a typed code on a session signed in within 10 minutes, and any code on a
+  // fresh gate step-up, so only a session with neither needs a passkey of its own.
+  const noPasskeyBlocked =
+    !noEligibleOrganization &&
+    (source === 'link' || !device.recent) &&
+    !device.hasFreshStepUp &&
+    !device.hasPasskey;
+  const noPasskeyMode =
+    source === 'link' && device.recent
+      ? 'type_code'
+      : device.sso && ssoAvailable
+        ? 'sso'
+        : 'sign_in';
+  const accountEmail = escapeHtml(device.accountEmail);
+  const noPasskeyBody =
+    noPasskeyMode === 'type_code'
+      ? `Approving a link for ${accountEmail} requires a passkey. Type the code from your device instead.`
+      : noPasskeyMode === 'sso'
+        ? `Approving requires a passkey or a recent sign-in. Continue with SSO for ${accountEmail}, then type the code from your device.`
+        : `Approving requires a passkey or a recent sign-in. Sign in again as ${accountEmail}, then type the code from your device.`;
+  const escapedApprovalSession = escapeHtml(approvalSession);
   const scopes =
     thirdParty === undefined || noEligibleOrganization
       ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
       : '';
   const linkNotice =
-    source === 'link'
-      ? `\n<p>This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
+    source === 'link' && !noPasskeyBlocked
+      ? `\n<p id="device-link-notice">This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
       : '';
-  const approve = noEligibleOrganization
-    ? ''
-    : `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
+  const approve =
+    noEligibleOrganization || noPasskeyBlocked
+      ? ''
+      : `<button type="button" id="device-approve"${source === 'link' ? ' data-passkey' : ''}>Approve</button>`;
   const noOrganization = noEligibleOrganization
     ? `<p class="notice notice-warning" id="device-no-organization">Your account has no organization this app can use. Deny this request, or sign in with another account.</p>`
     : '';
-  const escapedApprovalSession = escapeHtml(approvalSession);
+  const noPasskeyNotice = noEligibleOrganization
+    ? ''
+    : `<div class="notice notice-error stack" id="device-no-passkey-notice" role="alert" data-account-email="${accountEmail}"${noPasskeyBlocked ? '' : ' hidden'}>
+<p><strong>This account has no passkey.</strong></p>
+<p id="device-no-passkey-body">${escapeHtml(noPasskeyBody)}</p>
+<a class="button" id="device-no-passkey-type-code" href="${UTS_DEVICE_VERIFICATION_PATH}"${noPasskeyMode === 'type_code' ? '' : ' hidden'}>Type the code instead</a>
+${
+  device.sso && ssoAvailable
+    ? `<form method="post" action="${UTS_SSO_START_PATH}" id="device-no-passkey-sso-form"${noPasskeyMode === 'sso' ? '' : ' hidden'}>
+<input type="hidden" name="email" value="${accountEmail}">
+<input type="hidden" name="return_to" value="${UTS_DEVICE_VERIFICATION_PATH}">
+<button type="submit" id="device-no-passkey-sso">Continue with SSO</button>
+</form>
+`
+    : ''
+}<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-no-passkey-sign-in-form"${noPasskeyMode === 'sign_in' ? '' : ' hidden'}>
+<input type="hidden" name="approval_session" value="${escapedApprovalSession}">
+<button type="submit" id="device-no-passkey-sign-in">Sign in again</button>
+</form>
+</div>
+`;
   return render(
     'Approve a device sign-in',
     'device-approval',
-    `<p class="notice notice-warning">${
+    `${noPasskeyNotice}<p class="notice notice-warning">${
       thirdParty === undefined
         ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
         : 'Only approve if you started this sign-in yourself on another device'
@@ -878,16 +925,20 @@ ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>
 </div>`,
     200,
-    {
-      rpId,
-      unavailable:
-        source === 'link'
-          ? 'This browser cannot use your passkey on this page, so it cannot approve a code that came in a link. Type the code from your device instead.'
-          : 'This browser cannot use your passkey on this page, and a typed code needs one when you signed in more than 10 minutes ago. Sign in again in a private window, then type the code from your device.',
-    },
+    noPasskeyBlocked
+      ? null
+      : {
+          rpId,
+          unavailable:
+            source === 'link'
+              ? 'This browser cannot use your passkey on this page, so it cannot approve a code that came in a link. Type the code from your device instead.'
+              : 'This browser cannot use your passkey on this page, and a typed code needs one when you signed in more than 10 minutes ago. Sign in again in a private window, then type the code from your device.',
+        },
     false,
     null,
-    'Approving or denying a device needs JavaScript.'
+    noPasskeyBlocked
+      ? 'Denying a device needs JavaScript.'
+      : 'Approving or denying a device needs JavaScript.'
   );
 }
 

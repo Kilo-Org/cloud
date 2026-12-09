@@ -501,6 +501,19 @@ describe('passkey ceremonies', () => {
     expect(await errorOf(response)).toBe('limit_reached');
   });
 
+  it('names the session state of a step-up for an account without a passkey', async () => {
+    const store = fakeSignIn({
+      createChallenge: async () => ({ outcome: 'no_passkey', recent: false, sso: true }),
+    });
+    const response = await handlePasskeyOptions(
+      pageJson('/signin/passkey/options', { ceremony: 'step_up' }, { cookie: COOKIE }),
+      store.deps
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'no_passkey', recent: false, sso: true });
+    expect(store.calls[0].method).toBe('createChallenge');
+  });
+
   it('refuse an assertion whose signature does not verify, and record the refusal', async () => {
     const challenge = randomCredential();
     const clientData = Buffer.from(
@@ -731,6 +744,10 @@ describe('device verification page', () => {
     userAgent: '<script>alert(1)</script>',
     country: 'DE',
     city: 'Berlin',
+    recent: true,
+    sso: false,
+    hasPasskey: true,
+    hasFreshStepUp: false,
   } satisfies DeviceCodeRead;
   const approvalPage = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
     const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
@@ -784,6 +801,7 @@ describe('device verification page', () => {
     userCodeHash: z.instanceof(Uint8Array),
     sessionTokenHash: z.instanceof(Uint8Array),
     clientIp: z.string().nullable(),
+    rpId: z.string(),
   });
 
   const CONTINUATION =
@@ -969,10 +987,31 @@ describe('device verification page', () => {
     expect(html).not.toContain('<script>alert');
     expect(store.calls.map(call => call.method)).toEqual(['readDeviceCode']);
     expect(EntryInputSchema.parse(store.calls[0].input[0]).clientIp).toBe('198.51.100.7');
+    expect(EntryInputSchema.parse(store.calls[0].input[0]).rpId).toBe(config.relyingParty.rpId);
     // The page after a lookup ends the tab's code (src/signin/script.ts) and carries the proof of
     // the source it showed for this code in the page itself; no session cookie is set here.
     expect(html).toContain('data-page="device-approval"');
     expect(response.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('explains a session that cannot approve, and offers the sign-in that can', async () => {
+    const store = fakeSignIn({
+      readDeviceCode: async () => ({ ...pendingDevice, recent: false, hasPasskey: false }),
+    });
+    const html = await (
+      await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    expect(html).toContain('id="device-no-passkey-notice"');
+    expect(html).toContain(
+      'Approving requires a passkey or a recent sign-in. Sign in again as issuer-account@example.test, then type the code from your device.'
+    );
+    expect(html).toContain('id="device-no-passkey-sign-in"');
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-link-notice"');
+    expect(html).toContain('Denying a device needs JavaScript.');
   });
 
   it('treats a code that differs from the linked one, or with no link, as typed', async () => {

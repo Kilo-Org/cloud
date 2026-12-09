@@ -151,7 +151,9 @@ export async function createChallenge(tx: UtsDb, input: ChallengeInput): Promise
     .filter(key => key.rpId === input.rpId)
     .map(({ credentialId, transports }) => ({ credentialId, transports }));
   if (input.ceremony === 'step_up') {
-    if (passkeys.length === 0) return { outcome: 'no_passkey' };
+    if (passkeys.length === 0) {
+      return { outcome: 'no_passkey', recent: live.recent, sso: live.ssoConnectionId !== null };
+    }
     await insertChallenge(tx, input, live.accountId, live.id, null);
     return { outcome: 'created', registration: null, passkeys };
   }

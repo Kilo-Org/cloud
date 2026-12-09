@@ -210,6 +210,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
       userCodeHash: await userCodeHash(key, normalized),
       sessionTokenHash: await sha256(cookie),
       clientIp: requestNetwork(request).clientIp,
+      rpId: deps.config.relyingParty.rpId,
     };
     const read = await deps.signIn(store => store.readDeviceCode(entry));
     switch (read.outcome) {
@@ -223,6 +224,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read,
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
+          deps.methods.settings.sso.status === 'on',
           undefined,
           await firstPartyApprovalBinding(key, {
             cookie,
@@ -276,6 +278,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read,
           deps.config.relyingParty.rpId,
           await approvalSession(cookie),
+          deps.methods.settings.sso.status === 'on',
           {
             deviceCodeId: read.deviceCodeId,
             page,

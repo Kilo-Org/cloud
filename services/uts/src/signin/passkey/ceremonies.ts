@@ -114,7 +114,6 @@ type Refusal =
   | 'gate_required'
   | 'already_registered'
   | 'limit_reached'
-  | 'no_passkey'
   | 'account_inactive'
   | 'account_managed_by_web'
   | 'sso_required'
@@ -129,7 +128,6 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
   gate_required: 403,
   already_registered: 409,
   limit_reached: 409,
-  no_passkey: 409,
   account_inactive: 403,
   account_managed_by_web: 409,
   // The account's address is in a domain whose org requires SSO (design 5.2).
@@ -198,6 +196,11 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
           ceremony === 'registration' ? crypto.getRandomValues(new Uint8Array(32)) : null,
       })
     );
+    // A step-up for an account without a passkey names the session that could still approve,
+    // so the device page offers the sign-in instead. Every other refusal stays reason-only.
+    if (created.outcome === 'no_passkey') {
+      return jsonResponse({ error: 'no_passkey', recent: created.recent, sso: created.sso }, 409);
+    }
     if (created.outcome !== 'created') return refused(created.outcome);
     if (ceremony === 'registration') {
       if (created.registration === null) throw new Error('a registration challenge without a user');

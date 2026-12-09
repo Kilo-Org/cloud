@@ -11,6 +11,7 @@ import {
   emailLinkLandingPage,
   emailRecoveryPage,
   messagePage,
+  passkeyStepUpPage,
   passkeysPage,
   signInPage,
   signUpCardPage,
@@ -595,17 +596,26 @@ const device: PendingDevice = {
   userAgent: null,
   country: null,
   city: null,
+  recent: true,
+  sso: false,
+  hasPasskey: true,
+  hasFreshStepUp: false,
 };
 const APPROVAL_SESSION = 'a'.repeat(43);
 const APPROVAL_BINDING = 'b'.repeat(43);
-const approval = (source: UserCodeSource) =>
+const approval = (
+  source: UserCodeSource,
+  overrides: Partial<PendingDevice> = {},
+  ssoAvailable = false
+) =>
   deviceApprovalPage(
     'ABCD-EFGH',
     source,
     'Kilo',
-    device,
+    { ...device, ...overrides },
     RP_ID,
     APPROVAL_SESSION,
+    ssoAvailable,
     undefined,
     APPROVAL_BINDING
   );
@@ -944,6 +954,126 @@ describe('device approval on the issuer host', () => {
     expect(page.element('device-approve').disabled).toBe(false);
     expect(page.element('device-deny').disabled).toBe(false);
   });
+
+  it('explains a passkey the step-up could not find, and offers typing the code instead', async () => {
+    const page = await load(approval('link'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: true, sso: false } },
+        ],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe('');
+    expect(page.element('device-no-passkey-notice').hidden).toBe(false);
+    expect(page.element('device-no-passkey-body').textContent).toBe(
+      'Approving a link for user@example.test requires a passkey. Type the code from your device instead.'
+    );
+    expect(page.element('device-no-passkey-type-code').hidden).toBe(false);
+    expect(page.element('device-no-passkey-sign-in-form').hidden).toBe(true);
+    expect(page.element('device-link-notice').hidden).toBe(true);
+    expect(page.focused()).toBe('device-no-passkey-type-code');
+    // Approve cannot succeed and stays out; Deny and sign-out still work.
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+    expect(page.element('device-sign-out').disabled).toBe(false);
+  });
+
+  it('offers SSO to an SSO session the step-up found without a passkey', async () => {
+    const page = await load(approval('typed', { sso: true }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: true } },
+        ],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('device-no-passkey-body').textContent).toBe(
+      'Approving requires a passkey or a recent sign-in. Continue with SSO for user@example.test, then type the code from your device.'
+    );
+    expect(page.element('device-no-passkey-sso-form').hidden).toBe(false);
+    expect(page.element('device-no-passkey-sign-in-form').hidden).toBe(true);
+    expect(page.element('device-no-passkey-type-code').hidden).toBe(true);
+    expect(page.focused()).toBe('device-no-passkey-sso');
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+
+  it('offers a new sign-in when SSO cannot start on this page', async () => {
+    // The refusal names SSO, but the page was rendered without it, so only a new sign-in helps.
+    const page = await load(approval('typed', { sso: true }), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: true } },
+        ],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('device-no-passkey-body').textContent).toBe(
+      'Approving requires a passkey or a recent sign-in. Sign in again as user@example.test, then type the code from your device.'
+    );
+    expect(page.element('device-no-passkey-sign-in-form').hidden).toBe(false);
+    expect(page.focused()).toBe('device-no-passkey-sign-in');
+  });
+
+  it('assumes a link page is fresh when the refusal names no state, and says why in the status when the page is older', async () => {
+    const html = await approval('link').text();
+    // A page of an older deployment has no notice: the script says the same in plain words.
+    const older = new Response(
+      html.replace(/<div[^>]*id="device-no-passkey-notice"[\s\S]*?<\/div>\n/, '')
+    );
+    const page = await load(older, {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [{ status: 409, data: { error: 'no_passkey' } }],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe(
+      'Approving a link requires a passkey. Type the code from your device instead.'
+    );
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+
+  it('keeps Approve out and the recovery usable across a restored page', async () => {
+    const page = await load(approval('typed', { recent: false }), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+        ],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('device-approve').disabled).toBe(true);
+    await page.pageShow();
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+    expect(page.element('device-no-passkey-sign-in').disabled).toBe(false);
+    // The recovery form leaves the page under the same guard as a decision: its post disables
+    // every control once, and a second submit starts nothing.
+    expect(
+      (await page.submitForm('device-no-passkey-sign-in-form', 'device-no-passkey-sign-in'))
+        .defaultPrevented
+    ).toBe(false);
+    for (const id of ['device-approve', 'device-deny', 'device-sign-out']) {
+      expect(page.element(id).disabled).toBe(true);
+    }
+    expect(page.element('device-no-passkey-sign-in').disabled).toBe(true);
+    expect(page.requests).toEqual([
+      { path: '/device/decision', body: expect.anything() },
+      { path: '/signin/passkey/options', body: { ceremony: 'step_up' } },
+    ]);
+  });
 });
 
 describe('passkey restoration', () => {
@@ -1127,6 +1257,55 @@ describe('one decision per form', () => {
     expect(page.element('consent-allow').disabled).toBe(false);
     expect(page.element('consent-deny').disabled).toBe(false);
     expect(page.element('status').textContent).toMatch(/^That did not work: /);
+  });
+
+  it('keeps Allow out and Deny usable when allowing finds no passkey', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+        ],
+      },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('status').textContent).toBe(
+      'This account has no passkey. Sign in again in a private window, then allow this app.'
+    );
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(false);
+    expect(page.focused()).toBe('consent-deny');
+    // A restored page releases Deny but never Allow.
+    await page.pageShow();
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(false);
+  });
+});
+
+describe('passkey step-up page', () => {
+  it('says an account without a passkey cannot verify, and keeps the button disabled', async () => {
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [
+            { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+          ],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.element('status').textContent).toBe(
+      'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
+    );
+    expect(page.element('passkey-step-up-button').disabled).toBe(true);
+    expect(page.element('passkey-step-up-failed').hidden).toBe(true);
   });
 });
 
@@ -1333,7 +1512,7 @@ describe('device code kept per tab', () => {
     expect(keptCode(second)).toBe('ZXWV-TSRQ');
     // The first tab's lookup answers the approval page there.
     await inTab(
-      deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION),
+      deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION, false),
       first
     );
     expect(first.has(KEY)).toBe(false);

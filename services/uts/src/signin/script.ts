@@ -121,9 +121,13 @@ const SCRIPT = `'use strict';
   };
   const failure = data => {
     const error = new Error(typeof data.error === 'string' ? data.error : 'failed');
-    // Only a verified \`sso_required\` names the address; every other refusal answers with its
-    // reason alone, so a payload without one changes nothing.
+    // Only a verified sso_required answer names the address; every other refusal answers with
+    // its reason alone, so a payload without one changes nothing.
     if (typeof data.email === 'string' && data.email !== '') error.email = data.email;
+    // Only an authenticated step_up refusal says whether the session is fresh or signed in
+    // through SSO; the device page picks the recovery that can approve with it.
+    if (typeof data.recent === 'boolean') error.recent = data.recent;
+    if (typeof data.sso === 'boolean') error.sso = data.sso;
     return error;
   };
 
@@ -522,16 +526,36 @@ const SCRIPT = `'use strict';
   const deviceControls = ['device-approve', 'device-deny', 'device-sign-out']
     .map(id => document.getElementById(id))
     .filter(element => element !== null);
+  // The no-passkey notice and the one recovery it shows: typing the code instead, SSO, or a new
+  // sign-in. They post while the notice is up, so they share the decision's in-flight guard.
+  const deviceNoPasskeyNotice = document.getElementById('device-no-passkey-notice');
+  const deviceNoPasskeyBody = document.getElementById('device-no-passkey-body');
+  const deviceNoPasskeyTypeCode = document.getElementById('device-no-passkey-type-code');
+  const deviceNoPasskeySsoForm = document.getElementById('device-no-passkey-sso-form');
+  const deviceNoPasskeySignInForm = document.getElementById('device-no-passkey-sign-in-form');
+  const deviceNoPasskeyButtons = [];
+  for (const form of [deviceNoPasskeySsoForm, deviceNoPasskeySignInForm]) {
+    if (!form) continue;
+    for (const button of form.querySelectorAll('button')) deviceNoPasskeyButtons.push(button);
+  }
+  const deviceLinkNotice = document.getElementById('device-link-notice');
+  const deviceApprove = document.getElementById('device-approve');
   const deviceActions = document.getElementById('device-actions');
   const signOutForm = document.getElementById('device-sign-out-form');
   let deviceDecided = false;
   let deviceInFlight = false;
+  // A session without a passkey cannot approve: Approve is gone for good, while Deny, sign out
+  // and the recovery stay usable.
+  let deviceNoPasskey = false;
   const deviceSet = disabled => {
     for (const element of deviceControls) element.disabled = disabled;
+    for (const element of deviceNoPasskeyButtons) element.disabled = disabled;
   };
   const deviceRelease = () => {
     deviceInFlight = false;
     if (!deviceDecided) deviceSet(false);
+    // Approve never comes back for a session without a passkey; every other control does.
+    if (deviceNoPasskey && deviceApprove) deviceApprove.disabled = true;
     if (deviceActions) deviceActions.setAttribute('aria-busy', 'false');
   };
   const deviceSettle = () => {
@@ -539,6 +563,50 @@ const SCRIPT = `'use strict';
     for (const element of deviceControls) element.dataset.decided = 'true';
   };
   onRestore(deviceRelease);
+
+  // The refusal that says the session cannot approve. The server's answer names whether it
+  // signed in within 10 minutes and through SSO; a page from an older deployment carries
+  // neither, so a link page assumes its own, and the notice's presence decides the rest.
+  const showNoPasskey = error => {
+    deviceNoPasskey = true;
+    status('');
+    if (deviceLinkNotice) deviceLinkNotice.hidden = true;
+    const code = document.getElementById('device-user-code');
+    const source = code === null ? null : code.dataset.codeSource;
+    const recent = typeof error.recent === 'boolean' ? error.recent : source === 'link';
+    const mode =
+      source === 'link' && recent
+        ? 'type_code'
+        : error.sso === true && deviceNoPasskeySsoForm
+          ? 'sso'
+          : 'sign_in';
+    const email =
+      deviceNoPasskeyNotice === null ? '' : deviceNoPasskeyNotice.dataset.accountEmail || '';
+    const address = email === '' ? '' : mode === 'sign_in' ? ' as ' + email : ' for ' + email;
+    const copy =
+      mode === 'type_code'
+        ? 'Approving a link' + address + ' requires a passkey. Type the code from your device instead.'
+        : mode === 'sso'
+          ? 'Approving requires a passkey or a recent sign-in. Continue with SSO' + address + ', then type the code from your device.'
+          : 'Approving requires a passkey or a recent sign-in. Sign in again' + address + ', then type the code from your device.';
+    if (deviceNoPasskeyTypeCode) deviceNoPasskeyTypeCode.hidden = mode !== 'type_code';
+    if (deviceNoPasskeySsoForm) deviceNoPasskeySsoForm.hidden = mode !== 'sso';
+    if (deviceNoPasskeySignInForm) deviceNoPasskeySignInForm.hidden = mode !== 'sign_in';
+    // A page from an older deployment may have no notice: it still says why, in plain words.
+    if (deviceNoPasskeyNotice === null) {
+      status(copy);
+      return;
+    }
+    if (deviceNoPasskeyBody) deviceNoPasskeyBody.textContent = copy;
+    deviceNoPasskeyNotice.hidden = false;
+    const target =
+      mode === 'type_code'
+        ? deviceNoPasskeyTypeCode
+        : document.getElementById(
+            mode === 'sso' ? 'device-no-passkey-sso' : 'device-no-passkey-sign-in'
+          );
+    if (target && typeof target.focus === 'function') target.focus();
+  };
 
   const deviceDecision = async (approve, source) => {
     if (deviceInFlight || deviceDecided) return;
@@ -554,6 +622,13 @@ const SCRIPT = `'use strict';
           : 'Device sign-in denied.'
       );
     } catch (error) {
+      // The passkey check found no passkey this session can approve with: the notice names the
+      // recovery, which does not need a retry of Approve.
+      if (error instanceof Error && error.message === 'no_passkey') {
+        showNoPasskey(error);
+        deviceRelease();
+        return;
+      }
       const settled = error instanceof Error && error.settled === true;
       if (error instanceof Error && error.message === UNAVAILABLE) {
         showUnavailable();
@@ -573,10 +648,12 @@ const SCRIPT = `'use strict';
     const element = document.getElementById(id);
     if (element) element.addEventListener('click', () => deviceDecision(approve, element));
   }
-  // Signing out ends the session the decision is made in, so it is the same guarded state: no
-  // decision starts while its post is in flight, and a restored page releases all three.
-  if (signOutForm) {
-    signOutForm.addEventListener('submit', event => {
+  // Signing out ends the session the decision is made in, and a recovery form leaves the page
+  // the same way: the decision's in-flight guard covers all three, so a double submit or a
+  // racing Deny starts nothing. A restored page releases every control (above).
+  for (const form of [signOutForm, deviceNoPasskeySsoForm, deviceNoPasskeySignInForm]) {
+    if (!form) continue;
+    form.addEventListener('submit', event => {
       if (deviceInFlight || deviceDecided) {
         event.preventDefault();
         return;
@@ -699,6 +776,14 @@ const SCRIPT = `'use strict';
           (error.message === 'session_mismatch' || error.message === 'no_session')
         ) {
           fail();
+          return;
+        }
+        // No passkey of this account: asking again cannot succeed, so the button stays disabled
+        // (the \`on\` helper re-enables only a thrown failure) and the status says what to do.
+        if (error instanceof Error && error.message === 'no_passkey') {
+          status(
+            'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
+          );
           return;
         }
         throw error;
@@ -910,7 +995,17 @@ const SCRIPT = `'use strict';
   };
   const consentForm = document.getElementById('consent-form');
   for (const form of document.querySelectorAll('form')) {
-    if (form === consentForm || form === signOutForm || !form.querySelector('button')) continue;
+    // The consent and device forms own their guard (below and above), so the generic lock,
+    // which only knows a form's own buttons, never runs beside them.
+    if (
+      form === consentForm ||
+      form === signOutForm ||
+      form === deviceNoPasskeySsoForm ||
+      form === deviceNoPasskeySignInForm ||
+      !form.querySelector('button')
+    ) {
+      continue;
+    }
     lockForm(form);
   }
   // Only a page the browser restored from its history cache releases anything; an ordinary
@@ -932,6 +1027,7 @@ const SCRIPT = `'use strict';
       for (const element of controls) element.disabled = disabled;
     };
     let allowing = false;
+    let noPasskey = false;
     let choice = null;
     const release = () => {
       allowing = false;
@@ -939,6 +1035,12 @@ const SCRIPT = `'use strict';
       choice = null;
       consentForm.removeAttribute('aria-busy');
       enable(false);
+      // Allowing needs a passkey this account does not have: Deny stays the only choice, on a
+      // restored page too.
+      if (noPasskey) {
+        const allow = document.getElementById('consent-allow');
+        if (allow) allow.disabled = true;
+      }
     };
     onRestore(release);
     const submitChoice = submitter => {
@@ -971,6 +1073,16 @@ const SCRIPT = `'use strict';
         release();
         consentForm.requestSubmit(submitter);
       } catch (error) {
+        if (error instanceof Error && error.message === 'no_passkey') {
+          noPasskey = true;
+          release();
+          status(
+            'This account has no passkey. Sign in again in a private window, then allow this app.'
+          );
+          const deny = document.getElementById('consent-deny');
+          if (deny && typeof deny.focus === 'function') deny.focus();
+          return;
+        }
         release();
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();

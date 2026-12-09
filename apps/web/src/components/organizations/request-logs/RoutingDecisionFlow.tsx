@@ -20,9 +20,12 @@ import {
   rejectedResultLabel,
   type StepTone,
   capitalize,
+  isKiloCreditsFallbackAttempt,
   isPartnerFailover,
+  kiloCreditsFallbackBecause,
   partnerInferenceProviderOf,
   partnerName,
+  resultOfFinalAttempt,
 } from './routing-labels';
 
 const TONE_ICONS: Record<StepTone, typeof CircleCheck> = {
@@ -174,9 +177,11 @@ function failoverStopLabels(stopReason: string | undefined): { title: string; de
 function FailoverNote({
   attempts,
   partnerInferenceProvider,
+  fallbackSource,
 }: {
   attempts: RequestLogByokFailoverAttempt[];
   partnerInferenceProvider: string | undefined;
+  fallbackSource: string | undefined;
 }) {
   if (isPartnerFailover(attempts)) {
     return (
@@ -187,6 +192,15 @@ function FailoverNote({
     );
   }
   const failed = attempts.filter(attempt => attempt.outcome !== 'served').length;
+  if (isKiloCreditsFallbackAttempt(attempts.at(-1))) {
+    return (
+      <p className="text-muted-foreground text-xs">
+        {failed === 1 ? 'The BYOK route failed' : `${failed} BYOK routes failed`} before this
+        attempt, so the request fell back to Kilo credits because{' '}
+        {kiloCreditsFallbackBecause(fallbackSource)}. See BYOK failover.
+      </p>
+    );
+  }
   return (
     <p className="text-muted-foreground text-xs">
       {failed === 1 ? '1 BYOK key failed' : `${failed} BYOK keys failed`} before this attempt. See
@@ -225,8 +239,23 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
     );
   }
   if (finalAttempt?.outcome === 'failed') {
+    if (isKiloCreditsFallbackAttempt(finalAttempt)) {
+      return (
+        <FlowNode tone="rejected" icon={Flag} isLast>
+          <span className="text-sm font-medium">
+            Every BYOK route and the Kilo credits fallback failed
+          </span>
+          <p className="text-muted-foreground text-xs">
+            The last error was returned. The request fell back to Kilo credits because{' '}
+            {kiloCreditsFallbackBecause(routing.byok_kilo_credits_fallback_source)}. See BYOK
+            failover.
+          </p>
+        </FlowNode>
+      );
+    }
     const stopped = failoverStopLabels(finalAttempt.stop_reason);
     const partnerFailed = isPartnerFailover(attempts);
+    const fallbackOff = routing.byok_kilo_credits_fallback === false;
     return (
       <FlowNode tone="rejected" icon={Flag} isLast>
         <span className="text-sm font-medium">
@@ -237,19 +266,13 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
         <p className="text-muted-foreground text-xs">
           {partnerFailed
             ? "The gateway's error was returned. See Provider fallback."
-            : `${stopped.detail} Kilo credits were not used. See BYOK failover.`}
+            : `${stopped.detail} Kilo credits were not used.${fallbackOff ? ' Falling back to Kilo credits is off.' : ''} See BYOK failover.`}
         </p>
       </FlowNode>
     );
   }
   const { title, paidBy } = describeResult(
-    finalAttempt
-      ? {
-          ...result,
-          provider_type: finalAttempt.provider_type ?? result.provider_type,
-          byok_provider_ids: finalAttempt.byok_provider_ids,
-        }
-      : result,
+    resultOfFinalAttempt(result, finalAttempt),
     partnerInferenceProvider
   );
   return (
@@ -261,7 +284,11 @@ function ResultNode({ routing }: { routing: RequestLogRoutingDetails }) {
         </p>
       )}
       {finalAttempt && (
-        <FailoverNote attempts={attempts} partnerInferenceProvider={partnerInferenceProvider} />
+        <FailoverNote
+          attempts={attempts}
+          partnerInferenceProvider={partnerInferenceProvider}
+          fallbackSource={routing.byok_kilo_credits_fallback_source}
+        />
       )}
     </FlowNode>
   );
@@ -277,12 +304,23 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
   const byokStepIndex = steps.findIndex(step => step.step === 'byok-key');
   const candidates = withFailoverOutcomes(routing.byok_candidates, routing.byok_failover_attempts);
   const showCandidatesSeparately = byokStepIndex === -1 && candidates.length > 0;
-  const failedOver = routing.byok_failover_attempts.length > 0;
+  const attempts = routing.byok_failover_attempts;
+  const failedOver = attempts.length > 0;
+  const byokAttemptCount = attempts.filter(
+    attempt => !isKiloCreditsFallbackAttempt(attempt)
+  ).length;
+  const failedOverTo =
+    failedOver && byokAttemptCount === 1 && attempts.some(isKiloCreditsFallbackAttempt)
+      ? 'kilo-credits'
+      : failedOver;
 
   return (
     <ol className="flex flex-col" aria-label="Provider selection steps">
       {steps.map((step, index) => {
-        const described = describeStep(step, { failedOver });
+        const described = describeStep(step, {
+          failedOver: failedOverTo,
+          fallbackSource: routing.byok_kilo_credits_fallback_source,
+        });
         return (
           <FlowNode
             key={`${step.step}-${index}`}

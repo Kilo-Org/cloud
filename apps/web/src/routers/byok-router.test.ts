@@ -1819,7 +1819,12 @@ describe('BYOK Router', () => {
           reason: 'serves',
           supportedApiKinds: ['chat_completions'],
         });
-        expect(preview.steps.at(-1)).toMatchObject({ route: 'kilo', outcome: 'unreached' });
+        // The setting is off, so Kilo's route never takes a request a configured key cannot serve.
+        expect(preview.steps.at(-1)).toMatchObject({
+          route: 'kilo',
+          outcome: 'skipped',
+          byokFallback: 'refused',
+        });
       });
 
       test('fails a request the catalog-mode keys cannot serve over the API kind', async () => {
@@ -1839,8 +1844,69 @@ describe('BYOK Router', () => {
             reason: 'unsupported-api-kind',
           }),
           expect.objectContaining({ route: 'unsupported-api-kind', outcome: 'used' }),
-          expect.objectContaining({ route: 'kilo', outcome: 'unreached' }),
+          expect.objectContaining({ route: 'kilo', outcome: 'skipped', byokFallback: 'refused' }),
         ]);
+      });
+
+      test('continues on Kilo credits when the owner allowed the fallback', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        await createCatalogKey(caller);
+        await caller.byok.setKiloCreditsFallback({ enabled: true });
+
+        try {
+          const preview = await caller.byok.previewRouting({
+            modelId: 'z-ai/glm-5.2',
+            apiKind: 'responses',
+          });
+
+          if (preview.kind !== 'routes') throw new Error(`unexpected ${preview.kind} preview`);
+          expect(preview.steps).toEqual([
+            expect.objectContaining({ route: 'direct-byok', outcome: 'skipped' }),
+            expect.objectContaining({ route: 'unsupported-api-kind', outcome: 'skipped' }),
+            expect.objectContaining({ route: 'kilo', outcome: 'used', byokFallback: 'allowed' }),
+          ]);
+        } finally {
+          await caller.byok.setKiloCreditsFallback({ enabled: false });
+        }
+      });
+
+      test('previews an organization with its own fallback setting', async () => {
+        const ownerCaller = await createCallerForUser(ownerUser.id);
+        await createCatalogKey(ownerCaller, organizationA.id);
+        // The key serves chat completions only, so a Responses request is one it cannot serve.
+        const preview = () =>
+          createCallerForUser(memberUser.id).then(caller =>
+            caller.byok.previewRouting({
+              organizationId: organizationA.id,
+              modelId: 'z-ai/glm-5.2',
+              apiKind: 'responses',
+            })
+          );
+
+        try {
+          const refused = await preview();
+          await ownerCaller.byok.setKiloCreditsFallback({
+            organizationId: organizationA.id,
+            enabled: true,
+          });
+          const allowed = await preview();
+
+          expect(refused.kind === 'routes' && refused.steps.at(-1)).toMatchObject({
+            route: 'kilo',
+            outcome: 'skipped',
+            byokFallback: 'refused',
+          });
+          expect(allowed.kind === 'routes' && allowed.steps.at(-1)).toMatchObject({
+            route: 'kilo',
+            outcome: 'used',
+            byokFallback: 'allowed',
+          });
+        } finally {
+          await ownerCaller.byok.setKiloCreditsFallback({
+            organizationId: organizationA.id,
+            enabled: false,
+          });
+        }
       });
 
       test('skips disabled keys and keys outside catalog mode', async () => {
@@ -1853,6 +1919,8 @@ describe('BYOK Router', () => {
         await caller.byok.setCatalogMode({ id: created.id, serve_catalog_models: false });
         const providerIds = await caller.byok.previewRouting({ modelId: 'z-ai/glm-5.2' });
 
+        // Neither a turned-off key nor one outside catalog mode is BYOK configuration for the model,
+        // so Kilo's route is the ordinary one even with the fallback off.
         for (const [preview, reason] of [
           [disabled, 'disabled'],
           [providerIds, 'not-catalog-mode'],
@@ -1863,7 +1931,11 @@ describe('BYOK Router', () => {
             outcome: 'skipped',
             reason,
           });
-          expect(preview.steps.at(-1)).toMatchObject({ route: 'kilo', outcome: 'used' });
+          expect(preview.steps.at(-1)).toMatchObject({
+            route: 'kilo',
+            outcome: 'used',
+            byokFallback: 'none',
+          });
         }
       });
 

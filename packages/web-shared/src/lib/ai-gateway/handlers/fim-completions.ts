@@ -16,6 +16,7 @@ import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/up
 import { getGatewayUserFromAuth } from './gateway-bearer';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import {
+  byokKiloCreditsFallbackRefusedResponse,
   countAndStoreFimUsage,
   credentialUnreadableResponse,
   extractFimPromptInfo,
@@ -29,7 +30,11 @@ import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { getBYOKforOrganization, getBYOKforUser } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { byokOwner, getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
+import type { ByokUnservableReason } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
+import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { checkDirectProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/direct-provider-access';
 import {
@@ -164,15 +169,56 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
 
   const byokProviderKeys: UserByokProviderId[] = ['codestral', 'mistral'];
 
-  const userByok = organizationId
-    ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
-    : await getBYOKforUser(readDb, user.id, byokProviderKeys);
-  if (userByok.kind === 'unreadable') return credentialUnreadableResponse('byok');
+  const storedKeys = await getStoredByokKeys(readDb, byokOwner(user.id, organizationId));
   // Keys arrive in `BYOK_KEY_ORDER`, so the key the owner ranked first serves the model; its
-  // provider also selects the upstream host.
-  const userByokEntry = userByok.credentials.find(entry =>
-    byokProviderKeys.includes(entry.providerId)
-  );
+  // provider also selects the upstream host. A key the KMS service does not open yields to the next.
+  const fimKeys = storedKeys.keys.filter(key => byokProviderKeys.includes(key.providerId));
+  const byokUnservable: ByokUnservableReason[] = [];
+  let userByokEntry: BYOKResult | undefined;
+  let firstKeyError: { error: unknown } | undefined;
+  for (const key of fimKeys) {
+    // A key the owner turned off does not count as configured.
+    if (!key.isEnabled) continue;
+    try {
+      const decryption = await storedKeys.decrypt(key.providerId);
+      if (decryption.kind === 'decrypted') {
+        userByokEntry = decryption.credential;
+        break;
+      }
+      byokUnservable.push({
+        route: 'byok-key',
+        provider_id: key.providerId,
+        reason: 'unreadable-credential',
+      });
+    } catch (error) {
+      firstKeyError ??= { error };
+      byokUnservable.push({
+        route: 'byok-key',
+        provider_id: key.providerId,
+        reason: 'unusable-credential',
+      });
+    }
+  }
+  /**
+   * Without a key that serves, Kilo's own Mistral key serves the request. An enabled key that could
+   * not be used makes that a Kilo-credits fallback, which only the owner's setting allows.
+   * Autocomplete has no upstream failover, so a failing key's upstream error is returned as is.
+   */
+  const byokRefusal = (account: { settings?: OrganizationSettings }) => {
+    if (userByokEntry || byokUnservable.length === 0) return null;
+    const fallback = resolveByokKiloCreditsFallback(
+      organizationId
+        ? { kind: 'organization', organizationId, settings: account.settings }
+        : { kind: 'user', user }
+    );
+    if (fallback) return null;
+    if (firstKeyError && byokUnservable.every(reason => reason.reason === 'unusable-credential')) {
+      throw firstKeyError.error;
+    }
+    return byokUnservable.every(reason => reason.reason === 'unreadable-credential')
+      ? credentialUnreadableResponse('byok', organizationId)
+      : byokKiloCreditsFallbackRefusedResponse(byokUnservable, organizationId);
+  };
 
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,
@@ -211,6 +257,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     isFreeUsage: usageContext.is_free,
     hasByok: !!userByokEntry,
     organizationBot: isOrganizationBot(caller.botId),
+    byokRefusal,
   });
   if (accessResult.rejection) return accessResult.rejection;
   const { balance, plan, payer } = accessResult.access;

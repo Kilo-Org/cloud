@@ -59,9 +59,25 @@ export function describeRouteStep(
   isOrganization: boolean
 ): StepDescription {
   const description = describeStepReason(step, getProviderName, isOrganization);
-  return step.outcome === 'unreached'
+  // An allowed fallback is tried only when the routes above cannot serve, so its own detail stays.
+  const keepsDetail = step.route === 'kilo' && step.byokFallback === 'allowed';
+  return step.outcome === 'unreached' && !keepsDetail
     ? { title: description.title, detail: 'Not tried: a route above serves this model.' }
     : description;
+}
+
+const FALLBACK_OFF_DETAIL =
+  'Falling back to Kilo credits is off, so the request fails if the routes above cannot serve it.';
+
+/** Whether no route above step `index` serves the request, so a refused Kilo route is where it fails. */
+export function failsAtStep(steps: readonly RouteStep[], index: number) {
+  const step = steps[index];
+  return (
+    step?.route === 'kilo' &&
+    step.byokFallback === 'refused' &&
+    step.outcome === 'skipped' &&
+    !steps.slice(0, index).some(earlier => earlier.outcome === 'used')
+  );
 }
 
 function describeStepReason(
@@ -120,22 +136,48 @@ function describeStepReason(
       }
       break;
     }
-    case 'unsupported-api-kind':
-      return {
-        title: 'Request fails',
-        detail: `The ${keyTitle(step.providerId, getProviderName)} serves this model over ${formatApiKinds(step.supportedApiKinds)} only. Requests for a model your keys serve never fall back to Kilo credits.`,
-      };
-    case 'kilo':
-      return {
-        title: `Kilo via ${GATEWAY_NAMES[step.gateway]}`,
-        detail: 'Paid with Kilo credits.',
-      };
+    case 'unsupported-api-kind': {
+      const served = `The ${keyTitle(step.providerId, getProviderName)} serves this model over ${formatApiKinds(step.supportedApiKinds)} only.`;
+      return step.outcome === 'skipped'
+        ? {
+            title: 'API not supported by the key',
+            detail: `${served} Falling back to Kilo credits is on, so the request continues on Kilo's route instead of failing.`,
+          }
+        : {
+            title: 'Request fails',
+            detail: `${served} Falling back to Kilo credits is off, so the request fails instead of using Kilo credits.`,
+          };
+    }
+    case 'kilo': {
+      const gateway = GATEWAY_NAMES[step.gateway];
+      switch (step.byokFallback) {
+        case 'none':
+          return { title: `Kilo via ${gateway}`, detail: 'Paid with Kilo credits.' };
+        case 'allowed':
+          return {
+            title: `Kilo via ${gateway}`,
+            detail:
+              'Used only when the BYOK routes above cannot serve the request, including when they fail or are rate limited. Paid with Kilo credits.',
+          };
+        case 'refused':
+          return step.outcome === 'used'
+            ? {
+                title: `Kilo via ${gateway}`,
+                detail:
+                  'Used when there is no ChatGPT connection, or it is turned off. A connection that is on but cannot serve the request fails it instead, because falling back to Kilo credits is off. Paid with Kilo credits.',
+              }
+            : { title: 'Kilo credits not used', detail: FALLBACK_OFF_DETAIL };
+      }
+    }
   }
 }
 
-function OutcomeBadge({ step }: { step: RouteStep }) {
-  if (step.route === 'unsupported-api-kind' && step.outcome === 'used') {
+function OutcomeBadge({ step, fails }: { step: RouteStep; fails: boolean }) {
+  if (fails || (step.route === 'unsupported-api-kind' && step.outcome === 'used')) {
     return <Badge variant="destructive">Fails</Badge>;
+  }
+  if (step.route === 'kilo' && step.byokFallback === 'allowed' && step.outcome === 'unreached') {
+    return <Badge variant="secondary">Fallback</Badge>;
   }
   switch (step.outcome) {
     case 'used':
@@ -190,7 +232,7 @@ function RouteList({
               </div>
               <p className="text-muted-foreground text-xs">{detail}</p>
             </div>
-            <OutcomeBadge step={step} />
+            <OutcomeBadge step={step} fails={failsAtStep(preview.steps, index)} />
           </li>
         );
       })}

@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
   credentialUnreadableResponse,
+  byokKiloCreditsFallbackRefusedResponse,
   extractHeaderAndLimitLength,
   inferenceProvidersNotAllowedResponse,
   makeErrorReadable,
@@ -33,6 +34,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { getRouteInferenceRegion } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { resolveEmbeddingOrDecisionRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
@@ -258,8 +260,15 @@ export async function handleSystemOneRequest(request: NextRequest) {
         ? new Set()
         : organizationDecision?.eligibleProviderRoutes,
     openRouterDisabled: gatewaySettings.openRouterDisabled,
+    kiloCreditsFallback: resolveByokKiloCreditsFallback(
+      organizationId ? { kind: 'organization', organizationId, settings } : { kind: 'user', user }
+    ),
   });
-  if ('kind' in resolvedRoute) return credentialUnreadableResponse('byok');
+  if ('kind' in resolvedRoute) {
+    return resolvedRoute.kind === 'unreadable'
+      ? credentialUnreadableResponse('byok', organizationId)
+      : byokKiloCreditsFallbackRefusedResponse(resolvedRoute.reasons, organizationId);
+  }
   const route = resolvedRoute;
   const gatewayRejection = gatewaySettingsRejection(gatewaySettings, route);
   if (gatewayRejection) return gatewayRejection;

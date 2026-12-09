@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
-import { describeRouteStep, isRoutingPreviewModelId } from './BYOKRoutingPreview';
+import { describeRouteStep, failsAtStep, isRoutingPreviewModelId } from './BYOKRoutingPreview';
+import type { ByokRoutePreviewStep } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 
 const NAMES: Record<string, string> = {
   'zai-coding': 'Z.ai Coding Plan',
@@ -104,11 +105,71 @@ describe('describeRouteStep', () => {
   it('names the gateway of the Kilo route', () => {
     expect(
       describeRouteStep(
-        { route: 'kilo', outcome: 'used', gateway: 'vercel' },
+        { route: 'kilo', outcome: 'used', gateway: 'vercel', byokFallback: 'none' },
         getProviderName,
         true
       )
     ).toEqual({ title: 'Kilo via Vercel AI Gateway', detail: 'Paid with Kilo credits.' });
+  });
+
+  it('says an allowed fallback serves only when the BYOK routes above cannot', () => {
+    const detail =
+      'Used only when the BYOK routes above cannot serve the request, including when they fail or are rate limited. Paid with Kilo credits.';
+    for (const outcome of ['used', 'unreached'] as const) {
+      expect(
+        describeRouteStep(
+          { route: 'kilo', outcome, gateway: 'openrouter', byokFallback: 'allowed' },
+          getProviderName,
+          false
+        )
+      ).toEqual({ title: 'Kilo via OpenRouter', detail });
+    }
+  });
+
+  it('says a refused fallback fails the request instead of using Kilo credits', () => {
+    expect(
+      describeRouteStep(
+        { route: 'kilo', outcome: 'skipped', gateway: 'openrouter', byokFallback: 'refused' },
+        getProviderName,
+        false
+      )
+    ).toEqual({
+      title: 'Kilo credits not used',
+      detail:
+        'Falling back to Kilo credits is off, so the request fails if the routes above cannot serve it.',
+    });
+  });
+
+  it('says Kilo serves a refused-fallback request only when there is no ChatGPT connection', () => {
+    expect(
+      describeRouteStep(
+        { route: 'kilo', outcome: 'used', gateway: 'vercel', byokFallback: 'refused' },
+        getProviderName,
+        false
+      )
+    ).toEqual({
+      title: 'Kilo via Vercel AI Gateway',
+      detail:
+        'Used when there is no ChatGPT connection, or it is turned off. A connection that is on but cannot serve the request fails it instead, because falling back to Kilo credits is off. Paid with Kilo credits.',
+    });
+  });
+
+  it('reflects the setting in the unsupported-API-kind step', () => {
+    const base = {
+      route: 'unsupported-api-kind',
+      providerId: 'zai-coding',
+      supportedApiKinds: ['chat_completions'],
+    } satisfies Omit<Extract<ByokRoutePreviewStep, { route: 'unsupported-api-kind' }>, 'outcome'>;
+    expect(describeRouteStep({ ...base, outcome: 'used' }, getProviderName, false)).toEqual({
+      title: 'Request fails',
+      detail:
+        'The Z.ai Coding Plan key serves this model over Chat Completions only. Falling back to Kilo credits is off, so the request fails instead of using Kilo credits.',
+    });
+    expect(describeRouteStep({ ...base, outcome: 'skipped' }, getProviderName, false)).toEqual({
+      title: 'API not supported by the key',
+      detail:
+        "The Z.ai Coding Plan key serves this model over Chat Completions only. Falling back to Kilo credits is on, so the request continues on Kilo's route instead of failing.",
+    });
   });
 
   it('keeps one "key" for display names that already name the credential', () => {
@@ -131,6 +192,38 @@ describe('describeRouteStep', () => {
         false
       ).title
     ).toBe('Anthropic, OpenAI API keys via Vercel AI Gateway');
+  });
+});
+
+describe('failsAtStep', () => {
+  const refusedKilo: ByokRoutePreviewStep = {
+    route: 'kilo',
+    outcome: 'skipped',
+    gateway: 'vercel',
+    byokFallback: 'refused',
+  };
+  const key = (outcome: 'used' | 'skipped'): ByokRoutePreviewStep => ({
+    route: 'gateway-byok',
+    outcome,
+    providerId: 'openrouter',
+    reason: outcome === 'used' ? 'serves' : 'disabled',
+  });
+
+  it('fails at a refused Kilo route when no earlier route serves', () => {
+    expect(failsAtStep([key('skipped'), refusedKilo], 1)).toBe(true);
+    expect(failsAtStep([{ route: 'chatgpt', outcome: 'conditional' }, refusedKilo], 1)).toBe(true);
+  });
+
+  it('does not fail at a refused Kilo route below a route that serves', () => {
+    expect(failsAtStep([key('used'), refusedKilo], 1)).toBe(false);
+  });
+
+  it('does not fail where Kilo is allowed, ordinary, or the refused route is the one used', () => {
+    for (const byokFallback of ['none', 'allowed'] as const) {
+      expect(failsAtStep([{ ...refusedKilo, outcome: 'used', byokFallback }], 0)).toBe(false);
+    }
+    expect(failsAtStep([{ ...refusedKilo, outcome: 'used' }], 0)).toBe(false);
+    expect(failsAtStep([key('skipped')], 0)).toBe(false);
   });
 });
 

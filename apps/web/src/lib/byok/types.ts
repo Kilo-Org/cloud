@@ -262,6 +262,12 @@ export const BYOKKeyTestResultSchema = z.discriminatedUnion('outcome', [
 ]);
 export type BYOKKeyTestResult = z.infer<typeof BYOKKeyTestResultSchema>;
 
+export const KiloCreditsFallbackSchema = z.object({ enabled: z.boolean(), isDefault: z.boolean() });
+
+export const SetKiloCreditsFallbackInputSchema = OptionalOrganizationIdSchema.extend({
+  enabled: z.boolean(),
+});
+
 export const PreviewBYOKRoutingInputSchema = OptionalOrganizationIdSchema.extend({
   modelId: z.string().trim().min(1).max(256),
   apiKind: z.enum(['chat_completions', 'responses', 'messages']).default('chat_completions'),

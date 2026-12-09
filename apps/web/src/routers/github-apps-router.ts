@@ -36,6 +36,8 @@ import {
   optionalOrgInput,
 } from '@/lib/integrations/resolve-owner';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
   requireOrganizationStaffAuthority,
@@ -272,7 +274,11 @@ export const githubAppsRouter = createTRPCRouter({
           code: 'FORBIDDEN',
           message: 'GitHub connection management is not available yet',
         });
-      // OAuth connections never take a staff or support grant.
+      // OAuth connections never take a staff or support grant, and the
+      // credential's signed organization and its live SSO policy decide before
+      // the attempt is created.
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
       await ensureMemberOrganizationAccess(
         ctx.user,
         input.organizationId,

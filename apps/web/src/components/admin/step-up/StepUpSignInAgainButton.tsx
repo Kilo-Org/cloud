@@ -4,8 +4,8 @@ import React from 'react';
 import { useState } from 'react';
 import {
   SignOutUnfinishedError,
-  confirmedRevocation,
   retryAfterSeconds,
+  revocationOutcome,
   signOutBrowser,
   useBrowserSessionMode,
   type BrowserSessionMode,
@@ -41,10 +41,10 @@ export function scrubbedReauthUrl(pathname: string, search: string, hash: string
 /**
  * Revoke every web session, then sign out this browser into a fresh sign-in.
  *
- * `nextauth`: a revocation that never answered still signs this browser out, as before. A
- * revocation answer that is not a 2xx, or a 2xx that does not name the revocation, is unfinished:
- * the server session was not confirmed gone, so neither this browser nor its cookies may be
- * discarded before the operator retries.
+ * `nextauth`: a revocation that answers 2xx with `revoked: true` or `revoked: false` is settled,
+ * and only then does this browser sign out. A transport failure, a non-2xx answer, or a 2xx that
+ * names neither is unfinished: the server session was not confirmed gone, so neither this browser
+ * nor its cookies may be discarded before the operator retries.
  * `uts`: the sign-out itself revokes and must have the revocation confirmed before it ends this
  * browser's session or leaves the page; an unconfirmed step throws with the page and every cookie
  * in place.
@@ -64,9 +64,9 @@ export async function performStepUpReauth(deps: {
   try {
     revoked = await deps.revoke();
   } catch {
-    // The sign-out below still clears this browser; the pepper rotation is
-    // only needed to invalidate other sessions.
-    revoked = null;
+    // The revocation never answered, so the server session may still be live. Keep the page,
+    // the button and every cookie so the operator can retry from here.
+    throw new SignOutUnfinishedError(null);
   }
   if (revoked instanceof Response) {
     // A scoped browser (409) or any other unconfirmed withdrawal (500, 503, …) must not be
@@ -74,10 +74,10 @@ export async function performStepUpReauth(deps: {
     // sessions stay live. The page stays put with its button so the attempt can be repeated.
     if (revoked.status === 409) throw new SignOutUnfinishedError(null);
     if (!revoked.ok) throw new SignOutUnfinishedError(retryAfterSeconds(revoked));
-    // A 2xx that does not name the revocation (no live session, or a binding for another account)
-    // is not a confirmed global sign-out either.
+    // A 2xx that names neither outcome (no live session, or a binding for another account) is not
+    // a settled revocation either.
     const body: unknown = await revoked.json().catch(() => null);
-    if (!confirmedRevocation(body)) throw new SignOutUnfinishedError(null);
+    if (revocationOutcome(body) === null) throw new SignOutUnfinishedError(null);
   }
   await deps.signOut({ callbackUrl });
 }
@@ -92,9 +92,12 @@ export async function performStepUpReauth(deps: {
 export function StepUpSignInAgainButton({
   size = 'sm',
   className,
+  expectedUserId,
 }: {
   size?: 'sm' | 'default';
   className?: string;
+  /** The account this page rendered, so a newer sign-in is refused rather than revoked. */
+  expectedUserId?: string;
 }) {
   const pathname = usePathname();
   const mode = useBrowserSessionMode();
@@ -107,7 +110,16 @@ export function StepUpSignInAgainButton({
       await performStepUpReauth({
         mode,
         pathname,
-        revoke: () => fetch('/api/auth/revoke-web-session', { method: 'POST' }),
+        revoke: () =>
+          fetch('/api/auth/revoke-web-session', {
+            method: 'POST',
+            ...(expectedUserId === undefined
+              ? {}
+              : {
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ expectedUserId }),
+                }),
+          }),
         signOut: options => signOutBrowser(mode, options),
       });
     } catch {

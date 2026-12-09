@@ -12,6 +12,7 @@ import {
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   advanceUserAuthorityVersion,
+  holdsWebAuthority,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
@@ -78,7 +79,11 @@ async function revokeCurrentWebSessions(
     if (scoped && !(await markBrowserEndRotation(scoped.authority, scoped.receipt, tx)))
       return false;
     await revokeWebSessions(userId, tx);
-    if (copy) await advanceUserAuthorityVersion(tx, userId, { invalidates: true });
+    // A hold-enrolled account's authority row belongs to its prepared hold: advancing it would
+    // throw, while the pepper rotation above already ends the account's web sessions.
+    if (copy && !(await holdsWebAuthority(tx, userId))) {
+      await advanceUserAuthorityVersion(tx, userId, { invalidates: true });
+    }
     return true;
   };
   return copy ? withWebAuthorityWriter(rotate) : db.transaction(rotate);
@@ -163,6 +168,16 @@ export async function POST(request: Request): Promise<Response> {
       if (!auth.user || auth.browserSessionFamily === 'uts' || auth.webSessionPepper === undefined)
         return refused();
       if (rollback && selected.kind === 'initial') {
+        if (body.data.revokeAllBrowsers) {
+          const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+          // UTS ends the account's sessions before the local pepper rotates; an unconfirmed end
+          // keeps the cookie, the pepper and every expired cookie untouched for a retry.
+          if (
+            webAccountCopyEnabled() &&
+            !(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession))
+          )
+            return retry();
+        }
         if (
           !(await endInitialBrowserSession(
             cookieHeader,
@@ -170,7 +185,8 @@ export async function POST(request: Request): Promise<Response> {
             selected.authority,
             auth.user.id,
             auth.webSessionPepper,
-            body.data.revokeAllBrowsers
+            body.data.revokeAllBrowsers,
+            false
           ))
         )
           return retry();

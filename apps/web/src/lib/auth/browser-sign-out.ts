@@ -101,11 +101,15 @@ export function retryAfterSeconds(response: Response): number | null {
   return value !== null && /^\d{1,7}$/.test(value) ? Number(value) : null;
 }
 
-const revokedSchema = z.object({ revoked: z.literal(true) });
+const revocationSchema = z.object({ revoked: z.boolean() });
 
-/** Whether a revocation answer names the completed withdrawal it confirms, not just any 2xx. */
-export function confirmedRevocation(body: unknown): boolean {
-  return revokedSchema.safeParse(body).success;
+/**
+ * The revocation answer's outcome: true revoked live sessions, false proved none were live for
+ * this session's account. Null is a 2xx that does not name either, so it confirms nothing.
+ */
+export function revocationOutcome(body: unknown): boolean | null {
+  const parsed = revocationSchema.safeParse(body);
+  return parsed.success ? parsed.data.revoked : null;
 }
 
 const endedEndSchema = z.strictObject({ status: z.literal('ended') });
@@ -151,9 +155,11 @@ function finishConfirmedSignOut(callbackUrl: string): void {
  * Signs this browser out, then loads `callbackUrl`.
  *
  * `nextauth`: exactly the NextAuth sign-out of before, after the revocation when asked for. A
- * revocation that never answered still signs this browser out; a non-2xx answer does not, so the
- * server session is not left live behind a discarded browser. A 503 resumes only when the call
- * was bound to an account (`expectedUserId`).
+ * revocation that answers 2xx with `revoked: true` or `revoked: false` is settled, and only then
+ * does this browser sign out. A transport failure, a non-2xx answer, or a 2xx that names neither
+ * keeps every cookie so the server session is never left live behind a discarded browser; a 503
+ * or a lost reply resumes automatically only when the call was bound to an account
+ * (`expectedUserId`).
  *
  * `uts`: a cookie-free prepare pins the original browser authority. Commit and retry present
  * only that receipt; they never choose another account from the browser's newer cookies.
@@ -168,7 +174,8 @@ export async function signOutBrowser(
       await signOut({ callbackUrl });
       return;
     }
-    // A network failure still signs this browser out and surfaces its error, as before.
+    // A revocation that never answered is unfinished: the server session may still be live, so
+    // this browser keeps its cookies. A bound account may repeat the same request.
     const response = await fetch(REVOKE_PATH, {
       method: 'POST',
       ...(expectedUserId === undefined
@@ -177,9 +184,18 @@ export async function signOutBrowser(
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ expectedUserId }),
           }),
-    }).catch(async error => {
-      await signOut({ callbackUrl });
-      throw error;
+    }).catch(() => {
+      throw new SignOutUnfinishedError(
+        null,
+        expectedUserId === undefined
+          ? undefined
+          : () =>
+              signOutBrowser('nextauth', {
+                callbackUrl,
+                revokeAllBrowsers: true,
+                expectedUserId,
+              })
+      );
     });
     // A scoped browser authority refuses the legacy route: keep every cookie so the UTS end can
     // finish the sign-out this browser actually holds.
@@ -204,7 +220,10 @@ export async function signOutBrowser(
       );
     }
     const body: unknown = await response.json().catch(() => null);
-    if (!confirmedRevocation(body)) throw new SignOutUnfinishedError(null);
+    // Both answers confirm the server side is settled: `true` revoked live sessions, `false`
+    // proved this cookie names none (already ended elsewhere or expired). Either way this browser
+    // signs out; a 2xx that names neither leaves every cookie and offers no retry.
+    if (revocationOutcome(body) === null) throw new SignOutUnfinishedError(null);
     await signOut({ callbackUrl });
     return;
   }

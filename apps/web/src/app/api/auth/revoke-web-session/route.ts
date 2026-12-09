@@ -1,9 +1,7 @@
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import {
-  confirmUtsBrowserSessionEnd,
-  revokeWebSessions,
-} from '@kilocode/web-shared/lib/web-session-revocation';
+import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   browserSessionSetup,
   isAppOriginSubmission,
@@ -16,9 +14,11 @@ import {
   hasScopedBrowserAuthority,
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { endUtsBrowserSessionsOf, utsSignOutEnvironment } from '@/lib/auth/uts-sign-out-everywhere';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -41,7 +41,7 @@ async function readExpectedUserId(
   request: Request
 ): Promise<{ ok: true; expectedUserId: string | undefined } | { ok: false }> {
   const raw = await request.text();
-  if (raw.trim() === '') return { ok: true, expectedUserId: undefined };
+  if (raw.length === 0) return { ok: true, expectedUserId: undefined };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -50,6 +50,21 @@ async function readExpectedUserId(
   }
   const body = LegacyRevocationBodySchema.safeParse(parsed);
   return body.success ? { ok: true, expectedUserId: body.data.expectedUserId } : { ok: false };
+}
+
+/**
+ * Ends the account's UTS browser sessions before the legacy pepper rotates. A copy-disabled
+ * deployment holds no UTS copy to end, so its pepper rotation is the whole revocation. A copy
+ * without a registered deployment cannot be confirmed and answers retryable.
+ */
+async function endUtsBrowserSessionsFor(
+  environment: UtsEnvironment | undefined,
+  userId: string,
+  endedSession: string
+): Promise<boolean> {
+  if (!webAccountCopyEnabled()) return true;
+  const target = environment ?? utsSignOutEnvironment();
+  return target !== null && (await endUtsBrowserSessionsOf(target, userId, endedSession));
 }
 
 export async function POST(request: Request) {
@@ -108,8 +123,9 @@ export async function POST(request: Request) {
             attempt.failureReason = 'session_changed';
             return NextResponse.json({ error: 'session_changed' }, { status: 409 });
           }
-          if (!(await confirmUtsBrowserSessionEnd(auth.user.id))) {
-            // Confirm UTS ended the account's sessions before rotating the legacy pepper so the
+          const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+          if (!(await endUtsBrowserSessionsFor(setup.environment, auth.user.id, endedSession))) {
+            // UTS must end the account's sessions before the legacy pepper rotates, so the
             // browser's cookie stays valid for an account-bound retry.
             attempt.failureReason = 'uts_revocation_unavailable';
             return NextResponse.json(
@@ -164,8 +180,9 @@ export async function POST(request: Request) {
           return NextResponse.json({ error: 'session_changed' }, { status: 409 });
         }
         attempt.userId = user.id;
-        if (!(await confirmUtsBrowserSessionEnd(user.id))) {
-          // Confirm UTS ended the account's sessions before rotating the legacy pepper so the
+        const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+        if (!(await endUtsBrowserSessionsFor(setup?.environment, user.id, endedSession))) {
+          // UTS must end the account's sessions before the legacy pepper rotates, so the
           // browser's cookie stays valid for an account-bound retry.
           attempt.failureReason = 'uts_revocation_unavailable';
           return NextResponse.json(
@@ -173,7 +190,7 @@ export async function POST(request: Request) {
             { status: 503 }
           );
         }
-        const revocation = await revokeWebSessions(user.id, undefined, false);
+        const revocation = await revokeWebSessions(user.id);
         if (revocation === null) {
           // The account vanished between the session check and the rotation: nothing was revoked.
           attempt.failureReason = 'no_session';

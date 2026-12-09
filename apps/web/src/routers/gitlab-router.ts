@@ -7,6 +7,8 @@ import * as gitlabService from '@/lib/integrations/gitlab-service';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -72,6 +74,15 @@ export const gitlabRouter = createTRPCRouter({
         organizationId: z.string().uuid().optional(),
       })
     )
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization and its live SSO policy decide
+      // before the resolver stores the token.
+      if (input.organizationId !== undefined) {
+        assertSignedOrganizationTarget(ctx, input.organizationId);
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
+      return next();
+    })
     .mutation(async ({ ctx, input }) => {
       // Storing an organization credential is membership-only: a staff or
       // support grant never stands in (SUPPORT_NEVER_KEYS).

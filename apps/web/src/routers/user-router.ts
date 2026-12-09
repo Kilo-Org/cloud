@@ -125,9 +125,13 @@ import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-re
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
 import { AUTOCOMPLETE_MODEL } from '@kilocode/web-shared/lib/constants';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { endUtsBrowserSessionsOf, utsSignOutEnvironment } from '@/lib/auth/uts-sign-out-everywhere';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -1297,7 +1301,9 @@ export const userRouter = createTRPCRouter({
                 message: 'Start from the ChatGPT BYOK settings.',
               });
             }
+            assertSignedOrganizationTarget(ctx, input.organizationId);
             const role = await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+            await assertOrganizationSso(ctx, input.organizationId);
             // The shared-services connection is an organization setting, so
             // membership alone is not enough to connect it.
             if (input.chatGptScope === 'shared_services' && role !== 'owner' && role !== 'admin') {
@@ -1503,7 +1509,27 @@ export const userRouter = createTRPCRouter({
       const revocation = await auditAuthProcedure(
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
-        () => revokeWebSessions(ctx.user.id, undefined, true)
+        async () => {
+          if (webAccountCopyEnabled()) {
+            // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
+            // the pepper untouched, so the app's retry repeats the same sign-out. The current
+            // pepper keys the operation, so a sign-out after a rotation never reuses the batch an
+            // earlier one already ended.
+            const endedSession = `pepper:${ctx.webSessionPepper ?? ctx.user.web_session_pepper ?? 'none'}`;
+            const environment = utsSignOutEnvironment();
+            if (
+              environment === null ||
+              !(await endUtsBrowserSessionsOf(environment, ctx.user.id, endedSession))
+            ) {
+              throw new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message:
+                  'Could not confirm browser sign-out with the token service. Please try again.',
+              });
+            }
+          }
+          return revokeWebSessions(ctx.user.id);
+        }
       );
       if (revocation) {
         await scheduleSecurityNotice(

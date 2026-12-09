@@ -155,6 +155,8 @@ import { assertNoError, successResult } from '@kilocode/web-shared/lib/maybe-res
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { endUtsBrowserSessionsOf, utsSignOutEnvironment } from '@/lib/auth/uts-sign-out-everywhere';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -883,19 +885,27 @@ export const adminRouter = createTRPCRouter({
       .input(ResetAPIKeySchema)
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
+        // UTS ends the account's browser sessions before the pepper rotates and before the
+        // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
+        if (webAccountCopyEnabled()) {
+          const environment = utsSignOutEnvironment();
+          if (
+            environment === null ||
+            !(await endUtsBrowserSessionsOf(environment, input.userId, crypto.randomUUID(), {
+              actor: `admin:${ctx.user.id}`,
+              reason: 'staff_signout',
+            }))
+          ) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message:
+                'Could not confirm browser sign-out with the token service. Please try again.',
+            });
+          }
+        }
         // The recipient comes from the revoking update itself, so no read
         // after the rotation can fail the action or skip the audit write.
-        const revocation = webAuthorityEnabled()
-          ? await withWebAuthorityWriter(async tx => {
-              const updated = await revokeWebSessions(input.userId, tx);
-              if (updated)
-                await enqueueUserAuthority(tx, input.userId, {
-                  kind: 'end-browser-sessions',
-                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
-                });
-              return updated;
-            })
-          : await revokeWebSessions(input.userId);
+        const revocation = await revokeWebSessions(input.userId);
         if (revocation) {
           await scheduleSecurityNotice(
             revocation.user,

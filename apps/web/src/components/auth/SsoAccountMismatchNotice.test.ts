@@ -207,7 +207,13 @@ describe('SsoAccountMismatchNotice sign-out failure', () => {
   beforeEach(() => {
     mockedSignOut.mockReset();
     mockedSignOut.mockResolvedValue(undefined);
-    global.fetch = jest.fn(async () => new Response(null, { status: 200 })) as typeof fetch;
+    global.fetch = jest.fn(
+      async () =>
+        new Response(JSON.stringify({ success: true, revoked: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+    ) as typeof fetch;
   });
 
   afterEach(() => {
@@ -267,7 +273,7 @@ describe('SsoAccountMismatchNotice sign-out failure', () => {
     }
   });
 
-  test('still attempts the sign-out when the session revoke call fails', async () => {
+  test('keeps the signed-in session when the revocation request never answers', async () => {
     global.fetch = jest.fn(async () => {
       throw new Error('revoke unreachable');
     }) as unknown as typeof fetch;
@@ -279,9 +285,8 @@ describe('SsoAccountMismatchNotice sign-out failure', () => {
       });
       await flush();
 
-      // Revoking the web session is best effort; the switch action still runs.
-      expect(mockedSignOut).toHaveBeenCalledTimes(1);
-      // Its failure is reported as a retryable error, not swallowed.
+      // NextAuth's sign-out would discard the cookie, so a failed revocation must never reach it.
+      expect(mockedSignOut).not.toHaveBeenCalled();
       expect(mounted.container.querySelector('[data-sign-out-error]')).not.toBeNull();
       expect(actionButton(mounted.container).disabled).toBe(false);
     } finally {

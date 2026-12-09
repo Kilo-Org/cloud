@@ -8,6 +8,8 @@ import {
   optionalOrgInput,
 } from '@/lib/integrations/resolve-owner';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -59,6 +61,15 @@ export const dolthubRouter = createTRPCRouter({
    */
   getInstallationCredentials: baseProcedure
     .input(optionalOrgInput)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization and its live SSO policy decide
+      // before the resolver reads the stored token.
+      if (input?.organizationId !== undefined) {
+        assertSignedOrganizationTarget(ctx, input.organizationId);
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
+      return next();
+    })
     .query(async ({ ctx, input }) => {
       if (input?.organizationId) {
         await ensureMemberOrganizationAccess(

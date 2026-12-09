@@ -1,5 +1,5 @@
 import '@/tests/setup/mock-device-session-realtime';
-import { afterEach, beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
@@ -28,10 +28,16 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { getAllUserProviders } from '@/lib/user';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(async () => true),
+  utsSignOutEnvironment: jest.fn(() => 'development'),
+}));
 
 async function kiloPassAuditRows(targetUserId: string, outcome: 'success' | 'failure' = 'success') {
   const rows = await db
@@ -351,6 +357,25 @@ describe('admin action audit logging', () => {
     // The outbox rows reference the user; a later suite in this worker that
     // deletes every user would hit them.
     await deleteTransactionalEmailLogForUsers([user.id]);
+  });
+
+  test('an unconfirmed UTS browser sign-out leaves the pepper and the success audit untouched', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    const updated = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(updated?.web_session_pepper).toBe('pepper-before-sign-out');
+    // The completion row and its message are written only after the withdrawal is confirmed.
+    const audits = await getAdminActionAudits(admin.id);
+    expect(audits.filter(audit => audit.outcome === 'success')).toEqual([]);
   });
 
   test('balance recompute is recorded against the target user', async () => {

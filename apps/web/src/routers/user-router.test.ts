@@ -21,6 +21,7 @@ import {
   magic_link_tokens,
   microdollar_usage,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
@@ -29,6 +30,8 @@ import {
   user_push_tokens,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -73,6 +76,11 @@ jest.mock('@kilocode/web-shared/lib/email', () => {
 
 jest.mock('@/lib/user/gdpr-removal', () => ({
   performGdprRemoval: jest.fn(),
+}));
+
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(async () => true),
+  utsSignOutEnvironment: jest.fn(() => 'development'),
 }));
 
 jest.mock('@/lib/user', () => {
@@ -639,6 +647,36 @@ describe('session and API token reset mutations', () => {
         origin: { actor: 'owner', device: null, location: null },
       },
     ]);
+  });
+
+  it('keys each mobile browser sign-out by the pepper that sign-out ended', async () => {
+    jest.mocked(endUtsBrowserSessionsOf).mockClear();
+    const user = await insertNoticeRecipient();
+    const first = await createCallerForUser(user.id);
+    await first.user.signOutBrowserSessions();
+    const second = await createCallerForUser(user.id);
+    await second.user.signOutBrowserSessions();
+
+    const endedSessions = jest.mocked(endUtsBrowserSessionsOf).mock.calls.map(call => call[2]);
+    expect(endedSessions).toHaveLength(2);
+    // A later sign-out must end its own batch instead of replaying the one an earlier sign-out
+    // already ended.
+    expect(endedSessions[0]).not.toBe(endedSessions[1]);
+  });
+
+  it('keeps the pepper when UTS does not confirm the mobile browser sign-out', async () => {
+    const user = await insertNoticeRecipient({ web_session_pepper: 'web-session-pepper-before' });
+    const caller = await createCallerForUser(user.id);
+    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+
+    await expect(caller.user.signOutBrowserSessions()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+
+    // UTS never confirmed the end, so the local pepper stays as it was for the retry.
+    const updated = await findRequiredUser(user.id);
+    expect(updated.web_session_pepper).toBe('web-session-pepper-before');
+    expect(mockSendBrowserSessionsRevoked).not.toHaveBeenCalled();
   });
 
   it('lets admins reset a user API key without signing out browser sessions', async () => {
@@ -3868,5 +3906,68 @@ describe('user router - self-cleanup procedures', () => {
     }
 
     expect(problems).toEqual([]);
+  });
+});
+
+describe('user router - organization-scoped account linking', () => {
+  function bearerCaller(
+    user: User,
+    extra: {
+      signedOrganizationId?: string;
+      utsInteractiveSso?: { amr: readonly string[] | undefined };
+    }
+  ) {
+    return createCallerFactory(userRouter)({
+      user,
+      credential: 'uts_session',
+      browserSessionFamily: 'uts' as const,
+      authViaToken: false,
+      headersList: new Headers(),
+      userBearerFamily: 'uts' as const,
+      ...extra,
+    });
+  }
+
+  async function linkableOrganization(ownerId: string) {
+    return createTestOrganization(`link-${crypto.randomUUID()}`, ownerId, 0);
+  }
+
+  const linkInput = (organizationId: string) => ({
+    provider: 'openai' as const,
+    organizationId,
+    openAiIntent: 'connect' as const,
+    code: 'synthetic-code',
+    challengeId: crypto.randomUUID(),
+  });
+
+  it('refuses an organization the credential does not sign before any link starts', async () => {
+    const user = await insertTestUser();
+    const signed = await linkableOrganization(user.id);
+    const other = await linkableOrganization(user.id);
+    const caller = bearerCaller(user, { signedOrganizationId: signed.id });
+
+    await expect(caller.linkAuthProvider(linkInput(other.id))).rejects.toThrow(
+      'Organization does not match the credential'
+    );
+  });
+
+  it('refuses an SSO-required organization before any link starts', async () => {
+    const user = await insertTestUser();
+    const organization = await linkableOrganization(user.id);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `link-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      const caller = bearerCaller(user, { utsInteractiveSso: { amr: undefined } });
+
+      await expect(caller.linkAuthProvider(linkInput(organization.id))).rejects.toThrow(
+        'This organization requires SSO sign-in'
+      );
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organization.id));
+    }
   });
 });

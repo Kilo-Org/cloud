@@ -1,6 +1,10 @@
 import 'server-only';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { createAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import {
   APP_SHELL_HANDOFF_PATH,
@@ -25,7 +29,11 @@ export const appShellRouter = createTRPCRouter({
     // pepper-bound hand-off until those builds drain.
     const organizationId = organizationIdOfTarget(input);
     if (organizationId) {
+      // The credential's signed organization and its live SSO policy decide
+      // before the hand-off is minted for that target.
+      assertSignedOrganizationTarget(ctx, organizationId);
       await ensureMemberOrganizationAccess(ctx.user, organizationId);
+      await assertOrganizationSso(ctx, organizationId);
     }
     const token = await createAppShellHandoff({
       userId: ctx.user.id,

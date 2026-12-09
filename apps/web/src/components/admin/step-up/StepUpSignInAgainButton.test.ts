@@ -72,20 +72,21 @@ describe('performStepUpReauth', () => {
     expect(calls).toEqual(['revoke', 'signOut:/users/sign_in?callbackPath=%2Fadmin%2Fusers']);
   });
 
-  it('still signs out when revocation fails', async () => {
+  it('keeps the page and session when the revocation request never answers', async () => {
     const signOut = jest.fn(async (_options: { callbackUrl: string }) => {});
-    await performStepUpReauth({
+    const error: unknown = await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin',
       revoke: async () => {
         throw new Error('offline');
       },
       signOut,
-    });
-
-    expect(signOut).toHaveBeenCalledWith({
-      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin',
-    });
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    expect(signOut).not.toHaveBeenCalled();
   });
 
   it('under UTS asks the sign-out itself to revoke every browser, and revokes nothing first', async () => {
@@ -159,12 +160,26 @@ describe('performStepUpReauth', () => {
     });
   });
 
-  it('does not sign out after a 200 that names no revocation', async () => {
+  it('signs out when a 2xx proves no live session', async () => {
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    await performStepUpReauth({
+      mode: 'nextauth',
+      pathname: '/admin',
+      revoke: () => Promise.resolve(Response.json({ success: true, revoked: false })),
+      signOut,
+    });
+
+    expect(signOut).toHaveBeenCalledWith({
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin',
+    });
+  });
+
+  it('does not sign out after a 2xx that names no revocation outcome', async () => {
     const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
     const error: unknown = await performStepUpReauth({
       mode: 'nextauth',
       pathname: '/admin',
-      revoke: () => Promise.resolve(Response.json({ success: true, revoked: false })),
+      revoke: () => Promise.resolve(Response.json({ success: true })),
       signOut,
     }).then(
       () => null,
@@ -224,7 +239,11 @@ describe('StepUpSignInAgainButton', () => {
     mockNextAuthSignOut.mockClear();
   });
 
-  async function mount(mode: BrowserSessionMode, answers: number[]) {
+  async function mount(
+    mode: BrowserSessionMode,
+    answers: (number | 'network')[],
+    options: { expectedUserId?: string } = {}
+  ) {
     const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
     const globals = globalThis as unknown as Record<string, unknown>;
     const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -254,6 +273,7 @@ describe('StepUpSignInAgainButton', () => {
     fetchSpy = jest.spyOn(globalThis, 'fetch');
     fetchSpy.mockImplementation(async (input, init) => {
       const status = answers[Math.min(answered++, answers.length - 1)];
+      if (status === 'network') throw new TypeError('network');
       if (status !== 200) {
         return new Response('{}', {
           status,
@@ -288,7 +308,11 @@ describe('StepUpSignInAgainButton', () => {
         createElement(
           BrowserSessionModeContext.Provider,
           { value: mode },
-          createElement(StepUpSignInAgainButton)
+          createElement(StepUpSignInAgainButton, {
+            ...(options.expectedUserId === undefined
+              ? {}
+              : { expectedUserId: options.expectedUserId }),
+          })
         )
       );
     });
@@ -362,5 +386,34 @@ describe('StepUpSignInAgainButton', () => {
     expect(posted()).toEqual([REVOKE]);
     expect(mockNextAuthSignOut).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);
+  });
+
+  it('under NextAuth a revocation whose request never answers keeps the session and the control', async () => {
+    const button = await mount('nextauth', ['network', 200]);
+
+    await press(button);
+    expect(posted()).toEqual([REVOKE]);
+    // The server session may still be live: neither this browser nor its cookies are discarded.
+    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(button.disabled).toBe(false);
+
+    // Only the retry's settled revocation signs this browser out.
+    await press(button);
+    expect(posted()).toEqual([REVOKE, REVOKE]);
+    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
+  });
+
+  it('binds the revocation to the account the page rendered', async () => {
+    const button = await mount('nextauth', [200], { expectedUserId: 'synthetic-account' });
+
+    await press(button);
+    expect(posted()).toEqual([REVOKE]);
+    const [, init] = fetchSpy?.mock.calls[0] ?? [];
+    expect(init?.headers).toEqual({ 'content-type': 'application/json' });
+    expect(typeof init?.body).toBe('string');
+    expect(JSON.parse(String(init?.body))).toEqual({ expectedUserId: 'synthetic-account' });
+    expect(mockNextAuthSignOut).toHaveBeenCalledWith({ callbackUrl: CALLBACK });
   });
 });

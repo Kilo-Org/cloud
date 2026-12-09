@@ -36,6 +36,8 @@ import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -656,6 +658,7 @@ export const activeSessionsRouter = createTRPCRouter({
           if (ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID) {
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
+          assertSignedOrganizationTarget(ctx, requestedOrganizationId);
           await ensureMemberOrganizationAccess(ctx.user, requestedOrganizationId);
           // A personal token never reads an organization roster that requires
           // SSO, or whose SSO policy cannot be resolved.
@@ -674,7 +677,11 @@ export const activeSessionsRouter = createTRPCRouter({
       }
       const organizationId = requestedOrganizationId;
       if (organizationId !== undefined && ctx.interactiveUtsBrowser === true) {
-        if (organizationId !== null) await ensureMemberOrganizationAccess(ctx.user, organizationId);
+        if (organizationId !== null) {
+          assertSignedOrganizationTarget(ctx, organizationId);
+          await ensureMemberOrganizationAccess(ctx.user, organizationId);
+          await assertOrganizationSso(ctx, organizationId);
+        }
         const { sessions } = await listScopedRoster(
           ctx,
           organizationId,
@@ -699,6 +706,7 @@ export const activeSessionsRouter = createTRPCRouter({
         };
       }
       if (typeof organizationId === 'string') {
+        assertSignedOrganizationTarget(ctx, organizationId);
         await ensureOrganizationAccess(ctx, organizationId);
       }
       return listActiveSessions({
@@ -717,8 +725,11 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (input.organizationId !== null) {
         // A personal widget never uses the platform-admin elevation bypass and
-        // never accepts a support grant.
+        // never accepts a support grant. The credential's signed organization
+        // and its live SSO policy decide first.
+        assertSignedOrganizationTarget(ctx, input.organizationId);
         await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+        await assertOrganizationSso(ctx, input.organizationId);
       }
       return buildHomeWidgetResponseForUser({
         userId: ctx.user.id,
@@ -886,7 +897,9 @@ export const activeSessionsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.string().uuid().nullable() }))
     .query(async ({ ctx, input }) => {
       if (input.organizationId !== null) {
+        assertSignedOrganizationTarget(ctx, input.organizationId);
         await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+        await assertOrganizationSso(ctx, input.organizationId);
       }
       const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
       return listScopedRoster(ctx, input.organizationId, budgetSignal);
@@ -909,8 +922,11 @@ export const activeSessionsRouter = createTRPCRouter({
           message: 'Scoped roster is unavailable',
         });
       }
-      if (input.organizationId !== null)
+      if (input.organizationId !== null) {
+        assertSignedOrganizationTarget(ctx, input.organizationId);
         await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
       const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
       const { token } = await mintSessionIngestBrowserToken(
         ctx,

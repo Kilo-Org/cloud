@@ -10,6 +10,7 @@ import {
 import {
   credentialUnreadableResponse,
   byokKiloCreditsFallbackRefusedResponse,
+  kiloCreditsFallbackHint,
   extractHeaderAndLimitLength,
   inferenceProvidersNotAllowedResponse,
   makeErrorReadable,
@@ -266,7 +267,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   });
   if ('kind' in resolvedRoute) {
     return resolvedRoute.kind === 'unreadable'
-      ? credentialUnreadableResponse('byok', organizationId)
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
       : byokKiloCreditsFallbackRefusedResponse(resolvedRoute.reasons, organizationId);
   }
   const route = resolvedRoute;

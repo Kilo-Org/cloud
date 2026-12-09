@@ -122,7 +122,7 @@ describe('claudeBillingReconnectResponse', () => {
 describe('claudeBillingUnavailableResponse', () => {
   it('emits the caller message as a 400, followed by the fallback setting hint', async () => {
     const message = "Claude billing is temporarily unavailable on Kilo's side.";
-    const response = claudeBillingUnavailableResponse(message);
+    const response = claudeBillingUnavailableResponse(message, false, undefined);
 
     expect(response.status).toBe(400);
     expect(response.headers.get('retry-after')).toBeNull();
@@ -182,7 +182,7 @@ describe('the Kilo-credits fallback setting hint', () => {
   it.each(['byok', 'chatgpt'] as const)(
     'is appended to the unreadable %s credential response',
     async credential => {
-      const response = credentialUnreadableResponse(credential, 'org-1');
+      const response = credentialUnreadableResponse(credential, kiloCreditsFallbackHint('org-1'));
 
       expect(response.status).toBe(503);
       expect(response.headers.get('retry-after')).toBe('30');
@@ -192,12 +192,10 @@ describe('the Kilo-credits fallback setting hint', () => {
     }
   );
 
-  it.each([undefined, 'org-1'])(
-    'is left out of an unreadable BYOK response when no setting can reroute the request (%s)',
-    async org => {
-      const response = credentialUnreadableResponse('byok', org, {
-        kiloCreditsFallbackApplies: false,
-      });
+  it.each(['byok', 'custom-llm'] as const)(
+    'is left out of an unreadable %s response when no setting can reroute the request',
+    async credential => {
+      const response = credentialUnreadableResponse(credential, null);
 
       expect(response.status).toBe(503);
       expect(response.headers.get('retry-after')).toBe('30');
@@ -213,24 +211,6 @@ describe('the Kilo-credits fallback setting hint', () => {
       expect(body.error).toBe(body.message);
     }
   );
-
-  it.each([undefined, { kiloCreditsFallbackApplies: true }, {}])(
-    'is appended to an unreadable BYOK response by default (%j)',
-    async options => {
-      const response = credentialUnreadableResponse('byok', 'org-1', options);
-
-      const body = (await response.json()) as { message: string };
-      expect(body.message.endsWith(kiloCreditsFallbackHint('org-1'))).toBe(true);
-    }
-  );
-
-  it('is not appended to a custom LLM credential response, which no setting can reroute', async () => {
-    const response = credentialUnreadableResponse('custom-llm', 'org-1');
-
-    const body = (await response.json()) as { message: string };
-    expect(body.message).not.toContain('Falling back to Kilo credits');
-    expect(body.message.endsWith('contact support if this persists.')).toBe(true);
-  });
 
   it('is appended to the Claude billing reconnect response', async () => {
     const response = claudeBillingReconnectResponse('The connector is unusable.', 'org-1');

@@ -21,6 +21,7 @@ import {
   credentialUnreadableResponse,
   extractFimPromptInfo,
   extractHeaderAndLimitLength,
+  kiloCreditsFallbackHint,
   invalidRequestResponse,
   malformedJsonResponse,
   temporarilyUnavailableResponse,
@@ -216,7 +217,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
       throw firstKeyError.error;
     }
     return byokUnservable.every(reason => reason.reason === 'unreadable-credential')
-      ? credentialUnreadableResponse('byok', organizationId)
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
       : byokKiloCreditsFallbackRefusedResponse(byokUnservable, organizationId);
   };
 

@@ -85,6 +85,7 @@ export function buildEffortByComplexity(
 }
 
 type AccuracySample = { model: string; variant: string | null; accuracy: number; cases: number };
+type PooledPair = { correct: number; cases: number; uniformAccuracy: number | null };
 
 /**
  * Pools each (model, variant) pair's route accuracy toward that pair's
@@ -102,10 +103,7 @@ export function shrinkRouteAccuracy<T extends AccuracySample>(
   priorSamples?: readonly AccuracySample[]
 ): T[][] {
   if (k === 0) return routes.map(candidates => [...candidates]);
-  const pooled = new Map<
-    string,
-    { correct: number; cases: number; uniformAccuracy: number | null }
-  >();
+  const pooled = new Map<string, PooledPair>();
   for (const sample of priorSamples ?? routes.flat()) {
     if (sample.cases <= 0) continue;
     const key = benchmarkPairKey(sample);
@@ -127,10 +125,11 @@ export function shrinkRouteAccuracy<T extends AccuracySample>(
       const pair = pooled.get(benchmarkPairKey(candidate));
       if (!pair || pair.cases === 0) return candidate;
       const pooledAccuracy = pair.uniformAccuracy ?? pair.correct / pair.cases;
+      const weight = k / (candidate.cases + k);
       const accuracy =
         candidate.accuracy === pooledAccuracy
           ? candidate.accuracy
-          : candidate.accuracy + (k / (candidate.cases + k)) * (pooledAccuracy - candidate.accuracy);
+          : candidate.accuracy + weight * (pooledAccuracy - candidate.accuracy);
       return {
         ...candidate,
         accuracy,

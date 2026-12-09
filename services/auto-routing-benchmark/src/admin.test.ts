@@ -12,6 +12,7 @@ import {
   BenchmarkRunSchema,
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
+  benchmarkPairKey,
   routingTableKvKey,
   TAXONOMY_ROUTE_KEYS,
   type BenchmarkConfig,
@@ -33,6 +34,7 @@ import type * as ExecutableModelsModule from './executable-models';
 import type * as ProfilesModule from './profiles';
 import type * as SchedulerModule from './scheduler';
 import type * as EligibilityModule from './probe/eligibility';
+import { PROBE_ROUTE_KEYS } from './probe/eligibility';
 import { claimScheduledChunks, recoverChunks, scheduleRunChunks } from './scheduler';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
@@ -873,7 +875,7 @@ describe('PUT /admin/config', () => {
     expect(rebuilt.version).not.toBe(published.version);
   });
 
-  it('publishes a new table version when a save changes only policyOverrides.accuracyShrinkK', async () => {
+  it('publishes a new table version when only accuracyShrinkK changes', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     const pairs = TEST_CONFIG.deciderModels.map(model => ({ model: model.id, variant: null }));
     vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue(
@@ -930,6 +932,226 @@ describe('PUT /admin/config', () => {
     expect(saveRoutingTable).toHaveBeenCalledTimes(2);
     const [, rebuilt] = vi.mocked(saveRoutingTable).mock.calls[1];
     expect(rebuilt.version).not.toBe(published.version);
+  });
+
+  it('preserves stored accuracyShrinkK when omitted and clears it on null', async () => {
+    const storedRows = {
+      ...TEST_CONFIG_ROWS,
+      config: { ...TEST_CONFIG_ROWS.config, policy_overrides: { accuracyShrinkK: 0 } },
+    };
+    vi.mocked(getConfigRows).mockResolvedValue(storedRows);
+    const pairs = TEST_CONFIG.deciderModels.map(model => ({ model: model.id, variant: null }));
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue(
+      pairs.map(pair => ({ ...pair, variant: '', run_id: 'run-a' }))
+    );
+    vi.mocked(listCurrentPlatformProfileStatuses).mockResolvedValue([]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue(
+      pairs.flatMap(pair =>
+        TAXONOMY_ROUTE_KEYS.map(routeKey => ({
+          ...pair,
+          runId: 'run-a',
+          routeKey,
+          accuracy: 0.9,
+          avgCostUsd: 0.001,
+          avgInputTokens: null,
+          avgCachedInputTokens: null,
+          avgOutputTokens: null,
+          avgReasoningTokens: null,
+          avgLatencyMs: 100,
+          p50LatencyMs: 90,
+          p95LatencyMs: 120,
+          cases: 5,
+          errors: 0,
+          timeouts: 0,
+          routeAccuracy: null,
+        }))
+      )
+    );
+    vi.mocked(replaceConfig).mockImplementation(async (_db, config, _classifier, decider) => {
+      vi.mocked(getConfigRows).mockResolvedValue({
+        ...storedRows,
+        config: { ...storedRows.config, ...config },
+        deciderModels: decider,
+      });
+    });
+
+    const first = await authedPut('/admin/config', {
+      ...TEST_CONFIG,
+      policyOverrides: { accuracyShrinkK: 0 },
+    });
+    expect(first.status).toBe(200);
+    expect(saveRoutingTable).toHaveBeenCalledOnce();
+    const [, published] = vi.mocked(saveRoutingTable).mock.calls[0];
+    vi.mocked(getLatestRoutingTable).mockResolvedValue({
+      table: published,
+      publishedAt: published.generatedAt,
+      desiredPairs: pairs.map(benchmarkPairKey).sort(),
+    });
+
+    // Older admin form omits accuracyShrinkK (and sends null or other overrides only).
+    const omitted = await authedPut('/admin/config', {
+      ...TEST_CONFIG,
+      policyOverrides: null,
+    });
+    expect(omitted.status).toBe(200);
+    await expect(omitted.json()).resolves.toMatchObject({
+      config: { policyOverrides: { accuracyShrinkK: 0 } },
+      warnings: [],
+    });
+    expect(saveRoutingTable).toHaveBeenCalledOnce();
+
+    // Explicit null clears accuracyShrinkK back to the router default and triggers republish.
+    const cleared = await authedPut('/admin/config', {
+      ...TEST_CONFIG,
+      policyOverrides: { accuracyShrinkK: null },
+    });
+    expect(cleared.status).toBe(200);
+    await expect(cleared.json()).resolves.toMatchObject({ warnings: [] });
+    expect(saveRoutingTable).toHaveBeenCalledTimes(2);
+    const [, rebuilt] = vi.mocked(saveRoutingTable).mock.calls[1];
+    expect(rebuilt.version).not.toBe(published.version);
+  });
+
+  it('warns when rolling back accuracyShrinkK to 0 while agentic routes are held', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const pairs = TEST_CONFIG.deciderModels.map(model => ({ model: model.id, variant: null }));
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue(
+      pairs.map(pair => ({ ...pair, variant: '', run_id: 'run-a' }))
+    );
+    vi.mocked(listCurrentPlatformProfileStatuses).mockResolvedValue([]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue(
+      pairs.flatMap(pair =>
+        TAXONOMY_ROUTE_KEYS.map(routeKey => ({
+          ...pair,
+          runId: 'run-a',
+          routeKey,
+          accuracy: 0.9,
+          avgCostUsd: 0.001,
+          avgInputTokens: null,
+          avgCachedInputTokens: null,
+          avgOutputTokens: null,
+          avgReasoningTokens: null,
+          avgLatencyMs: 100,
+          p50LatencyMs: 90,
+          p95LatencyMs: 120,
+          cases: 5,
+          errors: 0,
+          timeouts: 0,
+          routeAccuracy: null,
+        }))
+      )
+    );
+    vi.mocked(replaceConfig).mockImplementation(async (_db, config, _classifier, decider) => {
+      vi.mocked(getConfigRows).mockResolvedValue({
+        ...TEST_CONFIG_ROWS,
+        config: { ...TEST_CONFIG_ROWS.config, ...config },
+        deciderModels: decider,
+      });
+    });
+
+    const first = await authedPut('/admin/config', TEST_CONFIG);
+    expect(first.status).toBe(200);
+    const [, published] = vi.mocked(saveRoutingTable).mock.calls[0];
+    vi.mocked(getLatestRoutingTable).mockResolvedValue({
+      table: published,
+      publishedAt: published.generatedAt,
+      desiredPairs: pairs.map(benchmarkPairKey).sort(),
+    });
+
+    missingProbeResults.mockResolvedValueOnce(new Set(pairs.map(benchmarkPairKey)));
+    const rollback = await authedPut('/admin/config', {
+      ...TEST_CONFIG,
+      policyOverrides: { accuracyShrinkK: 0 },
+    });
+    expect(rollback.status).toBe(200);
+    const body = (await rollback.json()) as { warnings: { kind: string; message: string }[] };
+    const heldRoute = PROBE_ROUTE_KEYS[0];
+    if (!heldRoute) throw new Error('Missing probe route fixture');
+    expect(saveRoutingTable).toHaveBeenCalledTimes(2);
+    expect(body.warnings).toEqual([
+      {
+        kind: 'routing_table_publish_failed',
+        message: expect.stringContaining(heldRoute),
+      },
+    ]);
+    expect(body.warnings[0]?.message).toContain('partial');
+  });
+
+  it('republishes an unchanged pool on POST /admin/registry/sync republish', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const pairs = TEST_CONFIG.deciderModels.map(model => ({ model: model.id, variant: null }));
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue(
+      pairs.map(pair => ({ ...pair, variant: '', run_id: 'run-a' }))
+    );
+    vi.mocked(listCurrentPlatformProfileStatuses).mockResolvedValue([]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue(
+      pairs.flatMap(pair =>
+        TAXONOMY_ROUTE_KEYS.map(routeKey => ({
+          ...pair,
+          runId: 'run-a',
+          routeKey,
+          accuracy: 0.9,
+          avgCostUsd: 0.001,
+          avgInputTokens: null,
+          avgCachedInputTokens: null,
+          avgOutputTokens: null,
+          avgReasoningTokens: null,
+          avgLatencyMs: 100,
+          p50LatencyMs: 90,
+          p95LatencyMs: 120,
+          cases: 5,
+          errors: 0,
+          timeouts: 0,
+          routeAccuracy: null,
+        }))
+      )
+    );
+    vi.mocked(getLatestRoutingTable).mockResolvedValue({
+      table: {
+        version: 'legacy-unpooled-version',
+        generatedAt: '2026-06-01T00:00:00.000Z',
+        minAccuracy: 0.7,
+        accuracyNoiseBand: 0.05,
+        switchCostFactor: 3,
+        bestAccuracySwitchThreshold: 0.05,
+        productionTokenProfile: null,
+        switchHorizonTurns: null,
+        lowConfidenceThreshold: null,
+        source: 'benchmark',
+        routes: Object.fromEntries(
+          TAXONOMY_ROUTE_KEYS.map(routeKey => [
+            routeKey,
+            pairs.map(pair => ({
+              model: pair.model,
+              accuracy: 0.9,
+              cases: 5,
+              avgCostUsd: 0.001,
+              meetsThreshold: true,
+            })),
+          ])
+        ),
+      },
+      publishedAt: '2026-06-01T00:00:00.000Z',
+      desiredPairs: pairs.map(benchmarkPairKey).sort(),
+    });
+
+    const skipped = await authedPost('/admin/registry/sync', { router: 'efficient' });
+    expect(skipped.status).toBe(200);
+    await expect(skipped.json()).resolves.toMatchObject({
+      router: 'efficient',
+      version: null,
+    });
+    expect(saveRoutingTable).not.toHaveBeenCalled();
+
+    const republished = await authedPost('/admin/registry/sync', {
+      router: 'efficient',
+      republish: true,
+    });
+    expect(republished.status).toBe(200);
+    const body = (await republished.json()) as { version: string | null };
+    expect(body.version).toBeTruthy();
+    expect(body.version).not.toBe('legacy-unpooled-version');
+    expect(saveRoutingTable).toHaveBeenCalledOnce();
   });
 
   it('keeps an identical save cache-only: no rebuild, no D1 write', async () => {

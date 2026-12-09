@@ -19,6 +19,7 @@ import {
   type BenchmarkKind,
   type BenchmarkModelSummary,
   type BenchmarkProfileFailureClass,
+  type TaxonomyRouteKey,
   taxonomyRouteKey,
 } from '@kilocode/auto-routing-contracts';
 import { formatError } from '@kilocode/worker-utils';
@@ -648,7 +649,7 @@ export async function publishPlatformRoutingTable(
     /** The admin save observed a real policy change (complete before/after projection). */
     policyChanged?: boolean;
   } = {}
-): Promise<{ version: string } | null> {
+): Promise<{ version: string; heldRoutes?: TaxonomyRouteKey[] } | null> {
   const config = await getBenchmarkConfig(env.BENCH_DB, router);
   if (!config) {
     console.warn(JSON.stringify({ event: 'routing_table_publish_skipped_unconfigured', router }));
@@ -952,12 +953,15 @@ export async function publishPlatformRoutingTable(
   const tableSummaries = view.summaries;
   const tableCaseResults = view.perCaseResults;
   const fallbackRoutes = view.fallbackRoutes;
+  const policy = resolveEffectivePolicy(config);
   if (view.heldRouteKeys.length > 0) {
     console.log(
       JSON.stringify({
         event: 'routing_table_agentic_route_held',
         routes: view.heldRouteKeys,
         heldFromPrevious: Object.keys(fallbackRoutes),
+        accuracyShrinkK: policy.accuracyShrinkK,
+        partialShrinkRollback: policy.accuracyShrinkK === 0,
       })
     );
   }
@@ -967,7 +971,6 @@ export async function publishPlatformRoutingTable(
     variant: entry.variant,
     reasoningEffort: null,
   }));
-  const policy = resolveEffectivePolicy(config);
   const minAccuracy = Math.min(
     1,
     policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
@@ -1016,12 +1019,13 @@ export async function publishPlatformRoutingTable(
   // The version hashes the contributing registry rows and the config knobs, so
   // an identical version means an identical table. Skip the write, and the
   // flush unless the caller asked for it.
+  const heldRoutes = view.heldRouteKeys.length > 0 ? view.heldRouteKeys : undefined;
   if (previous?.table.version === table.version) {
     await syncRoutingTableVersionPointer(env, router);
     if (options.flushUnchangedTable) {
       await env.AUTO_ROUTING_CONFIG.delete(routingTableKvKey(router));
     }
-    return { version: table.version };
+    return { version: table.version, ...(heldRoutes ? { heldRoutes } : {}) };
   }
 
   await saveRoutingTable(env.BENCH_DB, table, generatedAt, router, [...desiredKeys].sort());
@@ -1035,7 +1039,7 @@ export async function publishPlatformRoutingTable(
       desiredEntries: desired.length,
     })
   );
-  return { version: table.version };
+  return { version: table.version, ...(heldRoutes ? { heldRoutes } : {}) };
 }
 
 // Bump when grading logic, the CLI invocation/variant handling, the container

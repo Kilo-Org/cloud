@@ -43,6 +43,7 @@ import {
   RegisterBenchmarkProfilesRequestSchema,
   RequeueBenchmarkRegistryRequestSchema,
   SyncBenchmarkSubscriptionsRequestSchema,
+  SyncPlatformRegistryRequestSchema,
   type BenchmarkConfig,
   type BenchmarkConfigAdminResponseConfig,
   type BenchmarkConfigSaveDrain,
@@ -309,8 +310,9 @@ async function syncRegistryAfterConfigSave(
   env: Env,
   router: AutoRouter,
   policyChanged: boolean,
+  accuracyShrinkK: number,
   ctx?: SecretsExecutionContext
-): Promise<BenchmarkConfigSaveWarning[]> {
+): Promise<{ warnings: BenchmarkConfigSaveWarning[]; canDrain: boolean }> {
   try {
     await syncPlatformRegistry(env, fetch, router, ctx);
   } catch (error) {
@@ -322,22 +324,36 @@ async function syncRegistryAfterConfigSave(
         ...formatError(error),
       })
     );
-    return [
-      {
-        kind: 'registry_sync_failed',
-        message: `Platform registry sync failed (${errorMessage(error)}), so newly added decider models have no pending benchmark entries and the routing table was not republished. ${RETRY_AFTER_SAVE}`,
-      },
-    ];
+    return {
+      canDrain: false,
+      warnings: [
+        {
+          kind: 'registry_sync_failed',
+          message: `Platform registry sync failed (${errorMessage(error)}), so newly added decider models have no pending benchmark entries and the routing table was not republished. ${RETRY_AFTER_SAVE}`,
+        },
+      ],
+    };
   }
   try {
     // A save also flushes an unchanged table: an earlier save may have written
     // it but failed the flush, and the version check would otherwise skip it.
     // `policyChanged` is the one signal that lets this admin publish rebuild an
     // unchanged pool: only a save that observed its own policy edit sets it.
-    await publishPlatformRoutingTable(env, fetch, router, {
+    const published = await publishPlatformRoutingTable(env, fetch, router, {
       flushUnchangedTable: true,
       policyChanged,
     });
+    if (accuracyShrinkK === 0 && published?.heldRoutes && published.heldRoutes.length > 0) {
+      return {
+        canDrain: true,
+        warnings: [
+          {
+            kind: 'routing_table_publish_failed',
+            message: `Routing table republished with accuracyShrinkK = 0, but held route(s) (${published.heldRoutes.join(', ')}) kept their previously published candidates until probe-eligible measurements arrive, so the shrinkage rollback is partial for those routes.`,
+          },
+        ],
+      };
+    }
   } catch (error) {
     console.warn(
       JSON.stringify({
@@ -346,14 +362,17 @@ async function syncRegistryAfterConfigSave(
         error: errorMessage(error),
       })
     );
-    return [
-      {
-        kind: 'routing_table_publish_failed',
-        message: `Routing table publish failed (${errorMessage(error)}), so the gateway keeps serving the previous table. ${RETRY_AFTER_SAVE}`,
-      },
-    ];
+    return {
+      canDrain: false,
+      warnings: [
+        {
+          kind: 'routing_table_publish_failed',
+          message: `Routing table publish failed (${errorMessage(error)}), so the gateway keeps serving the previous table. ${RETRY_AFTER_SAVE}`,
+        },
+      ],
+    };
   }
-  return [];
+  return { warnings: [], canDrain: true };
 }
 
 function errorMessage(error: unknown): string {
@@ -518,30 +537,43 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       // Read the previous policy before writing: the publish gate needs the save's own
       // before/after, and reading it after the write would compare the row to itself.
       const previousConfig = await getBenchmarkConfig(c.env.BENCH_DB, router);
+      const rawOverrides =
+        typeof rawBody === 'object' && rawBody !== null
+          ? Reflect.get(rawBody, 'policyOverrides')
+          : undefined;
+      const hasExplicitShrinkOverride =
+        typeof rawOverrides === 'object' &&
+        rawOverrides !== null &&
+        Object.hasOwn(rawOverrides, 'accuracyShrinkK');
+      const previousShrinkOverride = previousConfig?.policyOverrides?.accuracyShrinkK;
+      const policyOverrides =
+        !hasExplicitShrinkOverride && typeof previousShrinkOverride === 'number'
+          ? { ...(body.policyOverrides ?? {}), accuracyShrinkK: previousShrinkOverride }
+          : body.policyOverrides;
       const saved = await saveBenchmarkConfig(
         c.env.BENCH_DB,
-        { ...body, router, deciderModels },
+        { ...body, router, deciderModels, policyOverrides },
         updatedBy
       );
       const policyChanged = configSaveChangedRoutingPolicy(previousConfig, saved, router);
-      const warnings = await syncRegistryAfterConfigSave(
+      const { warnings, canDrain } = await syncRegistryAfterConfigSave(
         c.env,
         router,
         policyChanged,
+        resolveEffectivePolicy(saved).accuracyShrinkK,
         requestContext(c)
       );
       // Only a save whose registry sync and publish both landed has new pending
       // rows to start; a failed sync has no rows and a failed publish is already
       // reported, so the cron owns that case.
-      const drain =
-        warnings.length === 0
-          ? await drainPlatformAfterConfigSave(
-              c.env,
-              router,
-              promise => c.executionCtx.waitUntil(promise),
-              requestContext(c)
-            )
-          : undefined;
+      const drain = canDrain
+        ? await drainPlatformAfterConfigSave(
+            c.env,
+            router,
+            promise => c.executionCtx.waitUntil(promise),
+            requestContext(c)
+          )
+        : undefined;
       return c.json({
         config: withLegacyAdminConfigFields(saved),
         policySettings: resolvePolicySettings(saved),
@@ -766,6 +798,38 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
       requeueablePlatformFailed,
     });
   });
+
+  app.post(
+    '/admin/registry/sync',
+    zodJsonValidator(SyncPlatformRegistryRequestSchema, {
+      errorMessage: 'Invalid registry sync request',
+    }),
+    async c => {
+      const body = c.req.valid('json');
+      const router = AutoRouterSchema.parse(c.req.query('router') ?? body.router);
+      const config = await getBenchmarkConfig(c.env.BENCH_DB, router);
+      if (!config) {
+        return c.json(
+          { error: 'benchmark config not set: save it in the admin panel first' },
+          400
+        );
+      }
+      const ctx = requestContext(c);
+      const synced = await syncPlatformRegistry(c.env, fetch, router, ctx);
+      const published = await publishPlatformRoutingTable(
+        c.env,
+        fetch,
+        router,
+        body.republish ? { allowConfigOnlyPublish: true, flushUnchangedTable: true } : {}
+      );
+      return c.json({
+        router,
+        desiredEntries: synced.desiredEntries,
+        version: published?.version ?? null,
+        ...(published?.heldRoutes?.length ? { heldRoutes: published.heldRoutes } : {}),
+      });
+    }
+  );
 
   // Re-measure the cases the revision-1 prompt transport measured unreliably, for ready
   // pairs that keep serving their previous run until the new one completes.

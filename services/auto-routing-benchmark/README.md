@@ -84,9 +84,16 @@ falls back to the system value. Publishing reads effective values only.
   ranking, thresholds and sticky checks. The published `accuracy` is the pooled value (matching
   what D1 persists). Not recomputed daily; the per-router default is 30 for Frontier and 15 for
   Efficient, and an override (including 0 to disable) applies through `PUT /admin/config`
-  `policyOverrides.accuracyShrinkK` (the admin form has no field for it yet, and preserves any
-  existing override on save). The effort-by-complexity mapping and custom routers keep measured
-  accuracy.
+  `policyOverrides.accuracyShrinkK` (the admin form has no field for it yet; omitting the key on
+  save preserves any stored override, and setting it to `null` clears it back to the router
+  default). To activate the new defaults on an existing unchanged live pool without changing
+  membership or config, call `POST /admin/registry/sync` with `{ router, republish: true }`.
+  When `accuracyShrinkK` is set to `0` while any agentic route is held via `fallbackRoutes`, D1
+  does not store raw pre-pooled accuracy, so held routes keep their previously published
+  candidates until probe-eligible measurements arrive; `routing_table_agentic_route_held` logs
+  `partialShrinkRollback: true`, `publishPlatformRoutingTable` returns `heldRoutes`, and
+  `PUT /admin/config` surfaces a warning naming the held routes. The effort-by-complexity mapping
+  and custom routers keep measured accuracy.
 - Each setting has its own value schema. `PUT /admin/config` rejects an override that does not
   fit its setting (400), and stored overrides or computed values that do not fit are ignored.
 - `frontierMinAccuracyDelta`, `switchCostFactor`, `bestAccuracySwitchThreshold`,
@@ -1175,6 +1182,7 @@ The client eval routes (`/v1/eval/*`, below) require their own `auto-routing-ben
 | `GET /admin/runs/:runId/summaries` | One run's model summaries; 404 when the run does not exist or belongs to another router (classifier runs are shared) |
 | `POST /admin/runs` | Classifier: start a run (`{kind: 'classifier', force}`). Decider: reconcile + drain the platform registry queue (`{kind: 'decider', queue: 'platform' \| 'user' \| 'both'}`; a `user` selector now retires without work, logging `benchmark_user_queue_retired`); `202` once a run row exists, with initialization left to the dispatcher |
 | `GET /admin/registry` | Queue counts, exact platform entry statuses and the failed entries of both demand flags (retryable and permanent, with class, attempts and retry window) under the current engine identity and repetitions |
+| `POST /admin/registry/sync` | Reconcile the platform registry and publish the platform routing table (`{router?, republish?}`); setting `republish: true` rebuilds an unchanged live pool while keeping every readiness and probe-eligibility gate |
 | `POST /admin/registry/requeue` | Put retryable failed registry rows of the selected queue(s) whose retry window has passed back to `pending` (`{scope}`); permanent rows are skipped |
 | `POST /admin/registry/requeue-immediate` | Put every retryable failed registry row of the selected queue(s) back to `pending` now, ignoring the retry window (`{scope}`); permanent rows are skipped. A separate route so a promoted web deploy fails closed on a Worker that predates backoff-ignoring requeue |
 | `POST /admin/registry/refresh` | Re-admit exact pairs (`{router, mode, entries}`), clearing their failure history; `mode: 'readmit'` matches only failed/unavailable rows |

@@ -719,7 +719,7 @@ describe('buildRoutingTable', () => {
       }
     });
 
-    it('ranks a lucky small sample below a pair accurate across routes at k = 15 and k = 30', () => {
+    it('ranks a lucky sample below a pair accurate across routes at k = 15 and k = 30', () => {
       const otherRoutes = TAXONOMY_ROUTE_KEYS.length - 1;
       const pooledCheap = (8 + otherRoutes * 10 * 0.5) / (8 + otherRoutes * 10);
       for (const k of [15, 30]) {
@@ -770,7 +770,7 @@ describe('buildRoutingTable', () => {
       expect(cheap?.meetsThreshold).toBe(true);
     });
 
-    it('preserves fallbackRoutes and fallbackEffortByComplexity for held routes under pooling', () => {
+    it('preserves fallbackRoutes and fallbackEffortByComplexity for held routes', () => {
       const heldRoute: TaxonomyRouteKey = 'refactoring/code_cleanup';
       const fallbackHigh = {
         model: 'model/shared',

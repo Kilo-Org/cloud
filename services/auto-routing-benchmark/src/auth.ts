@@ -150,6 +150,7 @@ export const GOVERNED_ROUTES: readonly { method: string; path: string; family: R
   { method: 'PUT', path: '/admin/scheduler-config', family: 'adminWrite' },
   { method: 'POST', path: '/admin/runs', family: 'adminWrite' },
   { method: 'POST', path: '/admin/runs/:runId/cancel', family: 'adminWrite' },
+  { method: 'POST', path: '/admin/registry/sync', family: 'adminWrite' },
   { method: 'POST', path: '/admin/registry/refresh', family: 'adminWrite' },
   { method: 'POST', path: '/admin/registry/readmit', family: 'adminWrite' },
   { method: 'POST', path: '/admin/registry/requeue', family: 'adminWrite' },

@@ -713,6 +713,12 @@ export type SyncBenchmarkSubscriptionsRequest = z.infer<
   typeof SyncBenchmarkSubscriptionsRequestSchema
 >;
 
+export const SyncPlatformRegistryRequestSchema = z.object({
+  router: AutoRouterSchema.default(DEFAULT_AUTO_ROUTER),
+  republish: z.boolean().default(false),
+});
+export type SyncPlatformRegistryRequest = z.infer<typeof SyncPlatformRegistryRequestSchema>;
+
 /**
  * Owner-scoped Efficient model pool request. Two endpoints take exactly this
  * body — benchmark profile status and the custom routing table — and both names

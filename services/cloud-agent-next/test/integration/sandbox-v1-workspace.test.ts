@@ -1264,9 +1264,15 @@ describe('sandbox v1 lifecycle and eviction', () => {
       expect(verify).toEqual([disconnected.providerRef]);
       expect(retainedStops).toEqual([]);
       const retryAt = instance['allocationAlarmAt'](afterTimeout)!;
-      expect(await state.storage.getAlarm()).toBe(retryAt);
+      expect((await state.storage.getAlarm())!).toBeLessThanOrEqual(retryAt);
       return retryAt;
     });
+    // An earlier pending alarm is kept until delivery, then the handler arms the retry.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBe(retryAt);
+    });
+    expect(verify).toEqual([disconnected.providerRef]);
     await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
       preparing: false,
       error: { code: 'disk_recovery_pending' },

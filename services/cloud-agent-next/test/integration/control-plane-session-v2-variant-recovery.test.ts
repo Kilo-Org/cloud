@@ -72,9 +72,7 @@ describe('session variant recovery', () => {
         const logged = fields.mock.calls
           .map(([record]) => record)
           .filter(record => record.metric === 'agent_variant_recovery');
-        expect(logged).toEqual([
-          { metric: 'agent_variant_recovery', model: 'test-model', variant: 'high', outcome },
-        ]);
+        expect(logged).toEqual([{ metric: 'agent_variant_recovery', variant: 'high', outcome }]);
       } finally {
         fields.mockRestore();
       }
@@ -98,7 +96,6 @@ describe('session variant recovery', () => {
       expect(logged).toEqual([
         {
           metric: 'agent_variant_recovery',
-          model: 'test-model',
           variant: '<other>',
           outcome: 'clear_skipped_stale',
         },
@@ -161,7 +158,6 @@ describe('session variant recovery', () => {
       ).toEqual([
         {
           metric: 'agent_variant_recovery',
-          model: 'test-model',
           variant: 'high',
           outcome: 'no_stored_variant',
         },
@@ -191,7 +187,6 @@ describe('session variant recovery', () => {
       ).toEqual([
         {
           metric: 'agent_variant_recovery',
-          model: 'test-model',
           variant: '<other>',
           outcome: 'preflight_dropped',
         },
@@ -202,7 +197,31 @@ describe('session variant recovery', () => {
     expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
   });
 
-  it('logs <unverified> when the report model differs from the stored model', async () => {
+  it.each(['preflight_dropped', 'rejected_cleared'] as const)(
+    'clears a matching custom-router selection for a %s report and logs no identifier',
+    async outcome => {
+      // Gateway validation can accept a private custom-router ID and its own
+      // slug, so a matching stored pair still must not put either in the log.
+      const model = 'custom-router/placeholder-slug';
+      const variant = 'placeholder-custom-variant';
+      const { stub } = await setup({ model: `kilo/${model}`, variant });
+      const fields = vi.spyOn(logger, 'withFields');
+      try {
+        await sendEvent(stub, { model, variant, outcome });
+        const logged = fields.mock.calls
+          .map(([record]) => record)
+          .filter(record => record.metric === 'agent_variant_recovery');
+        expect(logged).toEqual([{ metric: 'agent_variant_recovery', variant: '<other>', outcome }]);
+        expect(JSON.stringify(logged)).not.toContain('placeholder');
+      } finally {
+        fields.mockRestore();
+      }
+      expect((await stub.getMetadata())?.agent?.variant).toBeUndefined();
+      expect((await stub.getMetadata())?.agent?.model).toBe(`kilo/${model}`);
+    }
+  );
+
+  it('does not clear and logs no model when the report model differs from the stored model', async () => {
     const { stub } = await setup();
     const fields = vi.spyOn(logger, 'withFields');
     try {
@@ -218,7 +237,6 @@ describe('session variant recovery', () => {
       ).toEqual([
         {
           metric: 'agent_variant_recovery',
-          model: '<unverified>',
           variant: 'high',
           outcome: 'clear_skipped_stale',
         },
@@ -291,7 +309,6 @@ describe('session variant recovery', () => {
       ).toEqual([
         {
           metric: 'agent_variant_recovery',
-          model: 'test-model',
           variant: 'high',
           outcome: 'preflight_dropped',
         },
@@ -334,7 +351,6 @@ describe('session variant recovery', () => {
       ).toEqual([
         {
           metric: 'agent_variant_recovery',
-          model: 'test-model',
           variant: '<other>',
           outcome: 'clear_failed',
         },

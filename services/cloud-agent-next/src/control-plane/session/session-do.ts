@@ -522,9 +522,9 @@ const variantRecoveryEventSchema = z
   })
   .strict();
 /**
- * `agent_variant_recovery` is a privacy-safe line: the model appears only when
- * it matches the session's validated stored model, and the variant only for the
- * standard effort names. Both carry a fixed label otherwise.
+ * `agent_variant_recovery` is a privacy-safe line: it carries the bounded
+ * variant name and the outcome only. The model is compared with the stored pair
+ * but never logged; the variant appears only for the standard effort names.
  */
 const STANDARD_VARIANT_NAMES = new Set([
   'none',
@@ -535,7 +535,6 @@ const STANDARD_VARIANT_NAMES = new Set([
   'xhigh',
   'max',
 ]);
-const UNVERIFIED_MODEL_LOG_VALUE = '<unverified>';
 const OTHER_VARIANT_LOG_VALUE = '<other>';
 
 /**
@@ -4067,7 +4066,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     logger
       .withFields({
         metric: 'agent_variant_recovery',
-        model: storedModel === parsed.data.model ? parsed.data.model : UNVERIFIED_MODEL_LOG_VALUE,
         variant: STANDARD_VARIANT_NAMES.has(parsed.data.variant)
           ? parsed.data.variant
           : OTHER_VARIANT_LOG_VALUE,

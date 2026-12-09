@@ -369,6 +369,26 @@ describe('getOutputHeaders', () => {
       expect(headers.get('cache-control')).toBe('no-cache, no-transform');
     }
   );
+
+  it('forwards only allowlisted upstream headers', () => {
+    const headers = getOutputHeaders(
+      new Response(null, {
+        status: 429,
+        headers: {
+          'content-type': 'application/json',
+          'retry-after': '7',
+          'retry-after-ms': '6500',
+          'set-cookie': 'session=secret',
+          'x-ratelimit-remaining-requests': '0',
+        },
+      })
+    );
+
+    expect(headers.get('retry-after')).toBe('7');
+    expect(headers.get('retry-after-ms')).toBe('6500');
+    expect(headers.get('set-cookie')).toBeNull();
+    expect(headers.get('x-ratelimit-remaining-requests')).toBeNull();
+  });
 });
 
 describe('extractInferenceRegion', () => {

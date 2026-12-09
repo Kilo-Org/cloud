@@ -1124,10 +1124,19 @@ export function setResolvedModelHeader<T extends Response>(
   return response;
 }
 
+/** Upstream response headers passed through to the caller; all others are dropped. */
+const FORWARDED_UPSTREAM_HEADERS = [
+  'date',
+  'content-type',
+  'request-id',
+  'retry-after',
+  'retry-after-ms',
+];
+
 export function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
 
-  for (const headerKey of ['date', 'content-type', 'request-id']) {
+  for (const headerKey of FORWARDED_UPSTREAM_HEADERS) {
     const value = response.headers.get(headerKey);
     if (value) outputHeaders.set(headerKey, value);
   }

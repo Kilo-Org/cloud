@@ -15,6 +15,7 @@ import {
   assertUserCanBeSoftDeleted,
   checkAuthProviderUnlink,
   getUserAuthProviders,
+  prepareUnlinkAccountCopy,
   SoftDeletePreconditionError,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
@@ -1350,9 +1351,15 @@ export const userRouter = createTRPCRouter({
           const binding = await signInMethodChangeBinding(ctx, 'unlink', input.provider);
           // A refused unlink must not spend the code.
           assertNoTrpcError(await checkAuthProviderUnlink(ctx.user.id, input.provider));
+          // Settle the account copy before the code is spent, so a retry keeps the same code. The
+          // delivery publishes the account's current state, which the copy drain publishes anyway;
+          // the removal below still requires the code.
+          const copy = assertNoTrpcError(
+            await prepareUnlinkAccountCopy(ctx.user.id, input.provider)
+          );
           await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
           const unlinked = assertNoTrpcError(
-            await unlinkAuthProviderFromUser(ctx.user.id, input.provider)
+            await unlinkAuthProviderFromUser(ctx.user.id, input.provider, copy)
           );
           await recordSignInMethodChange({
             user: ctx.user,

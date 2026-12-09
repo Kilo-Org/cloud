@@ -12,6 +12,7 @@ import {
   captureDeletedUserAuthority,
   enqueueUserAuthority,
   providerRemovalEvent,
+  readUserAuthorityVersion,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -209,7 +210,7 @@ import { currentSecurityNoticeRequest, scheduleSecurityNotice } from '@/lib/secu
 import { strict as assert } from 'node:assert';
 import type { OptionalError, Result } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult, successResult, trpcFailure } from '@kilocode/web-shared/lib/maybe-result';
-import type { TRPCError } from '@trpc/server';
+import { TRPCError } from '@trpc/server';
 import type { UUID } from 'node:crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -3075,14 +3076,39 @@ async function tryVerifyDiscordGuildMembership(
 }
 
 /**
+ * The copy work an unlink performed before it may delete: the mirror version it delivered, when a
+ * pending import was settled. A caller that settles the copy before spending another approval
+ * passes it to `unlinkAuthProviderFromUser`, which reuses that delivery.
+ */
+export type UnlinkCopyPreparation = { mirroredVersion?: number };
+
+/** A change that must wait for the account's copy to UTS. Nothing was changed. */
+function accountCopyPendingFailure(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.copyPending,
+    cause: new UpstreamApiError(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.copyPending),
+  });
+}
+
+/**
  * Copy mode: UTS must hold Web's pending mirror changes before a `credential-removal` reaches it.
  * A method added only in Web, followed by the removal of the old method, leaves UTS with no
  * sign-in method and quarantines the account. A snapshot UTS cannot import is not a reason to hold
  * the unlink back: the drain refuses that snapshot for the same reason, so waiting would never let
  * the unlink succeed. Those accounts keep the pre-copy behaviour.
+ *
+ * A transient refusal, and a pending mailbox proof, return a retryable failure before anything is
+ * deleted, matching the drain's own settlements.
  */
-async function deliverPendingAccountCopy(kiloUserId: string): Promise<OptionalError<TRPCError>> {
-  if (!webAccountCopyEnabled()) return successResult();
+export async function prepareUnlinkAccountCopy(
+  kiloUserId: string,
+  provider: AuthProviderId
+): Promise<Result<UnlinkCopyPreparation, TRPCError>> {
+  // A held account settles its removal through the authority hold, which validates the mutation
+  // against UTS. Every other removal waits for the pending mirror first.
+  if (!webAccountCopyEnabled() || (await requiresWebAuthorityHold(kiloUserId)))
+    return successResult();
   const pending = await db.query.uts_account_import_outbox.findFirst({
     where: and(
       eq(uts_account_import_outbox.user_id, kiloUserId),
@@ -3091,21 +3117,45 @@ async function deliverPendingAccountCopy(kiloUserId: string): Promise<OptionalEr
     columns: { subject_key: true },
   });
   if (!pending) return successResult();
-  const retry = () =>
-    trpcFailure({
-      code: 'SERVICE_UNAVAILABLE',
-      message: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.copyPending,
-      cause: new UpstreamApiError(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.copyPending),
-    });
   const source = await loadWebAccountMirror(kiloUserId);
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
-    return retry();
-  // An undelivered session end defers the copy; the drain publishes once that effect settles.
-  if (source.outcome === 'unsupported_snapshot' && source.reason === 'authority_effect_pending')
-    return retry();
-  if (source.outcome !== 'snapshot') return successResult();
+    return failureResult(accountCopyPendingFailure());
+  if (
+    source.outcome === 'unsupported_snapshot' &&
+    (source.reason === 'authority_effect_pending' ||
+      source.reason === 'mailbox_proof_pending' ||
+      source.reason === 'mailbox_proof_correction_pending')
+  )
+    return failureResult(accountCopyPendingFailure());
+  if (source.outcome !== 'snapshot' || source.snapshot.status === 'deleted') return successResult();
+  // Importing a snapshot whose only methods are the one being removed would create or refresh a
+  // UTS account with no surviving sign-in method.
+  const removedIdentity = provider === 'claude' ? 'anthropic' : provider;
+  if (
+    source.snapshot.passkeys.length === 0 &&
+    !source.snapshot.verified_identities.some(row => row.provider !== removedIdentity)
+  )
+    return successResult();
   const delivered = await deliverSnapshot(kiloUserId, source.snapshot);
-  return delivered.outcome === 'retry' ? retry() : successResult();
+  if (delivered.outcome === 'retry') return failureResult(accountCopyPendingFailure());
+  return delivered.outcome === 'ready'
+    ? successResult({ mirroredVersion: source.snapshot.source_version })
+    : successResult();
+}
+
+/** Whether the account still holds the mirror version the delivery settled. */
+async function mirrorIsCurrent(
+  tx: DrizzleTransaction,
+  kiloUserId: string,
+  mirroredVersion: number
+): Promise<boolean> {
+  const user = await tx.query.kilocode_users.findFirst({
+    where: eq(kilocode_users.id, kiloUserId),
+    columns: { updated_at: true },
+  });
+  const version = await readUserAuthorityVersion(tx, kiloUserId);
+  // The same fallback the delivery compares against, so both judge the snapshot's own version.
+  return (version?.version ?? Date.parse(user?.updated_at ?? '')) === mirroredVersion;
 }
 
 /** Whether the provider can be unlinked: it is linked and is not the last method. */
@@ -3139,17 +3189,23 @@ export async function checkAuthProviderUnlink(
  */
 export async function unlinkAuthProviderFromUser(
   kiloUserId: string,
-  provider: AuthProviderId
+  provider: AuthProviderId,
+  prepared?: UnlinkCopyPreparation
 ): Promise<Result<{ removedLinkCreatedAt: string[] }, TRPCError>> {
   const unlinkable = await checkAuthProviderUnlink(kiloUserId, provider);
   if (!unlinkable.success) return unlinkable;
 
-  // A held account settles its removal through the authority hold, which already validates the
-  // mutation against UTS. Every other removal waits for the pending mirror first.
   const held = await requiresWebAuthorityHold(kiloUserId);
+  let mirroredVersion: number | undefined;
   if (!held) {
-    const delivered = await deliverPendingAccountCopy(kiloUserId);
-    if (!delivered.success) return delivered;
+    // A caller may settle the copy before it spends an approval, so the removal reuses that work.
+    if (prepared !== undefined) {
+      mirroredVersion = prepared.mirroredVersion;
+    } else {
+      const copy = await prepareUnlinkAccountCopy(kiloUserId, provider);
+      if (!copy.success) return copy;
+      mirroredVersion = copy.mirroredVersion;
+    }
   }
 
   const removalEffects = (rows: { provider_account_id: string }[]) =>
@@ -3229,8 +3285,18 @@ export async function unlinkAuthProviderFromUser(
         },
       })) ?? [])
     : webAuthorityEnabled() || provider === 'discord'
-      ? await withWebAuthorityWriter(remove)
+      ? await withWebAuthorityWriter(async tx => {
+          // The removal applies to the mirror the delivery settled. A concurrent authority write
+          // leaves that snapshot stale, so refuse instead of deleting against it.
+          if (
+            mirroredVersion !== undefined &&
+            !(await mirrorIsCurrent(tx, kiloUserId, mirroredVersion))
+          )
+            return null;
+          return remove(tx);
+        })
       : await remove(db);
+  if (removed === null) return failureResult(accountCopyPendingFailure());
 
   // Unlinking OpenAI drops the personal delegated ChatGPT credential: it
   // proves the same external identity. An organization connection is a separate

@@ -5,6 +5,7 @@ import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gatewa
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   enqueueUserAuthority,
+  advanceUserAuthorityVersion,
   primaryEmailAuthorityEvent,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -12,6 +13,7 @@ import {
   payment_methods,
   kilocode_users,
   uts_account_import_outbox,
+  uts_mailbox_proof_corrections,
   uts_auth_import_handoffs,
   user_affiliate_attributions,
   user_affiliate_events,
@@ -196,6 +198,7 @@ import {
   getUserAuthProviders,
   linkAccountToExistingUser,
   linkAuthProviderToUser,
+  prepareUnlinkAccountCopy,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
@@ -9964,15 +9967,15 @@ describe('User', () => {
   describe('unlinkAuthProviderFromUser pending account copy', () => {
     // A Gmail primary is authoritative for Google, so the account builds a mirror snapshot
     // instead of refusing it as `unverified_primary_email`.
-    async function seedCopyUser() {
+    async function seedCopyUser(second: AuthProviderId = 'github') {
       const user = await insertTestUserAndGoogleAuth({
         google_user_email: `copy-unlink-${randomUUID()}@gmail.com`,
       });
       await expect(
         linkAuthProviderToUser({
           kilo_user_id: user.id,
-          provider: 'github',
-          provider_account_id: `github-${user.id}`,
+          provider: second,
+          provider_account_id: `${second}-${user.id}`,
           email: user.google_user_email,
           avatar_url: '',
           display_name: null,
@@ -10088,6 +10091,90 @@ describe('User', () => {
 
         expect(mockDeliverAccountImport).not.toHaveBeenCalled();
         expect(await providersOf(user.id)).toEqual(['google']);
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([user.id]);
+      }
+    });
+
+    test('skips the delivery when the snapshot keeps no method besides the removed one', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      // The mirror leaves an unapproved LinkedIn method out, so the snapshot holds only Google.
+      const user = await seedCopyUser('linkedin');
+      try {
+        await expect(unlinkAuthProviderFromUser(user.id, 'google')).resolves.toMatchObject({
+          success: true,
+        });
+
+        expect(mockDeliverAccountImport).not.toHaveBeenCalled();
+        expect(await providersOf(user.id)).toEqual(['linkedin']);
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([user.id]);
+      }
+    });
+
+    test('keeps the provider row while a mailbox proof correction is pending', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      const user = await seedCopyUser();
+      try {
+        await db.insert(uts_mailbox_proof_corrections).values({
+          user_id: user.id,
+          provider: 'google',
+          provider_account_id: `google-${user.id}`,
+          expected_verified_email: user.google_user_email,
+          observed_at: new Date().toISOString(),
+        });
+
+        const result = await unlinkAuthProviderFromUser(user.id, 'github');
+
+        expect(result).toMatchObject({
+          success: false,
+          error: {
+            code: 'SERVICE_UNAVAILABLE',
+            cause: { upstreamCode: 'sign_in_method_copy_pending' },
+          },
+        });
+        expect(await providersOf(user.id)).toEqual(['github', 'google']);
+        expect(mockDeliverAccountImport).not.toHaveBeenCalled();
+      } finally {
+        env.restore();
+        await clearUtsCopyFixtures([user.id]);
+      }
+    });
+
+    test('refuses the removal when the mirror changed after the delivery', async () => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_ACCOUNT_COPY: 'on',
+      });
+      const user = await seedCopyUser();
+      try {
+        const prepared = await prepareUnlinkAccountCopy(user.id, 'github');
+        expect(prepared).toMatchObject({ success: true, mirroredVersion: expect.any(Number) });
+        if (!prepared.success) throw new Error('the pending copy must be delivered');
+
+        // A concurrent authority write moves the mirror the delivery settled.
+        await withWebAuthorityWriter(async tx => {
+          await advanceUserAuthorityVersion(tx, user.id);
+        });
+
+        const result = await unlinkAuthProviderFromUser(user.id, 'github', prepared);
+
+        expect(result).toMatchObject({
+          success: false,
+          error: {
+            code: 'SERVICE_UNAVAILABLE',
+            cause: { upstreamCode: 'sign_in_method_copy_pending' },
+          },
+        });
+        expect(await providersOf(user.id)).toEqual(['github', 'google']);
       } finally {
         env.restore();
         await clearUtsCopyFixtures([user.id]);

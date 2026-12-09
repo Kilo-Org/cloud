@@ -23,6 +23,7 @@ import {
   SIGN_IN_METHOD_CODE_INVALID_ERROR,
   SIGN_IN_METHOD_CODE_LOCKED_ERROR,
   SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR,
+  SIGN_IN_METHOD_COPY_PENDING_ERROR,
   signInMethodChangeError,
 } from '@/lib/auth/sign-in-method-change-codes';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -202,6 +203,9 @@ export function SignInMethodCodeDialog({
       if (stepError) {
         setCodeError(stepError);
       } else {
+        // The change can fail after it consumed the code. Drop the cached challenge so a repeat
+        // sends a new code instead of one that is already spent.
+        if (pageError === SIGN_IN_METHOD_COPY_PENDING_ERROR) onChallengeChange(null);
         onOpenChange(false);
         onError(pageError ?? FALLBACK_PAGE_ERROR);
       }

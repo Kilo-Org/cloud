@@ -2105,3 +2105,165 @@ describe('runGitForgeGrantsBackfill — round-5 regressions', () => {
     expect(summary.gitlab.deferred).toBe(1);
   });
 });
+
+describe('runGitForgeGrantsBackfill — round-6 regressions', () => {
+  it('retires a mismatched-subject GitLab intent instead of replaying another user’s grant', async () => {
+    const creator = await insertTestUser();
+    const author = await insertTestUser();
+    const organization = await createTestOrganization('Backfill Subject Swap', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: author.id,
+      role: 'member',
+    });
+    const { configId, integrationId, credentialId } = await insertGitlabConfig({
+      owner: { type: 'org', id: organization.id },
+      createdByUserId: creator.id,
+      authorizedByUserId: author.id,
+    });
+    const connectionKey = `gitlab:${integrationId}:oauth:${credentialId}:v1`;
+    const oldGrantId = randomUUID();
+    const { store, entries } = testIntentStore();
+    // Tick 1 had selected the creator while the author was absent and left an ambiguous intent.
+    entries.set(connectionKey, {
+      connectionKey,
+      idempotencyKey: `${connectionKey}:${randomUUID()}`,
+      platform: 'gitlab',
+      resourceId: configId,
+      integrationId,
+      userId: creator.id,
+      scopes: [GITLAB_CREDENTIALS_READ_SCOPE],
+      org: organization.id,
+      grantId: oldGrantId,
+      state: 'in_flight',
+      createdAt: Date.now(),
+    });
+    let enrolledUserId: string | null = null;
+    mockEnrollSelectedGitLabProjects.mockImplementation(
+      async (_owner, userId, _onCommit, _expected, createGrant) => {
+        enrolledUserId = userId;
+        await createGrant?.({ scopes: [GITLAB_CREDENTIALS_READ_SCOPE], org: organization.id });
+        return 'enrolled';
+      }
+    );
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.gitlab,
+      dependencies: { ...testDependencies(), intentStore: store },
+    });
+
+    expect(enrolledUserId).toBe(author.id);
+    expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledWith({
+      grantId: oldGrantId,
+      userId: creator.id,
+    });
+    expect(mockMigrateGitForgeGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: author.id, org: organization.id })
+    );
+    expect(summary.gitlab.enrolled).toBe(1);
+  });
+
+  it('persists the unexamined suffix of a scan page when the reconciliation budget cuts it short', async () => {
+    const { store, entries, scans } = testIntentStore();
+    const keys: string[] = [];
+    const grantIds: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const resourceId = `00000000-0000-4000-8000-00000000000${index + 1}`;
+      const connectionKey = `bitbucket-workspace:${resourceId}:integration`;
+      const grantId = randomUUID();
+      keys.push(connectionKey);
+      grantIds.push(grantId);
+      entries.set(connectionKey, {
+        connectionKey,
+        idempotencyKey: `${connectionKey}:${randomUUID()}`,
+        platform: 'bitbucket_workspace',
+        resourceId,
+        userId: randomUUID(),
+        scopes: [WORKSPACE_SCOPE],
+        org: randomUUID(),
+        grantId,
+        state: 'retire',
+        createdAt: Date.now(),
+      });
+    }
+    let cursor: string | null = null;
+    const dependencies: GitForgeBackfillDependencies = {
+      ...testDependencies(),
+      intentStore: store,
+      reconcileCursorStore: {
+        read: async () => cursor,
+        write: async next => {
+          cursor = next;
+        },
+      },
+    };
+    const batchSizes = { github: 0, bitbucketWorkspace: 0, bitbucketCodeReview: 0, gitlab: 0 };
+    // Tick 1: entry 0 times out and stays queued, consuming the reconciliation budget before entries 1 and 2.
+    let now = 1_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockRevokeMigratedGitForgeGrant.mockImplementationOnce(async () => {
+      now = 25_000;
+      return { kind: 'unavailable' };
+    });
+    try {
+      await runGitForgeGrantsBackfill({
+        deadlineAt: 100_000,
+        batchSizes,
+        reconcileBatchSize: 3,
+        dependencies,
+      });
+
+      expect(scans).toHaveLength(1);
+      expect(cursor).not.toBeNull();
+      expect(entries.has(keys[0])).toBe(true);
+      expect(entries.has(keys[1])).toBe(true);
+      expect(entries.has(keys[2])).toBe(true);
+
+      // Tick 2 resumes directly on entries 1 and 2 without re-running entry 0 or re-scanning the hash.
+      now = 1_000;
+      mockRevokeMigratedGitForgeGrant.mockClear();
+      mockRevokeMigratedGitForgeGrant.mockResolvedValue({ kind: 'revoked' });
+      await runGitForgeGrantsBackfill({
+        deadlineAt: 100_000,
+        batchSizes,
+        reconcileBatchSize: 3,
+        dependencies,
+      });
+
+      expect(scans).toHaveLength(1);
+      expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledTimes(2);
+      expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledWith(
+        expect.objectContaining({ grantId: grantIds[1] })
+      );
+      expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledWith(
+        expect.objectContaining({ grantId: grantIds[2] })
+      );
+      expect(entries.has(keys[0])).toBe(true);
+      expect(entries.has(keys[1])).toBe(false);
+      expect(entries.has(keys[2])).toBe(false);
+      expect(cursor).toBeNull();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('retires even a first-claim refusal through the fenced path', async () => {
+    const { user, row } = await insertGithubAuthorization();
+    const { store, entries } = testIntentStore();
+    mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'denied' });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies: { ...testDependencies(), intentStore: store },
+    });
+
+    expect(summary.github.failed).toBe(1);
+    expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledTimes(1);
+    expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: user.id })
+    );
+    expect(entries.has(`github:${row.id}:v1`)).toBe(false);
+  });
+});

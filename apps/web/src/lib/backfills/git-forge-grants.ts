@@ -969,31 +969,46 @@ async function queueOrphanRevocation(
 }
 
 /**
- * Drops a final refusal's intent. A brand-new key was never sent, so UTS holds no grant for it. A
- * replay may have committed before the membership, role or SSO changed, so its exact grant is
- * retired first and the intent leaves only once UTS confirms it is gone.
+ * Retires a final refusal's intent through the fenced path. Even a first claim can have been
+ * reused by an overlapping tick when the run lock fails open, so no refusal drops its intent
+ * without confirming the grant is absent or retired in UTS.
  */
 async function abandonRefusedIntent(
   store: GitForgeMigrationIntentStore,
-  claimed: { intent: GitForgeMigrationIntent; isReplay: boolean }
+  claimed: { intent: GitForgeMigrationIntent }
 ): Promise<void> {
-  if (!claimed.isReplay) {
-    await store.remove(claimed.intent.connectionKey, claimed.intent.idempotencyKey);
-    return;
-  }
   await retireIntentSafely(store, claimed.intent);
+}
+
+function intentMatchesCandidate(
+  existing: GitForgeMigrationIntent,
+  candidate: GitForgeMigrationIntent
+): boolean {
+  if (
+    existing.userId !== candidate.userId ||
+    (existing.org ?? null) !== (candidate.org ?? null) ||
+    existing.platform !== candidate.platform ||
+    existing.resourceId !== candidate.resourceId ||
+    existing.integrationId !== candidate.integrationId ||
+    existing.scopes.length !== candidate.scopes.length
+  ) {
+    return false;
+  }
+  const left = [...existing.scopes].sort();
+  const right = [...candidate.scopes].sort();
+  return left.every((scope, index) => scope === right[index]);
 }
 
 /**
  * The intent this tick mints from: a fresh `in_flight` entry claimed atomically BEFORE the mint,
- * carrying the exact grant id its request derives, or the entry an earlier tick left behind (so a
- * lost response or a crashed tick replays the same UTS grant idempotently) with `isReplay` naming
- * that reuse. Each intent names its grant even when no mint response arrived. `deferred` means
- * this tick must not mint: the cache cannot confirm the claim, or an earlier attempt's grant could
- * not be retired.
+ * carrying the exact grant id its request derives, or a matching `in_flight` entry an earlier tick
+ * left behind (same subject, organization, connection and scopes, so a lost response replays the
+ * same UTS grant idempotently without crossing actors). Each intent names its grant even when no
+ * mint response arrived. `deferred` means this tick must not mint: the cache cannot confirm the
+ * claim, or an earlier attempt's grant could not be retired.
  */
 type ClaimedMigrationIntent =
-  | { kind: 'ready'; intent: GitForgeMigrationIntent; isReplay: boolean }
+  | { kind: 'ready'; intent: GitForgeMigrationIntent }
   | { kind: 'deferred' };
 
 async function claimMigrationIntent(input: {
@@ -1018,23 +1033,64 @@ async function claimMigrationIntent(input: {
     };
     const claimed = await input.store.claim(candidate);
     if (claimed.kind === 'unavailable') return { kind: 'deferred' };
-    if (claimed.kind === 'claimed')
-      return { kind: 'ready', intent: claimed.intent, isReplay: false };
-    if (claimed.intent.state === 'in_flight')
-      return { kind: 'ready', intent: claimed.intent, isReplay: true };
-    // The connection's earlier attempt lost its binding: retire it before minting under a new key.
+    if (claimed.kind === 'claimed') return { kind: 'ready', intent: claimed.intent };
+    if (claimed.intent.state === 'in_flight' && intentMatchesCandidate(claimed.intent, candidate)) {
+      return { kind: 'ready', intent: claimed.intent };
+    }
+    // The earlier attempt either lost its binding or belonged to a different subject/scope:
+    // retire it before minting under a fresh key for the current actor.
     if (!(await retireIntentSafely(input.store, claimed.intent))) return { kind: 'deferred' };
   }
   return { kind: 'deferred' };
+}
+
+const ReconcilePageSuffixSchema = z.object({
+  nextCursor: z.string().min(1),
+  remainingKeys: z.array(z.string().min(1)).min(1),
+});
+
+function parseReconcilePageSuffix(
+  raw: string
+): { nextCursor: string; remainingKeys: string[] } | null {
+  if (!raw.startsWith('{')) return null;
+  try {
+    const parsed = ReconcilePageSuffixSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function reconcileOneIntent(
+  store: GitForgeMigrationIntentStore,
+  intent: GitForgeMigrationIntent
+): Promise<void> {
+  try {
+    if (intent.state === 'in_flight' && (await isGrantCurrentlyBound(db, intent))) {
+      await store.remove(intent.connectionKey, intent.idempotencyKey);
+      return;
+    }
+    if (intent.state === 'in_flight' && (await isConnectionStillEligibleForIntent(intent))) return;
+    await retireIntentSafely(store, intent);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'git_forge_backfill.intent_failed',
+        platform: intent.platform,
+        resourceId: intent.resourceId,
+        errorName: error instanceof Error ? error.name : 'unknown',
+      })
+    );
+  }
 }
 
 /**
  * Settles the intents earlier ticks left behind. A grant found bound in Postgres is dropped from
  * the queue without a revocation; an `in_flight` intent whose connection is still eligible is
  * left for its platform pass to replay under the same key; everything else is retired in UTS.
- * Each tick reads one bounded page of the hash at the persisted cursor, and the page position is
- * saved only once the whole page was examined, so a block of still-pending `in_flight` intents
- * never starves the disconnected connections sorted after them.
+ * Each tick reads one bounded page of the hash at the persisted cursor, and if the deadline cuts a
+ * page short after making progress, the unexamined suffix is persisted so the next tick resumes
+ * past the timed-out prefix instead of repeating it.
  */
 async function reconcilePendingIntents(input: {
   store: GitForgeMigrationIntentStore;
@@ -1043,41 +1099,45 @@ async function reconcilePendingIntents(input: {
   deadlineAt: number;
 }): Promise<void> {
   if (input.batchSize <= 0) return;
-  const cursor = (await input.cursorStore.read()) ?? '0';
+  const stored = await input.cursorStore.read();
+  const suffix = stored === null ? null : parseReconcilePageSuffix(stored);
+  if (suffix !== null) {
+    let index = 0;
+    let processed = 0;
+    for (; index < suffix.remainingKeys.length && processed < input.batchSize; index += 1) {
+      if (Date.now() >= input.deadlineAt) break;
+      processed += 1;
+      const read = await input.store.read(suffix.remainingKeys[index]);
+      if (read.kind === 'found') await reconcileOneIntent(input.store, read.intent);
+    }
+    const leftover = suffix.remainingKeys.slice(index);
+    if (leftover.length > 0) {
+      await input.cursorStore.write(
+        JSON.stringify({ nextCursor: suffix.nextCursor, remainingKeys: leftover })
+      );
+      return;
+    }
+    await input.cursorStore.write(suffix.nextCursor === '0' ? null : suffix.nextCursor);
+    return;
+  }
+  const cursor = stored ?? '0';
   const page = await input.store.scanPage(cursor, Math.max(1, input.batchSize));
   // A cache that cannot answer leaves the cursor where it was: the next tick resumes this page.
   if (page === null) return;
-  let completed = true;
-  for (const intent of page.intents) {
+  for (let index = 0; index < page.intents.length; index += 1) {
     if (Date.now() >= input.deadlineAt) {
-      completed = false;
-      break;
-    }
-    try {
-      if (intent.state === 'in_flight' && (await isGrantCurrentlyBound(db, intent))) {
-        await input.store.remove(intent.connectionKey, intent.idempotencyKey);
-        continue;
+      if (index > 0) {
+        const remainingKeys = page.intents.slice(index).map(item => item.connectionKey);
+        await input.cursorStore.write(
+          JSON.stringify({ nextCursor: page.nextCursor, remainingKeys })
+        );
       }
-      if (intent.state === 'in_flight' && (await isConnectionStillEligibleForIntent(intent)))
-        continue;
-      await retireIntentSafely(input.store, intent);
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          event: 'git_forge_backfill.intent_failed',
-          platform: intent.platform,
-          resourceId: intent.resourceId,
-          errorName: error instanceof Error ? error.name : 'unknown',
-        })
-      );
+      return;
     }
+    await reconcileOneIntent(input.store, page.intents[index]);
   }
-  // A page the deadline cut short keeps its position, so the entries this tick never reached are
-  // revisited. A completed page advances past it, and the last page restarts the pass.
-  if (!completed) return;
   await input.cursorStore.write(page.nextCursor === '0' ? null : page.nextCursor);
 }
-
 /**
  * One active, non-bot member of `organizationId` from the candidate identities, in preference
  * order. A candidate who left the organization, is a bot, or is blocked holds no consent to give.

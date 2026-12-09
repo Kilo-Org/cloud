@@ -8,14 +8,13 @@ import type { AutoRouter } from './router';
 /**
  * Every policy setting an admin can see on the router Policy tab.
  *
- * `auto` settings may be overridden; the benchmark worker recomputes daily the
- * ones it can measure. `fixed` settings are read-only constants. The effective
- * value resolves override ?? computed ?? default.
+ * `auto` settings are recomputed daily by the benchmark worker and may be
+ * overridden; `fixed` settings are read-only constants. The effective value
+ * resolves override ?? computed ?? default.
  */
 export const POLICY_SETTING_KEYS = [
   'minAccuracy',
   'accuracyNoiseBand',
-  'accuracyShrinkK',
   'frontierMinAccuracyDelta',
   'productionTokenProfile',
   'switchHorizonTurns',
@@ -50,7 +49,6 @@ export type PolicySettingMeta =
 export const POLICY_SETTINGS = {
   minAccuracy: { kind: 'auto', label: 'Minimum accuracy' },
   accuracyNoiseBand: { kind: 'auto', label: 'Accuracy noise band' },
-  accuracyShrinkK: { kind: 'auto', label: 'Accuracy shrink strength (k)' },
   frontierMinAccuracyDelta: {
     kind: 'fixed',
     label: 'Frontier minimum accuracy delta',
@@ -121,7 +119,6 @@ export const SWITCH_COST_FACTOR_MIN = 1;
 export const POLICY_SETTING_VALUE_SCHEMAS = {
   minAccuracy: z.number().min(0).max(1),
   accuracyNoiseBand: z.number().min(0).max(1),
-  accuracyShrinkK: z.number().min(0),
   frontierMinAccuracyDelta: z.number().min(0).max(1),
   productionTokenProfile: ProductionTokenProfileSchema,
   switchHorizonTurns: z.number().int().positive(),
@@ -141,27 +138,21 @@ export const POLICY_SETTING_VALUE_DEFAULTS = {
 } as const satisfies Partial<Record<AutoPolicySettingKey, PolicySettingValue>>;
 
 /**
- * Defaults of auto settings that differ per router and have no stored config
- * column. Resolution reads them where it would read the stored value.
- *
- * `accuracyShrinkK` pools each pair's per-route accuracy toward its accuracy
- * over every route before ranking; 0 turns pooling off. Cross-validation
- * improved both routers: Frontier at k = 30 and Efficient at k = 15.
+ * Per-router default shrinkage strength (`k`) for pooling each pair's route
+ * accuracy toward its all-route accuracy before ranking; 0 disables pooling.
+ * Kept outside `POLICY_SETTING_KEYS` so `PolicySettingsStateSchema` stays
+ * wire-compatible across worker-before-web deploys; overridable through
+ * `policyOverrides.accuracyShrinkK`.
  */
-export const POLICY_SETTING_ROUTER_DEFAULTS = {
-  accuracyShrinkK: { efficient: 15, frontier: 30 },
-} as const satisfies Partial<Record<PolicySettingKey, Record<AutoRouter, PolicySettingValue>>>;
-
-type RouterDefaultPolicySettingKey = keyof typeof POLICY_SETTING_ROUTER_DEFAULTS;
+export const ACCURACY_SHRINK_K_DEFAULTS = {
+  efficient: 15,
+  frontier: 30,
+} as const satisfies Record<AutoRouter, number>;
 
 const VALUE = POLICY_SETTING_VALUE_SCHEMAS;
 
 function isAutoSetting(key: PolicySettingKey): key is AutoPolicySettingKey {
   return POLICY_SETTINGS[key].kind === 'auto';
-}
-
-function hasRouterDefault(key: PolicySettingKey): key is RouterDefaultPolicySettingKey {
-  return Object.hasOwn(POLICY_SETTING_ROUTER_DEFAULTS, key);
 }
 
 /**
@@ -180,9 +171,10 @@ function autoSettingShape<T>(
 }
 
 /** Sparse admin overrides. A missing key (or an explicit null) means "no override". */
-export const PolicySettingOverridesSchema = z.object(
-  autoSettingShape(key => VALUE[key].nullable().optional())
-);
+export const PolicySettingOverridesSchema = z.object({
+  ...autoSettingShape(key => VALUE[key].nullable().optional()),
+  accuracyShrinkK: z.number().min(0).nullable().optional(),
+});
 export type PolicySettingOverrides = z.infer<typeof PolicySettingOverridesSchema>;
 
 function computedRecordSchema<T extends z.ZodType>(value: T) {
@@ -278,10 +270,7 @@ function resolveValue(
   computed: PolicySettingComputedMap | null
 ): PolicySettingValue {
   if (isAutoSetting(key)) {
-    const fallback = hasRouterDefault(key)
-      ? POLICY_SETTING_ROUTER_DEFAULTS[key][config.router]
-      : config[key];
-    return overrides?.[key] ?? computed?.[key]?.value ?? fallback;
+    return overrides?.[key] ?? computed?.[key]?.value ?? config[key];
   }
   const meta = POLICY_SETTINGS[key];
   return 'fixedByRouter' in meta ? meta.fixedByRouter[config.router] : meta.fixed;
@@ -322,7 +311,6 @@ export function resolveEffectivePolicy(config: PolicySettingSource): PolicySetti
   return {
     minAccuracy: value('minAccuracy'),
     accuracyNoiseBand: value('accuracyNoiseBand'),
-    accuracyShrinkK: value('accuracyShrinkK'),
     frontierMinAccuracyDelta: value('frontierMinAccuracyDelta'),
     productionTokenProfile: value('productionTokenProfile'),
     switchHorizonTurns: value('switchHorizonTurns'),
@@ -332,7 +320,8 @@ export function resolveEffectivePolicy(config: PolicySettingSource): PolicySetti
     classifierRepetitions: value('classifierRepetitions'),
     deciderRepetitions: value('deciderRepetitions'),
     classifierMaxP95LatencyMs: value('classifierMaxP95LatencyMs'),
-  } satisfies Record<PolicySettingKey, PolicySettingValue>;
+    accuracyShrinkK: overrides?.accuracyShrinkK ?? ACCURACY_SHRINK_K_DEFAULTS[config.router],
+  } satisfies PolicySettingValues;
 }
 
 /**

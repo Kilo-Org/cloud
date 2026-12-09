@@ -253,6 +253,7 @@ const RETRY_AFTER_SAVE = `The scheduled platform sync (${PLATFORM_SYNC_SCHEDULE}
 type RoutingPolicyProjection = {
   minAccuracy: number;
   accuracyNoiseBand: number;
+  accuracyShrinkK: number;
   switchCostFactor: number;
   bestAccuracySwitchThreshold: number;
   productionTokenProfile: string;
@@ -272,6 +273,7 @@ function routingPolicyProjection(
       policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
     ),
     accuracyNoiseBand: policy.accuracyNoiseBand,
+    accuracyShrinkK: policy.accuracyShrinkK,
     switchCostFactor: policy.switchCostFactor,
     bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
     productionTokenProfile: JSON.stringify(policy.productionTokenProfile ?? null),

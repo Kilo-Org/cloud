@@ -88,36 +88,52 @@ type AccuracySample = { model: string; variant: string | null; accuracy: number;
 
 /**
  * Pools each (model, variant) pair's route accuracy toward that pair's
- * case-weighted accuracy over every given route:
- * (route accuracy × route cases + k × pooled accuracy) / (route cases + k).
+ * case-weighted accuracy over every scored route (`priorSamples` when supplied,
+ * otherwise `routes`):
+ * `routeAccuracy + (k / (routeCases + k)) * (pooledAccuracy - routeAccuracy)`.
  * A few lucky cases on one route then cannot outrank a pair that is accurate
  * across routes. The estimate replaces `accuracy`, so ranking, thresholds,
- * sticky routing and decide's re-ranking all read the same value; the
- * measurement moves to `measuredAccuracy`. k = 0 returns the candidates as given.
+ * sticky routing and decide's re-ranking all read the same value persisted in
+ * D1. k = 0 returns the candidates as given.
  */
 export function shrinkRouteAccuracy<T extends AccuracySample>(
   routes: readonly (readonly T[])[],
-  k: number
-): (T & { measuredAccuracy?: number })[][] {
+  k: number,
+  priorSamples?: readonly AccuracySample[]
+): T[][] {
   if (k === 0) return routes.map(candidates => [...candidates]);
-  const pooled = new Map<string, { correct: number; cases: number }>();
-  for (const candidate of routes.flat()) {
-    const key = benchmarkPairKey(candidate);
-    const pair = pooled.get(key) ?? { correct: 0, cases: 0 };
-    pair.correct += candidate.accuracy * candidate.cases;
-    pair.cases += candidate.cases;
-    pooled.set(key, pair);
+  const pooled = new Map<
+    string,
+    { correct: number; cases: number; uniformAccuracy: number | null }
+  >();
+  for (const sample of priorSamples ?? routes.flat()) {
+    if (sample.cases <= 0) continue;
+    const key = benchmarkPairKey(sample);
+    const pair = pooled.get(key);
+    if (!pair) {
+      pooled.set(key, {
+        correct: sample.accuracy * sample.cases,
+        cases: sample.cases,
+        uniformAccuracy: sample.accuracy,
+      });
+    } else {
+      pair.correct += sample.accuracy * sample.cases;
+      pair.cases += sample.cases;
+      if (pair.uniformAccuracy !== sample.accuracy) pair.uniformAccuracy = null;
+    }
   }
   return routes.map(candidates =>
     candidates.map(candidate => {
       const pair = pooled.get(benchmarkPairKey(candidate));
       if (!pair || pair.cases === 0) return candidate;
-      const pooledAccuracy = pair.correct / pair.cases;
+      const pooledAccuracy = pair.uniformAccuracy ?? pair.correct / pair.cases;
+      const accuracy =
+        candidate.accuracy === pooledAccuracy
+          ? candidate.accuracy
+          : candidate.accuracy + (k / (candidate.cases + k)) * (pooledAccuracy - candidate.accuracy);
       return {
         ...candidate,
-        accuracy:
-          (candidate.accuracy * candidate.cases + k * pooledAccuracy) / (candidate.cases + k),
-        measuredAccuracy: candidate.accuracy,
+        accuracy,
       };
     })
   );
@@ -153,6 +169,11 @@ export function buildRoutingTable(params: {
    * the live table's entries instead of emptying (src/probe/eligibility.ts).
    */
   fallbackRoutes?: Partial<Record<TaxonomyRouteKey, RoutingTable['routes'][TaxonomyRouteKey]>>;
+  /**
+   * Effort-by-complexity mappings a held route keeps from the live table when
+   * this build ranks no candidates of its own and serves `fallbackRoutes`.
+   */
+  fallbackEffortByComplexity?: Partial<Record<TaxonomyRouteKey, EffortByComplexity[string]>>;
 }): RoutingTable {
   const {
     version,
@@ -177,6 +198,17 @@ export function buildRoutingTable(params: {
     throw new Error(`no snapshot row for model ${model} variant ${JSON.stringify(appVariant)}`);
   };
 
+  const taxonomyRoutes = new Set<string>(TAXONOMY_ROUTE_KEYS);
+  // Accumulate each pair's all-route prior from all scored routes (cases > 0),
+  // including unpriced ones, before filtering out avgCostUsd === null for ranking.
+  const priorSamples: AccuracySample[] = summaries
+    .filter(s => s.cases > 0 && taxonomyRoutes.has(s.routeKey))
+    .map(s => ({
+      model: s.model,
+      variant: s.variant ?? null,
+      accuracy: s.accuracy,
+      cases: s.cases,
+    }));
   const measuredByRoute = TAXONOMY_ROUTE_KEYS.map(routeKey =>
     summaries
       .filter(s => s.routeKey === routeKey && s.cases > 0 && s.avgCostUsd !== null)
@@ -196,6 +228,7 @@ export function buildRoutingTable(params: {
       })
   );
   const accuracyShrinkK = params.accuracyShrinkK ?? 0;
+  const heldRoutes = new Set<TaxonomyRouteKey>();
   const rankRoutes = (byRoute: readonly Parameters<typeof rankCandidates>[0][]) =>
     Object.fromEntries(
       TAXONOMY_ROUTE_KEYS.map((routeKey, index) => {
@@ -204,10 +237,34 @@ export function buildRoutingTable(params: {
           accuracyNoiseBand: params.accuracyNoiseBand,
         });
         const fallback = params.fallbackRoutes?.[routeKey];
-        return [routeKey, ranked.length > 0 || !fallback ? ranked : fallback] as const;
+        if (ranked.length === 0 && fallback) {
+          // Held routes keep the live table's published candidates until fresh
+          // summaries are eligible (raw summaries are absent for a held route).
+          heldRoutes.add(routeKey);
+          return [routeKey, fallback] as const;
+        }
+        return [routeKey, ranked] as const;
       })
     );
-  const routes = rankRoutes(shrinkRouteAccuracy(measuredByRoute, accuracyShrinkK));
+  const routes = rankRoutes(shrinkRouteAccuracy(measuredByRoute, accuracyShrinkK, priorSamples));
+  let effortByComplexity: EffortByComplexity | undefined;
+  if (params.perCaseResults && params.complexityLabels) {
+    effortByComplexity = buildEffortByComplexity(
+      // The mapping falls back to a model's first variant in route order,
+      // so it keeps the measured order: pooling was validated on route
+      // ranking only.
+      accuracyShrinkK === 0 ? routes : rankRoutes(measuredByRoute),
+      params.perCaseResults,
+      params.complexityLabels,
+      minAccuracy,
+      params.productionTokenProfile ?? null,
+      params.accuracyNoiseBand
+    );
+    for (const routeKey of heldRoutes) {
+      const fallbackEffort = params.fallbackEffortByComplexity?.[routeKey];
+      if (fallbackEffort) effortByComplexity[routeKey] = fallbackEffort;
+    }
+  }
 
   const table: RoutingTable = {
     version,
@@ -221,21 +278,7 @@ export function buildRoutingTable(params: {
     lowConfidenceThreshold: params.lowConfidenceThreshold ?? null,
     source: 'benchmark',
     routes,
-    ...(params.perCaseResults && params.complexityLabels
-      ? {
-          effortByComplexity: buildEffortByComplexity(
-            // The mapping falls back to a model's first variant in route order,
-            // so it keeps the measured order: pooling was validated on route
-            // ranking only.
-            accuracyShrinkK === 0 ? routes : rankRoutes(measuredByRoute),
-            params.perCaseResults,
-            params.complexityLabels,
-            minAccuracy,
-            params.productionTokenProfile ?? null,
-            params.accuracyNoiseBand
-          ),
-        }
-      : {}),
+    ...(effortByComplexity ? { effortByComplexity } : {}),
   };
 
   // RoutingTableSchema enforces .min(1) on each route array; throws ZodError

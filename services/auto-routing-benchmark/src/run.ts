@@ -989,6 +989,9 @@ export async function publishPlatformRoutingTable(
     perCaseResults: tableCaseResults,
     complexityLabels: ComplexityLabelsSchema.parse(caseComplexity),
     fallbackRoutes,
+    ...(previous?.table.effortByComplexity
+      ? { fallbackEffortByComplexity: previous.table.effortByComplexity }
+      : {}),
   });
   table.version = `${computeRegistryRoutingTableVersion(
     readyEntries.map(r => ({ runId: r.runId, model: r.entry.model, variant: r.entry.variant })),

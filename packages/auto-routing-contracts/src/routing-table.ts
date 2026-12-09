@@ -168,8 +168,6 @@ export const RankedCandidateSchema = z
     // sticky routing read: the measured route accuracy, or the pooled estimate
     // when the table pools accuracy across routes (`accuracyShrinkK` > 0).
     accuracy: z.number().min(0).max(1),
-    // Measured route accuracy, present only when `accuracy` is a pooled estimate.
-    measuredAccuracy: z.number().min(0).max(1).optional(),
     cases: z.number().int().nonnegative().nullable().optional(),
     // Average observed OpenRouter cost per benchmark case, in USD credits.
     avgCostUsd: z.number().nonnegative(),

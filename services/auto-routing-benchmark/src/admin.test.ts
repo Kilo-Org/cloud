@@ -873,6 +873,65 @@ describe('PUT /admin/config', () => {
     expect(rebuilt.version).not.toBe(published.version);
   });
 
+  it('publishes a new table version when a save changes only policyOverrides.accuracyShrinkK', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const pairs = TEST_CONFIG.deciderModels.map(model => ({ model: model.id, variant: null }));
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue(
+      pairs.map(pair => ({ ...pair, variant: '', run_id: 'run-a' }))
+    );
+    vi.mocked(listCurrentPlatformProfileStatuses).mockResolvedValue([]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue(
+      pairs.flatMap(pair =>
+        TAXONOMY_ROUTE_KEYS.map(routeKey => ({
+          ...pair,
+          runId: 'run-a',
+          routeKey,
+          accuracy: 0.9,
+          avgCostUsd: 0.001,
+          avgInputTokens: null,
+          avgCachedInputTokens: null,
+          avgOutputTokens: null,
+          avgReasoningTokens: null,
+          avgLatencyMs: 100,
+          p50LatencyMs: 90,
+          p95LatencyMs: 120,
+          cases: 5,
+          errors: 0,
+          timeouts: 0,
+          routeAccuracy: null,
+        }))
+      )
+    );
+    vi.mocked(replaceConfig).mockImplementation(async (_db, config, _classifier, decider) => {
+      vi.mocked(getConfigRows).mockResolvedValue({
+        ...TEST_CONFIG_ROWS,
+        config: { ...TEST_CONFIG_ROWS.config, ...config },
+        deciderModels: decider,
+      });
+    });
+
+    const first = await authedPut('/admin/config', TEST_CONFIG);
+    expect(first.status).toBe(200);
+    expect(saveRoutingTable).toHaveBeenCalledOnce();
+    const [, published] = vi.mocked(saveRoutingTable).mock.calls[0];
+    vi.mocked(getLatestRoutingTable).mockResolvedValue({
+      table: published,
+      publishedAt: published.generatedAt,
+      desiredPairs: null,
+    });
+
+    const res = await authedPut('/admin/config', {
+      ...TEST_CONFIG,
+      policyOverrides: { accuracyShrinkK: 0 },
+    });
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ warnings: [] });
+    expect(saveRoutingTable).toHaveBeenCalledTimes(2);
+    const [, rebuilt] = vi.mocked(saveRoutingTable).mock.calls[1];
+    expect(rebuilt.version).not.toBe(published.version);
+  });
+
   it('keeps an identical save cache-only: no rebuild, no D1 write', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     const pairs = TEST_CONFIG.deciderModels.map(model => ({ model: model.id, variant: null }));

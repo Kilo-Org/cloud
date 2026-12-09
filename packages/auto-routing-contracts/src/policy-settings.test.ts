@@ -67,13 +67,21 @@ describe('policy setting resolution', () => {
       }).accuracyShrinkK
     ).toBe(0);
     expect(
-      resolvePolicySettings({
+      resolveEffectivePolicy({
         ...base,
         router: 'efficient',
         policyOverrides: parseStoredPolicyOverrides({ accuracyShrinkK: 4 }),
       }).accuracyShrinkK
-    ).toMatchObject({ kind: 'auto', effective: 4, override: 4, computed: null });
+    ).toBe(4);
+    expect(
+      resolveEffectivePolicy({
+        ...base,
+        router: 'frontier',
+        policyOverrides: parseStoredPolicyOverrides({ accuracyShrinkK: null }),
+      }).accuracyShrinkK
+    ).toBe(30);
     expect(parseStoredPolicyOverrides({ accuracyShrinkK: -1 })).toEqual({});
+    expect(resolvePolicySettings(base)).not.toHaveProperty('accuracyShrinkK');
   });
 
   it('treats a null override as cleared and keeps fixed settings fixed', () => {

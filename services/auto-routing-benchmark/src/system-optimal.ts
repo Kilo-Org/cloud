@@ -35,6 +35,8 @@ import {
 import { isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
 import type { OfflineSweep, OfflineSweepSummary } from './scoreboard/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revision';
+import { dropIneligibleAgenticResults, pairsMissingProbeResults } from './probe/eligibility';
 import { shrinkRouteAccuracy } from './routing-table-builder';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
 
@@ -433,6 +435,17 @@ async function optimizeRegistryThresholds(
     }));
   if (readyEntries.length === 0) return null;
   const policy = resolveEffectivePolicy(config);
+  const probesActive = router === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
+  const ineligible = probesActive
+    ? await pairsMissingProbeResults(env.BENCH_DB, {
+        entries: readyEntries,
+        revision: PROBE_REVISION,
+      })
+    : new Set<string>();
+  const pairs = dropIneligibleAgenticResults(
+    await getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
+    ineligible
+  );
   return optimizeThresholdPolicy({
     router,
     referencePolicy: {
@@ -443,7 +456,7 @@ async function optimizeRegistryThresholds(
       accuracyNoiseBand: policy.accuracyNoiseBand,
     },
     accuracyShrinkK: policy.accuracyShrinkK,
-    pairs: await getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
+    pairs,
     profile,
     pricing: catalogCandidatePrices(catalog),
   });

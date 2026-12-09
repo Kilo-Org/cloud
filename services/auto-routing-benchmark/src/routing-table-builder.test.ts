@@ -727,49 +727,110 @@ describe('buildRoutingTable', () => {
         const candidates = table.routes[route] ?? [];
 
         expect(candidates.map(c => c.model)).toEqual(['model/value', 'model/cheap']);
-        expect(candidates[0]).toMatchObject({ accuracy: 0.9, measuredAccuracy: 0.9 });
-        expect(candidates[1]?.measuredAccuracy).toBe(1);
-        expect(candidates[1]?.accuracy).toBeCloseTo((8 + k * pooledCheap) / (8 + k));
+        expect(candidates[0]?.accuracy).toBe(0.9);
+        expect(candidates[1]?.accuracy).toBeCloseTo(1 + (k / (8 + k)) * (pooledCheap - 1));
+        expect(candidates[0]).not.toHaveProperty('measuredAccuracy');
+        expect(candidates[1]).not.toHaveProperty('measuredAccuracy');
         expect(RoutingTableSchema.parse(table)).toEqual(table);
       }
     });
 
-    it('preserves fallbackRoutes when pooling is enabled and a route has no summaries', () => {
-      const heldRoute: TaxonomyRouteKey = 'review/code_review';
-      const fallbackCandidate = {
-        model: 'model/value',
-        accuracy: 0.88,
+    it('includes scored unpriced routes in the pair accuracy prior', () => {
+      const unpricedRoute: TaxonomyRouteKey = 'refactoring/code_cleanup';
+      const table = buildRoutingTable({
+        ...params,
+        accuracyShrinkK: 15,
+        summaries: [
+          ...TAXONOMY_ROUTE_KEYS.map(routeKey => summary('model/value', routeKey, 0.9, 0.008)),
+          { ...summary('model/cheap', route, 1, 0.007), cases: 10 },
+          { ...summary('model/cheap', unpricedRoute, 0, 0.007), cases: 90, avgCostUsd: null },
+        ],
+      });
+
+      // Unpriced route is not rankable on its own route...
+      expect(table.routes[unpricedRoute]?.map(c => c.model)).toEqual(['model/value']);
+      // ...but its 0/90 accuracy pulls the pair prior to 0.1 and shrinks 10/10 to 0.46.
+      const cheap = table.routes[route]?.find(c => c.model === 'model/cheap');
+      expect(cheap?.accuracy).toBeCloseTo(1 + (15 / 25) * (0.1 - 1));
+      expect(table.routes[route]?.map(c => c.model)).toEqual(['model/value', 'model/cheap']);
+    });
+
+    it('preserves exact floating-point threshold identity on a single route', () => {
+      const table = buildRoutingTable({
+        ...params,
+        minAccuracy: 0.7,
+        accuracyShrinkK: 30,
+        summaries: [
+          ...TAXONOMY_ROUTE_KEYS.map(routeKey => summary('model/value', routeKey, 0.9, 0.008)),
+          { ...summary('model/cheap', route, 0.7, 0.007), cases: 12 },
+        ],
+      });
+      const cheap = table.routes[route]?.find(c => c.model === 'model/cheap');
+      expect(cheap?.accuracy).toBe(0.7);
+      expect(cheap?.meetsThreshold).toBe(true);
+    });
+
+    it('preserves fallbackRoutes and fallbackEffortByComplexity for held routes under pooling', () => {
+      const heldRoute: TaxonomyRouteKey = 'refactoring/code_cleanup';
+      const fallbackHigh = {
+        model: 'model/shared',
+        accuracy: 0.9,
         cases: 10,
         avgCostUsd: 0.008,
         meetsThreshold: true,
-        variant: 'medium' as const,
+        variant: 'high' as const,
+      };
+      const fallbackLow = {
+        model: 'model/shared',
+        accuracy: 0.75,
+        cases: 10,
+        avgCostUsd: 0.007,
+        meetsThreshold: true,
+        variant: 'low' as const,
       };
       const table = buildRoutingTable({
         ...params,
         accuracyShrinkK: 15,
+        deciderModels: [
+          ...DECIDER_MODELS,
+          { id: 'model/shared', variant: 'high', reasoningEffort: null },
+          { id: 'model/shared', variant: 'low', reasoningEffort: null },
+        ],
         summaries: params.summaries.filter(s => s.routeKey !== heldRoute),
-        fallbackRoutes: { [heldRoute]: [fallbackCandidate] },
+        perCaseResults: [],
+        complexityLabels: {},
+        fallbackRoutes: { [heldRoute]: [fallbackHigh, fallbackLow] },
+        fallbackEffortByComplexity: {
+          [heldRoute]: {
+            'model/shared': { low: 'low', medium: 'low', high: 'low' },
+          },
+        },
       });
-      expect(table.routes[heldRoute]).toEqual([fallbackCandidate]);
+      expect(table.routes[heldRoute]).toEqual([fallbackHigh, fallbackLow]);
+      expect(table.effortByComplexity?.[heldRoute]?.['model/shared']).toEqual({
+        low: 'low',
+        medium: 'low',
+        high: 'low',
+      });
       expect(RoutingTableSchema.parse(table)).toEqual(table);
     });
 
     it('keeps the pooled order when decide re-ranks for a request size', () => {
-      const candidates = buildRoutingTable({ ...params, accuracyShrinkK: 15 }).routes[route] ?? [];
-      const rerank = (accuracyOf: (c: (typeof candidates)[number]) => number) =>
+      const pooled = buildRoutingTable({ ...params, accuracyShrinkK: 15 }).routes[route] ?? [];
+      const unpooled = buildRoutingTable({ ...params, accuracyShrinkK: 0 }).routes[route] ?? [];
+      const rerank = (candidates: typeof pooled) =>
         rankCandidates(
           candidates.map(c => ({
             ...c,
-            accuracy: accuracyOf(c),
             p50LatencyMs: c.p50LatencyMs ?? null,
           })),
           params.minAccuracy,
           { requestTokens: 20_000, accuracyNoiseBand: 0.05 }
         ).map(c => c.model);
 
-      expect(rerank(c => c.accuracy)).toEqual(['model/value', 'model/cheap']);
-      // The measured accuracy alone would flip the pick back.
-      expect(rerank(c => c.measuredAccuracy ?? c.accuracy)).toEqual(['model/cheap', 'model/value']);
+      expect(rerank(pooled)).toEqual(['model/value', 'model/cheap']);
+      // The unpooled accuracy alone would flip the pick back.
+      expect(rerank(unpooled)).toEqual(['model/cheap', 'model/value']);
     });
 
     it('keeps the complexity mapping on the measured order', () => {

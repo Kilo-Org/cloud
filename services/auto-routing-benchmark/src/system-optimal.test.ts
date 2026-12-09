@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
-import type { BenchmarkConfig } from '@kilocode/auto-routing-contracts';
+import { benchmarkPairKey, type BenchmarkConfig } from '@kilocode/auto-routing-contracts';
 import type * as DbModule from './db';
 import type * as ConfigModule from './config';
 import type * as SubscriptionsModule from './subscriptions';
+import type * as EligibilityModule from './probe/eligibility';
 import type { OfflineSweep } from './scoreboard/schema';
 import {
   caseSplitForId,
@@ -32,6 +33,12 @@ vi.mock('./subscriptions', async importOriginal => ({
   loadSubscriptionSnapshot: vi.fn(),
 }));
 import { loadSubscriptionSnapshot, PLATFORM_SUBSCRIPTION_OWNER } from './subscriptions';
+vi.mock('./probe/eligibility', async importOriginal => ({
+  ...(await importOriginal<typeof EligibilityModule>()),
+  pairsMissingProbeResults: vi.fn(async () => new Set<string>()),
+}));
+import { pairsMissingProbeResults, PROBE_ROUTE_KEYS } from './probe/eligibility';
+import { PROBE_REVISION } from './measurement-revision';
 
 import {
   getRoutingCaseResultsForEntries,
@@ -373,6 +380,7 @@ beforeEach(() => {
   vi.mocked(savePolicyComputed).mockResolvedValue(undefined);
   vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([]);
   vi.mocked(getRoutingCaseResultsForEntries).mockResolvedValue([]);
+  vi.mocked(pairsMissingProbeResults).mockResolvedValue(new Set());
 });
 
 describe('reevaluateSystemOptimalSettings', () => {
@@ -479,6 +487,36 @@ describe('reevaluateSystemOptimalSettings', () => {
 
     expect(saved).toBeNull();
     expect(savePolicyComputed).not.toHaveBeenCalled();
+  });
+
+  it('drops ineligible agentic results before optimizing efficient thresholds', async () => {
+    const agenticRoute = PROBE_ROUTE_KEYS[0];
+    if (!agenticRoute) throw new Error('Missing probe route fixture');
+    vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/a', variant: '', run_id: 'run-1' },
+    ]);
+    vi.mocked(pairsMissingProbeResults).mockResolvedValue(
+      new Set([benchmarkPairKey({ model: 'platform/a', variant: null })])
+    );
+    vi.mocked(getRoutingCaseResultsForEntries).mockResolvedValue([
+      {
+        model: 'platform/a',
+        variant: null,
+        results: [
+          ...resultsFor([...ROUTES, agenticRoute], 'train', 12, 0.9, 0.001),
+          ...resultsFor([...ROUTES, agenticRoute], 'heldOut', 12, 0.9, 0.001),
+        ],
+      },
+    ]);
+
+    const saved = await reevaluateSystemOptimalSettings(env, 'efficient', null);
+
+    expect(pairsMissingProbeResults).toHaveBeenCalledWith(env.BENCH_DB, {
+      entries: [{ entry: { model: 'platform/a', variant: null }, runId: 'run-1' }],
+      revision: PROBE_REVISION,
+    });
+    expect(saved?.minAccuracy?.evidence).toContain('on 2 routes');
   });
 
   it('keeps production-derived settings when the catalog is unavailable', async () => {

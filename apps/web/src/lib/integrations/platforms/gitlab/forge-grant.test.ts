@@ -7,7 +7,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { readGitLabForgeGrantBinding } from '@kilocode/worker-utils/gitlab-credential';
 import type { createGitForgeGrant, mintGitForgeToken } from '../git-forge-grants';
 import { hasForgeGrantMetadataKey } from '../git-forge-grants';
@@ -116,6 +116,29 @@ async function expectedRepair(integrationId: string) {
   return {
     integrationId,
     credentialTable: 'oauth' as const,
+    credentialId: row.id,
+    credentialVersion: row.version,
+    allowTombstone: true,
+  };
+}
+
+/** The exact connection a PAT repair reads: the integration-level personal access token row. */
+async function expectedPatRepair(integrationId: string) {
+  const [row] = await db
+    .select({
+      id: platform_access_token_credentials.id,
+      version: platform_access_token_credentials.credential_version,
+    })
+    .from(platform_access_token_credentials)
+    .where(
+      and(
+        eq(platform_access_token_credentials.platform_integration_id, integrationId),
+        isNull(platform_access_token_credentials.provider_resource_id)
+      )
+    );
+  return {
+    integrationId,
+    credentialTable: 'pat' as const,
     credentialId: row.id,
     credentialVersion: row.version,
     allowTombstone: true,
@@ -831,7 +854,46 @@ it('abandons a minted grant when the budget ends before the first project', asyn
   expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
 });
 
-it('refuses enrolment when the primary credential rotated after the caller read it', async () => {
+it('enrols when an OAuth refresh advances the primary credential version in place', async () => {
+  const { owner, integrationId, configId, credentialId } = await selectedProject();
+  const expectedConnection = await expectedRepair(integrationId);
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId }));
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      // A GitLab OAuth access token expires after two hours: the refresh service rewrites the
+      // same `platform_oauth_credentials` row, keeping its `id` and advancing its version, and
+      // stamps the parent integration row it belongs to.
+      await db
+        .update(platform_oauth_credentials)
+        .set({ credential_version: expectedConnection.credentialVersion + 1 })
+        .where(eq(platform_oauth_credentials.id, expectedConnection.credentialId));
+      await db
+        .update(platform_integrations)
+        .set({ scopes: ['read_api'], updated_at: new Date().toISOString() })
+        .where(eq(platform_integrations.id, integrationId));
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection }
+  );
+
+  expect(result).toBe('enrolled');
+  expect(createGrant).toHaveBeenCalledTimes(1);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(readGitLabForgeGrantBinding(row.metadata)).toEqual(
+    binding(owner.id, configId, credentialId, grantId)
+  );
+});
+
+it('refuses enrolment when a reconnect replaces the primary OAuth credential', async () => {
   const { owner, integrationId, credentialId } = await selectedProject();
   const expectedConnection = await expectedRepair(integrationId);
   const mintedGrantId = randomUUID();
@@ -842,12 +904,94 @@ it('refuses enrolment when the primary credential rotated after the caller read 
     owner,
     owner.id,
     async () => {
-      // A same-account reconnect lands during project preparation: the credential it rotated is
-      // the live one now, so the older connector's migration grant must never bind over it.
+      // A same-account reconnect lands during project preparation: a reconnect deletes the
+      // credential row and inserts a new UUID under the new consent, so the older connector's
+      // grant must never bind over it.
+      await db
+        .delete(platform_oauth_credentials)
+        .where(eq(platform_oauth_credentials.platform_integration_id, integrationId));
+      await db.insert(platform_oauth_credentials).values({
+        platform_integration_id: integrationId,
+        provider_subject_id: '98',
+        provider_subject_login: 'octocat',
+        access_token_encrypted: 'synthetic-reconnected-oauth-envelope',
+        credential_version: 1,
+      });
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection, onAbandonedGrant }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('refuses enrolment when the primary OAuth credential is revoked during preparation', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  const expectedConnection = await expectedRepair(integrationId);
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      // A refresh token the provider rejected revokes the row: the connection has no live
+      // credential left to bind a grant under.
       await db
         .update(platform_oauth_credentials)
+        .set({ revoked_at: new Date().toISOString() })
+        .where(eq(platform_oauth_credentials.id, expectedConnection.credentialId));
+      return { token: syntheticToken, credentialId, credentialVersion: 3 };
+    },
+    undefined,
+    undefined,
+    createGrant,
+    { expectedConnection, onAbandonedGrant }
+  );
+
+  expect(result).toBe('connection_changed');
+  expect(onAbandonedGrant).toHaveBeenCalledWith(mintedGrantId);
+  const [row] = await db
+    .select({ metadata: platform_integrations.metadata })
+    .from(platform_integrations)
+    .where(eq(platform_integrations.id, integrationId));
+  expect(hasForgeGrantMetadataKey(row.metadata, 'uts_forge_grant')).toBe(false);
+});
+
+it('refuses enrolment when a same-instance PAT reconnect advances the credential version', async () => {
+  const { owner, integrationId, credentialId } = await selectedProject();
+  // A PAT connection authenticates with its integration-level personal access token row; a
+  // same-instance reconnect updates that row in place, so its version is the connection fence.
+  await db.insert(platform_access_token_credentials).values({
+    platform_integration_id: integrationId,
+    provider_credential_type: 'personal_access_token',
+    provider_resource_id: null,
+    token_encrypted: 'synthetic-pat-envelope-fixture',
+    credential_version: 1,
+  });
+  const expectedConnection = await expectedPatRepair(integrationId);
+  const mintedGrantId = randomUUID();
+  const createGrant = jest.fn(async () => ({ kind: 'created' as const, grantId: mintedGrantId }));
+  const onAbandonedGrant = jest.fn(async (_grantId: string) => {});
+
+  const result = await enrollGitLabForgeGrant(
+    owner,
+    owner.id,
+    async () => {
+      await db
+        .update(platform_access_token_credentials)
         .set({ credential_version: 2 })
-        .where(eq(platform_oauth_credentials.platform_integration_id, integrationId));
+        .where(eq(platform_access_token_credentials.id, expectedConnection.credentialId));
       return { token: syntheticToken, credentialId, credentialVersion: 3 };
     },
     undefined,

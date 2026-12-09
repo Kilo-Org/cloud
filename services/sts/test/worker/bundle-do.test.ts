@@ -1029,7 +1029,7 @@ describe('empty bundle objects', () => {
 });
 
 describe('bundle audit relay', () => {
-  it('schedules pruning without a full delivery when it has only 304 counters', async () => {
+  it('emits one throttled revalidation row for a bundle that only ever 304s', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     const pushed = await putBundle(
       stub,
@@ -1038,8 +1038,13 @@ describe('bundle audit relay', () => {
     if (pushed.status !== 'stored') throw new Error('expected stored bundle');
 
     expect((await read(stub, pushed.etag)).status).toBe('not_modified');
+    // The first 304 with no delivery row in the last day writes one, so the delete gate can
+    // see this reader; the next 304 inside the throttle window writes none.
+    expect((await auditRows(stub)).count).toBe(1);
+    expect((await read(stub, pushed.etag)).status).toBe('not_modified');
+    expect((await auditRows(stub)).count).toBe(1);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect((await auditRows(stub)).count).toBe(0);
+    expect((await auditRows(stub)).count).toBe(1);
   });
 
   it('does not overwrite an earlier alarm scheduled during audit relay', async () => {

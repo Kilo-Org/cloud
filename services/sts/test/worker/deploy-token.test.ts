@@ -49,9 +49,9 @@ import { getDenialStub, getDeployTokenStub } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
 import { InfisicalClient } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
-import { loadPolicies } from '../../src/policy/load';
+import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
-import type { CloudflareDeployGrant } from '../../src/policy/schema';
+import type { CloudflareDeployGrant, Policy } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { failManagerSigning } from './manager-signer-faults';
@@ -748,13 +748,26 @@ function consoleText(spies: MockInstance[]): string {
   return JSON.stringify(spies.flatMap(spy => spy.mock.calls));
 }
 
+/** A policy index whose bouncer grant is `grant`, for direct-object tests of one tweaked grant. */
+function grantIndex(grant: CloudflareDeployGrant): PolicyIndex {
+  return {
+    ...authority.policies,
+    get: (environment, workload) =>
+      workload === 'ci-deploy-bouncer'
+        ? ({ workload, dynamic: [grant] } as unknown as Policy)
+        : authority.policies.get(environment, workload),
+  };
+}
+
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
   DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+  DeployTokenDO.policyIndexOverride = authority.policies;
 });
 
 afterAll(() => {
   DeployTokenDO.cloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS;
+  DeployTokenDO.policyIndexOverride = null;
 });
 
 beforeEach(async () => {
@@ -990,6 +1003,24 @@ describe('mint', () => {
     expect(cloudflare.calls).toEqual([]);
   });
 
+  it('refuses a workload with no compiled deploy grant, never falling back to the request grant', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await getDeployTokenStub(env, config).mint({
+      environment: 'staging',
+      caller: {
+        workload: 'ci-deploy-unknown',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: DEPLOY_WORKFLOW, runId: '1' },
+      },
+      grant: bouncerGrant(),
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'refused', reason: 'grant_not_allowed' });
+    expect(cloudflare.calls).toEqual([]);
+  });
+
   it('ignores a stale grant for a bundled workload and refuses an unmapped Worker', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1001,32 +1032,40 @@ describe('mint', () => {
       intendedScripts: ['bouncer'],
       scriptTags: { bouncer: SCRIPT_TAG },
     };
-    const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
-      new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
-        environment: 'production',
-        caller: {
-          workload: 'ci-deploy-cloud',
-          identity: 'github',
-          channel: 'http',
-          run: {
-            jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
-            runId: '1',
+    // This test reads the shipped production policies, not the synthetic staging index.
+    DeployTokenDO.policyIndexOverride = null;
+    try {
+      const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+        new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
+          environment: 'production',
+          caller: {
+            workload: 'ci-deploy-cloud',
+            identity: 'github',
+            channel: 'http',
+            run: {
+              jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+              runId: '1',
+            },
           },
-        },
-        grant: staleGrant,
-        script: 'bouncer',
-        requestedAt: Date.now(),
-      })
-    );
-    expect(result).toEqual({ status: 'refused', reason: 'script_not_allowed' });
+          grant: staleGrant,
+          script: 'bouncer',
+          requestedAt: Date.now(),
+        })
+      );
+      expect(result).toEqual({ status: 'refused', reason: 'script_not_allowed' });
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
     expect(cloudflare.calls).toEqual([]);
   });
 
-  it('refuses a scoped mint for uts or uts-feed outside their dedicated identities', async () => {
+  it('refuses a scoped mint for sts, uts or uts-feed outside their dedicated identities', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    // The shipped pins stay for this test only: every other mint here runs with TEST_PINS.
+    // The shipped pins and policies stay for this test only: every other mint here runs with
+    // TEST_PINS and the synthetic staging index.
     DeployTokenDO.cloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS;
+    DeployTokenDO.policyIndexOverride = null;
     try {
       const mint = (workload: string, script: string) =>
         runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
@@ -1048,10 +1087,9 @@ describe('mint', () => {
           })
         );
 
-      // Phase 1 expand: the shared deploy identity still maps sts (deploy-workers.yml deploys it
-      // inline), so its mint reaches Cloudflare; uts and uts-feed have no tag there and fail closed
-      // instead of falling back to the account-wide Workers Scripts Write set every grant declares.
-      for (const script of ['uts', 'uts-feed']) {
+      // The shared deploy identity maps none of the dedicated Workers, so naming one fails
+      // closed instead of falling back to the account-wide Workers Scripts Write set.
+      for (const script of ['sts', 'uts', 'uts-feed']) {
         expect(await mint('ci-deploy-cloud', script)).toEqual({
           status: 'refused',
           reason: 'script_not_allowed',
@@ -1073,6 +1111,7 @@ describe('mint', () => {
       expect(cloudflare.calls).toEqual([]);
     } finally {
       DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+      DeployTokenDO.policyIndexOverride = authority.policies;
     }
   });
 
@@ -1627,12 +1666,15 @@ describe('mint', () => {
         `INSERT INTO deploy_token (workload, caller, run_id, permission_set, state, created_at, expires_at, ended_at, intended_scripts, intended_routes, zones) VALUES ('ci-deploy-bouncer', '${JSON.stringify(CALLER)}', '1', 'bouncer-deploy', 'failed', ${createdAt}, ${createdAt + 30_000}, ${createdAt + 30_000}, '[]', '[]', '[]')`
       );
     }
+    const capped = { ...bouncerGrant(), maxActive: 1, maxPerHour: 2 };
+    DeployTokenDO.policyIndexOverride = grantIndex(capped);
     const result = await getDeployTokenStub(env, config).mint({
       environment: 'staging',
       caller: CALLER,
-      grant: { ...bouncerGrant(), maxActive: 1, maxPerHour: 2 },
+      grant: capped,
       requestedAt: Date.now(),
     });
+    DeployTokenDO.policyIndexOverride = authority.policies;
     // Two of the four must leave the hour: the one made 30 minutes ago is the second to leave.
     if (result.status !== 'limited') throw new Error(`expected a refusal, got ${result.status}`);
     expect(result.reason).toBe('rate_limited');
@@ -2441,19 +2483,22 @@ describe('window check', () => {
     const tokenIds = await runInDurableObject(stub, async instance => {
       const ids: string[] = [];
       for (const name of ['alpha', 'beta']) {
+        const tweaked = {
+          ...grant,
+          intendedScripts: [name],
+          intendedRoutes: [`${name}.example.invalid/*`],
+        };
+        DeployTokenDO.policyIndexOverride = grantIndex(tweaked);
         const minted = await instance.mint({
           environment: 'staging',
           caller: CALLER,
-          grant: {
-            ...grant,
-            intendedScripts: [name],
-            intendedRoutes: [`${name}.example.invalid/*`],
-          },
+          grant: tweaked,
           requestedAt: Date.now(),
         });
         if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
         ids.push(minted.tokenId);
       }
+      DeployTokenDO.policyIndexOverride = authority.policies;
       return ids;
     });
     cloudflare.routes.set(ZONE_ID, [
@@ -2510,15 +2555,18 @@ describe('window check', () => {
     const stub = getDeployTokenStub(env, config);
     const tokenIds: string[] = [];
     for (const zones of [zoneIds.slice(0, 4), zoneIds.slice(4, 8), zoneIds.slice(8)]) {
+      const zoned = { ...bouncerGrant(), zones, maxActive: 3, maxPerHour: 12 };
+      DeployTokenDO.policyIndexOverride = grantIndex(zoned);
       const minted = await stub.mint({
         environment: 'staging',
         caller: CALLER,
-        grant: { ...bouncerGrant(), zones, maxActive: 3, maxPerHour: 12 },
+        grant: zoned,
         requestedAt: Date.now(),
       });
       if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
       tokenIds.push(minted.tokenId);
     }
+    DeployTokenDO.policyIndexOverride = authority.policies;
     for (const tokenId of tokenIds) {
       expect(await stub.revoke({ environment: 'staging', caller: CALLER, tokenId })).toEqual({
         status: 'revoked',

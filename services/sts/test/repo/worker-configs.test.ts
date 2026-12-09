@@ -531,8 +531,16 @@ describe('worker config rules', () => {
     expect(problemsOf(config)).toEqual([]);
   });
 
-  it('refuses a Durable Object binding into any STS or audit-relay deployment', () => {
-    const internal = ['sts', 'sts-staging', 'sts-local', ...AUDIT_RELAY_DEPLOYMENTS];
+  it('refuses a Durable Object binding into any STS, UTS or audit-relay deployment', () => {
+    const internal = [
+      'sts',
+      'sts-staging',
+      'sts-local',
+      'uts',
+      'uts-staging',
+      'uts-feed',
+      ...AUDIT_RELAY_DEPLOYMENTS,
+    ];
     const config = consumer({
       durable_objects: {
         bindings: internal.map(script => ({

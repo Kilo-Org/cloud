@@ -272,6 +272,39 @@ export function loadPolicies(
     }
   }
 
+  // One Cloudflare script tag names one Worker: two policies of one environment mapping the
+  // same tag would let either identity mint a token scoped to that script. The identity
+  // Workers' tags stay exclusive to their dedicated deploy policies, so the shared deploy
+  // identity can never mint for sts, uts or uts-feed again.
+  const DEDICATED_SCRIPT_OWNERS: Readonly<Record<string, string>> = {
+    sts: 'ci-deploy-sts',
+    uts: 'ci-deploy-uts',
+    'uts-feed': 'ci-deploy-uts-feed',
+  };
+  for (const environment of STS_ENVIRONMENTS) {
+    const tagOwners = new Map<string, string>();
+    for (const policy of policies) {
+      if (!policy.environments.includes(environment)) continue;
+      const grant = cloudflareDeployGrant(policy);
+      if (grant?.scriptTags === undefined) continue;
+      for (const [script, tag] of Object.entries(grant.scriptTags)) {
+        const dedicated = DEDICATED_SCRIPT_OWNERS[script];
+        if (dedicated !== undefined && policy.workload !== dedicated) {
+          throw new Error(
+            `workload ${policy.workload} maps the ${script} script tag in ${environment}; only ${dedicated} may`
+          );
+        }
+        const existing = tagOwners.get(tag);
+        if (existing !== undefined && existing !== policy.workload) {
+          throw new Error(
+            `workloads ${existing} and ${policy.workload} map the same Cloudflare script tag in ${environment}`
+          );
+        }
+        tagOwners.set(tag, policy.workload);
+      }
+    }
+  }
+
   const snapshotEntry = (
     policy: Policy,
     identity = canonicalIdentity(policy)

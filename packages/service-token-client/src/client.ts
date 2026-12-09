@@ -28,6 +28,20 @@ export type MintAnswer = { result: MintResult; httpStatus?: number };
 export type MintTransport = (request: MintRequest) => Promise<MintResult | MintAnswer>;
 
 /**
+ * Raised by a transport when STS refused the identity, the source confirmed it dropped the
+ * refused token, and the retry with a fresh identity then failed (deadline, identity fetch,
+ * or transport). The explicit denial must not degrade into an ordinary outage: the client
+ * drops every token the rejected identity minted, answers a retryable failure, and asks
+ * again after one backoff with whatever identity the source answers.
+ */
+export class PendingIdentityDenialError extends Error {
+  constructor() {
+    super('STS refused the identity and the retry with a fresh identity failed');
+    this.name = 'PendingIdentityDenialError';
+  }
+}
+
+/**
  * How long a read that needs a mint waits for other reads to join its call: reads of one request
  * (`Promise.all` over its audiences) and of concurrent requests in the isolate share one STS call
  * of up to 8 tokens. Paid once per cold start and never on a renewal a read hands to `waitUntil`.
@@ -143,6 +157,7 @@ type Entry = {
 type CallOutcome =
   | { kind: 'issued'; token: IssuedToken }
   | { kind: 'denied'; reason: ServiceTokenDeniedReason }
+  | { kind: 'pending_denial'; cause: unknown }
   | {
       kind: 'failed';
       retryAfterMs: number;
@@ -235,6 +250,17 @@ export function createServiceTokens(
   }
 
   function apply(entry: Entry, attempt: Attempt, outcome: CallOutcome, at: number): void {
+    if (outcome.kind === 'pending_denial') {
+      // STS explicitly rejected the identity behind the held token: drop it now, then back
+      // off like a transient failure so the next attempt mints under a fresh identity. An
+      // older attempt's late pending denial never drops a newer answer's token.
+      if (attempt.id <= entry.appliedId) return;
+      entry.appliedId = attempt.id;
+      entry.held = null;
+      entry.denied = null;
+      fail(entry, attempt, at, 0, outcome.cause, 'upstream_unavailable');
+      return;
+    }
     if (outcome.kind === 'failed') {
       fail(entry, attempt, at, outcome.retryAfterMs, outcome.cause, outcome.code);
       return;
@@ -527,6 +553,9 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
   try {
     raw = await transport(request);
   } catch (cause) {
+    if (cause instanceof PendingIdentityDenialError) {
+      return all({ kind: 'pending_denial', cause });
+    }
     return all({
       kind: 'failed',
       retryAfterMs: 0,

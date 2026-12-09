@@ -396,6 +396,51 @@ describe('createHttpSecrets', () => {
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
 
+  it('drops the held bundle when the retry after a dropped identity fails in transport', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(() => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn<typeof fetch>();
+    fetchFn
+      .mockResolvedValueOnce(json(ok()))
+      .mockResolvedValueOnce(json({ status: 'denied', reason: 'identity_rejected' }, 401))
+      .mockRejectedValueOnce(new Error('STS unreachable'))
+      .mockResolvedValueOnce(json(ok('fresh', ETAG_2)));
+    const secrets = createHttpSecrets({ stsUrl: STS_URL, getIdentityToken, fetch: fetchFn });
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(301);
+    // This read starts the revalidation and may still answer from the held bundle; once the
+    // attempt settles — identity refused, source confirmed the drop, retry unreachable — the
+    // explicit denial wins and the held bundle is no longer servable.
+    await secrets.get(SECRET).catch(() => undefined);
+    const error = await secrets.get(SECRET).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+    });
+    expect(invalidate.mock.calls).toEqual([['identity-2']]);
+
+    await advance(PENDING_DENIAL_RETRY_MS / 1000);
+    expect(await secrets.get(SECRET)).toBe('fresh');
+  });
+
+  it('keeps the held bundle when a retry that never saw identity_rejected fails in transport', async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    fetchFn.mockResolvedValueOnce(json(ok())).mockRejectedValueOnce(new Error('STS unreachable'));
+    const secrets = createHttpSecrets({
+      stsUrl: STS_URL,
+      getIdentityToken: () => 'identity-token',
+      fetch: fetchFn,
+    });
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(301);
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+  });
+
   it('maps 403 to a non-retryable failure', async () => {
     const { secrets } = withToken([json({ status: 'denied', reason: 'unknown_workload' }, 403)]);
 

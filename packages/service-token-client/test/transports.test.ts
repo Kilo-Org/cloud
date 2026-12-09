@@ -189,7 +189,7 @@ describe('createHttpServiceTokens', () => {
     expect(settled).toBeInstanceOf(ServiceTokenError);
     expect(settled).toMatchObject({
       reason: 'unavailable',
-      cause: { message: 'the STS identity token was not ready in time for a mint' },
+      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
     });
     expect(identities).toBe(2);
     expect(fetchFn).toHaveBeenCalledTimes(1);
@@ -248,6 +248,28 @@ describe('createHttpServiceTokens', () => {
     expect(await settle(tokens.get(WEB), HTTP_ATTEMPT_TIMEOUT_MS - 1)).toBe(
       'header.payload.signature'
     );
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('a transport failure on the retry after a dropped identity is a pending denial, not an outage', async () => {
+    let identities = 0;
+    const invalidate = vi.fn(async () => true);
+    const getIdentityToken = Object.assign(async () => `identity-${++identities}`, { invalidate });
+    const fetchFn = vi.fn(async () => {
+      if (identities <= 1) return Response.json({ status: 'identity_rejected' }, { status: 401 });
+      throw new Error('STS unreachable');
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken,
+      fetch: fetchFn as typeof fetch,
+    });
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
+    });
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 });

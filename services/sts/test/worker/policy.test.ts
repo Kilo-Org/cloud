@@ -596,6 +596,53 @@ ${lists}    maxActive: 2
     expect(await base.hash('production')).not.toBe(await routes.hash('production'));
   });
 
+  it('refuses two policies mapping one script tag, and a shared policy mapping a dedicated script', () => {
+    const deploy = (
+      workload: string,
+      workflow: string,
+      script: string,
+      tag: string
+    ) => `workload: ${workload}
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/${workflow}@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+    intendedScripts: [${script}]
+    scriptTags: { ${script}: '${tag}' }
+    maxActive: 2
+    maxPerHour: 12
+`;
+    const tag = 'a'.repeat(32);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-a.yaml': deploy('ci-deploy-a', 'deploy-a.yml', 'web-a', tag),
+        'ci-deploy-b.yaml': deploy('ci-deploy-b', 'deploy-b.yml', 'web-b', tag),
+      })
+    ).toThrow(/map the same Cloudflare script tag/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-a.yaml': deploy('ci-deploy-a', 'deploy-a.yml', 'sts', tag),
+      })
+    ).toThrow(/only ci-deploy-sts may/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-sts.yaml': deploy('ci-deploy-sts', 'deploy-sts.yml', 'sts', tag),
+      })
+    ).not.toThrow();
+  });
+
   it('moves the policy hash when a migration lease statement timeout changes', async () => {
     const lease = (timeouts: string) => `workload: ci-prod-operator-x
 environments: [staging]

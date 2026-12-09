@@ -78,6 +78,12 @@ export const BLIND_WRITE_SLOT_TTL_MS = 15 * 60 * 1000;
 export const APPROVAL_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 /** An approver's passkey step-up (`auth_time`) must be no older than this. */
 export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;
+/** A request still awaiting approvals 72 hours after creation expires, freeing its per-key lock. */
+export const PENDING_REQUEST_TTL_MS = 72 * 60 * 60 * 1000;
+/** A lone first approval older than 24 hours expires its request instead of gating a write. */
+export const FIRST_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
+/** Most active (pending/approved/executing) requests one requester may hold at once. */
+export const MAX_ACTIVE_REQUESTS_PER_REQUESTER = 5;
 
 const utf8Encoder = new TextEncoder();
 /** Secret values are bounded by UTF-8 byte length, not UTF-16 code units. */
@@ -264,6 +270,8 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'request_not_awaiting_write',
   'scope_mismatch',
   'approver_revoked',
+  'not_configured',
+  'requester_limit_reached',
 ] as const;
 export type SecretCrudRefusalReason = (typeof SECRET_CRUD_REFUSAL_REASONS)[number];
 
@@ -303,11 +311,13 @@ export type SecretCrudResult = z.infer<typeof SecretCrudResultSchema>;
 
 export function secretCrudResultHttpStatus(
   result: SecretCrudResult
-): 200 | 400 | 401 | 403 | 409 | 503 {
+): 200 | 400 | 401 | 403 | 409 | 429 | 503 {
   switch (result.status) {
     case 'ok':
       return 200;
     case 'refused':
+      if (result.reason === 'requester_limit_reached') return 429;
+      if (result.reason === 'not_configured') return 503;
       // A wrong-scope token or a revoked approver is an authorization refusal, not a
       // conflicting ledger state.
       return result.reason === 'scope_mismatch' || result.reason === 'approver_revoked' ? 403 : 409;

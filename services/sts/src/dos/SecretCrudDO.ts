@@ -1,6 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   APPROVAL_CHALLENGE_TTL_MS,
+  FIRST_APPROVAL_TTL_MS,
+  MAX_ACTIVE_REQUESTS_PER_REQUESTER,
+  PENDING_REQUEST_TTL_MS,
   type SecretChangeOperation,
   type SecretChangeReasonCode,
   type SecretChangeRequestView,
@@ -334,15 +337,23 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /**
-   * The allowlist this object itself enforces: in every CRUD-enabled deployment its own
-   * configured list is strictly authoritative, even when emptied for an emergency freeze, so
-   * an older HTTP isolate can never widen it by sending its own list. Only a deployment with
-   * no CRUD identity configured (unit tests) falls back to the caller's copy.
+   * The allowlists this object itself enforces: its own configured lists are strictly
+   * authoritative, even when emptied for an emergency freeze, so an older HTTP isolate (or a
+   * direct stub caller) can never widen them by sending its own copy. A deployment with no
+   * CRUD identity configured refuses every mutation as `not_configured` (#crudDisabled).
    */
-  #superAdmins(params: { superAdmins?: readonly string[] }): readonly string[] {
-    return this.#config.crud !== null
-      ? this.#config.secretCrudSuperAdmins
-      : (params.superAdmins ?? []);
+  #superAdmins(): readonly string[] {
+    return this.#config.secretCrudSuperAdmins;
+  }
+
+  /** Staff who may act on a request at all: the staff list plus every super-admin. */
+  #staff(): readonly string[] {
+    return [...this.#config.secretCrudStaff, ...this.#config.secretCrudSuperAdmins];
+  }
+
+  /** The emergency CRUD disable: no CRUD identity, so no ledger mutation may land. */
+  #crudDisabled(): boolean {
+    return this.#config.crud === null;
   }
 
   /**
@@ -378,6 +389,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     now: number;
   }): Promise<CrudDoResult> {
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    if (!this.#staff().includes(params.requesterSub)) return { ok: false, reason: 'not_staff' };
     const pending = this.ctx.storage.sql
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
@@ -390,6 +403,22 @@ export class SecretCrudDO extends DurableObject<Env> {
       .map(fromStored)
       .filter(row => expireIfStale(row, params.now).status !== 'expired');
     if (pending.length > 0) return { ok: false, reason: 'duplicate_pending_request' };
+    const activeMine = this.ctx.storage.sql
+      .exec<StoredRow>(
+        `SELECT * FROM secret_change_requests
+         WHERE requester_sub = ?
+           AND status IN ${ACTIVE_STATUSES}`,
+        params.requesterSub
+      )
+      .toArray()
+      .map(fromStored)
+      .filter(row => {
+        const current = expireIfStale(row, params.now);
+        return current.status !== 'expired' && current.status !== 'failed';
+      });
+    if (activeMine.length >= MAX_ACTIVE_REQUESTS_PER_REQUESTER) {
+      return { ok: false, reason: 'requester_limit_reached' };
+    }
     const row: SecretChangeRow = {
       id: params.id,
       operation: params.operation,
@@ -440,9 +469,15 @@ export class SecretCrudDO extends DurableObject<Env> {
       .exec<StoredRow>(
         `SELECT * FROM secret_change_requests
          WHERE (status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?)
-            OR (status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?)`,
+            OR (status = 'executing' AND slot_expires_at IS NOT NULL AND slot_expires_at + ? <= ?)
+            OR (status = 'pending_approvals' AND (created_at + ? <= ?
+                OR (approver1_at IS NOT NULL AND approver2_sub IS NULL AND approver1_at + ? <= ?)))`,
         params.now,
         EXECUTING_GRACE_MS,
+        params.now,
+        PENDING_REQUEST_TTL_MS,
+        params.now,
+        FIRST_APPROVAL_TTL_MS,
         params.now
       )
       .toArray()
@@ -528,6 +563,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     now: number;
   }): Promise<CrudDoResult> {
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    if (!this.#superAdmins().includes(params.approverSub)) {
+      return { ok: false, reason: 'not_super_admin' };
+    }
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     if (row.status !== 'pending_approvals') return { ok: false, reason: 'request_not_pending' };
@@ -642,13 +681,9 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
-    /**
-     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
-     * configured allowlist is strictly authoritative whenever CRUD is configured.
-     */
-    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
-    const superAdmins = this.#superAdmins(params);
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    const superAdmins = this.#superAdmins();
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const refusal = this.#checkChallenge({ ...params, decision: 'approve' });
@@ -675,14 +710,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
-    /**
-     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
-     * configured allowlist is strictly authoritative whenever CRUD is configured.
-     */
-    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
     // A removed super-admin cannot reject through a stale HTTP isolate's cached allowlist.
-    if (!this.#superAdmins(params).includes(params.approverSub)) {
+    if (!this.#superAdmins().includes(params.approverSub)) {
       return { ok: false, reason: 'not_super_admin' };
     }
     const row = await this.#load(params.requestId, params.now);
@@ -709,16 +740,13 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
-    /**
-     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
-     * configured allowlist is strictly authoritative whenever CRUD is configured.
-     */
-    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    if (!this.#staff().includes(params.requesterSub)) return { ok: false, reason: 'not_staff' };
     // The later of the caller's clock and this object's own: a stale caller clock can never
     // claim an expired slot, while a future test clock stays deterministic.
     const now = Math.max(params.now, Date.now());
-    const superAdmins = this.#superAdmins(params);
+    const superAdmins = this.#superAdmins();
     const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyOpenSlot(row, params.requesterSub, params.slotTokenHash, now, superAdmins);
@@ -736,16 +764,13 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     slotTokenHash: string;
     now: number;
-    /**
-     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
-     * configured allowlist is strictly authoritative whenever CRUD is configured.
-     */
-    superAdmins?: readonly string[];
   }): Promise<CrudDoResult> {
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    if (!this.#staff().includes(params.requesterSub)) return { ok: false, reason: 'not_staff' };
     // Same authoritative clock as `openSlot`: the slot's expiry is judged on the later of
     // the two clocks, never on a caller's stale one.
     const now = Math.max(params.now, Date.now());
-    const superAdmins = this.#superAdmins(params);
+    const superAdmins = this.#superAdmins();
     const row = await this.#load(params.requestId, now);
     if (row === null) return { ok: false, reason: 'not_found' };
     const result = applyConsumeSlot(
@@ -772,12 +797,9 @@ export class SecretCrudDO extends DurableObject<Env> {
     attemptId: string;
     deadlineMs: number;
     now: number;
-    /**
-     * Used only when this deployment configures no CRUD identity (unit tests); the object's own
-     * configured allowlist is strictly authoritative whenever CRUD is configured.
-     */
-    superAdmins?: readonly string[];
   }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    if (!this.#staff().includes(params.requesterSub)) return { ok: false, reason: 'not_staff' };
     // ONE authoritative ledger timestamp for the deadline, the approval/slot expiry
     // check and the transition: a stale caller-supplied `now` can never claim an
     // approval this object's own clock already sees as expired.
@@ -790,7 +812,7 @@ export class SecretCrudDO extends DurableObject<Env> {
       params.requesterSub,
       now,
       params.attemptId,
-      this.#superAdmins(params)
+      this.#superAdmins()
     );
     if (!result.ok) return result;
     await this.#commitAudit(

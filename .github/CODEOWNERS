@@ -6,6 +6,11 @@
 /packages/sts-contracts/                    @Kilo-Org/cloud-codeowners
 /packages/uts-contracts/                    @Kilo-Org/cloud-codeowners
 /packages/verify/                           @Kilo-Org/cloud-codeowners
+# Deploy-plane helper scripts mint or spend deploy credentials, so they are reviewed like STS.
+/scripts/ci/sts-deploy-token.sh            @Kilo-Org/cloud-codeowners
+/scripts/deploy-bundle.mjs                 @Kilo-Org/cloud-codeowners
+/scripts/sts-deployment-watch.mjs          @Kilo-Org/cloud-codeowners
+/services/o11y/package.json                @Kilo-Org/cloud-codeowners
 # A Worker config binds STS and other Workers through caller props, so every one is reviewed.
 **/wrangler*.jsonc                         @Kilo-Org/cloud-codeowners
 **/wrangler*.json                          @Kilo-Org/cloud-codeowners

@@ -4,6 +4,7 @@ import {
   type BundleRequest,
   type BundleResult,
   type BundleSecret,
+  type WorkloadName,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { eq, lt, sql } from 'drizzle-orm';
@@ -54,6 +55,14 @@ type BundleKeys = { sealKey: string; etagKey: string };
 const BUNDLE_KEYS_NAME = 'bundle-keys';
 const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
+/**
+ * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
+ * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
+ * delete gate's 720 h zero-read proof (which reads those rows) at near-zero audit volume,
+ * instead of leaving only a per-minute counter no gate can see.
+ */
+export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';
 
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
@@ -210,6 +219,7 @@ export class BundleDO extends DurableObject<Env> {
     const stale = row.stale || Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS;
     if (served.kind === 'not_modified' || ifNoneMatch === etag) {
       await this.#recordNotModified();
+      await this.#auditRevalidation(row, served, etag, stale, target.workload, parsedRun.data);
       return { status: 'not_modified', etag, stale, fetchedAt: row.fetchedAt };
     }
 
@@ -241,6 +251,7 @@ export class BundleDO extends DurableObject<Env> {
         })
       );
       this.ctx.storage.kv.put('producer_last_event_at', Date.now());
+      this.ctx.storage.kv.put(`${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`, Date.now());
     } catch (error) {
       console.error('sts: delivery audit append failed; the read is refused', {
         workload: target.workload,
@@ -545,6 +556,57 @@ export class BundleDO extends DurableObject<Env> {
         });
       }
     }
+  }
+
+  /**
+   * The delete gate's visibility into a client that only revalidates: at most once per
+   * `REVALIDATION_AUDIT_INTERVAL_MS` per ETag, a 304 appends the same `bundle.delivered`
+   * row a full delivery writes (secret names and versions, never values). A failure here
+   * never refuses the 304 — the client already holds the bundle — and leaves the throttle
+   * unset so the next revalidation retries the row.
+   */
+  async #auditRevalidation(
+    row: BundleRow,
+    served: ServedBundle,
+    etag: string,
+    stale: boolean,
+    workload: WorkloadName,
+    run: GithubRun | null
+  ): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const key = `${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`;
+    const now = Date.now();
+    if (now - (kv.get<number>(key) ?? 0) < REVALIDATION_AUDIT_INTERVAL_MS) return;
+    const contents = served.kind === 'narrowed' ? served : await this.#open(row);
+    if (contents === null) return;
+    try {
+      await this.#audit.append(
+        this.#stream(workload),
+        bundleDeliveredEvent({
+          environment: this.#config.environment,
+          workload,
+          etag,
+          stale,
+          secrets: Object.entries(contents.secrets).map(([name, secret]) => ({
+            name,
+            version: secret.version,
+            sharedTarget: secret.sharedTarget,
+            source: secret.source,
+          })),
+          missing: contents.missing,
+          run,
+        })
+      );
+    } catch (error) {
+      console.warn('sts: revalidation audit append failed; the next 304 retries it', {
+        workload,
+        reason: errorName(error),
+      });
+      return;
+    }
+    kv.put(key, now);
+    kv.put('producer_last_event_at', now);
+    await this.#scheduleRelay();
   }
 
   async #scheduleRelay(): Promise<void> {

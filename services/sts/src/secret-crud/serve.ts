@@ -225,6 +225,8 @@ async function withDeadline<T>(
 }
 
 function refused(reason: SecretCrudRefusalReason): SecretCrudResult {
+  // The ledger's emergency-disable refusal is the deployment-level not_configured answer.
+  if (reason === 'not_configured') return { status: 'not_configured' };
   return { status: 'refused', reason };
 }
 
@@ -573,8 +575,8 @@ async function serveSecretCrudRoutes(
       };
       const result =
         path === STS_SECRET_CRUD_APPROVE_PATH
-          ? await deps.ledger.approve({ ...decision, superAdmins: deps.superAdmins })
-          : await deps.ledger.reject({ ...decision, superAdmins: deps.superAdmins });
+          ? await deps.ledger.approve(decision)
+          : await deps.ledger.reject(decision);
       if (!result.ok) return refused(result.reason);
       return {
         status: 'ok',
@@ -592,7 +594,6 @@ async function serveSecretCrudRoutes(
         requesterSub: staff.sub,
         slotTokenHash: await sha256Hex(slotToken),
         now: now(),
-        superAdmins: deps.superAdmins,
       });
       if (!result.ok) return refused(result.reason);
       // The plaintext leaves exactly once, to the verified requester over this response.
@@ -617,7 +618,6 @@ async function serveSecretCrudRoutes(
         requesterSub: staff.sub,
         slotTokenHash: await sha256Hex(parsed.data.slotToken),
         now: now(),
-        superAdmins: deps.superAdmins,
       });
       if (!consumed.ok) return refused(consumed.reason);
       // The slot is non-renewable: every post-claim refusal settles the request as failed,
@@ -715,7 +715,6 @@ async function serveSecretCrudRoutes(
               attemptId,
               deadlineMs,
               now: now(),
-              superAdmins: deps.superAdmins,
             })
           ),
           deadlineMs,
@@ -821,6 +820,9 @@ async function serveSecretCrudRoutes(
           auditDataset: deps.axiomAuditDataset,
           relayScript: deps.axiomRelayScript,
           workloads: tailWorkloads,
+          // An own-folder folder has exactly one reader workload (readerWorkloads above);
+          // /shared scans every workload.
+          ...(target.folder === '/shared' ? {} : { ownerWorkload: tailWorkloads[0] }),
           now: now(),
           deadlineMs,
         });

@@ -53,13 +53,23 @@ export function deleteGateApl(
   folder: string,
   key: string,
   stsEnvironment: string,
-  datasetOverride?: string | null
+  datasetOverride?: string | null,
+  ownerWorkload?: string
 ): string {
+  // An own-folder secret can only ever be delivered to its one owning workload, so the read
+  // count is scoped to that workload: another workload reading its own same-named key (a
+  // `POSTGRES_URL` or `NEXTAUTH_SECRET` of its own) never blocks retiring this folder's copy.
+  // `/shared` has no single owner and keeps scanning every workload.
+  const ownerFilter =
+    folder !== '/shared' && ownerWorkload !== undefined && ownerWorkload.length > 0
+      ? [`| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`]
+      : [];
   return [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
     `| where _time > ago(720h)`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
+    ...ownerFilter,
     `| extend named = array_concat(column_ifexists('data.attributes.secrets', dynamic([])), column_ifexists('data.attributes.sources', dynamic([])))`,
     `| mv-expand named`,
     `| where tostring(named) startswith '${key}:' or tostring(named) == 'ref:/shared/${key}'`,
@@ -237,6 +247,8 @@ export async function checkAxiomZeroReads(params: {
   relayScript?: string | null;
   /** Reader workloads whose Axiom sequence coverage the caller will verify per workload. */
   workloads?: readonly string[];
+  /** Own-folder deletes only: the one workload that owns the folder, scoping the read count. */
+  ownerWorkload?: string;
   fetcher?: typeof fetch;
   now?: number;
   /** The delete gate's shared end-to-end deadline; every query here obeys what remains of it. */
@@ -259,7 +271,13 @@ export async function checkAxiomZeroReads(params: {
       aplQuery(
         params.endpoint,
         params.token,
-        deleteGateApl(params.folder, params.key, params.stsEnvironment, params.auditDataset),
+        deleteGateApl(
+          params.folder,
+          params.key,
+          params.stsEnvironment,
+          params.auditDataset,
+          params.ownerWorkload
+        ),
         window,
         fetcher,
         params.deadlineMs

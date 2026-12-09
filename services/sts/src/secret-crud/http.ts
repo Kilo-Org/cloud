@@ -76,7 +76,7 @@ async function verifyWorkloadToken(
   }
 }
 
-function json(result: SecretCrudResult): Response {
+function json(result: SecretCrudResult, statusOverride?: number): Response {
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'cache-control': 'no-store',
@@ -84,10 +84,16 @@ function json(result: SecretCrudResult): Response {
   if (result.status === 'unavailable') headers['retry-after'] = String(result.retryAfterSeconds);
   if (result.status === 'not_configured') headers['retry-after'] = '30';
   return new Response(JSON.stringify(result), {
-    status: secretCrudResultHttpStatus(result),
+    status: statusOverride ?? secretCrudResultHttpStatus(result),
     headers,
   });
 }
+
+/** The capped body read the HTTP layer defers until both credentials verify. */
+export type SecretCrudBodyRead =
+  | { status: 'ok'; text: string }
+  | { status: 'too_large' }
+  | { status: 'timed_out' };
 
 export function isSecretCrudPath(pathname: string): pathname is SecretCrudPath {
   return (SECRET_CRUD_PATHS as readonly string[]).includes(pathname);
@@ -98,25 +104,27 @@ export async function handleSecretCrudRequest(params: {
   env: Env;
   config: StsConfig;
   policies: PolicyIndex;
-  tokenJwks: readonly TokenJwk[] | null;
-  bodyText: string | null;
+  /** Loads STS's token key set; called only once both credential headers are present. */
+  loadTokenJwks: () => Promise<readonly TokenJwk[] | null>;
+  /** Reads the capped request body; called only after both credentials verify. */
+  readBody: () => Promise<SecretCrudBodyRead>;
   waitUntil: WaitUntil;
 }): Promise<Response> {
   const { request, env, config } = params;
   const pathname = new URL(request.url).pathname as SecretCrudPath;
 
+  // No body buffering and no key-set RPC before this gate and the credential checks below:
+  // an unauthenticated caller costs this route nothing but header reads.
   if (config.crud === null) return json({ status: 'not_configured' });
 
   const workloadToken = bearer(request, 'authorization');
   const staffToken = bearer(request, UTS_STAFF_AUTHORIZATION_HEADER);
-  if (workloadToken === null || staffToken === null || params.tokenJwks === null) {
-    return json(
-      params.tokenJwks === null && workloadToken !== null
-        ? { status: 'unavailable', retryAfterSeconds: 30 }
-        : { status: 'identity_rejected' }
-    );
+  if (workloadToken === null || staffToken === null) {
+    return json({ status: 'identity_rejected' });
   }
-  if (!(await verifyWorkloadToken(workloadToken, config, params.tokenJwks))) {
+  const tokenJwks = await params.loadTokenJwks();
+  if (tokenJwks === null) return json({ status: 'unavailable', retryAfterSeconds: 30 });
+  if (!(await verifyWorkloadToken(workloadToken, config, tokenJwks))) {
     return json({ status: 'identity_rejected' });
   }
   // `staff-token.ts` reads the presented scope without its signature only to pick the
@@ -131,9 +139,9 @@ export async function handleSecretCrudRequest(params: {
     );
   }
 
-  // Both credentials verified above: an oversized or unparsable body is an
-  // authenticated refusal, audited with the staff subject and path alone — the
-  // unparsed body itself never enters the record.
+  // Both credentials verified above: only now is the body read. An oversized, stalled or
+  // unparsable body is an authenticated refusal, audited with the staff subject and path
+  // alone — the unparsed body itself never enters the record.
   const auditInvalidRequest = () =>
     getSecretCrudStub(env, config).recordAudit({
       action: 'denied',
@@ -143,13 +151,14 @@ export async function handleSecretCrudRequest(params: {
       targetEnvironment: secretCrudTargetEnvironment(pathname),
       refusalReason: 'invalid_request',
     });
-  if (params.bodyText === null) {
+  const read = await params.readBody();
+  if (read.status !== 'ok') {
     await auditInvalidRequest();
-    return json({ status: 'invalid_request' });
+    return json({ status: 'invalid_request' }, read.status === 'timed_out' ? 408 : 413);
   }
   let body: unknown;
   try {
-    body = JSON.parse(params.bodyText);
+    body = JSON.parse(read.text);
   } catch {
     await auditInvalidRequest();
     return json({ status: 'invalid_request' });

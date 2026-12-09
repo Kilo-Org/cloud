@@ -409,6 +409,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       latestProxyImageId?: string;
       releaseTemplateVersion?: 1 | 2;
       releaseCustomers?: string[];
+      liveEgressAllocationId?: string;
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -428,6 +429,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     const stackId = `arn:aws:cloudformation:us-east-1:${accountId}:stack/${stackName}/1234`;
     const currentAmi = 'ami-0123456789abcdef0';
     const latestAmi = options.latestImageId ?? 'ami-fedcba98765432100';
+    const liveEgressAllocationId = options.liveEgressAllocationId ?? 'eipalloc-0123456789abcdef0';
     const hostAmiParameter = options.hostAmiParameter ?? '';
     const proxyAmiId = options.proxyAmiId;
     const proxyAmiParameter = options.proxyAmiParameter ?? '';
@@ -529,7 +531,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
         }
         if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
           return new Response(
-            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Parameters><member><ParameterKey>KiloRoleArn</ParameterKey><ParameterValue>arn:aws:iam::999999999999:role/kilo</ParameterValue></member><member><ParameterKey>ExternalId</ParameterKey><ParameterValue>${config.externalId}</ParameterValue></member><member><ParameterKey>InstallationId</ParameterKey><ParameterValue>${generation}</ParameterValue></member><member><ParameterKey>KiloOrigin</ParameterKey><ParameterValue>https://worker.example.com</ParameterValue></member><member><ParameterKey>HostAmiId</ParameterKey><ParameterValue>${hostAmiParameter}</ParameterValue></member>${proxyParameter}<member><ParameterKey>ProxyRelease</ParameterKey><ParameterValue>signed-release</ParameterValue></member><member><ParameterKey>ProxyInstanceType</ParameterKey><ParameterValue>t3.large</ParameterValue></member><member><ParameterKey>EgressAllocationId</ParameterKey><ParameterValue>eipalloc-0123456789abcdef0</ParameterValue></member></Parameters><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>${config.bucket}</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>${templateVersion}</OutputValue></member><member><OutputKey>SandboxTierSupport</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>${config.subnetId}</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>${config.securityGroupId}</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${currentAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>${config.launchTemplateId}</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${generation}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>eipalloc-0123456789abcdef0</OutputValue></member>${proxyOutput}</Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
+            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Parameters><member><ParameterKey>KiloRoleArn</ParameterKey><ParameterValue>arn:aws:iam::999999999999:role/kilo</ParameterValue></member><member><ParameterKey>ExternalId</ParameterKey><ParameterValue>${config.externalId}</ParameterValue></member><member><ParameterKey>InstallationId</ParameterKey><ParameterValue>${generation}</ParameterValue></member><member><ParameterKey>KiloOrigin</ParameterKey><ParameterValue>https://worker.example.com</ParameterValue></member><member><ParameterKey>HostAmiId</ParameterKey><ParameterValue>${hostAmiParameter}</ParameterValue></member>${proxyParameter}<member><ParameterKey>ProxyRelease</ParameterKey><ParameterValue>signed-release</ParameterValue></member><member><ParameterKey>ProxyInstanceType</ParameterKey><ParameterValue>t3.large</ParameterValue></member><member><ParameterKey>EgressAllocationId</ParameterKey><ParameterValue>${liveEgressAllocationId}</ParameterValue></member></Parameters><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>${config.bucket}</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>${templateVersion}</OutputValue></member><member><OutputKey>SandboxTierSupport</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>${config.subnetId}</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>${config.securityGroupId}</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${currentAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>${config.launchTemplateId}</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${generation}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>${liveEgressAllocationId}</OutputValue></member>${proxyOutput}</Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
             { status: 200 }
           );
         }
@@ -607,6 +609,15 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     await expect(
       createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
     ).rejects.toMatchObject({ code: 'byoc_aws_account_not_enabled' });
+  });
+
+  it('reports a drifted pinned egress allocation with the actionable error', async () => {
+    const f = sealedConnectedFixture(2, {
+      liveEgressAllocationId: 'eipalloc-0aaaaaaaaaaaaaaaa',
+    });
+    await expect(
+      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
+    ).rejects.toMatchObject({ code: 'byoc_aws_egress_changed' });
   });
 
   it('emits a single-step Change Set command for a v2 mapping-based update', async () => {

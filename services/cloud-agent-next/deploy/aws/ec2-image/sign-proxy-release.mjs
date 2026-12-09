@@ -14,7 +14,7 @@
  *     --private-key ./keys/prod-2026-01.private.pem
  */
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -56,6 +56,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const keyId = values['key-id'];
     const outDir = values['out-dir'];
     if (!keyId || !outDir) throw new Error('--generate-key requires --key-id and --out-dir');
+    // The trust store is the set of keys baked into the proxy image. Replacing it drops every
+    // previously trusted key, so a new key must be added to the existing file by hand.
+    const trustStorePath = join(outDir, 'release-keys.json');
+    if (existsSync(trustStorePath)) {
+      throw new Error(
+        `Refusing to overwrite ${trustStorePath}: add the new public key to the existing trust store`
+      );
+    }
     mkdirSync(outDir, { recursive: true });
     const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
       publicKeyEncoding: { type: 'spki', format: 'pem' },

@@ -44,6 +44,7 @@ function createFixture(
   let currentTime = 0;
   let running = true;
   let claimConfirmed = false;
+  let claimYielded = false;
 
   const aws: ProxyControlAws = {
     describeAddress: vi.fn(async () => ({
@@ -79,6 +80,12 @@ function createFixture(
   const writeClaimConfirmed = vi.fn(async () => {
     claimConfirmed = true;
   });
+  const writeClaimYielded = vi.fn(async () => {
+    claimYielded = true;
+  });
+  const removeClaimYielded = vi.fn(async () => {
+    claimYielded = false;
+  });
 
   const deps: ProxyClaimDeps = {
     config,
@@ -97,6 +104,9 @@ function createFixture(
     hasSignalMarker: async () => signaled,
     hasClaimConfirmed: async () => claimConfirmed,
     writeClaimConfirmed,
+    hasClaimYielded: async () => claimYielded,
+    writeClaimYielded,
+    removeClaimYielded,
     restartProxy,
     proxyRunning: async () => running,
     sleep: async ms => {
@@ -114,6 +124,8 @@ function createFixture(
     removeReadyMarker,
     writeSignalMarker,
     writeClaimConfirmed,
+    writeClaimYielded,
+    removeClaimYielded,
     setState(next: InstanceNetworkState) {
       state = next;
     },
@@ -162,6 +174,9 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     expect(f.aws.assignPrivateIpAddress).not.toHaveBeenCalled();
     expect(f.aws.associateAddress).not.toHaveBeenCalled();
     expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
+    // Nothing was claimed, so the live proxy keeps its ready marker and local address.
+    expect(f.removeReadyMarker).not.toHaveBeenCalled();
+    expect(f.removeLocalAddress).not.toHaveBeenCalled();
     expect(f.aws.signalResource).toHaveBeenCalledWith(
       config.stackName,
       config.proxyResourceId,
@@ -231,6 +246,31 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
       identity.instanceId,
       'FAILURE'
     );
+  });
+
+  it('signal retries a transient SUCCESS rejection without failing the creating stack', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-0123456789abcdef0',
+        primaryPrivateIp: '10.84.0.25',
+        localIpv4s: ['10.84.0.25', '10.84.0.10'],
+        publicIp: '203.0.113.7',
+      },
+      expectedIpFile: '203.0.113.7',
+      ready: true,
+    });
+    vi.mocked(f.aws.signalResource).mockRejectedValueOnce(
+      new AwsRequestError(503, 'ServiceUnavailable')
+    );
+
+    await expect(proxyClaimSignal(f.deps)).resolves.toEqual({ signaled: 'SUCCESS' });
+    expect(f.aws.signalResource).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual([
+      'SUCCESS',
+      'SUCCESS',
+    ]);
+    expect(f.aws.unassignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.removeLocalAddress).not.toHaveBeenCalled();
   });
 
   it('a completed-stack reboot treats a rejected signal as done and keeps the healthy proxy', async () => {
@@ -389,6 +429,43 @@ describe('Option B proxy claim, signal, and rollback reclaim', () => {
     expect(f.aws.assignPrivateIpAddress).not.toHaveBeenCalled();
     expect(f.aws.associateAddress).not.toHaveBeenCalled();
     expect(f.removeLocalAddress).toHaveBeenCalledWith('10.84.0.10');
+    expect(f.writeClaimYielded).toHaveBeenCalledTimes(1);
+
+    // The next release update restarts the proxy, which retries the failed claim unit. The yield
+    // marker keeps that boot from taking .10 back from the healthy replacement.
+    vi.mocked(f.aws.describeAddress).mockClear();
+    vi.mocked(f.aws.assignPrivateIpAddress).mockClear();
+    vi.mocked(f.aws.associateAddress).mockClear();
+    await expect(proxyClaimBoot(f.deps)).resolves.toEqual({ skipped: 'yielded' });
+    expect(f.aws.describeAddress).not.toHaveBeenCalled();
+    expect(f.aws.assignPrivateIpAddress).not.toHaveBeenCalled();
+    expect(f.aws.associateAddress).not.toHaveBeenCalled();
+  });
+
+  it('reconcile clears the yield marker once this ENI owns .10 again', async () => {
+    const f = createFixture({
+      initialState: {
+        interfaceId: 'eni-old',
+        primaryPrivateIp: '10.84.0.20',
+        localIpv4s: ['10.84.0.20'],
+        publicIp: '198.51.100.77',
+      },
+      expectedIpFile: '203.0.113.7',
+    });
+    vi.mocked(f.aws.describeNetworkInterfacesByPrivateIp).mockResolvedValueOnce([
+      { networkInterfaceId: 'eni-new', privateIps: ['10.84.0.30', '10.84.0.10'] },
+    ]);
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'yielded', ownerEni: 'eni-new' });
+    expect(f.removeClaimYielded).not.toHaveBeenCalled();
+
+    f.setState({
+      interfaceId: 'eni-old',
+      primaryPrivateIp: '10.84.0.20',
+      localIpv4s: ['10.84.0.20', '10.84.0.10'],
+      publicIp: '203.0.113.7',
+    });
+    expect(await proxyClaimReconcile(f.deps)).toEqual({ action: 'healthy' });
+    expect(f.removeClaimYielded).toHaveBeenCalledTimes(1);
   });
 
   it('reconcile reclaims .10 (without AllowReassignment) and EIP immediately after rollback frees .10', async () => {

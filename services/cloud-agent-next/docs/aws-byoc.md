@@ -75,6 +75,8 @@ for 60 seconds.
 5. Publish `deploy/aws/template.ec2.json` in the release bucket, and set the EC2 release manifest
    and AMI allowlist. CloudFormation reads the template with the customer's console session, so
    allow public `s3:GetObject` on the template prefix only. Keep all other release objects private.
+   The proxy artifact objects that the manifest URL points to are the exception: the updater
+   downloads them without AWS credentials, so they must also be publicly readable.
    Setup reads the template without credentials and checks its SHA-256 before it offers the link.
 6. Enable the owner in `BYOC_AWS_IDS`. In Cloud Agent Compute settings, launch and verify the
    customer CloudFormation stack.

@@ -128,6 +128,11 @@ function render(): string {
   );
 }
 
+function buttonMarkup(markup: string, label: string): string {
+  const end = markup.indexOf(label);
+  return markup.slice(markup.lastIndexOf('<button', end), end);
+}
+
 function renderSignIn(overrides: Partial<SignInProps> = {}): string {
   return renderToStaticMarkup(
     createElement(AwsSignInStep, {
@@ -540,6 +545,19 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('The stack role can no longer be assumed.');
     expect(markup).toContain('Check connection');
     expect(markup).not.toContain('Connection check passed.');
+  });
+
+  it('disables Disconnect when the owner is not enrolled', () => {
+    mockData.mockReturnValue(
+      data({
+        enrollment: { ...enrolled, data: { enrolled: false, available: false } },
+        status: readyStatus,
+      })
+    );
+    const markup = render();
+
+    expect(markup).toContain('This connection remains saved. Contact Kilo to enable AWS compute.');
+    expect(buttonMarkup(markup, 'Disconnect AWS compute')).toContain('disabled');
   });
 
   it('keeps a saved pending setup visible when the owner is not enrolled', () => {

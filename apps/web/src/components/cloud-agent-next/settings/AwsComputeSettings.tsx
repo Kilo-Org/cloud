@@ -683,7 +683,7 @@ function ConnectedSummary({
         <Button
           className="text-destructive hover:text-destructive min-h-11 sm:min-h-9"
           variant="ghost"
-          disabled={busy}
+          disabled={busy || !enrolled}
           onClick={() => onDisconnectOpenChange(true)}
         >
           Disconnect AWS compute

@@ -457,6 +457,17 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     // two fields. The update panel's live stack status comes from updateInstructions instead.
     const client = createAwsEc2Client({ credentials, region: config.region });
     const approvedImages = await awsEc2ApprovedImages(env, ctx);
+    // The stack assertion maps a pinned allocation drift to a generic stack mismatch. Compare the
+    // pin first so the customer gets the actionable egress message.
+    const liveAllocation = awsEc2EgressAllocationIdSchema.safeParse(
+      stack.outputs.EgressAllocationId
+    );
+    if (
+      config.egressAllocationId &&
+      liveAllocation.success &&
+      config.egressAllocationId !== liveAllocation.data
+    )
+      throw new AwsSetupError('byoc_aws_egress_changed');
     let resolved: AwsEc2ByocConfiguration;
     let address: AwsEc2Address | undefined;
     let allocationId: string | undefined;
@@ -467,13 +478,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         read: async () => stack,
         validateTemplate: (live, signal) => client.validateLaunchTemplate(live, signal),
       }));
-      const parsedAllocation = awsEc2EgressAllocationIdSchema.safeParse(
-        stack.outputs.EgressAllocationId
-      );
-      if (!parsedAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
-      allocationId = parsedAllocation.data;
-      if (config.egressAllocationId && config.egressAllocationId !== allocationId)
-        throw new AwsSetupError('byoc_aws_egress_changed');
+      if (!liveAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
+      allocationId = liveAllocation.data;
       address = await client.describeAddressDetails(allocationId);
     } catch (error) {
       throw awsEc2StackVerificationFailure(error);
@@ -582,6 +588,17 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         readProxyStatus(config.installation),
       ]);
       let resolved: AwsEc2ByocConfiguration;
+      // Compare the pinned allocation before the stack assertion: that assertion maps the same
+      // drift to a generic stack mismatch, hiding the actionable egress message.
+      const liveAllocation = awsEc2EgressAllocationIdSchema.safeParse(
+        stack.outputs.EgressAllocationId
+      );
+      if (
+        config.egressAllocationId &&
+        liveAllocation.success &&
+        config.egressAllocationId !== liveAllocation.data
+      )
+        throw new AwsSetupError('byoc_aws_egress_changed');
       try {
         resolved = assertAwsEc2Stack(stack, config);
       } catch (error) {
@@ -591,12 +608,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       // account outside that list would fail when CloudFormation launches the new proxy or host.
       if (!latest.customerAccounts.includes(resolved.roleArn.split(':')[4]))
         throw new AwsSetupError('byoc_aws_account_not_enabled');
-      const allocation = awsEc2EgressAllocationIdSchema.safeParse(stack.outputs.EgressAllocationId);
-      if (!allocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
-      if (config.egressAllocationId && config.egressAllocationId !== allocation.data)
-        throw new AwsSetupError('byoc_aws_egress_changed');
+      if (!liveAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
       const client = createAwsEc2Client({ credentials, region: resolved.region });
-      const address = await client.describeAddressDetails(allocation.data, signal);
+      const address = await client.describeAddressDetails(liveAllocation.data, signal);
       if (!address) throw new AwsSetupError('byoc_aws_stack_mismatch');
       if (config.egressIp && config.egressIp !== address.publicIp)
         throw new AwsSetupError('byoc_aws_egress_changed');
@@ -635,7 +649,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         ...(currentProxyAmiId ? { currentProxyAmiId } : {}),
         ...(latest.proxyImageId ? { latestProxyAmiId: latest.proxyImageId } : {}),
         tierSupport,
-        egressAllocationId: allocation.data,
+        egressAllocationId: liveAllocation.data,
         egressIp: address.publicIp,
         proxy,
         templateUrl,

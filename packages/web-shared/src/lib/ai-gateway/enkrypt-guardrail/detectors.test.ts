@@ -371,15 +371,37 @@ describe('blockingEnkryptDetectorIds', () => {
   });
 });
 
+/** The detectors as `storableEnkryptInputDetectors` saves and the schema reads them back. */
+function asSaved(detectors: EnkryptInputDetectors): EnkryptInputDetectors {
+  return {
+    ...detectors,
+    pii: {
+      ...detectors.pii,
+      entities: detectors.pii.entities.filter(entity => entity === 'pii' || entity === 'secrets'),
+    },
+    policy_violation: { ...detectors.policy_violation, enabled: false },
+  };
+}
+
 describe('storableEnkryptInputDetectors', () => {
   it('saves blocking prompt injection in the shape read before the action existed', () => {
     const detectors = allEnabled();
     const stored = storableEnkryptInputDetectors(detectors);
 
     expect(stored.injection_attack).toEqual({ enabled: true });
-    expect(stored.pii).toEqual(detectors.pii);
+    expect(stored.pii).toEqual({ ...detectors.pii, entities: ['pii', 'secrets'] });
     expect(stored.toxicity).toEqual(detectors.toxicity);
-    expect(EnkryptInputDetectorsSchema.parse(stored)).toEqual(detectors);
+    expect(EnkryptInputDetectorsSchema.parse(stored)).toEqual(asSaved(detectors));
+  });
+
+  it('saves policy violation off, since its support was removed', () => {
+    const detectors = allEnabled();
+    expect(detectors.policy_violation.enabled).toBe(true);
+
+    expect(storableEnkryptInputDetectors(detectors).policy_violation).toEqual({
+      ...detectors.policy_violation,
+      enabled: false,
+    });
   });
 
   it('saves log only prompt injection and PII detection with their action', () => {
@@ -390,7 +412,7 @@ describe('storableEnkryptInputDetectors', () => {
 
     expect(stored.injection_attack).toEqual({ enabled: true, action: 'log' });
     expect(stored.pii).toHaveProperty('action', 'log');
-    expect(EnkryptInputDetectorsSchema.parse(stored)).toEqual(detectors);
+    expect(EnkryptInputDetectorsSchema.parse(stored)).toEqual(asSaved(detectors));
   });
 
   it('drops the log only action from prompt injection turned off', () => {

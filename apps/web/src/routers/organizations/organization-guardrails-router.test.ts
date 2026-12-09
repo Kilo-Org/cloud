@@ -140,6 +140,10 @@ describe('organization guardrails router', () => {
 
     expect(saved).toEqual({
       ...config,
+      detectors: {
+        ...config.detectors,
+        policy_violation: { ...config.detectors.policy_violation, enabled: false },
+      },
       groups: [],
       invalid_saved_detectors: false,
       ...releasedMobileFields,
@@ -317,7 +321,7 @@ describe('organization guardrails router', () => {
 
     await expect(
       caller.organizations.guardrails.update({ organizationId: ungranted.id, ...inputOnly })
-    ).resolves.toMatchObject({ ...inputOnly, ...releasedMobileFields });
+    ).resolves.toMatchObject({ enabled: true, group_id: null, ...releasedMobileFields });
 
     expect((await getOrganizationById(ungranted.id))?.settings.enkrypt).toEqual({
       input_guardrail: {
@@ -442,6 +446,39 @@ describe('organization guardrails router', () => {
     await expect(
       caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
     ).resolves.toMatchObject({ detectors: { pii: config.detectors.pii } });
+  });
+
+  it('saves policy violation off, so released mobile builds that still offer it do not show it as enforced', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    expect(config.detectors.policy_violation.enabled).toBe(true);
+
+    const saved = await caller.organizations.guardrails.update({
+      organizationId: organization.id,
+      ...config,
+    });
+
+    expect(saved.detectors.policy_violation).toEqual({
+      ...config.detectors.policy_violation,
+      enabled: false,
+    });
+    const updated = await getOrganizationById(organization.id);
+    expect(updated?.settings.enkrypt?.input_guardrail?.detectors).toMatchObject({
+      policy_violation: { enabled: false, policy_text: 'Never share customer records.' },
+    });
+  });
+
+  it('strips PII entities the form no longer offers from a disabled PII detector an older client resends', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    config.detectors.pii = { enabled: false, action: 'log', entities: ['url', 'secrets'] };
+
+    const saved = await caller.organizations.guardrails.update({
+      organizationId: organization.id,
+      ...config,
+    });
+
+    expect(saved.detectors.pii).toEqual({ enabled: false, action: 'log', entities: ['secrets'] });
   });
 
   it('returns trimmed policy text so the saved form matches what was stored', async () => {

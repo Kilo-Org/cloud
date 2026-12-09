@@ -135,7 +135,9 @@ function isConfigurablePiiEntity(entity: EnkryptPiiEntity): entity is EnkryptCon
  * The input detectors as saved. Prompt injection is saved with `action` only while it is set to
  * Log only, because versions from before the choice reject the key and then fail every scanned
  * request. A missing `action` reads as block, so a detector turned off resumes at Block. PII
- * detection always had an `action`, so it is saved as is.
+ * detection always had an `action`; it is saved with only the entities admins can select.
+ * Policy violation detection is saved off: its support was removed, and released mobile builds
+ * still offer it, so a saved policy must not look enforced. It may be re-added in the future.
  */
 export function storableEnkryptInputDetectors(
   detectors: EnkryptInputDetectors
@@ -147,6 +149,8 @@ export function storableEnkryptInputDetectors(
       injectionAttack.enabled && action === 'log'
         ? { ...injectionAttack, action }
         : injectionAttack,
+    pii: { ...detectors.pii, entities: detectors.pii.entities.filter(isConfigurablePiiEntity) },
+    policy_violation: { ...detectors.policy_violation, enabled: false },
   };
 }
 

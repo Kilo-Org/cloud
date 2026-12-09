@@ -37,8 +37,9 @@ import { requireGuardrailsOrganization } from '@/lib/organizations/require-guard
 /*
  * Output guardrails were removed, but may be re-added in the future. The responses still carry a
  * disabled `output` guardrail, `invalid_saved_output_detectors: false`, and
- * `output_available: false` for released mobile builds that read them; those builds hide the
- * output section when `output_available` is false.
+ * `output_available: false` for released mobile builds that read them. Released builds from
+ * before the removal still show the output section: saving with output off works and ignores it,
+ * and turning output on is rejected with a message to update the app.
  */
 const OrganizationOutputGuardrailConfigSchema = z.object({
   enabled: z.boolean(),
@@ -231,7 +232,6 @@ export const organizationGuardrailsRouter = createTRPCRouter({
             'Output guardrails are no longer supported. Update the Kilo app to the latest version.',
         });
       }
-      const config = { ...inputGuardrail, output: disabledOutputGuardrail() };
       if (
         inputGuardrail.enabled &&
         !ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS.some(id => inputGuardrail.detectors[id].enabled)
@@ -241,6 +241,13 @@ export const organizationGuardrailsRouter = createTRPCRouter({
           message: 'Turn on at least one input detector.',
         });
       }
+      const storedDetectors = storableEnkryptInputDetectors(inputGuardrail.detectors);
+      // The response answers with the detectors as saved, as `get` would read them back.
+      const config = {
+        ...inputGuardrail,
+        detectors: EnkryptInputDetectorsSchema.parse(storedDetectors),
+        output: disabledOutputGuardrail(),
+      };
       await db.transaction(async tx => {
         const group = inputGuardrail.group_id
           ? await lockGuardrailGroup(tx, organizationId, inputGuardrail.group_id)
@@ -255,7 +262,7 @@ export const organizationGuardrailsRouter = createTRPCRouter({
                 ...enkrypt,
                 input_guardrail: {
                   ...inputGuardrail,
-                  detectors: storableEnkryptInputDetectors(inputGuardrail.detectors),
+                  detectors: storedDetectors,
                 },
               },
             };

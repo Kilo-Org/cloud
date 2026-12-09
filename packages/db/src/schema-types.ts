@@ -1763,10 +1763,16 @@ const ENKRYPT_CONFIGURABLE_PII_ENTITY_SET: ReadonlySet<EnkryptPiiEntity> = new S
   ENKRYPT_CONFIGURABLE_PII_ENTITIES
 );
 
+/**
+ * An enabled PII detector may only select `ENKRYPT_CONFIGURABLE_PII_ENTITIES`. A disabled one may
+ * still hold other entities saved by the old form, because older clients resend fields they cannot
+ * edit; saving strips them (see `storableEnkryptInputDetectors`).
+ */
 function refineEnkryptConfigurablePiiEntities(
-  detectors: { pii: { entities: EnkryptPiiEntity[] } },
+  detectors: { pii: { enabled: boolean; entities: EnkryptPiiEntity[] } },
   ctx: z.core.$RefinementCtx
 ) {
+  if (!detectors.pii.enabled) return;
   detectors.pii.entities.forEach((entity, index) => {
     if (!ENKRYPT_CONFIGURABLE_PII_ENTITY_SET.has(entity)) {
       ctx.addIssue({

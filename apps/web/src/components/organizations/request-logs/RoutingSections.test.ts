@@ -92,7 +92,7 @@ describe('RoutingSections BYOK failover', () => {
     const text = document.body.textContent ?? '';
     expect(text).toContain('Tried the OpenAI API key through Vercel AI Gateway first');
     expect(text).toContain('Sent to OpenRouter');
-    expect(text).toContain('1 BYOK key failed before this attempt');
+    expect(text).toContain('The BYOK key failed before this attempt');
     expect(candidateRows(document)).toEqual([
       expect.stringContaining('Failed'),
       expect.stringContaining('Selected'),
@@ -869,6 +869,8 @@ describe('RoutingSections Kilo credits fallback', () => {
     expect(text).toContain('Sent to OpenRouter');
     expect(text).toContain('Paid by: OpenRouter key');
     expect(text).not.toContain('Paid by: ChatGPT subscription');
+    expect(text).toContain('The ChatGPT connection failed before this attempt. See BYOK failover.');
+    expect(text).not.toContain('BYOK key failed');
   });
 
   it('keeps the served wording when the ChatGPT connection served the request', () => {

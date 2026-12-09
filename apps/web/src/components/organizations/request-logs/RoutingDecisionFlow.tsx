@@ -204,11 +204,9 @@ function FailoverNote({
       </p>
     );
   }
-  const failed = attempts.filter(attempt => attempt.outcome !== 'served').length;
   return (
     <p className="text-muted-foreground text-xs">
-      {failed === 1 ? '1 BYOK key failed' : `${failed} BYOK keys failed`} before this attempt. See
-      BYOK failover.
+      {failedRoutesBeforeFallback(attempts)} before this attempt. See BYOK failover.
     </p>
   );
 }

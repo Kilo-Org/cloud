@@ -999,8 +999,7 @@ describe('mint', () => {
           identity: 'github',
           channel: 'http',
           run: {
-            jobWorkflowRef:
-              'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+            jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
             runId: '1',
           },
         },

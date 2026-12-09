@@ -402,8 +402,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     // widen it with a stale permission set or a Worker since removed from `intendedScripts`.
     // Synthetic test policies have no bundled entry, so they keep the request's own grant.
     const bundledPolicy = policyIndex.get(input.environment, caller.workload);
-    const bundledGrant =
-      bundledPolicy === null ? undefined : cloudflareDeployGrant(bundledPolicy);
+    const bundledGrant = bundledPolicy === null ? undefined : cloudflareDeployGrant(bundledPolicy);
     const grant = bundledGrant ?? input.grant;
     if (grant.scriptTags !== undefined && input.script === undefined) {
       console.error('sts: deploy token refused: a scoped grant minted without a script', {

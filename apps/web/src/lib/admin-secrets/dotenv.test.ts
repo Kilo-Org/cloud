@@ -8,9 +8,7 @@ import { dotenvLine } from './dotenv';
  * installation, which is the copy a `next dev` server loads this export with.
  */
 // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- Jest's sandboxed require keeps @next/env's process.env writes inside the test sandbox.
-const nextEnv = require(
-  createRequire(require.resolve('next')).resolve('@next/env')
-) as {
+const nextEnv = require(createRequire(require.resolve('next')).resolve('@next/env')) as {
   processEnv(
     files: { path: string; contents: string; env: Record<string, string> }[],
     dir?: string,

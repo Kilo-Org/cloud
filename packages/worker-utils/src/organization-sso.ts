@@ -108,13 +108,28 @@ export async function findEffectiveOrganizationSsoStatus(
  * without a policy, or one whose policy requires no SSO, admits every interactive credential.
  * A policy that requires SSO admits one only when its `amr` records an SSO sign-in; a
  * misconfiguration, or a token without that record, admits none.
+ *
+ * `tokenOrganizationId` is the organization the credential itself binds, when the receiver can
+ * name one. A required policy then admits only that organization: an SSO sign-in for another
+ * organization proves nothing about this one, and a personal credential that binds none cannot
+ * satisfy it. Omit it on a receiver whose personal credentials carry no bound organization, such
+ * as the Web membership gate, where the SSO method stands as the account's proof.
  */
 export async function admitsInteractiveOrganizationCredential(
   db: OrganizationSsoDb,
-  params: { organizationId: string; amr: readonly string[] | undefined }
+  params: {
+    organizationId: string;
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+  }
 ): Promise<boolean> {
   const status = await findEffectiveOrganizationSsoStatus(db, params.organizationId);
   if (status === 'not_required') return true;
   if (status !== 'required') return false;
-  return params.amr?.includes('sso') === true;
+  if (params.amr?.includes('sso') !== true) return false;
+  if (params.tokenOrganizationId === undefined) return true;
+  return (
+    params.tokenOrganizationId !== null &&
+    params.tokenOrganizationId.toLowerCase() === params.organizationId.toLowerCase()
+  );
 }

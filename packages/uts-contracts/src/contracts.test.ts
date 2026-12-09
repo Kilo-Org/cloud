@@ -389,6 +389,13 @@ describe('SignerKeysAnswerSchema', () => {
       status: 'answered',
       answer: { signers: signers(), feeds: feeds() },
     });
+    // The one top-level field this release names: the signers whose keys are held from an
+    // earlier read. An earlier mint Worker omits it; an earlier feed Worker drops it.
+    const held = { signers: signers(), heldSigners: [5] };
+    expect(SignerKeysAnswerSchema.parse(held)).toEqual(held);
+    expect(
+      SignerKeysAnswerSchema.safeParse({ signers: signers(), heldSigners: [16] }).success
+    ).toBe(false);
   });
 
   it('names the signer-keys entrypoint, holds keys 24 hours, and reads an answer, a refusal or a misconfigured shard', () => {

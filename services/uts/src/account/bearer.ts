@@ -149,8 +149,17 @@ export function shardAccessTokenKeys(
       0,
       ...result.answer.signers.flatMap(entry => (entry.status === 'ok' ? [entry.readAt] : []))
     );
+    const heldSigners = new Set(result.answer.heldSigners ?? []);
+    // A signer answers `ok` with held keys when its object failed: those keys are not this
+    // read's answer, so a `kid` it lacks is a retry (503), never an unknown key (401). The age
+    // bound covers an answer of an earlier release, which did not name its held signers.
     const unavailableSigners = result.answer.signers.flatMap(entry =>
-      entry.status !== 'ok' || entry.readAt < latestReadAt ? [entry.signer] : []
+      entry.status !== 'ok' ||
+      heldSigners.has(entry.signer) ||
+      entry.readAt < latestReadAt ||
+      startedAt - entry.readAt > ACCESS_TOKEN_KEYS_FRESH_MS
+        ? [entry.signer]
+        : []
     );
     const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
     if (held.copy === null || held.copy.readAt <= startedAt) {

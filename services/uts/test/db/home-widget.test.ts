@@ -16,7 +16,7 @@ import {
 } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreTickets } from '../../src/tickets/store';
-import { revokedWidgetGrants } from '../../src/widget-grant-status';
+import { widgetGrantStates } from '../../src/widget-grant-status';
 import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
@@ -529,32 +529,29 @@ describe('widget grant status reads', () => {
        WHERE id = $1`,
       [grantId]
     );
+  const states = (sid: string) => widgetGrantStates(new IdentityStore(app), [sid]);
 
   it('answers every SID that is not a live widget grant, and no live widget grant', async () => {
     const widget = await issuedWidget(await appGrant());
-    const store = new IdentityStore(app);
-    expect(await revokedWidgetGrants(store, [widget.grantId])).toEqual([]);
+    expect(await states(widget.grantId)).toEqual({ revoked: [], held: [] });
     await revoke(widget.grantId);
-    expect(await revokedWidgetGrants(store, [widget.grantId])).toEqual([widget.grantId]);
-    expect(await revokedWidgetGrants(store, [randomUUID()])).toHaveLength(1);
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
+    expect((await states(randomUUID())).revoked).toHaveLength(1);
   });
 
   it('answers an ordinary grant the same way whether it is active or revoked', async () => {
     const parent = await appGrant();
-    const store = new IdentityStore(app);
     // An ordinary grant is never a live widget grant, so both states disclose nothing.
-    expect(await revokedWidgetGrants(store, [parent.grantId])).toEqual([parent.grantId]);
+    expect((await states(parent.grantId)).revoked).toEqual([parent.grantId]);
     await revoke(parent.grantId);
-    expect(await revokedWidgetGrants(store, [parent.grantId])).toEqual([parent.grantId]);
+    expect((await states(parent.grantId)).revoked).toEqual([parent.grantId]);
   });
 
   it('answers the widget grant once its account is deleted, though the row cascades away', async () => {
     const parent = await appGrant();
     const widget = await issuedWidget(parent);
     await owner.query('DELETE FROM uts.accounts WHERE id = $1', [parent.accountId]);
-    expect(await revokedWidgetGrants(new IdentityStore(app), [widget.grantId])).toEqual([
-      widget.grantId,
-    ]);
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
   });
 
   it('answers the widget grant once its account is blocked', async () => {
@@ -564,9 +561,31 @@ describe('widget grant status reads', () => {
       `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
       [parent.accountId]
     );
-    expect(await revokedWidgetGrants(new IdentityStore(app), [widget.grantId])).toEqual([
-      widget.grantId,
-    ]);
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
+  });
+
+  it('names a grant a prepared hold masks as held, and keeps one blocked before the hold revoked', async () => {
+    const parent = await appGrant();
+    const widget = await issuedWidget(parent);
+    const intentId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [intentId, parent.accountId]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [parent.accountId]
+    );
+    // The grant lives; only its account is masked by a hold that clears on its own.
+    expect(await states(widget.grantId)).toEqual({ revoked: [], held: [widget.grantId] });
+    // A hold that began on an account blocked already never makes the grant seem live.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE intent_id = $1`,
+      [intentId]
+    );
+    expect(await states(widget.grantId)).toEqual({ revoked: [widget.grantId], held: [] });
   });
 
   it('answers the widget grant once its device session ends', async () => {
@@ -577,9 +596,7 @@ describe('widget grant status reads', () => {
          revoke_reason = 'session_ended' WHERE id = $1`,
       [parent.sessionId]
     );
-    expect(await revokedWidgetGrants(new IdentityStore(app), [widget.grantId])).toEqual([
-      widget.grantId,
-    ]);
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
   });
 
   it('answers the widget grant once it expires', async () => {
@@ -594,8 +611,6 @@ describe('widget grant status reads', () => {
        WHERE id = $1`,
       [widget.grantId]
     );
-    expect(await revokedWidgetGrants(new IdentityStore(app), [widget.grantId])).toEqual([
-      widget.grantId,
-    ]);
+    expect((await states(widget.grantId)).revoked).toEqual([widget.grantId]);
   });
 });

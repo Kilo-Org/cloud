@@ -549,6 +549,11 @@ describe('browser-session API', () => {
     const refused = await call(formRequest(path('read'), await fields('read')), webDeps(dead));
     expect(refused.status).toBe(401);
     expect(await errorOf(refused)).toBe('invalid_session');
+    const held = fakeSessions({ read: async () => ({ outcome: 'temporarily_unavailable' }) });
+    const retry = await call(formRequest(path('read'), await fields('read')), webDeps(held));
+    expect(retry.status).toBe(503);
+    expect(retry.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(retry)).toBe('temporarily_unavailable');
     const noHandle = await call(
       formRequest(path('read'), await assertionFields(`${ISSUER}${path('read')}`)),
       webDeps(dead)

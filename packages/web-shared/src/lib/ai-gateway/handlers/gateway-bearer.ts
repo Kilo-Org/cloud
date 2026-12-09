@@ -39,7 +39,12 @@ export type GatewayBearer =
   | {
       kind: 'uts';
       subject: string;
-      boundOrganizationId?: string;
+      /**
+       * The organization the credential binds: a UUID pins that payer, `null` pins the personal
+       * payer (a personal PAT or a personal runtime delegation, which refuses any organization
+       * header), and absence admits the header a first-party personal token selects.
+       */
+      boundOrganizationId?: string | null;
       /** Present on an interactive user token: the organization's live SSO policy decides it. */
       interactiveSso?: { amr: readonly string[] | undefined };
     }
@@ -157,7 +162,7 @@ async function getGatewayUtsAccount(
   organizationId: string | undefined,
   botRefusal?: { error: string; reason: string },
   organizationService = false,
-  interactiveSso?: { amr: readonly string[] | undefined }
+  interactiveSso?: { amr: readonly string[] | undefined; tokenOrganizationId: string | null }
 ) {
   try {
     const user = await findUserById(subject, readDb);
@@ -190,13 +195,16 @@ async function getGatewayUtsAccount(
       ) {
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
-      // An interactive user token answers to the organization's live SSO policy; a workload or
-      // bot token carries no `interactiveSso` and keeps its grant-based admission.
+      // An interactive user token answers to the organization's live SSO policy: its `amr` must
+      // record SSO for the organization the token itself binds. A personal token binds none, so an
+      // SSO sign-in for another organization cannot stand as this payer's proof. A workload or bot
+      // token carries no `interactiveSso` and keeps its grant-based admission.
       if (
         interactiveSso !== undefined &&
         !(await admitsInteractiveOrganizationCredential(readDb, {
           organizationId,
           amr: interactiveSso.amr,
+          tokenOrganizationId: interactiveSso.tokenOrganizationId,
         }))
       ) {
         return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });
@@ -349,7 +357,9 @@ async function authorizePresentedBearer(
       organizationId,
       undefined,
       false,
-      bearer.interactiveSso
+      bearer.interactiveSso === undefined
+        ? undefined
+        : { ...bearer.interactiveSso, tokenOrganizationId: organizationId ?? null }
     );
   }
   if (bearer.kind === 'uts-org-bot') {
@@ -361,8 +371,19 @@ async function authorizePresentedBearer(
   }
   if (bearer.kind === 'uts') {
     const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
-    const bound = bearer.boundOrganizationId?.toLowerCase();
-    if (bound !== undefined && requested?.toLowerCase() !== bound) {
+    const pinned = bearer.boundOrganizationId;
+    // A pinned credential names its only payer: a personal PAT or personal runtime delegation
+    // (`null`) refuses every organization header, and a signed organization admits only its own.
+    if (pinned === null) {
+      if (requested !== undefined) {
+        return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
+      }
+      return getGatewayUtsAccount(bearer.subject, undefined);
+    }
+    const bound = pinned?.toLowerCase();
+    // The signed organization is the payer whether or not the request repeats it; a different
+    // header is refused rather than billed.
+    if (bound !== undefined && requested !== undefined && requested.toLowerCase() !== bound) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
     }
     return getGatewayUtsAccount(
@@ -370,7 +391,9 @@ async function authorizePresentedBearer(
       bound ?? requested,
       undefined,
       false,
-      bearer.interactiveSso
+      bearer.interactiveSso === undefined
+        ? undefined
+        : { ...bearer.interactiveSso, tokenOrganizationId: bound ?? null }
     );
   }
   const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });

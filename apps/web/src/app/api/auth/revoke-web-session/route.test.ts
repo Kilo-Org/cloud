@@ -26,7 +26,10 @@ afterEach(() => {
 });
 
 function revokeRequest() {
-  return new Request(`${APP_URL}/api/auth/revoke-web-session`, { method: 'POST' });
+  return new Request(`${APP_URL}/api/auth/revoke-web-session`, {
+    method: 'POST',
+    headers: { 'sec-fetch-site': 'same-origin' },
+  });
 }
 
 describe('POST /api/auth/revoke-web-session audit', () => {

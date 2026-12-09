@@ -397,13 +397,33 @@ export async function decideGatewayUtsAccess(
       ...(isInteractiveUserUtsGrant(claims) ? { interactiveSso: { amr: claims.amr } } : {}),
     } as const;
   }
+  // The BFF mints this scope from a signed-in browser session for one organization, after
+  // comparing that organization's live SSO authority with the session. It is the organization's
+  // credential: it pins the payer, and the bearer refuses any other organization in the header.
+  if (
+    actor === null &&
+    org !== null &&
+    clientId === KILO_WEB_CLIENT_ID &&
+    claims.sid !== undefined &&
+    isInteractiveUserUtsGrant(claims)
+  ) {
+    return {
+      kind: 'uts',
+      subject,
+      boundOrganizationId: org,
+      interactiveSso: { amr: claims.amr },
+    } as const;
+  }
   if (actor === null && org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
   }
+  // A renewable runtime delegation bills the tenant it was minted for, personal included: a
+  // personal lease pins `null`, which refuses any organization header. Only a first-party
+  // personal token without an actor may select its payer through the header.
   return {
     kind: 'uts',
     subject,
-    ...(org === null ? {} : { boundOrganizationId: org }),
+    ...(actor !== null ? { boundOrganizationId: org } : {}),
     // Only a person acting in their own session answers to the organization's live SSO policy.
     // A renewable runtime delegation carries `actor` and reaches this branch without `amr`; it
     // keeps its grant-based admission and must not be read as an interactive user token.

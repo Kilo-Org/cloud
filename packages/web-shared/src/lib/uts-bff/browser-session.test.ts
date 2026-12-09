@@ -10,7 +10,7 @@ import {
 import { browserSessionPepperBinding } from './browser-session-config';
 import type { BrowserSession } from './kilo-web-client';
 import {
-  BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS,
+  BROWSER_SESSION_READ_STALE_MAX_AGE_MS,
   BROWSER_SESSION_READ_REUSE_MS,
   browserSessionResponse,
   browserSessionSetup,
@@ -996,8 +996,8 @@ describe('readBrowserSessionForRequest', () => {
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
     expect(readCalls()).toBe(2);
 
-    // Past the grace, the read is reported instead of answering with a stale session.
-    clock = readAt + BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS + 1;
+    // Past the stale bound, the read is reported instead of answering with a stale session.
+    clock = readAt + BROWSER_SESSION_READ_STALE_MAX_AGE_MS + 1;
     uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
     expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
       status: 'unavailable',
@@ -1007,8 +1007,8 @@ describe('readBrowserSessionForRequest', () => {
     });
   });
 
-  test('the rate-limit grace cannot extend a cached read past its maximum age', async () => {
-    const maxAge = BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS;
+  test('the stale serve cannot extend a cached read past the revocation bound', async () => {
+    const maxAge = BROWSER_SESSION_READ_STALE_MAX_AGE_MS;
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
     const readAt = clock;
@@ -1034,7 +1034,7 @@ describe('readBrowserSessionForRequest', () => {
   });
 
   test('a pending refusal cannot serve a read past its maximum age', async () => {
-    const maxAge = BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS;
+    const maxAge = BROWSER_SESSION_READ_STALE_MAX_AGE_MS;
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
     const readAt = clock;
@@ -1159,7 +1159,7 @@ describe('readBrowserSessionForRequest', () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
     const counted = countedIssuerRefusalWarningsForTest();
-    clock += BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS + 1;
+    clock += BROWSER_SESSION_READ_STALE_MAX_AGE_MS + 1;
     uts.failNext(READ_PATH, 429, { error: 'slow_down' }, { 'Retry-After': '20' });
     const refused = await Promise.all([
       readBrowserSessionForRequest(setup, sessionCookie),
@@ -1172,15 +1172,51 @@ describe('readBrowserSessionForRequest', () => {
     expect(countedIssuerRefusalWarningsForTest() - counted).toBe(1);
   });
 
-  test('a genuine issuer outage is never answered from the cache', async () => {
+  test('a 503 or a 5xx serves the last good session only within the 60-second bound', async () => {
     const { sessionCookie } = await signIn();
     expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    const readAt = clock;
+
     clock += BROWSER_SESSION_READ_REUSE_MS;
+    uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
+      status: 'active',
+      session: { subject: SUBJECT },
+    });
+
+    // Every other 5xx answers through the same short stale read.
+    clock += BROWSER_SESSION_READ_REUSE_MS;
+    uts.failNext(READ_PATH, 500, { error: 'server_error' });
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
+      status: 'active',
+    });
+
+    // Past the bound the refusal stands and no cookie is cleared, so the next attempt after the
+    // outage is the issuer's own answer again.
+    clock = readAt + BROWSER_SESSION_READ_STALE_MAX_AGE_MS + 1;
     uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
     expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
       status: 'unavailable',
       reason: 'unavailable',
       retryAfterSeconds: 7,
+      counted: true,
+    });
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
+      status: 'active',
+      session: { subject: SUBJECT },
+    });
+  });
+
+  test('a 5xx past the bound answers retryable unavailable', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    clock += BROWSER_SESSION_READ_STALE_MAX_AGE_MS + 1;
+    uts.failNext(READ_PATH, 502, {});
+    expect(await readBrowserSessionForRequest(setup, sessionCookie)).toEqual({
+      status: 'unavailable',
+      reason: 'upstream_error',
+      retryAfterSeconds: null,
+      counted: true,
     });
   });
 

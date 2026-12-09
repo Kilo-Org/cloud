@@ -14,16 +14,79 @@ jest.mock('@/lib/auth/auth-audit', () => ({
 }));
 
 const user = defineTestUser({ id: 'synthetic-viewer' });
-function revoke(cookie: string) {
+const APP = 'http://localhost:3000';
+function revoke(cookie: string, headers: Record<string, string> = {}) {
   return POST(
-    new Request('https://app.example.test/api/auth/revoke-web-session', {
+    new Request(`${APP}/api/auth/revoke-web-session`, {
       method: 'POST',
-      headers: { cookie },
+      headers: { cookie, 'sec-fetch-site': 'same-origin', ...headers },
     })
   );
 }
 
 beforeEach(() => jest.resetAllMocks());
+
+const entryRefusals: Array<[string, Record<string, string>]> = [
+  ['a bearer', { authorization: 'Bearer synthetic-bearer' }],
+  ['a cross-site submission', { 'sec-fetch-site': 'cross-site' }],
+  ['another origin', { origin: 'https://attacker.example', 'sec-fetch-site': 'same-origin' }],
+];
+
+test.each(entryRefusals)(
+  '%s is refused before any cookie is read and revokes nothing',
+  async (_name, headers) => {
+    const response = await revoke(
+      '__Host-kilo-web-binding-fixture=fixture; next-auth.session-token=fixture',
+      headers
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(getUserFromAuth).not.toHaveBeenCalled();
+    expect(revokeWebSessions).not.toHaveBeenCalled();
+  }
+);
+
+test('a submission with neither Origin nor Fetch Metadata is refused', async () => {
+  const response = await POST(
+    new Request(`${APP}/api/auth/revoke-web-session`, {
+      method: 'POST',
+      headers: { cookie: 'next-auth.session-token=fixture' },
+    })
+  );
+  expect(response.status).toBe(403);
+  expect(getUserFromAuth).not.toHaveBeenCalled();
+});
+
+test('without a UTS app origin the legacy flow still requires same-origin', async () => {
+  const saved = {
+    vercel: process.env.VERCEL,
+    environment: process.env.VERCEL_ENV,
+    target: process.env.VERCEL_TARGET_ENV,
+  };
+  // A deployment UTS serves no `kilo-web` callback for: the guard compares the Origin with the
+  // address the request reached instead of a registered app origin.
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  delete process.env.VERCEL_TARGET_ENV;
+  try {
+    const crossSite = await revoke('next-auth.session-token=fixture', {
+      origin: 'https://attacker.example',
+    });
+    expect(crossSite.status).toBe(403);
+    expect(getUserFromAuth).not.toHaveBeenCalled();
+
+    jest.mocked(getUserFromAuth).mockResolvedValueOnce({ user, authFailedResponse: null });
+    expect((await revoke('next-auth.session-token=fixture')).status).toBe(200);
+    expect(revokeWebSessions).toHaveBeenCalledWith(user.id, undefined, true);
+  } finally {
+    if (saved.vercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = saved.vercel;
+    if (saved.environment === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = saved.environment;
+    if (saved.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = saved.target;
+  }
+});
 
 test.each(['__Host-kilo-web-binding-fixture=fixture', '__Host-kilo-web-authority-fixture=fixture'])(
   'a scoped marker cannot use legacy revoke or inspect an older cookie: %s',

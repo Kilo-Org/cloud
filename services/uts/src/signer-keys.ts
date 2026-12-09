@@ -155,10 +155,10 @@ function heldEntry(
   held: HeldSignerKeys | null,
   now: number,
   failure: 'misconfigured' | 'unavailable'
-): ObjectEntry {
+): { entry: ObjectEntry; fromHeld: boolean } {
   return held !== null && now - held.readAt < UTS_SIGNER_KEYS_HOLD_MS
-    ? { status: 'ok', keys: held.keys, readAt: held.readAt }
-    : { status: failure };
+    ? { entry: { status: 'ok', keys: held.keys, readAt: held.readAt }, fromHeld: true }
+    : { entry: { status: failure }, fromHeld: false };
 }
 
 /**
@@ -175,9 +175,10 @@ function combineObjects(
   held: ReadonlyArray<HeldSignerKeys | null>,
   readAt: number,
   now: number
-): { entries: ObjectEntry[]; held: Array<HeldSignerKeys | null> } {
+): { entries: ObjectEntry[]; held: Array<HeldSignerKeys | null>; heldFallback: number[] } {
   const nextHeld: Array<HeldSignerKeys | null> = [];
   const entries: ObjectEntry[] = [];
+  const heldFallback: number[] = [];
   for (const [index, answer] of answers.entries()) {
     const previous = held[index] ?? null;
     let failure: { status: 'misconfigured' | 'unavailable'; event: string; error: string };
@@ -202,7 +203,7 @@ function combineObjects(
       entries.push({ status: 'ok', keys: best.keys, readAt: best.readAt });
       continue;
     }
-    const entry = heldEntry(previous, now, failure.status);
+    const { entry, fromHeld } = heldEntry(previous, now, failure.status);
     console.error(
       JSON.stringify({
         event: failure.event,
@@ -213,8 +214,9 @@ function combineObjects(
     );
     nextHeld.push(previous);
     entries.push(entry);
+    if (fromHeld) heldFallback.push(index);
   }
-  return { entries, held: nextHeld };
+  return { entries, held: nextHeld, heldFallback };
 }
 
 const asSignerEntries = (entries: readonly ObjectEntry[]): SignerKeysEntry[] =>
@@ -232,7 +234,11 @@ export function combineSignerKeys(
   const signers = combineObjects('signer', answers.signers, held.signers, readAt, now);
   const feeds = combineObjects('feed', answers.feeds, held.feeds, readAt, now);
   return {
-    answer: { signers: asSignerEntries(signers.entries), feeds: asFeedEntries(feeds.entries) },
+    answer: {
+      signers: asSignerEntries(signers.entries),
+      ...(signers.heldFallback.length === 0 ? {} : { heldSigners: signers.heldFallback }),
+      feeds: asFeedEntries(feeds.entries),
+    },
     held: { signers: signers.held, feeds: feeds.held },
   };
 }
@@ -249,9 +255,13 @@ async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<S
   if (cache.copy !== null && cache.copy.readAt >= startedAt) return cache.copy.answer;
   const now = Date.now();
   const fromHeld = (held: ReadonlyArray<HeldSignerKeys | null>) =>
-    held.map(entry => heldEntry(entry, now, 'unavailable'));
+    held.map(entry => heldEntry(entry, now, 'unavailable').entry);
+  const heldSigners = cache.held.signers.flatMap((entry, signer) =>
+    entry !== null && now - entry.readAt < UTS_SIGNER_KEYS_HOLD_MS ? [signer] : []
+  );
   return {
     signers: asSignerEntries(fromHeld(cache.held.signers)),
+    ...(heldSigners.length === 0 ? {} : { heldSigners }),
     feeds: asFeedEntries(fromHeld(cache.held.feeds)),
   };
 }
@@ -396,7 +406,13 @@ export async function signerKeysRead(
   if (read.status !== 'answered' || SignerKeysRequestSchema.safeParse(request).data?.feeds) {
     return read;
   }
-  return { status: 'answered', answer: { signers: read.answer.signers } };
+  return {
+    status: 'answered',
+    answer: {
+      signers: read.answer.signers,
+      ...(read.answer.heldSigners === undefined ? {} : { heldSigners: read.answer.heldSigners }),
+    },
+  };
 }
 
 /**

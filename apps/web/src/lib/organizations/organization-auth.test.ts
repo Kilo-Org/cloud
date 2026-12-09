@@ -14,6 +14,7 @@ import { eq, isNotNull } from 'drizzle-orm';
 import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { User } from '@kilocode/db/schema';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
+import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
 import {
   setAdminAccessSinkForTest,
   type AdminAccessEvent,
@@ -39,6 +40,23 @@ jest.mock('@sentry/nextjs', () => ({
   captureEvent: (...args: unknown[]) => mockCaptureEvent(...args),
 }));
 
+// A test may make the live SSO policy read fail; every other case uses the real decision.
+let mockSsoUnavailable = false;
+jest.mock('@kilocode/worker-utils/organization-sso', () => {
+  const actual = jest.requireActual<typeof OrganizationSso>(
+    '@kilocode/worker-utils/organization-sso'
+  );
+  return {
+    ...actual,
+    admitsInteractiveOrganizationCredential: (
+      ...args: Parameters<typeof actual.admitsInteractiveOrganizationCredential>
+    ) =>
+      mockSsoUnavailable
+        ? Promise.reject(new Error('database unavailable'))
+        : actual.admitsInteractiveOrganizationCredential(...args),
+  };
+});
+
 function enableSupportAccess(enabled: boolean) {
   if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
   else delete process.env.SUPPORT_ACCESS_ENABLED;
@@ -51,6 +69,16 @@ function sessionAuth(user: User): typeof getUserFromAuth {
     authFailedResponse: null,
     credential: 'session',
     webSessionId: 'test-web-session',
+  });
+}
+
+/** A verified interactive UTS user bearer, with the SSO method its grant recorded. */
+function utsInteractiveAuth(user: User, amr: string[] | undefined): typeof getUserFromAuth {
+  return async () => ({
+    user,
+    authFailedResponse: null,
+    userBearerFamily: 'uts',
+    utsInteractiveSso: { amr },
   });
 }
 
@@ -459,6 +487,96 @@ describe('getAuthorizedOrgContext', () => {
         status: 'required',
         workosOrganizationId: 'org_binding_fixture',
       });
+    });
+
+    test('refuses an interactive UTS bearer without SSO on an SSO-required organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'sso-rest.example.test',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: utsInteractiveAuth(user, ['google']),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(403);
+        expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+        await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+      }
+    });
+
+    test('admits an interactive UTS bearer whose SSO session covers the organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      await db.insert(organization_sso_domains).values({
+        organization_id: testOrganizationId,
+        domain: 'sso-rest.example.test',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: utsInteractiveAuth(user, ['sso']),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
+    });
+
+    test('keeps a policy read failure retryable', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      mockSsoUnavailable = true;
+      try {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride: utsInteractiveAuth(user, ['sso']),
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(503);
+          expect(result.nextResponse.headers.get('retry-after')).toBe('5');
+          await expect(result.nextResponse.json()).resolves.toEqual({
+            error: 'sso_policy_unavailable',
+          });
+        }
+      } finally {
+        mockSsoUnavailable = false;
+      }
+    });
+
+    test('admits a personal UTS bearer to an organization without an SSO policy', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: utsInteractiveAuth(user, undefined),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
     });
 
     test('should deny non-admin users with wrong role when roles are specified', async () => {

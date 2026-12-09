@@ -918,6 +918,9 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      /** Never set on a refusal: both are facts of a verified credential. */
+      utsInteractiveSso?: undefined;
+      signedOrganizationId?: undefined;
       orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
       userBearerClientId?: undefined;
@@ -973,6 +976,14 @@ type GetAuthResponse =
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      /**
+       * A verified interactive UTS user bearer's `amr`, for a receiver that resolves the target
+       * organization after the gate: a personal token carries no organization, so the procedure
+       * that names one applies that organization's live SSO policy.
+       */
+      utsInteractiveSso?: { amr: readonly string[] | undefined };
+      /** The organization the credential itself signs, in canonical spelling. */
+      signedOrganizationId?: string;
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
@@ -1486,7 +1497,13 @@ export async function getUserFromAccountBearer(
   }
 
   // Without a profile scope the caller authorizes the route against the signed binding.
-  return { ...result, organizationId };
+  return {
+    ...result,
+    organizationId,
+    ...(claims.organizationId !== undefined && {
+      signedOrganizationId: claims.organizationId.toLowerCase(),
+    }),
+  };
 }
 
 export async function getUserFromAccountBearerOrUts(
@@ -1781,6 +1798,7 @@ async function resolveKiloApiBearer(
       !(await admitsInteractiveOrganizationCredential(accountDb, {
         organizationId,
         amr: claims.amr,
+        tokenOrganizationId: organizationId,
       }))
     ) {
       return bearerGateRefusal(403, 'sso_required', { error: 'access_denied' }, {});
@@ -1825,6 +1843,11 @@ async function resolveKiloApiBearer(
       can_export_api_request_logs: false,
     },
     userBearerFamily: 'uts',
+    ...(actor === null &&
+      isInteractiveUserUtsGrant(claims) && {
+        utsInteractiveSso: { amr: claims.amr },
+      }),
+    ...(organizationId !== null && { signedOrganizationId: organizationId }),
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),
@@ -2017,6 +2040,11 @@ async function resolveUserFromAuth(
     const organizationId = scope
       ? (scope.organizationId ?? undefined)
       : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
+    // The token's own organization is signed, unlike the request header: it is what a procedure
+    // naming another organization must be refused against.
+    const signedOrganizationId = (
+      scope ? scope.organizationId : authorizationValidationResult.organizationId
+    )?.toLowerCase();
     const botId = authorizationValidationResult.botId;
     const deviceSessionId = authorizationValidationResult.deviceSessionId;
 
@@ -2042,7 +2070,8 @@ async function resolveUserFromAuth(
         cloudAgentAuthority: scope,
       });
     }
-    return result;
+    if (signedOrganizationId === undefined || !result.user) return result;
+    return { ...result, signedOrganizationId };
   }
 
   // Administrative requests start on primary; verified sessions may retry only their account read.

@@ -151,7 +151,12 @@ export type ExchangeResult =
     };
 export type FirstPartyRefreshResult =
   | ({ outcome: 'issued' } & Minted)
-  | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' };
+  | { outcome: SelectionFailure | 'dpop_mismatch' | 'dpop_replay' }
+  /**
+   * A prepared authority hold masks the account temporarily: the same grant works once it clears,
+   * so the endpoint answers a retryable 503 and the client keeps its credentials.
+   */
+  | { outcome: 'temporarily_unavailable' };
 /** A failed third-party refresh carries the feed entries of a family that reuse revoked. */
 export type ThirdPartyRefreshResult =
   | ({ outcome: 'issued'; familyId: string; refreshExpiresAt: Date } & Minted)
@@ -180,7 +185,9 @@ export type ActiveRefreshToken = {
 };
 export type IntrospectResult =
   | ({ outcome: 'active' } & ActiveRefreshToken)
-  | { outcome: 'inactive' | 'dpop_replay' };
+  | { outcome: 'inactive' | 'dpop_replay' }
+  /** A prepared authority hold masks the account temporarily: the caller retries, never discards. */
+  | { outcome: 'temporarily_unavailable' };
 
 /**
  * The store step of the RFC 8693 broker exchange (migration 0012), after the Worker verified the

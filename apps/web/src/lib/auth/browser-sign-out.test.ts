@@ -115,6 +115,43 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(postedPaths()).toEqual([REVOKE]);
     expect(mockSignOut).not.toHaveBeenCalled();
   });
+
+  test('a 500 revocation answer is not a completed global sign-out', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(500));
+    const error = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    if (!(error instanceof SignOutUnfinishedError)) throw new Error('Expected a stop');
+    expect(error.retryAfterSeconds).toBeNull();
+    expect(error.resume).toBeUndefined();
+    // Every cookie stays, so the unfinished sign-out is reported instead of navigating away.
+    expect(mockSignOut).not.toHaveBeenCalled();
+  });
+
+  test('a 503 revocation answer offers a retry that revokes before signing out', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(503, { 'retry-after': '7' }));
+    const error = await signOutBrowser('nextauth', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+    }).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(SignOutUnfinishedError);
+    if (!(error instanceof SignOutUnfinishedError)) throw new Error('Expected a stop');
+    expect(error.retryAfterSeconds).toBe(7);
+    expect(mockSignOut).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(answer(200));
+    await error.resume?.();
+    expect(postedPaths()).toEqual([REVOKE, REVOKE]);
+    expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
+  });
 });
 
 describe('UTS mode signs out only what the server confirmed', () => {

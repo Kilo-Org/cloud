@@ -24,6 +24,7 @@ import {
   readBrowserAuthority,
   recoverBrowserAuthority,
   replaceOAuthStartWithVerification,
+  restoreBrowserContinuation,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
   type BrowserAuthority,
@@ -1039,4 +1040,27 @@ test('a successor publication consumes the deletion sentinel instead of carrying
   expect(
     deletedBrowserCookies({ kind: 'ended', authority: ordinaryEnd }, responsePair(result), true)
   ).toBeNull();
+});
+
+test('a rollback restores the exact claimed continuation without overwriting a live claim', async () => {
+  const { row } = await bootstrap();
+  const continuation = {
+    proof_hash: 'synthetic-proof-hash',
+    binding_hash: row.binding_hash,
+    generation: row.generation,
+    kind: 'uts_start' as const,
+    user_id: null,
+    captcha_guid: null,
+    facts: null,
+    expires_at: new Date(now + 600_000).toISOString(),
+  };
+  const onConflictDoNothing = jest.fn(async () => undefined);
+  const values = jest.fn((_row: BrowserContinuation) => ({ onConflictDoNothing }));
+  jest.mocked(db.insert).mockImplementation((() => ({ values })) as never);
+
+  await restoreBrowserContinuation(continuation);
+
+  expect(db.insert).toHaveBeenCalledWith(web_browser_continuations);
+  expect(values).toHaveBeenCalledWith(continuation);
+  expect(onConflictDoNothing).toHaveBeenCalledTimes(1);
 });

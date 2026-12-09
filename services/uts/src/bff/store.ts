@@ -16,7 +16,7 @@ import type { JtiUse } from './client-auth';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
 import { currentHandleSession, exchangeWebCode } from './session-exchange';
 import { codeBinding, handleAccountId } from '../sso-authority/prefetch';
-import { acceptClientAssertion, liveWebSession } from './session-queries';
+import { acceptClientAssertion, heldWebSession, liveWebSession } from './session-queries';
 import { issueWebSessionTicket } from './session-tickets';
 
 /** Browser-session operations record the proof JTI and related writes atomically. */
@@ -63,7 +63,9 @@ export type HandleInput = {
 
 export type ReadResult =
   | { outcome: 'active'; session: WebSession }
-  | { outcome: 'invalid_session' | 'assertion_replay' };
+  | { outcome: 'invalid_session' | 'assertion_replay' }
+  /** A prepared authority hold masks the account: the same handle works once it clears. */
+  | { outcome: 'temporarily_unavailable' };
 
 /** A ticket minted from the live session, for the purpose and audience its scope fixes (C3). */
 export type IssueTicketInput = HandleInput & {
@@ -170,12 +172,17 @@ export function identityStoreWebSessions(
 
     async read(input) {
       return store.transaction(async tx => {
+        const live = await liveWebSession(tx, input.handleHash);
+        // A prepared authority hold masks the account, not the session: answer a retryable 503
+        // before spending the assertion, so the retrying client's proof still works.
+        if (live === null && (await heldWebSession(tx, input.handleHash))) {
+          return { outcome: 'temporarily_unavailable' };
+        }
         const { jkt, jti, expiresAt } = input.assertion;
         if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
           return { outcome: 'assertion_replay' };
         }
-        const live = await liveWebSession(tx, input.handleHash);
-        if (!live) return { outcome: 'invalid_session' };
+        if (live === null) return { outcome: 'invalid_session' };
         return { outcome: 'active', session: currentHandleSession(live) };
       });
     },

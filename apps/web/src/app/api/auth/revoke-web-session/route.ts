@@ -14,6 +14,7 @@ import {
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { NextResponse } from 'next/server';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -21,6 +22,14 @@ import {
 } from '@/lib/auth/auth-audit';
 
 export async function POST(request: Request) {
+  // Browser-only and same-origin: a bearer never ends a browser session here, and a page of
+  // another origin never asks this browser to. Both are refused before any cookie is inspected.
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const sameOrigin =
+    setup === null ? isSameOriginSubmission(request) : isAppOriginSubmission(setup, request);
+  if (request.headers.has('authorization') || !sameOrigin) {
+    return NextResponse.json({ error: 'forbidden' }, { status: 403 });
+  }
   const cookie = request.headers.get('cookie');
   const refused = () => NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
   if (hasScopedBrowserAuthority(cookie)) return refused();
@@ -32,16 +41,11 @@ export async function POST(request: Request) {
     async () => {
       if (bound) {
         attempt.failureReason = 'browser_action_unavailable';
-        if (servesUtsBrowserSignIn() || request.headers.has('authorization')) {
+        if (servesUtsBrowserSignIn()) {
           return refused();
         }
         try {
-          const setup = browserSessionSetup(undefined, undefined, 'existing');
-          if (
-            setup === null ||
-            !isAppOriginSubmission(setup, request) ||
-            cookieValues(cookie, setup.cookies.session).length !== 0
-          ) {
+          if (setup === null || cookieValues(cookie, setup.cookies.session).length !== 0) {
             return refused();
           }
           const secure = setup.appOrigin.startsWith('https://');

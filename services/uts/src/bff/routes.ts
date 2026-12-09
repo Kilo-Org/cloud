@@ -124,10 +124,12 @@ function refusal(
     | 'org_denied'
     | 'step_up_required'
     | 'staff_required'
+    | 'temporarily_unavailable'
 ): Response {
   if (outcome === 'assertion_replay') return invalidClient();
   if (outcome === 'invalid_session') return invalidSession();
   if (outcome === 'org_denied' || outcome === 'staff_required') return orgDenied();
+  if (outcome === 'temporarily_unavailable') return temporarilyUnavailable();
   return stepUpRequired();
 }
 

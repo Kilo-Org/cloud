@@ -17,6 +17,7 @@ import {
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
+  restoreBrowserContinuation,
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -36,7 +37,9 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (setup === null) return browserSessionResponse({ status: 404 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  let reservation: { operation: string; authority: BrowserAuthority } | undefined;
+  let reservation:
+    | { operation: string; authority: BrowserAuthority; continuation?: BrowserContinuation }
+    | undefined;
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return { kind: 'retry' as const };
@@ -54,6 +57,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       .update(code)
       .update(reauth ? '\0reauth' : '')
       .digest('hex');
+    let claimed: BrowserContinuation | undefined;
     if (!ownsBrowserReservation(authority, operation, 'issue')) {
       const scopeMatches = (row: BrowserContinuation) =>
         row.facts === null && row.user_id === reauthSubject;
@@ -69,8 +73,13 @@ export async function GET(request: NextRequest): Promise<Response> {
           ? { kind: 'retry' as const }
           : { kind: 'stale' as const };
       }
+      claimed = consumed;
     }
-    reservation = { operation, authority };
+    reservation = {
+      operation,
+      authority,
+      ...(claimed === undefined ? {} : { continuation: claimed }),
+    };
     return {
       kind: 'ready' as const,
       ...(reauthSubject === null ? {} : { reauthSubject }),
@@ -125,9 +134,13 @@ export async function GET(request: NextRequest): Promise<Response> {
         // The retirement receipt and the new authority either both commit or neither does.
       }
       if (setCookies === null) {
-        // Publication failed after the exchange consumed the reservation: release it before
-        // answering, so the user's next start can claim the browser immediately.
+        // Publication failed after the exchange consumed the continuation: put the claim back and
+        // release the reservation, so reloading this callback finishes the sign-in the exchange
+        // already secured instead of reporting a stale callback. The row's own deadline bounds it.
         if (claim !== undefined) {
+          if (claim.continuation !== undefined) {
+            await restoreBrowserContinuation(claim.continuation).catch(() => undefined);
+          }
           await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
         }
         return browserSessionResponse({
@@ -162,6 +175,12 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
     case 'retry':
+      // The retry page tells the browser to reload, so the claim must be claimable again once the
+      // reservation's own lease ends. Restoring it changes no session state and the row's deadline
+      // bounds the retry; the reservation still pins this operation while it is live.
+      if (claim !== undefined && claim.continuation !== undefined) {
+        await restoreBrowserContinuation(claim.continuation).catch(() => undefined);
+      }
       return browserSessionResponse({
         status: 503,
         text: 'The sign-in could not finish yet. Reload this page to try again.',

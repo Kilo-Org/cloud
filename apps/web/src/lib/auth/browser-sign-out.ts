@@ -153,13 +153,26 @@ export async function signOutBrowser(
       await signOut({ callbackUrl });
       return;
     }
-    let scoped = false;
-    try {
-      scoped = (await fetch(REVOKE_PATH, { method: 'POST' })).status === 409;
-    } finally {
-      if (!scoped) await signOut({ callbackUrl });
+    // A network failure still signs this browser out and surfaces its error, as before.
+    const response = await fetch(REVOKE_PATH, { method: 'POST' }).catch(async error => {
+      await signOut({ callbackUrl });
+      throw error;
+    });
+    // A scoped browser authority refuses the legacy route: keep every cookie so the UTS end can
+    // finish the sign-out this browser actually holds.
+    if (response.status === 409) throw new SignOutUnfinishedError(null);
+    // Only an affirmative revocation completes a global sign-out. Any other answer leaves the
+    // session live at the server, so the browser keeps its cookies and the control offers a retry
+    // instead of navigating away as if every browser had signed out.
+    if (!response.ok) {
+      throw new SignOutUnfinishedError(
+        retryAfterSeconds(response),
+        response.status === 503
+          ? () => signOutBrowser('nextauth', { callbackUrl, revokeAllBrowsers: true })
+          : undefined
+      );
     }
-    if (scoped) throw new SignOutUnfinishedError(null);
+    await signOut({ callbackUrl });
     return;
   }
   const response = await postEnd({ action: 'prepare', revokeAllBrowsers }).catch(() => null);

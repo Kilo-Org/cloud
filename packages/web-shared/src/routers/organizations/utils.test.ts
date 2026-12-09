@@ -10,6 +10,7 @@ import {
   organizationBillingMutationProcedure,
   organizationBillingProcedure,
   organizationMemberMutationProcedure,
+  organizationMemberOnlyMutationProcedure,
   organizationMemberProcedure,
   OrganizationIdInputSchema,
   organizationRestAccessContext,
@@ -39,6 +40,7 @@ import {
   admin_action_audit_logs,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
@@ -2386,6 +2388,140 @@ describe('organizationMemberProcedure replica membership read', () => {
       createCaller(ctxFor(user)).ping({ organizationId: organization.id })
     ).resolves.toBe(user.id);
     expect(primarySelect).toHaveBeenCalled();
+  });
+});
+
+/**
+ * The credential's own tenant constraints decide before membership: a signed organization must
+ * equal the one the procedure names, and an interactive UTS bearer answers to that organization's
+ * live SSO policy once the procedure resolves it.
+ */
+describe('organization credential binding', () => {
+  const router = createTRPCRouter({
+    memberPing: organizationMemberProcedure.query(({ ctx }) => ctx.user.id),
+    memberMutation: organizationMemberMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+    memberOnlyMutation: organizationMemberOnlyMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+  });
+  const createCaller = createCallerFactory(router);
+
+  afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+  });
+
+  function utsCtx(user: User, extra: Partial<TRPCContext> = {}): TRPCContext {
+    return {
+      user,
+      authViaToken: true,
+      tokenSource: null,
+      ip: null,
+      userBearerFamily: 'uts',
+      ...extra,
+    };
+  }
+
+  async function ownedOrganization(userId: string) {
+    return createTestOrganization(`binding-${crypto.randomUUID()}`, userId, 0);
+  }
+
+  async function requireSso(organizationId: string) {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+  }
+
+  test('refuses a personal bearer without SSO on an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['google'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('denies the SSO refusal before a mutation runs', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: undefined } })).memberMutation({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('reaches the membership-only surfaces only after the SSO policy admits', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['google'] } })).memberOnlyMutation({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a personal bearer whose SSO session covers the organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('admits a personal bearer to an organization without an SSO policy', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: undefined } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('refuses a signed organization when the procedure names another', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { signedOrganizationId: signed.id })).memberPing({
+        organizationId: other.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a signed organization the procedure names', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { signedOrganizationId: organization.id })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('keeps an unbound personal bearer on the membership check', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user)).memberPing({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
   });
 });
 

@@ -145,6 +145,47 @@ describe('the Gateway runtime delegation decision', () => {
     expect(decision).toEqual({ kind: 'uts', subject, boundOrganizationId: organization });
   });
 
+  test('pins a personal cloud-agent-next delegation to the personal payer', async () => {
+    const subject = crypto.randomUUID();
+    const decision = await decideGatewayToken({
+      sub: subject,
+      act: { sub: 'cloud-agent-next' },
+    });
+
+    expect(decision).toEqual({ kind: 'uts', subject, boundOrganizationId: null });
+  });
+
+  test('admits the session-bound kilo-web organization inference token', async () => {
+    const subject = crypto.randomUUID();
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const decision = await decideGatewayToken({
+      sub: subject,
+      org: organization,
+      sid: crypto.randomUUID(),
+    });
+
+    expect(decision).toEqual({
+      kind: 'uts',
+      subject,
+      boundOrganizationId: organization,
+      interactiveSso: { amr: undefined },
+    });
+  });
+
+  test('still refuses an organization token that names no session', async () => {
+    const decision = await decideGatewayToken({
+      sub: crypto.randomUUID(),
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+
+    expect(decision).toEqual({
+      kind: 'refused',
+      status: 403,
+      error: 'org_mismatch',
+      reason: 'org_in_token',
+    });
+  });
+
   test('keeps the organization SSO check for an interactive token without amr', async () => {
     const subject = crypto.randomUUID();
     const decision = await decideGatewayToken({ sub: subject });

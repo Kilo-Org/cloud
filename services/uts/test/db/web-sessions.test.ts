@@ -215,6 +215,8 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
   });
   if (held.outcome !== 'prepared') throw new Error('expected an accepted hold');
   expect((await mint()).outcome).toBe('invalid_session');
+  // The hold masks the account, not the session: a read retries without losing the handle.
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('temporarily_unavailable');
   expect((await exchange(pendingCode, token())).outcome).toBe('invalid_grant');
   expect(
     await subjects.authorityHold({
@@ -229,6 +231,23 @@ it('denies an acknowledged authority hold at token mint and code exchange', asyn
     })
   ).toMatchObject({ outcome: 'aborted' });
   expect((await mint()).outcome).toBe('issued');
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('active');
+});
+
+it('keeps invalid_session for a blocked account, even under a hold that began blocked', async () => {
+  const { accountId, handle } = await webSession();
+  await owner.query(
+    `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+    [accountId]
+  );
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
+  await owner.query(
+    `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+       batch_digest, state, saved_status)
+     VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'blocked')`,
+    [randomUUID(), accountId]
+  );
+  expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
 });
 
 async function firstPartyGrant(accountId: string, clientClass: 'desktop' | 'mobile') {

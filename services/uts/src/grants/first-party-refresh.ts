@@ -6,14 +6,13 @@ import {
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { deviceSessions, refreshGrants } from '../db/schema';
+import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedOrgAuthorityIsCurrent,
   storedOrgAuthority,
-  subjectAuthorityHeld,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -73,6 +72,27 @@ function grantProofIsCurrent(
   return storedOrgAuthority(authority, proof).allowed;
 }
 
+/**
+ * How the subject's own hold fences a grant right now: `temporary` while a hold transaction holds
+ * the subject's shared lock, or a prepared hold masked an otherwise active account; `held` for any
+ * other prepared hold, which still makes the subject's grants not current; `null` for no hold.
+ * A `temporary` hold clears without the account being blocked, so a caller answers a retryable 503
+ * instead of the terminal refusal that would make a client delete its credentials.
+ */
+async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
+  const { rows } = await tx.execute<{ locked: boolean }>(sql`
+    select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
+  `);
+  if (!rows[0]?.locked) return 'temporary';
+  const [hold] = await tx
+    .select({ savedStatus: authorityHolds.savedStatus })
+    .from(authorityHolds)
+    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
+    .limit(1);
+  if (hold === undefined) return null;
+  return hold.savedStatus === 'active' ? 'temporary' : 'held';
+}
+
 export async function refreshFirstParty(
   tx: UtsDb,
   input: FirstPartyRefreshInput,
@@ -90,9 +110,12 @@ export async function refreshFirstParty(
   // The same UTS-local user-stream fence every selected-organization answer reads: a prepared
   // credential removal or a removal mid-transaction makes the subject's grants not current. It
   // takes only the shared subject lock and reads this database, so no network call waits here.
-  if (grant !== undefined && (await subjectAuthorityHeld(tx, grant.accountId))) {
-    return { outcome: 'invalid_grant' };
-  }
+  // A hold that masks an otherwise active account clears without the account being blocked, so
+  // the client retries instead of deleting its credentials; any other prepared hold still makes
+  // the subject's grants not current.
+  const hold = grant === undefined ? null : await subjectHoldState(tx, grant.accountId);
+  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
+  if (hold === 'held') return { outcome: 'invalid_grant' };
   if (!grant?.live || grant.id !== input.grantId || grant.clientId !== input.clientId) {
     return { outcome: 'invalid_grant' };
   }
@@ -238,10 +261,15 @@ export async function introspectRefresh(
   if (source && !grantProofIsCurrent(source, authority)) return { outcome: 'inactive' };
 
   const grant = await readFirstPartyRefresh(tx, input.tokenHash);
-  if (grant === undefined || !grant.live) return { outcome: 'inactive' };
-  // The same prepared-removal fence refreshFirstParty reads, so introspection and refresh agree
-  // during a credential removal hold instead of introspection answering active.
-  if (await subjectAuthorityHeld(tx, grant.accountId)) return { outcome: 'inactive' };
+  if (grant === undefined) return { outcome: 'inactive' };
+  // The same prepared-hold fence refreshFirstParty reads, so introspection and refresh agree
+  // during a credential removal hold: a hold that masks an otherwise active account clears on
+  // its own, so the caller retries instead of discarding the token; any other prepared hold keeps
+  // the terminal answer.
+  const hold = await subjectHoldState(tx, grant.accountId);
+  if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
+  if (hold === 'held') return { outcome: 'inactive' };
+  if (!grant.live) return { outcome: 'inactive' };
   const proof = {
     connection: grant.selectedSsoConnection,
     organization: grant.selectedSsoOrganization,

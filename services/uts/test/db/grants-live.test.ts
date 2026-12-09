@@ -127,6 +127,32 @@ describe('the grant liveness read', () => {
     expect(await read()(pairs)).toEqual([]);
   });
 
+  it('keeps a grant whose account a prepared hold masks, and leaves out one blocked before the hold', async () => {
+    const account = await insertAccount(owner);
+    const grant = await insertGrant(account);
+    const intentId = crypto.randomUUID();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [intentId, account]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [account]
+    );
+    // The hold clears on its own, so the grant is still the user's: delivery keeps it.
+    expect(await read()([{ user_id: account, sid: grant }])).toEqual([
+      { user_id: account, sid: grant },
+    ]);
+    // A hold that began on an already blocked account never makes the grant live.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE intent_id = $1`,
+      [intentId]
+    );
+    expect(await read()([{ user_id: account, sid: grant }])).toEqual([]);
+  });
+
   it('fails when the store does not answer, rather than answering no live grant', async () => {
     const unreachable = identityStoreGrantsLive(
       'postgres://uts_app_a:unused@127.0.0.1:1/uts',

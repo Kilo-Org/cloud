@@ -847,15 +847,16 @@ export async function readBrowserSession(
 export const BROWSER_SESSION_READ_REUSE_MS = 30_000;
 
 /**
- * A rate-limited read (the handle's own allowance is spent) serves the last good session for a
- * further grace period, so a burst does not fail every procedure. A 503 or any other failure never
- * serves it: a genuine issuer outage stays an outage.
+ * The longest a transient issuer refusal (429, or a 5xx) serves the last good session, so a burst
+ * or a short outage does not fail every procedure. It is measured from the last authoritative read
+ * and never exceeds the 60-second revocation SLA: a session ended elsewhere is accepted here for at
+ * most that long. Every other failure (a timeout, a network error, a missing client key) stays an
+ * outage and is answered as one.
  */
-export const BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS = 60_000;
+export const BROWSER_SESSION_READ_STALE_MAX_AGE_MS = 60_000;
 
 /** The longest a cached read may answer after UTS last confirmed it. */
-const BROWSER_SESSION_READ_MAX_AGE_MS =
-  BROWSER_SESSION_READ_REUSE_MS + BROWSER_SESSION_READ_RATE_LIMIT_GRACE_MS;
+const BROWSER_SESSION_READ_MAX_AGE_MS = BROWSER_SESSION_READ_STALE_MAX_AGE_MS;
 
 /** Every cached read in this isolate; past this bound, the oldest entry is dropped. */
 const MAX_CACHED_SESSION_READS = 10_000;
@@ -925,7 +926,24 @@ function rememberSessionRead(key: string, session: BrowserSession, now: number):
 }
 
 /**
- * The issuer's answer for one handle, plus the rate-limit grace. It runs once per issuer call,
+ * Whether an issuer refusal is transient enough to answer from the last good read: a spent
+ * allowance (429) or any 5xx, which the client reports as `unavailable` (503) or `upstream_error`
+ * (every other 5xx). A timeout, a network error or a missing client key says nothing about whether
+ * the session is live yet, so it stays an outage.
+ */
+function isTransientIssuerRefusal(
+  read: IssuerSessionRead
+): read is Extract<IssuerSessionRead, { status: 'unavailable' }> {
+  return (
+    read.status === 'unavailable' &&
+    (read.reason === 'rate_limited' ||
+      read.reason === 'unavailable' ||
+      read.reason === 'upstream_error')
+  );
+}
+
+/**
+ * The issuer's answer for one handle, plus the stale-serve grace. It runs once per issuer call,
  * even when several requests share it, so one refusal writes one counted warning.
  */
 async function readIssuerSessionWithGrace(
@@ -934,9 +952,10 @@ async function readIssuerSessionWithGrace(
   handle: string
 ): Promise<IssuerSessionRead> {
   const read = await readIssuerSession(setup, handle);
-  if (read.status !== 'unavailable' || read.reason !== 'rate_limited') return read;
-  // Both bounds are checked after the issuer answers: a slow refusal must not serve a session
-  // that passed its maximum age or its own deadlines while the call was in flight.
+  if (!isTransientIssuerRefusal(read)) return read;
+  // Bound from the last authoritative read, checked after the issuer answers: a slow refusal must
+  // not serve a session that passed the stale bound or its own deadlines while the call was in
+  // flight. Past the bound the refusal stands, and the browser keeps its cookies.
   const after = Date.now();
   const fallback = sessionReadCache.get(key);
   if (
@@ -946,14 +965,14 @@ async function readIssuerSessionWithGrace(
   ) {
     fallback.usedAt = after;
     countedIssuerRefusalWarnings += 1;
-    warnExceptInTest('UTS browser session read rate limited; served the last good session');
+    warnExceptInTest('UTS browser session read unavailable; served the last good session');
     return { status: 'active', session: fallback.session, fromCache: true };
   }
   if (fallback !== undefined && after - fallback.readAt > BROWSER_SESSION_READ_MAX_AGE_MS) {
     sessionReadCache.delete(key);
   }
   countedIssuerRefusalWarnings += 1;
-  warnExceptInTest('UTS browser session read unavailable: rate_limited');
+  warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
   return { ...read, counted: true };
 }
 
@@ -990,9 +1009,10 @@ async function sharedIssuerSessionRead(
 /**
  * The session read the app's per-request auth uses. It shares one issuer read per handle for a short
  * window, and shares a concurrent read (a page load's batch) too, so ordinary polling stays far
- * below the handle's allowance. A rate-limited read serves the last good session within the grace
- * period; every other failure is reported unchanged. `readBrowserSession` remains the uncached read
- * for flows that must ask the issuer each time.
+ * below the handle's allowance. A transient refusal (429, or a 5xx) serves the last good session
+ * for at most 60 seconds from the last authoritative read; every other failure is reported
+ * unchanged. `readBrowserSession` remains the uncached read for flows that must ask the issuer
+ * each time.
  */
 export async function readBrowserSessionForRequest(
   setup: BrowserSessionSetup,

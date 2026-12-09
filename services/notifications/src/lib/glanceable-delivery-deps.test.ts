@@ -376,6 +376,100 @@ describe('glanceableDeliveryDeps widget targets', () => {
     expect(fakeDb.retired).toEqual([{ retired_at: expect.anything() }]);
   });
 
+  it('suppresses a held grant without retiring it, so delivery resumes when the hold clears', async () => {
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-held',
+        token: 'held-token',
+        grant_id: 'held',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+      widgetRow({
+        id: 'row-live',
+        token: 'live-token',
+        grant_id: 'live',
+        updated_at: '2026-11-28T00:00:02.000Z',
+      }),
+    ];
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: [],
+      held: ['held'],
+    });
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['live-token']);
+    expect(fakeDb.retired).toEqual([]);
+  });
+
+  it('asks about each grant once when several installations share it', async () => {
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-a',
+        token: 'token-a',
+        grant_id: 'shared',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+      widgetRow({
+        id: 'row-b',
+        token: 'token-b',
+        grant_id: 'shared',
+        updated_at: '2026-11-28T00:00:02.000Z',
+      }),
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[0]?.[1]).toEqual(['shared']);
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['token-a', 'token-b']);
+  });
+
+  it('reads grants in chunks of 200 and keeps a confirmed chunk when another fails', async () => {
+    fakeDb.rows = Array.from({ length: 201 }, (_, index) =>
+      widgetRow({
+        id: `row-${index}`,
+        token: `token-${index}`,
+        grant_id: `grant-${index}`,
+        updated_at: '2026-11-28T00:00:00.000Z',
+      })
+    );
+    vi.mocked(checkWidgetGrantRevocations).mockImplementation(async (_env, sids) =>
+      sids.length === 200
+        ? { status: 'ok', revoked: [] }
+        : { status: 'unavailable', retryAfterSeconds: 5 }
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+      warn.mockRestore();
+    }
+
+    expect(vi.mocked(checkWidgetGrantRevocations)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[0]?.[1]).toHaveLength(200);
+    expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[1]?.[1]).toHaveLength(1);
+    // The confirmed chunk still delivers; only the failed chunk's grant is suppressed.
+    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toHaveLength(200);
+    expect(fakeDb.retired).toEqual([]);
+  });
+
   it('drops grant rows when the revocation feed cannot answer', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     fakeDb.rows = [

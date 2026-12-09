@@ -68,7 +68,15 @@ export function identityStoreGrantsLive(
                 eq(refreshGrants.clientId, 'kilo-mobile'),
                 eq(refreshGrants.status, 'active'),
                 eq(deviceSessions.status, 'active'),
-                eq(accounts.status, 'active'),
+                // A prepared authority hold masks an otherwise active account as blocked while a
+                // removal is in flight. The grant is still the user's: the hold clears on its
+                // own, so delivery registration keeps it instead of treating it as ended.
+                sql`(${accounts.status} = 'active' OR EXISTS (
+                  SELECT 1 FROM uts.authority_holds AS h
+                  WHERE h.subject = ${accounts.id}
+                    AND h.state = 'prepared'
+                    AND h.saved_status = 'active'
+                ))`,
                 gt(refreshGrants.idleExpiresAt, sql`now()`),
                 gt(refreshGrants.expiresAt, sql`now()`)
               )

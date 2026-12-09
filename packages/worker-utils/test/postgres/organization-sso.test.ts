@@ -230,6 +230,68 @@ describe('admitsInteractiveOrganizationCredential', () => {
     ).resolves.toBe(true);
   });
 
+  it('admits a repeated SSO proof only for the organization the credential binds', async () => {
+    const organization = await createOrganization({ name: 'Worker Bound SSO Organization' }, [
+      domain(),
+    ]);
+    const other = await createOrganization({ name: 'Worker Bound SSO Other' }, [domain()]);
+
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+        tokenOrganizationId: organization.id.toUpperCase(),
+      })
+    ).resolves.toBe(true);
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+        tokenOrganizationId: other.id,
+      })
+    ).resolves.toBe(false);
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+        tokenOrganizationId: null,
+      })
+    ).resolves.toBe(false);
+  });
+
+  it('keeps the SSO-method rule where the credential binds no organization', async () => {
+    const organization = await createOrganization({ name: 'Worker Method Only' }, [domain()]);
+
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['sso'],
+      })
+    ).resolves.toBe(true);
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: organization.id,
+        amr: ['google'],
+      })
+    ).resolves.toBe(false);
+  });
+
+  it('admits a child organization proof inherited from its live parent', async () => {
+    const parent = await createOrganization({ name: 'Worker Inherited Proof Parent' }, [domain()]);
+    const child = await createOrganization({
+      name: 'Worker Inherited Proof Child',
+      parent_organization_id: parent.id,
+    });
+
+    await expect(
+      admitsInteractiveOrganizationCredential(client.db, {
+        organizationId: child.id,
+        amr: ['sso'],
+        tokenOrganizationId: child.id,
+      })
+    ).resolves.toBe(true);
+  });
+
   it('refuses every sign-in record when the policy is misconfigured', async () => {
     const parent = await createOrganization(
       { name: 'Worker Refuse Deleted Parent', deleted_at: new Date().toISOString() },

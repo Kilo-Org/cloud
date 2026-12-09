@@ -1027,6 +1027,58 @@ describe('first-party refresh', () => {
     expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
   });
 
+  it('answers a retryable 503 while a prepared hold masks an active account, and refuses once blocked', async () => {
+    const accountId = await insertAccount(owner);
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'desktop', 'hold retry', 'linux', now(), '{passkey}') RETURNING id`,
+      [accountId]
+    );
+    const grantId = randomUUID();
+    const refreshToken = randomBytes(32);
+    const jkt = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5, array['kilo-api:profile.read']::text[],
+         now() + interval '1 hour', now() + interval '30 days')`,
+      [grantId, accountId, device.rows[0].id, refreshToken, jkt]
+    );
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: refreshToken,
+        grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(jkt),
+        scopes: null,
+        resources: null,
+      });
+    const introspect = () =>
+      grants.introspect({ tokenHash: refreshToken, clientId: 'kilo-cli', proof: proofOf(jkt) });
+    expect(await refresh()).toMatchObject({ outcome: 'issued' });
+    // A prepared removal masks an otherwise active account for the length of the hold.
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [accountId]
+    );
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [randomUUID(), accountId]
+    );
+    expect(await refresh()).toEqual({ outcome: 'temporarily_unavailable' });
+    expect(await introspect()).toEqual({ outcome: 'temporarily_unavailable' });
+    // A hold that began on an account blocked already keeps the terminal answer.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE subject = $1`,
+      [accountId]
+    );
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+    expect(await introspect()).toEqual({ outcome: 'inactive' });
+  });
+
   it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {
     const accountId = await insertAccount(owner);
     const grantId = randomUUID();

@@ -138,7 +138,13 @@ export async function verifyGatewayUtsBearer(
         reason: 'org_in_token',
       } as const;
     }
-    return { kind: 'uts', subject: result.caller.subject } as const;
+    return {
+      kind: 'uts',
+      subject: result.caller.subject,
+      // A PAT is the person's own inference credential: it binds no organization, so it pins the
+      // personal payer and the bearer refuses any organization header.
+      boundOrganizationId: null,
+    } as const;
   }
   // Every other credential is the access policy's: one verifier call, one decision.
   return decideGatewayUtsAccess(

@@ -60,6 +60,7 @@ beforeEach(() => {
       execute,
       select: () => ({ from: () => ({ where: () => ({ limit: foreignRows }) }) }),
       insert: mockDb.insert,
+      delete: mockDb.delete,
     })
   );
 });
@@ -101,6 +102,15 @@ describe('dedicated native widget routes', () => {
     expect(db.insert).not.toHaveBeenCalled();
   });
 
+  it('answers a retryable 503 when widget verification is temporarily unavailable', async () => {
+    auth.mockRejectedValue(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }));
+    expect((await GET(new NextRequest('https://example.test/api/mobile/widgets'))).status).toBe(
+      503
+    );
+    expect((await POST(post({ token, enabled: true }))).status).toBe(503);
+    expect(db.insert).not.toHaveBeenCalled();
+  });
+
   it('binds the installation token to the current credential without changing Live Activity rows', async () => {
     const response = await POST(post({ token, enabled: true }));
     expect(response.status).toBe(200);
@@ -127,6 +137,44 @@ describe('dedicated native widget routes', () => {
     expect(mockDb.delete).toHaveBeenCalledTimes(1);
     expect(where).toHaveBeenCalledTimes(1);
     expect(db.insert).not.toHaveBeenCalled();
+  });
+
+  it('refuses a UTS registration that omits the sequence instead of writing an unbound legacy row', async () => {
+    auth.mockResolvedValue({
+      ...principal,
+      grantId: '33333333-3333-4333-8333-333333333333',
+      grantRevision: 3,
+      grantExpiresAt: 1_800_000_000,
+    });
+    expect((await POST(post({ token, enabled: true }))).status).toBe(400);
+    expect((await POST(post({ token, enabled: false }))).status).toBe(400);
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(mockDb.delete).not.toHaveBeenCalled();
+  });
+
+  it('persists verified grant provenance for a sequenced UTS registration', async () => {
+    const grantId = '33333333-3333-4333-8333-333333333333';
+    const grantExpiresAt = 1_800_000_000;
+    auth.mockResolvedValue({
+      ...principal,
+      grantId,
+      grantRevision: 3,
+      grantExpiresAt,
+    });
+    expect((await POST(post({ token, enabled: true, sequence: 4 }))).status).toBe(200);
+    expect(values).toHaveBeenCalledWith({
+      token,
+      user_id: principal.userId,
+      organization_id: principal.organizationId,
+      kind: 'ios_widget',
+      platform: 'ios',
+      uts_sid: null,
+      grant_id: grantId,
+      grant_revision: 3,
+      grant_expires_at: new Date(grantExpiresAt * 1000).toISOString(),
+      operation_sequence: 4,
+      retired_at: null,
+    });
   });
 
   it('refuses client-controlled org/kind changes and malformed token payloads', async () => {

@@ -427,6 +427,29 @@ describe('token endpoint: refresh_token', () => {
     expect((await verifiedClaims(body.access_token, 'gateway')).claims.sid).toBe(grant.grantId);
   });
 
+  it('answers a retryable 503 while a prepared hold masks the account', async () => {
+    const grant = await firstParty();
+    const grants = fakeGrants({
+      refreshFirstParty: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          refresh_token: grant.token,
+          client_id: 'kilo-cli',
+          scope: 'gateway:models.read',
+        },
+        { DPoP: await dpopProof(grant.key) }
+      ),
+      oauthDeps(grants.access)
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
+  });
+
   it('signs a token for a role-limited organization scope only for an allowed role in the org', async () => {
     const request = async (orgId: string | null, orgRole: UtsOrgRole | null) => {
       const grant = await firstParty();
@@ -1887,6 +1910,19 @@ describe('introspection endpoint', () => {
     expect(await inactive(randomCredential())).toEqual({ active: false });
     expect(await inactive(randomCredential(), 'kilo-cli')).toEqual({ active: false });
     expect(none.calls).toHaveLength(1);
+  });
+
+  it('answers 503 instead of inactive while a prepared hold masks the account', async () => {
+    const grants = fakeGrants({
+      introspect: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const response = await call(
+      formRequest('/introspect', { token: randomCredential(), client_id: THIRD_PARTY }),
+      oauthDeps(grants.access)
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
   });
 
   it('refuses a request without a known client and answers 503 for a store failure', async () => {

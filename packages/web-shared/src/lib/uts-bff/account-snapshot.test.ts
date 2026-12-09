@@ -1672,7 +1672,7 @@ it('carries a live sign-in mailbox on its own exact method, and never on another
     const live = {
       provider: 'github',
       providerAccountId: '77',
-      verifiedEmail: 'livemailbox@example.test',
+      verifiedEmail: 'live.mailbox+fixture@example.test',
     };
     const mirrored = await loadWebAccountMirror(user.id, undefined, live);
     expect(mirrored).toMatchObject({
@@ -1680,12 +1680,12 @@ it('carries a live sign-in mailbox on its own exact method, and never on another
       snapshot: {
         mode: 'web_mirror',
         app_user_id: user.id,
-        primary_email: 'livemailbox@example.test',
+        primary_email: 'live.mailbox+fixture@example.test',
         verified_identities: [
           expect.objectContaining({
             provider: 'github',
             provider_subject: '77',
-            verified_email: 'livemailbox@example.test',
+            verified_email: 'live.mailbox+fixture@example.test',
           }),
         ],
       },

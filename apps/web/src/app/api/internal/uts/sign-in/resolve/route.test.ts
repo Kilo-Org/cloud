@@ -195,13 +195,14 @@ it('separates the collision prompt from exact provider ownership, even when emai
   );
 });
 
-it('refuses a LinkedIn method until LinkedIn is approved, and enrolls the redeemed mailbox', async () => {
+it('takes a LinkedIn method to the mailbox step until LinkedIn is approved, and enrolls it once confirmed', async () => {
   const fixture = await seed('linkedin');
+  // The mirror leaves an unapproved LinkedIn method out, so nothing proves the primary yet.
   expect(
     await (
       await call({ provider: 'linkedin', subject: fixture.subject, emailHint: fixture.email })
     ).json()
-  ).toEqual({ outcome: 'refused' });
+  ).toEqual({ outcome: 'mailbox_unverified' });
   expect(mockSend).not.toHaveBeenCalled();
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
     outcome: 'ready',

@@ -41,29 +41,28 @@ function logLifecycleUnavailable(operation: LifecycleOperation, reason: string):
 }
 
 /**
- * The client for one call, or null when the deployment has no Session Sync binding or STS. A
- * closed staging profile binds neither, so callers degrade to the existing PostgreSQL-only
- * behavior and record that the dual write did not run.
+ * The token for one call, or why the dual write cannot run.
+ *
+ * `unconfigured` means this deployment binds no Session Sync service or no STS broker (a closed
+ * staging profile or a test), so the caller keeps its PostgreSQL-only behavior. `failed` means the
+ * bindings ARE present and the token could not be minted: that is a transient dependency failure,
+ * and a deletion must fail so its durable journal retries instead of committing an orphan.
  */
-function client(env: SessionSyncLifecycleEnv, operation: LifecycleOperation, token: string) {
-  const binding = env.SESSION_SYNC;
-  if (binding === undefined) return null;
-  return createSessionSyncInternalClient({
-    origin: SESSION_SYNC_ORIGIN,
-    token,
-    fetch: (input, init) => binding.fetch(input, init),
-  });
-}
+type TokenRead =
+  | { kind: 'token'; token: string; binding: Fetcher }
+  | { kind: 'unconfigured' }
+  | { kind: 'failed'; code: string };
 
 async function readToken(
   env: SessionSyncLifecycleEnv,
   operation: LifecycleOperation,
   ctx?: SecretsExecutionContext
-): Promise<string | null> {
+): Promise<TokenRead> {
+  const binding = env.SESSION_SYNC;
   const sts = env.STS;
-  if (sts === undefined || typeof sts.mintTokens !== 'function') {
-    logLifecycleUnavailable(operation, 'sts_binding_missing');
-    return null;
+  if (binding === undefined || sts === undefined || typeof sts.mintTokens !== 'function') {
+    logLifecycleUnavailable(operation, 'binding_missing');
+    return { kind: 'unconfigured' };
   }
   const read = await readStsToken(
     { mintTokens: sts.mintTokens.bind(sts) },
@@ -75,9 +74,17 @@ async function readToken(
   );
   if (read.kind !== 'token') {
     logLifecycleUnavailable(operation, read.reason);
-    return null;
+    return { kind: 'failed', code: read.reason };
   }
-  return read.token;
+  return { kind: 'token', token: read.token, binding };
+}
+
+function client(input: { binding: Fetcher; token: string }) {
+  return createSessionSyncInternalClient({
+    origin: SESSION_SYNC_ORIGIN,
+    token: input.token,
+    fetch: (request, init) => input.binding.fetch(request, init),
+  });
 }
 
 function principalFor(input: {
@@ -114,12 +121,9 @@ export async function tombstoneSessionSyncSession(input: {
   cloudAgentSessionId: string;
 }): Promise<TombstoneOutcome> {
   const token = await readToken(input.env, 'delete', input.ctx);
-  if (token === null) return 'unavailable';
-  const sync = client(input.env, 'delete', token);
-  if (sync === null) {
-    logLifecycleUnavailable('delete', 'binding_missing');
-    return 'unavailable';
-  }
+  if (token.kind === 'unconfigured') return 'unavailable';
+  if (token.kind === 'failed') return 'failed';
+  const sync = client(token);
   const result = await sync.deleteHostedSession(input.kiloSessionId, {
     version: 1,
     principal: principalFor(input),
@@ -159,12 +163,9 @@ export async function updateSessionSyncMetadata(input: {
   title: string;
 }): Promise<boolean | null> {
   const token = await readToken(input.env, 'metadata', input.ctx);
-  if (token === null) return null;
-  const sync = client(input.env, 'metadata', token);
-  if (sync === null) {
-    logLifecycleUnavailable('metadata', 'binding_missing');
-    return null;
-  }
+  if (token.kind === 'unconfigured') return null;
+  if (token.kind === 'failed') return false;
+  const sync = client(token);
   // The hosted metadata title is the user's override, so a user rename is the only writer that
   // sets it; the CLI's generated title never replaces it.
   const result = await sync.updateHostedMetadata(input.kiloSessionId, {

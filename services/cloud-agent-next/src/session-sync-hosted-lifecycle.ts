@@ -151,30 +151,48 @@ export async function precreateHostedSession(
  * instead of fencing every later write. It names its own Cloud Agent session, so Session Sync
  * answers an already hosted identity as a no-op and changes nothing.
  */
+type BindingRead =
+  | { kind: 'bound'; value: HostedPrecreateResponse }
+  | { kind: 'not_hosted'; code: string }
+  | { kind: 'unavailable'; code: string };
+
 async function readHostedBinding(
   env: HostedLifecycleEnv,
   ctx: SecretsExecutionContext | undefined,
   input: HostedSessionIdentity
-): Promise<HostedPrecreateResponse | null> {
+): Promise<BindingRead> {
   const sync = await lifecycleClient(env, 'precreate', ctx, input);
-  if (sync === null) return null;
+  if (sync === null) return { kind: 'unavailable', code: 'binding_missing' };
   const result = await sync.precreateHostedSession(input.kiloSessionId, {
     version: 1,
     principal: hostedPrincipal(input.userId, input.organizationId),
     cloudAgentSessionId: input.cloudAgentSessionId,
   });
-  if (result.ok) return result.value;
-  logFailure('precreate', failureCode(result), input);
-  return null;
+  if (result.ok) return { kind: 'bound', value: result.value };
+  const code = failureCode(result);
+  // A local (pre-cutover) row, a tombstone, or another hosted binding is not a transient fault.
+  if (NOT_HOSTED_CODES.has(result.code)) return { kind: 'not_hosted', code };
+  logFailure('precreate', code, input);
+  return { kind: 'unavailable', code };
 }
 
-export type LeaseAdvanceOutcome = { ok: true; producerEpoch: number } | { ok: false; code: string };
+/** Service refusals that mean the session is not a writable hosted session, not that it is down. */
+const NOT_HOSTED_CODES: ReadonlySet<string> = new Set([
+  'session_type_conflict',
+  'source_conflict',
+  'session_deleted',
+]);
+
+export type LeaseAdvanceOutcome =
+  | { ok: true; producerEpoch: number }
+  | { ok: false; kind: 'not_hosted' | 'unavailable'; code: string };
 
 /**
  * Binds the verified `(allocationId, wrapperInstanceId)` incarnation to its committed producer
- * epoch. The transition is named by both ids, so a replay of the same incarnation returns the
- * committed epoch instead of advancing it again, while a same-allocation wrapper restart produces
- * a different transition and fences the old wrapper's already-admitted writes.
+ * epoch. Only the Sandbox DO, which orders incarnations, calls this. The transition is named by
+ * both ids, so a replay of the same incarnation returns the committed epoch instead of advancing
+ * it again, while a same-allocation wrapper restart produces a different transition and fences the
+ * old wrapper's already-admitted writes.
  *
  * `expectedEpoch` is the last epoch this session persisted. When it is absent or stale, the
  * committed binding is read from Session Sync first, so a lost local state recovers instead of
@@ -191,7 +209,7 @@ export async function advanceHostedLease(
   }
 ): Promise<LeaseAdvanceOutcome> {
   const sync = await lifecycleClient(env, 'advance_lease', ctx, input);
-  if (sync === null) return { ok: false, code: 'binding_missing' };
+  if (sync === null) return { ok: false, kind: 'unavailable', code: 'binding_missing' };
   const advance = (expectedEpoch: number) =>
     sync.advanceProducerLease(input.kiloSessionId, {
       version: 1,
@@ -200,40 +218,52 @@ export async function advanceHostedLease(
       transitionId: input.transitionId,
       nextAllocationID: input.allocationID,
     });
-  const expectedEpoch =
-    input.expectedEpoch ?? (await readHostedBinding(env, ctx, input))?.session.producerEpoch;
-  if (expectedEpoch === undefined) return { ok: false, code: 'lease_unavailable' };
+  let expectedEpoch = input.expectedEpoch;
+  if (expectedEpoch === null) {
+    const read = await readHostedBinding(env, ctx, input);
+    if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
+    expectedEpoch = read.value.session.producerEpoch;
+  }
   const first = await advance(expectedEpoch);
   if (first.ok) return { ok: true, producerEpoch: first.value.producerEpoch };
   if (first.code === 'session_not_found') {
-    // The create-time precreate did not reach Session Sync. Creating the hosted row now, with the
-    // allocation, makes this incarnation its first producer at epoch 1.
+    // The create-time precreate did not reach Session Sync. Create the identity at epoch 0 and
+    // then commit this incarnation's deterministic transition, so a replay returns epoch 1
+    // instead of advancing a live wrapper a second time.
     const created = await lifecycleClient(env, 'precreate', ctx, input);
-    if (created === null) return { ok: false, code: first.code };
+    if (created === null) return { ok: false, kind: 'unavailable', code: first.code };
     const createdResult = await created.precreateHostedSession(input.kiloSessionId, {
       version: 1,
       principal: hostedPrincipal(input.userId, input.organizationId),
       cloudAgentSessionId: input.cloudAgentSessionId,
-      allocationID: input.allocationID,
     });
-    if (createdResult.ok) {
-      return { ok: true, producerEpoch: createdResult.value.session.producerEpoch };
+    if (!createdResult.ok) {
+      const code = failureCode(createdResult);
+      if (NOT_HOSTED_CODES.has(createdResult.code)) return { ok: false, kind: 'not_hosted', code };
+      logFailure('precreate', code, input);
+      return { ok: false, kind: 'unavailable', code };
     }
-    logFailure('precreate', failureCode(createdResult), input);
-    return { ok: false, code: failureCode(createdResult) };
+    const recovered = await advance(0);
+    if (recovered.ok) return { ok: true, producerEpoch: recovered.value.producerEpoch };
+    const code = failureCode(recovered);
+    logFailure('advance_lease', code, input);
+    return { ok: false, kind: 'unavailable', code };
   }
   if (first.code === 'epoch_conflict') {
     // The persisted epoch is stale. Read the committed one and retry once; a second conflict is
     // reported rather than retried, so a fencing loop never writes an unbounded number of calls.
-    const reported = await readHostedBinding(env, ctx, input);
-    if (reported === null) return { ok: false, code: first.code };
-    const second = await advance(reported.session.producerEpoch);
+    const read = await readHostedBinding(env, ctx, input);
+    if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
+    const second = await advance(read.value.session.producerEpoch);
     if (second.ok) return { ok: true, producerEpoch: second.value.producerEpoch };
-    logFailure('advance_lease', failureCode(second), input);
-    return { ok: false, code: failureCode(second) };
+    const code = failureCode(second);
+    logFailure('advance_lease', code, input);
+    return { ok: false, kind: 'unavailable', code };
   }
-  logFailure('advance_lease', failureCode(first), input);
-  return { ok: false, code: failureCode(first) };
+  const code = failureCode(first);
+  if (NOT_HOSTED_CODES.has(first.code)) return { ok: false, kind: 'not_hosted', code };
+  logFailure('advance_lease', code, input);
+  return { ok: false, kind: 'unavailable', code };
 }
 
 /**

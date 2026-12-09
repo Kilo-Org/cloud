@@ -74,6 +74,8 @@ export type RuntimeProxyCredential = {
   runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
   scopeView?: ScopeGrantView;
   verifiedAllocationId?: string;
+  /** The verified wrapper instance of the same fence as `verifiedAllocationId`. */
+  verifiedWrapperInstanceId?: string;
   utsInference?: true;
   /**
    * The hosted producer this grant's verified runtime incarnation is bound to, for Session Sync's

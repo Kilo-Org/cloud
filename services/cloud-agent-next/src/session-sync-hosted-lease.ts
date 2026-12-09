@@ -1,0 +1,236 @@
+/**
+ * The Session DO's producer-lease bookkeeping. A lease binds one verified runtime incarnation
+ * `(allocationID, wrapperInstanceID)` to Session Sync's committed `producerEpoch`. Only the
+ * Sandbox DO, which orders incarnations, may advance it; every other reader is read-only.
+ *
+ * The only writer tags its call with a strictly monotonic `incarnationSeq` taken from the
+ * Sandbox DO. A resumed caller from an older incarnation carries an older sequence and is refused
+ * without any Session Sync call, so a paused old wrapper can never fence the live one.
+ */
+
+/** The Session DO KV key holding this session's committed lease. */
+export const SESSION_SYNC_LEASE_KEY = 'session_sync_hosted_lease';
+
+export type HostedLeaseBinding = {
+  allocationID: string;
+  wrapperInstanceID: string;
+  /** Session Sync's committed epoch; null records a confirmed non-hosted (pre-cutover) session. */
+  producerEpoch: number | null;
+  incarnationSeq: number;
+  /** When a confirmed non-hosted record stops suppressing the next bind attempt. */
+  notHostedUntil?: number;
+};
+
+export type HostedLeaseIncoming = {
+  allocationID: string;
+  wrapperInstanceID: string;
+  incarnationSeq: number;
+};
+
+export type HostedLeaseRead =
+  | { kind: 'bound'; producerEpoch: number }
+  | { kind: 'not_hosted' }
+  | { kind: 'stale' }
+  | { kind: 'none' };
+
+export type HostedLeaseDecision =
+  | { kind: 'bound'; producerEpoch: number }
+  | { kind: 'not_hosted' }
+  | { kind: 'stale_incarnation' }
+  | { kind: 'unavailable'; code: string };
+
+export type HostedLeaseAdvanceOutcome =
+  | { ok: true; producerEpoch: number }
+  | { ok: false; kind: 'not_hosted' | 'unavailable'; code: string };
+
+/** A confirmed non-hosted session is retried after this long, so an adoption is picked up. */
+export const HOSTED_LEASE_NOT_HOSTED_RETRY_MS = 60_000;
+
+type Storage = {
+  get<T>(key: string): T | undefined;
+  put(key: string, value: unknown): void;
+};
+
+function parseBinding(value: unknown): HostedLeaseBinding | null {
+  if (value === null || typeof value !== 'object') return null;
+  const binding = value as Partial<HostedLeaseBinding>;
+  if (
+    typeof binding.allocationID !== 'string' ||
+    typeof binding.wrapperInstanceID !== 'string' ||
+    typeof binding.incarnationSeq !== 'number' ||
+    !Number.isSafeInteger(binding.incarnationSeq)
+  ) {
+    return null;
+  }
+  const producerEpoch = binding.producerEpoch;
+  if (producerEpoch !== null && typeof producerEpoch !== 'number') return null;
+  return {
+    allocationID: binding.allocationID,
+    wrapperInstanceID: binding.wrapperInstanceID,
+    producerEpoch: producerEpoch ?? null,
+    incarnationSeq: binding.incarnationSeq,
+    ...(typeof binding.notHostedUntil === 'number'
+      ? { notHostedUntil: binding.notHostedUntil }
+      : {}),
+  };
+}
+
+export function createHostedLeaseCoordinator(input: {
+  key: string;
+  storage: Storage;
+  now?: () => number;
+  transitionId: (allocationID: string, wrapperInstanceID: string) => Promise<string>;
+  advance: (input: {
+    allocationID: string;
+    wrapperInstanceID: string;
+    expectedEpoch: number | null;
+    transitionId: string;
+  }) => Promise<HostedLeaseAdvanceOutcome>;
+}) {
+  const now = input.now ?? Date.now;
+  let tail: Promise<unknown> = Promise.resolve();
+  /** One advance at a time, in call order, across every interleaved DO event. */
+  const serialize = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = tail.then(work, work);
+    tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  };
+  const read = (): HostedLeaseBinding | null => parseBinding(input.storage.get<unknown>(input.key));
+
+  const readVerified = (verified: {
+    allocationID: string;
+    wrapperInstanceID: string;
+  }): HostedLeaseRead => {
+    const stored = read();
+    if (stored === null) return { kind: 'none' };
+    if (
+      stored.allocationID !== verified.allocationID ||
+      stored.wrapperInstanceID !== verified.wrapperInstanceID
+    ) {
+      return { kind: 'stale' };
+    }
+    if (stored.producerEpoch === null) {
+      if ((stored.notHostedUntil ?? 0) > now()) return { kind: 'not_hosted' };
+      return { kind: 'none' };
+    }
+    return { kind: 'bound', producerEpoch: stored.producerEpoch };
+  };
+
+  const bind = (incoming: HostedLeaseIncoming): Promise<HostedLeaseDecision> =>
+    serialize(async () => {
+      const stored = read();
+      if (stored !== null) {
+        if (incoming.incarnationSeq < stored.incarnationSeq) {
+          return { kind: 'stale_incarnation' };
+        }
+        const samePair =
+          stored.allocationID === incoming.allocationID &&
+          stored.wrapperInstanceID === incoming.wrapperInstanceID;
+        if (incoming.incarnationSeq === stored.incarnationSeq) {
+          if (!samePair) return { kind: 'stale_incarnation' };
+          if (stored.producerEpoch === null) return { kind: 'not_hosted' };
+          return { kind: 'bound', producerEpoch: stored.producerEpoch };
+        }
+      }
+      const transitionId = await input.transitionId(
+        incoming.allocationID,
+        incoming.wrapperInstanceID
+      );
+      const outcome = await input.advance({
+        allocationID: incoming.allocationID,
+        wrapperInstanceID: incoming.wrapperInstanceID,
+        expectedEpoch: stored?.producerEpoch ?? null,
+        transitionId,
+      });
+      if (!outcome.ok) {
+        if (outcome.kind === 'not_hosted') {
+          const next: HostedLeaseBinding = {
+            allocationID: incoming.allocationID,
+            wrapperInstanceID: incoming.wrapperInstanceID,
+            producerEpoch: null,
+            incarnationSeq: incoming.incarnationSeq,
+            notHostedUntil: now() + HOSTED_LEASE_NOT_HOSTED_RETRY_MS,
+          };
+          input.storage.put(input.key, next);
+          return { kind: 'not_hosted' };
+        }
+        return { kind: 'unavailable', code: outcome.code };
+      }
+      const next: HostedLeaseBinding = {
+        allocationID: incoming.allocationID,
+        wrapperInstanceID: incoming.wrapperInstanceID,
+        producerEpoch: outcome.producerEpoch,
+        incarnationSeq: incoming.incarnationSeq,
+      };
+      input.storage.put(input.key, next);
+      return { kind: 'bound', producerEpoch: outcome.producerEpoch };
+    });
+
+  /** Whether any lease was ever committed for this session (bound or confirmed non-hosted). */
+  const hasCommittedLease = (): boolean => {
+    const stored = read();
+    return stored !== null && stored.producerEpoch !== null;
+  };
+
+  return { readVerified, bind, hasCommittedLease };
+}
+
+/**
+ * One chat's lease bind waits at most this long. Both the `hello` path and a lazy upload
+ * resolution stay bounded, so a slow Session Sync never blocks a sandbox start or an upload for
+ * long; the next attempt retries.
+ */
+export const HOSTED_LEASE_BIND_MS = 3_000;
+
+export type UploadLeaseOwner =
+  | { kind: 'self' }
+  | { kind: 'sibling'; cloudAgentSessionId: string }
+  | { kind: 'descendant' };
+
+/**
+ * Which session owns the lease of an uploaded kilo session. The handle's own chat is `self`; a
+ * sibling root chat of the same workspace is `sibling`; a subagent child is `descendant` and stays
+ * a native `idle_90d` session with no hosted lease.
+ */
+export function uploadLeaseOwner(input: {
+  kiloSessionId: string | undefined;
+  selfKiloSessionId: string;
+  selfCloudAgentSessionId: string;
+  memberRoots: readonly { kiloSessionId: string; cloudAgentSessionId: string }[];
+}): UploadLeaseOwner {
+  if (input.kiloSessionId === undefined || input.kiloSessionId === input.selfKiloSessionId) {
+    return { kind: 'self' };
+  }
+  const member = input.memberRoots.find(entry => entry.kiloSessionId === input.kiloSessionId);
+  if (member === undefined) return { kind: 'descendant' };
+  if (member.cloudAgentSessionId === input.selfCloudAgentSessionId) return { kind: 'self' };
+  return { kind: 'sibling', cloudAgentSessionId: member.cloudAgentSessionId };
+}
+
+/** Classifies a verified read for an upload: attach, omit for a non-hosted session, or deny. */
+export type UploadLeaseAction =
+  | { kind: 'attach'; producerEpoch: number }
+  | { kind: 'omit' }
+  | { kind: 'deny' }
+  | { kind: 'ensure' };
+
+export function uploadLeaseAction(read: HostedLeaseRead): UploadLeaseAction {
+  if (read.kind === 'bound') return { kind: 'attach', producerEpoch: read.producerEpoch };
+  if (read.kind === 'not_hosted') return { kind: 'omit' };
+  if (read.kind === 'stale') return { kind: 'deny' };
+  return { kind: 'ensure' };
+}
+
+/**
+ * A hosted write authorization could not obtain a lease from the Sandbox DO. It is retryable: the
+ * caller answers a 503 and the runtime keeps its batch. It is never a denial.
+ */
+export class HostedLeaseUnavailableError extends Error {
+  constructor(readonly reason: string) {
+    super('Session Sync lease unavailable');
+    this.name = 'HostedLeaseUnavailableError';
+  }
+}

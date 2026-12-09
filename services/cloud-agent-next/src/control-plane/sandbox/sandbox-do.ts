@@ -234,6 +234,7 @@ import {
   type SandboxKind,
 } from '../../sandbox-placement.js';
 import { sessionDoName } from '../../session-identity.js';
+import type { HostedLeaseDecision } from '../../session-sync-hosted-lease.js';
 import { logger } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import {
@@ -852,10 +853,7 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
    * Binds Session Sync's hosted producer lease to the connected runtime incarnation, so a
    * recreation or wrapper restart fences writes the previous wrapper already had admitted.
    */
-  ensureHostedLease(input: {
-    allocationID: string;
-    wrapperInstanceID: string;
-  }): Promise<{ producerEpoch: number | null }>;
+  ensureHostedLease(input: SessionSyncIncarnation): Promise<HostedLeaseDecision>;
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
   /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
@@ -923,6 +921,19 @@ const READY_RUNTIME_RETRY_MS = 1_000;
  * next upload authorization retries the bind.
  */
 const SESSION_SYNC_LEASE_BIND_MS = 3_000;
+/**
+ * The Sandbox DO's strictly monotonic incarnation counter. Every distinct
+ * `(allocationId, wrapperId)` pair takes the next sequence, so the Session DO can refuse a
+ * resumed caller from an older incarnation without calling Session Sync.
+ */
+const SESSION_SYNC_INCARNATION_KEY = 'session_sync_incarnation';
+/** The only session ids this DO accepts for a cross-DO lease bind. */
+const SESSION_SYNC_SESSION_ID = /^workspace_[a-f0-9-]{36}$/;
+type SessionSyncIncarnation = {
+  allocationID: string;
+  wrapperInstanceID: string;
+  incarnationSeq: number;
+};
 type ReadyRuntimeRetryRoute = { sessionId: string; deadline: number };
 type ReadyRuntimeRetry = {
   connectionId: string;
@@ -3475,13 +3486,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       if (decision === 'deny') return { type: 'denied' };
       if (decision === 'skip') continue;
-      if (latestGrant === null) return { type: 'denied' };
+      if (latestFence === null || latestGrant === null) return { type: 'denied' };
       if (!scopeBackingMatchesGrant(backing, candidate.member, latestGrant)) continue;
       return {
         type: 'served',
         scopeView: buildScopeGrantView(latestGrant, latestRoutes),
         ...backing,
         ...origin,
+        // The scope resolution verified the handle against this exact fence, so the pair is the
+        // authenticated runtime incarnation (the presence-runner origin may already name it).
+        verifiedAllocationId: latestFence.allocationId,
+        verifiedWrapperInstanceId: latestFence.wrapperInstanceId,
       };
     }
     if (sawUnavailable) return { type: 'unavailable' };
@@ -4547,6 +4562,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
           allocationId: crypto.randomUUID(),
         });
         state = await this.readAllocation();
+      }
+      // A chat attached to an already live sandbox joins the current Session Sync incarnation
+      // now; the `hello` hook only covers the routes that existed when the wrapper connected.
+      if (state.kind === 'connected' || state.kind === 'disconnected') {
+        const incarnation = this.sessionSyncIncarnation(state);
+        if (incarnation !== null) {
+          const ownerId = await this.requireOwner();
+          if (ownerId !== null) await this.bindSessionLease(ownerId, route.sessionId, incarnation);
+        }
       }
     }
     return this.withContainer(
@@ -6911,36 +6935,96 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
+   * The ordered incarnation for the current allocation and wrapper. A new pair takes the next
+   * sequence and is persisted before any Session DO sees it; a reconnect of the same wrapper keeps
+   * the sequence, because it is the same runtime incarnation.
+   */
+  private sessionSyncIncarnation(state: AllocationState): SessionSyncIncarnation | null {
+    const { allocationId, wrapperId } = state;
+    if (allocationId === null || wrapperId === null) return null;
+    const stored = this.ctx.storage.kv.get<SessionSyncIncarnation>(SESSION_SYNC_INCARNATION_KEY);
+    if (
+      stored !== undefined &&
+      stored.allocationID === allocationId &&
+      stored.wrapperInstanceID === wrapperId
+    ) {
+      return stored;
+    }
+    const next: SessionSyncIncarnation = {
+      allocationID: allocationId,
+      wrapperInstanceID: wrapperId,
+      incarnationSeq: (stored?.incarnationSeq ?? 0) + 1,
+    };
+    this.ctx.storage.kv.put(SESSION_SYNC_INCARNATION_KEY, next);
+    return next;
+  }
+
+  /**
    * Asks every chat in this sandbox to bind Session Sync's producer lease to the connected
    * incarnation. A chat whose lease already matches answers without I/O; the first hello after a
    * recreation or a wrapper restart commits the transition. A failed chat is recorded and does not
-   * stop the sandbox: its uploads stay fenced until the next hello or grant resolution retries.
+   * stop the sandbox: its uploads stay fenced until a later route prepare or grant resolution
+   * retries through the same ordered bind.
    */
   private async ensureSessionSyncLeases(state: AllocationState): Promise<void> {
-    const { allocationId, wrapperId } = state;
-    if (allocationId === null || wrapperId === null) return;
+    const incarnation = this.sessionSyncIncarnation(state);
+    if (incarnation === null) return;
     const ownerId = await this.requireOwner();
     if (ownerId === null) return;
     for (const route of await listRoutes(this.db)) {
-      const peer = this.sessionPeerFor(ownerId, route.sessionId);
-      if (peer === null) continue;
-      try {
-        await withTimeout(
-          peer.ensureHostedLease({ allocationID: allocationId, wrapperInstanceID: wrapperId }),
-          SESSION_SYNC_LEASE_BIND_MS,
-          'Session Sync lease advance timed out'
-        );
-      } catch (error) {
+      await this.bindSessionLease(ownerId, route.sessionId, incarnation);
+    }
+  }
+
+  private async bindSessionLease(
+    ownerId: string,
+    sessionId: string,
+    incarnation: SessionSyncIncarnation
+  ): Promise<void> {
+    const peer = this.sessionPeerFor(ownerId, sessionId);
+    if (peer === null) return;
+    try {
+      const decision = await withTimeout(
+        peer.ensureHostedLease(incarnation),
+        SESSION_SYNC_LEASE_BIND_MS,
+        'Session Sync lease bind timed out'
+      );
+      if (decision.kind === 'unavailable') {
         logger
           .withFields({
             logTag: 'session_sync_lease_advance_failed',
-            sessionId: route.sessionId,
-            allocationId,
-            errorClass: error instanceof Error ? error.name : typeof error,
+            sessionId,
+            allocationId: incarnation.allocationID,
+            code: decision.code,
           })
-          .warn('Session Sync lease advance failed; uploads stay fenced until it retries');
+          .warn('Session Sync lease bind failed; the next attempt retries');
       }
+    } catch (error) {
+      logger
+        .withFields({
+          logTag: 'session_sync_lease_advance_failed',
+          sessionId,
+          allocationId: incarnation.allocationID,
+          errorClass: error instanceof Error ? error.name : typeof error,
+        })
+        .warn('Session Sync lease bind failed; the next attempt retries');
     }
+  }
+
+  /**
+   * Binds one chat's lease with the Sandbox DO's OWN current incarnation. The upload
+   * authorization asks for this when no lease is bound yet, so a paused caller can never name the
+   * incarnation that gets committed.
+   */
+  async ensureSessionSyncLeaseForSession(sessionId: string): Promise<boolean> {
+    await this.initialized;
+    if (!SESSION_SYNC_SESSION_ID.test(sessionId)) return false;
+    const ownerId = await this.requireOwner();
+    if (ownerId === null) return false;
+    const incarnation = this.sessionSyncIncarnation(await this.readAllocation());
+    if (incarnation === null) return false;
+    await this.bindSessionLease(ownerId, sessionId, incarnation);
+    return true;
   }
 
   private async notifySession(

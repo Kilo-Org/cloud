@@ -734,6 +734,10 @@ describe('adopted-handle proxy scope view', () => {
       scopeId: worktreeId,
       expectedOrganizationId: ORG_ID,
       memberRootKiloSessionIds: [creator.kiloId, sibling.kiloId],
+      memberRoots: [
+        { kiloSessionId: creator.kiloId, cloudAgentSessionId: creator.sessionId },
+        { kiloSessionId: sibling.kiloId, cloudAgentSessionId: sibling.sessionId },
+      ],
     });
   });
 

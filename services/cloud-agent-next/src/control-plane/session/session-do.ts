@@ -109,12 +109,24 @@ import { getSandboxProviderBinding } from '../../persistence/session-metadata.js
 import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace-instruction.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
+import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import {
   advanceHostedLease,
   hostedLeaseTransitionId,
   precreateHostedSession,
   updateHostedSessionMetadata,
 } from '../../session-sync-hosted-lifecycle.js';
+import {
+  createHostedLeaseCoordinator,
+  HOSTED_LEASE_BIND_MS,
+  HostedLeaseUnavailableError,
+  SESSION_SYNC_LEASE_KEY,
+  uploadLeaseAction,
+  uploadLeaseOwner,
+  type HostedLeaseDecision,
+  type HostedLeaseRead,
+} from '../../session-sync-hosted-lease.js';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import {
   botGrantDenied,
   registerDiscordRunStream,
@@ -474,18 +486,6 @@ const GENERATION = 2;
 const REGISTRATION_KEY = 'control_plane_session';
 const DELETE_GENERATION_KEY = 'personal_delete_generation';
 const DELETE_RECEIPT_PREFIX = 'personal_delete_receipt:';
-/**
- * The Session Sync producer lease this session committed, bound to the verified runtime
- * incarnation. It is a cache of the committed state: Session Sync stays authoritative, and a
- * missing or stale value is reconciled before every hosted write authorization.
- */
-const SESSION_SYNC_LEASE_KEY = 'session_sync_hosted_lease';
-type SessionSyncLeaseBinding = {
-  allocationID: string;
-  wrapperInstanceID: string;
-  producerEpoch: number;
-};
-
 type PersonalSessionDeletionIdentity = {
   ownerId: string;
   cloudAgentSessionId: string;
@@ -802,6 +802,12 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
     /** The service that receives the backing token. */
     destination?: RuntimeTokenDestination;
   }): Promise<ScopeHandleResolution>;
+  /**
+   * Binds one chat's Session Sync lease to the Sandbox DO's own current active incarnation and
+   * returns whether it did. The upload authorization asks for this when no lease is bound yet, so
+   * the caller never supplies the incarnation.
+   */
+  ensureSessionSyncLeaseForSession(sessionId: string): Promise<boolean>;
   /** The locator a wiped issuer uses to keep resolving through a survivor. */
   getAcceptedHandleIssuerLocator(issuerSessionId: string): Promise<{
     scopeId: string;
@@ -1123,6 +1129,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     organizationId: string;
   }) => Promise<OrganizationVisibilityFacts> = input =>
     readOrganizationVisibilityFacts(getPgDb(this.env), input);
+
+  /**
+   * The one writer of this session's Session Sync producer lease. Only the Sandbox DO's ordered
+   * `hello`/route bind may advance it; upload authorization only reads it.
+   */
+  private readonly hostedLease = createHostedLeaseCoordinator({
+    key: SESSION_SYNC_LEASE_KEY,
+    storage: this.ctx.storage.kv,
+    transitionId: hostedLeaseTransitionId,
+    advance: async call => {
+      const identity = this.hostedSessionIdentity();
+      if (identity === null) return { ok: false, kind: 'unavailable', code: 'unregistered' };
+      const outcome = await advanceHostedLease(this.env, this.ctx, { ...identity, ...call });
+      return outcome.ok ? outcome : { ok: false, kind: outcome.kind, code: outcome.code };
+    },
+  });
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -2436,7 +2458,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     handle: string,
     originProof?: string,
     destination?: RuntimeTokenDestination | 'ingest-binding',
-    allowUtsInference = false
+    allowUtsInference = false,
+    /** The kilo session being uploaded, which may belong to a sibling root of the same scope. */
+    uploadSessionID?: string
   ): Promise<RuntimeProxyGrantResolution> {
     // A receipt records the decision, never the handle, the origin proof or the credential.
     const startedAt = Date.now();
@@ -2459,7 +2483,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         handle,
         originProof,
         destination,
-        allowUtsInference
+        allowUtsInference,
+        undefined,
+        uploadSessionID
       );
       const denied = resolution === null || ('type' in resolution && resolution.type === 'denied');
       await receipt(denied ? 'denied' : 'allowed', denied ? 'grant_denied' : 'grant_returned');
@@ -2487,6 +2513,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
+<<<<<<< HEAD
    * Authorizes one personal commit-signing attempt for a handle the Worker
    * facade already verified. The handle must match this session's persisted
    * runtime grant, and the Sandbox DO must still see a live binding for the
@@ -2616,8 +2643,34 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * Binds Session Sync's producer lease to the sandbox's verified runtime incarnation. The Sandbox
    * DO calls this on every `hello` acceptance, so a recreation or a same-allocation wrapper restart
    * fences the old wrapper's already-admitted writes before the new wrapper receives any work.
+||||||| parent of 7bac9bcf6f (fix(session-sync): harden hosted lease ordering and dual-write failures)
+   * Binds Session Sync's producer lease to the sandbox's verified runtime incarnation. The Sandbox
+   * DO calls this on every `hello` acceptance, so a recreation or a same-allocation wrapper restart
+   * fences the old wrapper's already-admitted writes before the new wrapper receives any work.
+=======
+   * The Sandbox DO's ordered lease bind: the only writer of Session Sync's producer lease. The
+   * incoming `incarnationSeq` is strictly monotonic at the Sandbox DO, so a resumed caller from an
+   * older incarnation is refused without any Session Sync call.
+>>>>>>> 7bac9bcf6f (fix(session-sync): harden hosted lease ordering and dual-write failures)
    */
-  async ensureHostedLease(input: unknown): Promise<{ producerEpoch: number | null }> {
+  async ensureHostedLease(input: unknown): Promise<HostedLeaseDecision> {
+    await this.initialized;
+    const parsed = z
+      .strictObject({
+        allocationID: z.string().min(1).max(256),
+        wrapperInstanceID: z.string().min(1).max(256),
+        incarnationSeq: z.number().int().nonnegative(),
+      })
+      .safeParse(input);
+    if (!parsed.success) return { kind: 'stale_incarnation' };
+    return await this.hostedLease.bind(parsed.data);
+  }
+
+  /**
+   * A read-only view of this session's committed lease for one verified runtime incarnation. It
+   * never advances the lease; an upload authorization is not an ordering authority.
+   */
+  async readHostedProducer(input: unknown): Promise<HostedLeaseRead> {
     await this.initialized;
     const parsed = z
       .strictObject({
@@ -2625,15 +2678,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         wrapperInstanceID: z.string().min(1).max(256),
       })
       .safeParse(input);
-    if (!parsed.success) return { producerEpoch: null };
-    const producerEpoch = await this.ensureSessionSyncLease(
-      parsed.data.allocationID,
-      parsed.data.wrapperInstanceID
-    );
-    return { producerEpoch };
+    if (!parsed.success) return { kind: 'none' };
+    return this.hostedLease.readVerified(parsed.data);
   }
 
-  /** The Session Sync identity of this session, or null before it is registered. */
+  /**
+   * The Session Sync identity of this session, or null before it is registered. A subagent child
+   * is not a workspace chat: it stays a native `idle_90d` session, is never precreated as hosted,
+   * and has no producer lease of its own.
+   */
   private hostedSessionIdentity(): {
     kiloSessionId: string;
     cloudAgentSessionId: string;
@@ -2643,6 +2696,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const metadata = this.metadata;
     const registration = this.registration;
     if (metadata === null || registration === null) return null;
+    if (metadata.parentCloudAgentSessionId !== undefined) return null;
     return {
       kiloSessionId: registration.spec.kiloSessionId,
       cloudAgentSessionId: this.sessionId,
@@ -2667,59 +2721,123 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
   }
 
-  private readSessionSyncLease(): SessionSyncLeaseBinding | null {
-    const value = this.ctx.storage.kv.get<unknown>(SESSION_SYNC_LEASE_KEY);
-    if (value === null || typeof value !== 'object') return null;
-    const binding = value as Partial<SessionSyncLeaseBinding>;
-    return typeof binding.allocationID === 'string' &&
-      typeof binding.wrapperInstanceID === 'string' &&
-      typeof binding.producerEpoch === 'number'
-      ? {
-          allocationID: binding.allocationID,
-          wrapperInstanceID: binding.wrapperInstanceID,
-          producerEpoch: binding.producerEpoch,
-        }
-      : null;
+  /**
+   * The hosted producer for one upload authorization. It is read-only: the stored lease must
+   * already be bound to the verified incarnation. Only when no lease is bound yet does it ask the
+   * Sandbox DO to bind using the Sandbox DO's own current incarnation, never the caller's possibly
+   * paused pair. A lease from another incarnation denies the caller; an unreachable bind throws so
+   * Session Sync answers a retryable 503.
+   */
+  private async hostedProducerForUpload(input: {
+    uploadSessionID: string | undefined;
+    verified: { allocationID: string; wrapperInstanceID: string };
+    scopeView: ScopeGrantView | undefined;
+    userId: string;
+    sandboxId: string | null;
+  }): Promise<HostedProducer | 'deny' | undefined> {
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) return undefined;
+    const owner = uploadLeaseOwner({
+      kiloSessionId: input.uploadSessionID,
+      selfKiloSessionId: identity.kiloSessionId,
+      selfCloudAgentSessionId: identity.cloudAgentSessionId,
+      memberRoots: input.scopeView?.memberRoots ?? [],
+    });
+    // A subagent child is a native `idle_90d` session, never a precreated hosted session.
+    if (owner.kind === 'descendant') return undefined;
+    const ownerCloudAgentSessionId =
+      owner.kind === 'self' ? identity.cloudAgentSessionId : owner.cloudAgentSessionId;
+    const read = async (): Promise<HostedLeaseRead> =>
+      owner.kind === 'self'
+        ? this.hostedLease.readVerified(input.verified)
+        : await this.readRemoteHostedProducer(
+            input.userId,
+            ownerCloudAgentSessionId,
+            input.verified
+          );
+    let lease = await read();
+    if (uploadLeaseAction(lease).kind === 'ensure') {
+      await this.ensureHostedLeaseFromSandbox(input.sandboxId, ownerCloudAgentSessionId);
+      lease = await read();
+    }
+    const action = uploadLeaseAction(lease);
+    if (action.kind === 'attach')
+      return { allocationID: input.verified.allocationID, producerEpoch: action.producerEpoch };
+    if (action.kind === 'omit') return undefined;
+    if (action.kind === 'deny') return 'deny';
+    // No lease could be bound. A deployment with no Session Sync or STS binding (local tests, a
+    // closed staging profile) keeps the pre-cutover behavior; a configured deployment must retry,
+    // so its upload is not answered with a non-retryable 403.
+    if (this.env.SESSION_SYNC === undefined || this.env.STS === undefined) return undefined;
+    throw new HostedLeaseUnavailableError('lease_unbound');
   }
 
   /**
-   * The committed producer epoch of the verified `(allocationId, wrapperInstanceId)` incarnation.
-   * A matching cached binding is answered without any I/O. Otherwise the compare-and-set transition
-   * is committed in Session Sync first and the result is persisted here, so a write authorization
-   * issued for an earlier incarnation cannot still present the current epoch.
-   *
-   * Returns null when no epoch can be committed. The upload authorization then carries no hosted
-   * producer, which Session Sync refuses and the runtime retries.
+   * Adds the hosted producer to a resolved credential when the grant is for Session Sync uploads.
+   * A stale caller is denied; a missing committed lease asks the Sandbox DO to bind and then
+   * re-reads. A transient failure throws a retryable error instead of omitting the producer, so
+   * Session Sync answers 503 rather than a non-retryable 403.
    */
-  private async ensureSessionSyncLease(
-    allocationID: string,
-    wrapperInstanceID: string
-  ): Promise<number | null> {
-    const identity = this.hostedSessionIdentity();
-    if (identity === null) return null;
-    const current = this.readSessionSyncLease();
-    if (
-      current !== null &&
-      current.allocationID === allocationID &&
-      current.wrapperInstanceID === wrapperInstanceID
-    ) {
-      return current.producerEpoch;
+  private async attachHostedProducer(
+    credential: RuntimeProxyCredential,
+    input: {
+      ingestDestination: boolean;
+      uploadSessionID: string | undefined;
+      verified: { allocationID: string; wrapperInstanceID: string } | undefined;
+      scopeView: ScopeGrantView | undefined;
     }
-    const transitionId = await hostedLeaseTransitionId(allocationID, wrapperInstanceID);
-    const outcome = await advanceHostedLease(this.env, this.ctx, {
-      ...identity,
-      allocationID,
-      wrapperInstanceID,
-      expectedEpoch: current?.producerEpoch ?? null,
-      transitionId,
+  ): Promise<RuntimeProxyCredential | 'deny'> {
+    if (!input.ingestDestination) return credential;
+    const identity = this.hostedSessionIdentity();
+    if (identity === null) return credential;
+    if (input.verified === undefined) {
+      // A served grant always carries its verified fence. Without one the caller cannot be
+      // matched to a lease; a session that has a committed lease must retry with a fresh handle.
+      if (this.hostedLease.hasCommittedLease()) {
+        throw new HostedLeaseUnavailableError('lease_unverified');
+      }
+      return credential;
+    }
+    const producer = await this.hostedProducerForUpload({
+      uploadSessionID: input.uploadSessionID,
+      verified: input.verified,
+      scopeView: input.scopeView,
+      userId: identity.userId,
+      sandboxId: this.metadata?.workspace?.sandboxId ?? null,
     });
-    if (!outcome.ok) return null;
-    this.ctx.storage.kv.put(SESSION_SYNC_LEASE_KEY, {
-      allocationID,
-      wrapperInstanceID,
-      producerEpoch: outcome.producerEpoch,
-    } satisfies SessionSyncLeaseBinding);
-    return outcome.producerEpoch;
+    if (producer === 'deny') return 'deny';
+    return producer === undefined ? credential : { ...credential, hostedProducer: producer };
+  }
+
+  private async readRemoteHostedProducer(
+    userId: string,
+    cloudAgentSessionId: string,
+    verified: { allocationID: string; wrapperInstanceID: string }
+  ): Promise<HostedLeaseRead> {
+    const deadlineAt = Date.now() + HOSTED_LEASE_BIND_MS;
+    return await withCallScope<HostedLeaseRead>({ deadlineAt }, () =>
+      getSandboxSessionStub(this.env, userId, cloudAgentSessionId, {
+        retry: stubRetryForDeadline(deadlineAt),
+      }).readHostedProducer(verified)
+    );
+  }
+
+  private async ensureHostedLeaseFromSandbox(
+    sandboxId: string | null,
+    cloudAgentSessionId: string
+  ): Promise<void> {
+    const peer = sandboxId === null ? null : this.sandboxPeerFor(sandboxId);
+    if (peer === null) throw new HostedLeaseUnavailableError('lease_peer_unavailable');
+    try {
+      await withTimeout(
+        peer.ensureSessionSyncLeaseForSession(cloudAgentSessionId),
+        HOSTED_LEASE_BIND_MS,
+        'Session Sync lease bind timed out'
+      );
+    } catch (error) {
+      if (error instanceof HostedLeaseUnavailableError) throw error;
+      throw new HostedLeaseUnavailableError('lease_bind_failed');
+    }
   }
 
   /**
@@ -2741,7 +2859,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     originProof: string | undefined,
     destination: RuntimeTokenDestination | 'ingest-binding' | undefined,
     allowUtsInference: boolean,
-    purpose?: 'presence-runner'
+    purpose?: 'presence-runner',
+    uploadSessionID?: string
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const botRuntime = await this.isReservedBot();
@@ -2818,29 +2937,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       localDenial = fenceOutcome;
     }
     if (local) {
-      // Session Sync's host metadata is authoritative for a hosted session, so the grant carries
-      // the producer lease committed for exactly this verified incarnation.
-      let hostedProducer: RuntimeProxyCredential['hostedProducer'];
-      if (
-        target === 'session-ingest' &&
-        !botRuntime &&
-        fenceAllocationID !== undefined &&
-        fenceWrapperInstanceID !== undefined
-      ) {
-        const producerEpoch = await this.ensureSessionSyncLease(
-          fenceAllocationID,
-          fenceWrapperInstanceID
-        );
-        if (producerEpoch !== null) {
-          hostedProducer = { allocationID: fenceAllocationID, producerEpoch };
-        }
-      }
-      const hosted = hostedProducer === undefined ? {} : { hostedProducer };
-      if (!botRuntime && localScopeView === undefined && purpose === undefined)
-        return { ...local, ...hosted };
+      const withProducer = await this.attachHostedProducer(local, {
+        ingestDestination: target === 'session-ingest' && purpose === undefined,
+        uploadSessionID,
+        verified:
+          fenceAllocationID !== undefined && fenceWrapperInstanceID !== undefined
+            ? { allocationID: fenceAllocationID, wrapperInstanceID: fenceWrapperInstanceID }
+            : undefined,
+        scopeView: localScopeView,
+      });
+      if (withProducer === 'deny') return null;
+      if (!botRuntime && localScopeView === undefined && purpose === undefined) return withProducer;
       return {
-        ...local,
-        ...hosted,
+        ...withProducer,
         ...(botRuntime ? { botRuntime: true } : {}),
         ...(localScopeView === undefined ? {} : { scopeView: localScopeView }),
         ...(verifiedAllocationId === undefined ? {} : { verifiedAllocationId }),
@@ -2867,7 +2976,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (fromScope === undefined && localDenial !== null) {
         throw new Error('Runtime credential proxy scope resolution unavailable');
       }
-      if (fromScope) return fromScope;
+      if (fromScope) {
+        const withProducer = await this.attachHostedProducer(fromScope, {
+          ingestDestination: target === 'session-ingest' && purpose === undefined,
+          uploadSessionID,
+          verified:
+            fromScope.verifiedAllocationId !== undefined &&
+            fromScope.verifiedWrapperInstanceId !== undefined
+              ? {
+                  allocationID: fromScope.verifiedAllocationId,
+                  wrapperInstanceID: fromScope.verifiedWrapperInstanceId,
+                }
+              : undefined,
+          scopeView: fromScope.scopeView,
+        });
+        return withProducer === 'deny' ? null : withProducer;
+      }
     }
     if (!localDenial) return null;
     return confirmRuntimeProxyAuthorizationDenial({
@@ -2951,6 +3075,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ...(outcome.verifiedAllocationId === undefined
         ? {}
         : { verifiedAllocationId: outcome.verifiedAllocationId }),
+      ...(outcome.verifiedWrapperInstanceId === undefined
+        ? {}
+        : { verifiedWrapperInstanceId: outcome.verifiedWrapperInstanceId }),
     };
   }
 

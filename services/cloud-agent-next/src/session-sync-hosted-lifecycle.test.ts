@@ -140,35 +140,59 @@ describe('hosted lease advance', () => {
     });
   });
 
-  it('creates the hosted row with the allocation when the create-time precreate did not land', async () => {
+  it('recovers a missing hosted row at epoch 1 through its deterministic transition', async () => {
+    // A stateful Session Sync fake: precreate creates the identity at epoch 0, and an advance
+    // replays its own committed transition instead of incrementing again.
+    const state = { exists: false, producerEpoch: 0, transitionId: null as string | null };
     const { env, requests } = envWith((url, body) => {
       if (url.endsWith('/advance-lease')) {
-        return { status: 404, body: { error: { code: 'session_not_found', message: 'missing' } } };
+        const request = body as { expectedEpoch: number; transitionId: string };
+        if (state.transitionId === request.transitionId) {
+          return { body: { producerEpoch: state.producerEpoch, allocationID: 'alloc-a' } };
+        }
+        if (!state.exists) {
+          return {
+            status: 404,
+            body: { error: { code: 'session_not_found', message: 'missing' } },
+          };
+        }
+        if (request.expectedEpoch !== state.producerEpoch) {
+          return { status: 409, body: { error: { code: 'epoch_conflict', message: 'moved' } } };
+        }
+        state.producerEpoch += 1;
+        state.transitionId = request.transitionId;
+        return { body: { producerEpoch: state.producerEpoch, allocationID: 'alloc-a' } };
       }
-      if (url.endsWith('/precreate')) {
-        expect(body).toMatchObject({ allocationID: 'alloc-a' });
-        return {
-          body: {
-            created: true,
-            adopted: false,
-            session: { ...binding().session, producerEpoch: 1 },
-          },
-        };
-      }
-      return {};
+      // Every precreate is a pure identity create: no allocation is named.
+      expect(body).not.toHaveProperty('allocationID');
+      const created = !state.exists;
+      state.exists = true;
+      return {
+        body: {
+          created,
+          adopted: false,
+          session: { ...binding().session, producerEpoch: state.producerEpoch },
+        },
+      };
     });
-    await expect(
+
+    const call = () =>
       advanceHostedLease(env, undefined, {
         ...identity,
         allocationID: 'alloc-a',
         wrapperInstanceID: 'wrapper-1',
-        expectedEpoch: 0,
+        expectedEpoch: null,
         transitionId: '33333333-3333-5333-8333-333333333333',
-      })
-    ).resolves.toEqual({ ok: true, producerEpoch: 1 });
+      });
+    await expect(call()).resolves.toEqual({ ok: true, producerEpoch: 1 });
+    // A retry of the same recovered call replays the committed transition and stays at epoch 1.
+    await expect(call()).resolves.toEqual({ ok: true, producerEpoch: 1 });
+    expect(state.producerEpoch).toBe(1);
     expect(requests.map(request => request.url.split('/').at(-1))).toEqual([
+      'precreate',
       'advance-lease',
       'precreate',
+      'advance-lease',
     ]);
   });
 
@@ -244,7 +268,31 @@ describe('hosted lease advance', () => {
         expectedEpoch: 0,
         transitionId: '33333333-3333-5333-8333-333333333333',
       })
-    ).resolves.toEqual({ ok: false, code: '409:session_type_conflict' });
+    ).resolves.toEqual({
+      ok: false,
+      kind: 'not_hosted',
+      code: '409:session_type_conflict',
+    });
+  });
+
+  it('reports a transient advance failure as unavailable so the caller can retry', async () => {
+    const { env } = envWith(() => ({
+      status: 503,
+      body: { error: { code: 'service_unavailable', message: 'try later' } },
+    }));
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: 2,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({
+      ok: false,
+      kind: 'unavailable',
+      code: '503:service_unavailable',
+    });
   });
 
   it('fails closed when the deployment binds no Session Sync service', async () => {
@@ -256,6 +304,6 @@ describe('hosted lease advance', () => {
         expectedEpoch: 0,
         transitionId: '33333333-3333-5333-8333-333333333333',
       })
-    ).resolves.toEqual({ ok: false, code: 'binding_missing' });
+    ).resolves.toEqual({ ok: false, kind: 'unavailable', code: 'binding_missing' });
   });
 });

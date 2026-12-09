@@ -132,7 +132,11 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         }),
         handle,
         originProof,
-        'ingest-binding'
+        'ingest-binding',
+        false,
+        // The uploaded session may be a sibling root of the handle's own chat; the Session DO
+        // reads that session's own lease for the verified incarnation.
+        sessionID
       )
     );
     if (

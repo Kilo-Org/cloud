@@ -4,6 +4,7 @@ import type {
   putWebhookEventObject as PutWebhookEventObject,
   webhookEventObjectKey as WebhookEventObjectKey,
   webhookEventsBucketName as WebhookEventsBucketName,
+  WebhookEventObjectsDeleteError,
 } from './webhook-events';
 
 type Credentials = { accessKeyId: string; secretAccessKey: string };
@@ -40,6 +41,7 @@ let putWebhookEventObject: typeof PutWebhookEventObject;
 let webhookEventObjectKey: typeof WebhookEventObjectKey;
 let webhookEventsBucketName: typeof WebhookEventsBucketName;
 let readCredentials: () => Promise<Credentials>;
+let DeleteError: typeof WebhookEventObjectsDeleteError;
 
 const ENV_NAMES = [
   'R2_WEBHOOK_EVENTS_BUCKET_NAME',
@@ -59,6 +61,7 @@ describe('webhook events R2 storage', () => {
     putWebhookEventObject = webhookEvents.putWebhookEventObject;
     webhookEventObjectKey = webhookEvents.webhookEventObjectKey;
     webhookEventsBucketName = webhookEvents.webhookEventsBucketName;
+    DeleteError = webhookEvents.WebhookEventObjectsDeleteError;
     const captured = mockCreateR2ClientReader.mock.calls[0]?.[0];
     if (!captured) throw new Error('createR2ClientReader was not called at module load');
     readCredentials = captured;
@@ -209,9 +212,20 @@ describe('webhook events R2 storage', () => {
     it('rejects when the response lists failed keys', async () => {
       mockSend.mockResolvedValue({ Errors: [{ Code: 'InternalError' }] });
 
-      await expect(deleteWebhookEventObjects(['2026/12/07/a.json'])).rejects.toThrow(
+      const result = deleteWebhookEventObjects(['2026/12/07/a.json']);
+      await expect(result).rejects.toThrow(
         'Failed to delete 1 webhook event object(s): InternalError'
       );
+      await expect(result).rejects.toBeInstanceOf(DeleteError);
+    });
+
+    it('wraps a failed request so callers can tell an R2 failure apart', async () => {
+      const cause = new Error('socket hang up');
+      mockSend.mockRejectedValue(cause);
+
+      const result = deleteWebhookEventObjects(['2026/12/07/a.json']);
+      await expect(result).rejects.toBeInstanceOf(DeleteError);
+      await expect(result).rejects.toMatchObject({ cause });
     });
 
     it('stops after the first request that reports failures', async () => {

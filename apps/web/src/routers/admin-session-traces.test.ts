@@ -706,7 +706,13 @@ describe('admin.sessionTraces authorization', () => {
     });
 
     const caller = await createSessionCallerForUser(viewer.id);
-    mockFetchSessionSnapshot.mockRejectedValue(new Error('Session Ingest is unavailable'));
+    // The shape session-ingest-client builds on its legacy arm, which is the one
+    // `fetchSessionTranscript` reaches with a plain user ID. The typed
+    // SessionIngestUnavailableError needs an object credential, so it is not
+    // reachable from this caller.
+    mockFetchSessionSnapshot.mockRejectedValue(
+      new Error('Session ingest export failed: 503 Service Unavailable')
+    );
     mockFetchCloudAgentSessionHistory.mockResolvedValue(null);
     mockFetchSessionMessagesPage.mockResolvedValue({ kiloSessionId: sessionId, history: null });
 
@@ -714,7 +720,7 @@ describe('admin.sessionTraces authorization', () => {
       caller.admin.sessionTraces.getMessages({ session_id: sessionId })
     ).rejects.toMatchObject({
       code: 'BAD_GATEWAY',
-      message: expect.stringContaining('Session Ingest is unavailable'),
+      message: 'Failed to load the session transcript: Session Ingest export failed: 503',
     });
   });
 

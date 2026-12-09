@@ -289,10 +289,15 @@ const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
 
 const CHATGPT_SKIP_LABELS = { ...CHATGPT_SKIP_ONLY_REASON_LABELS, ...CHATGPT_SKIP_REASON_LABELS };
 
-function describeChatGpt(step: RequestLogRoutingStep): string {
+function describeChatGpt(
+  step: RequestLogRoutingStep,
+  failure: FirstRouteFailure | undefined
+): string {
   switch (step.outcome) {
     case 'selected':
-      return 'Served by the connected ChatGPT subscription.';
+      return failure?.providerType === 'openai-chatgpt'
+        ? failedFirstRouteDetail('connected ChatGPT subscription', failure.next)
+        : 'Served by the connected ChatGPT subscription.';
     case 'rejected':
       return step.reason === 'unreadable-credential'
         ? 'The ChatGPT connection could not be decrypted.'
@@ -501,9 +506,57 @@ export function resultOfFinalAttempt(
     provider_type: finalAttempt.provider_type ?? result.provider_type,
     byok_provider_ids: finalAttempt.byok_provider_ids,
   };
-  return isKiloCreditsFallbackAttempt(finalAttempt)
-    ? { ...served, route: 'kilo', payer: 'kilo', is_free: false }
-    : served;
+  if (isKiloCreditsFallbackAttempt(finalAttempt)) {
+    return { ...served, route: 'kilo', payer: 'kilo', is_free: false };
+  }
+  // A ChatGPT or Claude billing route that failed over to an owner key no longer bills its payer.
+  const leftSubscription =
+    (result.payer === 'chatgpt-subscription' || result.payer === 'customer-claude-organization') &&
+    finalAttempt.byok_provider_ids.length > 0 &&
+    finalAttempt.provider_type !== 'openai-chatgpt' &&
+    finalAttempt.provider_type !== 'claude-billing';
+  return leftSubscription ? { ...served, payer: 'owner-byok-key' } : served;
+}
+
+/** The route that took the request after a ChatGPT or Claude billing route failed upstream. */
+export type NextRouteAfterFailure = 'kilo-credits' | 'byok-key' | 'route' | 'none';
+
+export type FirstRouteFailure = {
+  /** The `provider_type` of the first attempt, which did not serve. */
+  providerType: string;
+  next: NextRouteAfterFailure;
+};
+
+/**
+ * Whether the first attempt, on the ChatGPT subscription or the Claude organization, failed, and
+ * where the request went next. Null when the first attempt served or is neither of those.
+ */
+export function firstRouteFailureOf(
+  attempts: readonly RequestLogByokFailoverAttempt[]
+): FirstRouteFailure | null {
+  const [first, next] = attempts;
+  if (!first || first.outcome === 'served') return null;
+  if (first.provider_type !== 'openai-chatgpt' && first.provider_type !== 'claude-billing') {
+    return null;
+  }
+  let after: NextRouteAfterFailure = 'none';
+  if (next) {
+    if (isKiloCreditsFallbackAttempt(next)) after = 'kilo-credits';
+    else after = next.byok_provider_ids.length > 0 ? 'byok-key' : 'route';
+  }
+  return { providerType: first.provider_type, next: after };
+}
+
+const NEXT_ROUTE_LABELS: Record<Exclude<NextRouteAfterFailure, 'none'>, string> = {
+  'kilo-credits': 'Kilo credits',
+  'byok-key': 'the next BYOK key',
+  route: 'the next route',
+};
+
+function failedFirstRouteDetail(route: string, next: NextRouteAfterFailure): string {
+  return next === 'none'
+    ? `Tried the ${route} first. It failed, and no other route took the request.`
+    : `Tried the ${route} first. It failed, so the request moved on to ${NEXT_ROUTE_LABELS[next]}.`;
 }
 
 /** A partner route failed over to Kilo's gateway route, which Kilo also pays for. */
@@ -527,8 +580,11 @@ export function describeStep(
     failedOver = false,
     fallbackSource,
     ownerType,
+    firstRouteFailure,
   }: {
     failedOver?: FailedOver;
+    /** The first attempt, when it ran on the ChatGPT subscription or Claude organization and failed. */
+    firstRouteFailure?: FirstRouteFailure | null;
     /** Why falling back to Kilo credits was allowed, from the routing record. */
     fallbackSource?: string;
     /** The record's `owner_type`, which decides whose setting the fallback wording names. */
@@ -559,13 +615,19 @@ export function describeStep(
       };
     }
     case 'chatgpt':
-      return { title: 'ChatGPT subscription', detail: describeChatGpt(step), tone };
+      return {
+        title: 'ChatGPT subscription',
+        detail: describeChatGpt(step, firstRouteFailure ?? undefined),
+        tone,
+      };
     case 'claude-billing':
       return {
         title: 'Claude organization',
         detail:
           step.outcome === 'selected'
-            ? 'Paid by the linked Claude organization.'
+            ? firstRouteFailure?.providerType === 'claude-billing'
+              ? failedFirstRouteDetail('linked Claude organization', firstRouteFailure.next)
+              : 'Paid by the linked Claude organization.'
             : 'Claude organization billing is unavailable.',
         tone,
       };

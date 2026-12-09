@@ -22,6 +22,7 @@ import {
   capitalize,
   isKiloCreditsFallbackAttempt,
   failedRoutesBeforeFallback,
+  firstRouteFailureOf,
   isPartnerFailover,
   kiloCreditsFallbackBecause,
   kiloCreditsFallbackScope,
@@ -321,6 +322,8 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
       ? 'kilo-credits'
       : failedOver;
 
+  const firstRouteFailure = firstRouteFailureOf(attempts);
+
   return (
     <ol className="flex flex-col" aria-label="Provider selection steps">
       {steps.map((step, index) => {
@@ -328,6 +331,7 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
           failedOver: failedOverTo,
           fallbackSource: routing.byok_kilo_credits_fallback_source,
           ownerType: routing.owner_type,
+          firstRouteFailure,
         });
         return (
           <FlowNode

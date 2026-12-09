@@ -391,6 +391,8 @@ describe('RoutingSections partner fallback', () => {
 
     const text = document.body.textContent ?? '';
     expect(text).toContain('Mistral and the Kilo gateway both failed');
+    expect(text).toContain('the gateway failed too, so nothing was served.');
+    expect(text).not.toContain('only the attempt that served is charged');
     expect(text).not.toContain('Kilo credits were not used');
     expect(text).not.toContain('Every BYOK key');
   });
@@ -761,13 +763,51 @@ describe('RoutingSections Kilo credits fallback', () => {
     outcome: 'failed-over',
   };
 
+  const claudeFailed: RequestLogByokFailoverAttempt = {
+    ...chatGptFailed,
+    provider_type: 'claude-billing',
+    status: 402,
+    error_code: 'billing_error',
+  };
+
+  function subscriptionRouting(
+    route: 'chatgpt' | 'claude-billing',
+    attempts: RequestLogByokFailoverAttempt[]
+  ): RequestLogRoutingDetails {
+    const chatGpt = route === 'chatgpt';
+    return {
+      ...organizationRouting(attempts),
+      steps: [{ step: route, outcome: 'selected' }],
+      byok_candidates: [],
+      result: {
+        kind: 'provider',
+        route,
+        provider_type: chatGpt ? 'openai-chatgpt' : 'claude-billing',
+        byok_provider_ids: [],
+        payer: chatGpt ? 'chatgpt-subscription' : 'customer-claude-organization',
+        is_free: false,
+      },
+    };
+  }
+
+  function stepTexts(document: Document) {
+    return [...document.querySelectorAll('[aria-label="Provider selection steps"] > li')].map(
+      step => step.textContent ?? ''
+    );
+  }
+
   it('does not call a failed ChatGPT connection a BYOK route before the Kilo fallback', () => {
     const document = render({
-      ...organizationRouting([chatGptFailed, kiloServed]),
+      ...subscriptionRouting('chatgpt', [chatGptFailed, kiloServed]),
       byok_kilo_credits_fallback: true,
     });
 
     const text = document.body.textContent ?? '';
+    expect(stepTexts(document)[0]).toContain(
+      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to Kilo credits.'
+    );
+    expect(text).not.toContain('Served by the connected ChatGPT subscription');
+    expect(text).toContain('Paid by: Kilo credits');
     expect(text).toContain(
       'The ChatGPT connection failed before this attempt, so the request fell back to Kilo credits'
     );
@@ -785,7 +825,7 @@ describe('RoutingSections Kilo credits fallback', () => {
   it('names a failed Claude organization link in the failover list', () => {
     const attempts = [
       ...render({
-        ...organizationRouting([{ ...chatGptFailed, provider_type: 'claude-billing' }, kiloServed]),
+        ...subscriptionRouting('claude-billing', [claudeFailed, kiloServed]),
         byok_kilo_credits_fallback: true,
       }).querySelectorAll('[aria-label="BYOK failover attempts"] li'),
     ].map(row => row.textContent ?? '');
@@ -794,10 +834,62 @@ describe('RoutingSections Kilo credits fallback', () => {
     expect(attempts[0]).not.toContain('BYOK key');
   });
 
+  it('does not say the Claude organization paid when the request moved on to Kilo credits', () => {
+    const document = render({
+      ...subscriptionRouting('claude-billing', [claudeFailed, kiloServed]),
+      byok_kilo_credits_fallback: true,
+    });
+
+    expect(stepTexts(document)[0]).toContain(
+      'Tried the linked Claude organization first. It failed, so the request moved on to Kilo credits.'
+    );
+    const text = document.body.textContent ?? '';
+    expect(text).not.toContain('Paid by the linked Claude organization');
+    expect(text).toContain('Paid by: Kilo credits');
+  });
+
+  it('says the request moved on to the next BYOK key after a failed ChatGPT connection', () => {
+    const document = render(
+      subscriptionRouting('chatgpt', [
+        chatGptFailed,
+        {
+          provider_type: 'openrouter',
+          byok_provider_ids: ['openrouter'],
+          status: 200,
+          duration_ms: 900,
+          outcome: 'served',
+        },
+      ])
+    );
+
+    const text = document.body.textContent ?? '';
+    expect(stepTexts(document)[0]).toContain(
+      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to the next BYOK key.'
+    );
+    expect(text).toContain('Sent to OpenRouter');
+    expect(text).toContain('Paid by: OpenRouter key');
+    expect(text).not.toContain('Paid by: ChatGPT subscription');
+  });
+
+  it('keeps the served wording when the ChatGPT connection served the request', () => {
+    const text =
+      render(
+        subscriptionRouting('chatgpt', [
+          { ...chatGptFailed, status: 200, error_code: undefined, outcome: 'served' },
+        ])
+      ).body.textContent ?? '';
+
+    expect(text).toContain('Served by the connected ChatGPT subscription.');
+    expect(text).toContain('Paid by: ChatGPT subscription');
+  });
+
   it('says nothing was served when the Kilo credits fallback attempt failed after ChatGPT', () => {
     const text =
       render({
-        ...organizationRouting([chatGptFailed, { ...kiloServed, outcome: 'failed', status: 503 }]),
+        ...subscriptionRouting('chatgpt', [
+          chatGptFailed,
+          { ...kiloServed, outcome: 'failed', status: 503 },
+        ]),
         byok_kilo_credits_fallback: true,
       }).body.textContent ?? '';
 

@@ -6,6 +6,7 @@ import {
   describeStep,
   describeUnsentResult,
   failedRoutesBeforeFallback,
+  firstRouteFailureOf,
   gatewayName,
   kiloCreditsFallbackBecause,
   rejectedResultLabel,
@@ -468,6 +469,105 @@ describe('failedRoutesBeforeFallback', () => {
         },
       ])
     ).toBe(label);
+  });
+});
+
+describe('describeStep for a first route that failed upstream', () => {
+  test.each([
+    [
+      'chatgpt',
+      'openai-chatgpt',
+      'kilo-credits',
+      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to Kilo credits.',
+    ],
+    [
+      'chatgpt',
+      'openai-chatgpt',
+      'byok-key',
+      'Tried the connected ChatGPT subscription first. It failed, so the request moved on to the next BYOK key.',
+    ],
+    [
+      'claude-billing',
+      'claude-billing',
+      'kilo-credits',
+      'Tried the linked Claude organization first. It failed, so the request moved on to Kilo credits.',
+    ],
+    [
+      'claude-billing',
+      'claude-billing',
+      'none',
+      'Tried the linked Claude organization first. It failed, and no other route took the request.',
+    ],
+  ] as const)('describes the selected %s step', (step, providerType, next, detail) => {
+    expect(
+      describeStep({ step, outcome: 'selected' }, { firstRouteFailure: { providerType, next } })
+        .detail
+    ).toBe(detail);
+  });
+
+  test('ignores a failure of the other subscription route', () => {
+    expect(
+      describeStep(
+        { step: 'chatgpt', outcome: 'selected' },
+        { firstRouteFailure: { providerType: 'claude-billing', next: 'kilo-credits' } }
+      ).detail
+    ).toBe('Served by the connected ChatGPT subscription.');
+  });
+});
+
+describe('firstRouteFailureOf', () => {
+  const attempt = (providerType: string, outcome: string, extra = {}) => ({
+    provider_type: providerType,
+    byok_provider_ids: [],
+    outcome,
+    ...extra,
+  });
+
+  test.each([
+    [
+      [
+        attempt('openai-chatgpt', 'failed-over'),
+        attempt('openrouter', 'served', { kilo_credits_fallback: true }),
+      ],
+      { providerType: 'openai-chatgpt', next: 'kilo-credits' },
+    ],
+    [
+      [
+        attempt('claude-billing', 'failed-over'),
+        attempt('openrouter', 'served', { byok_provider_ids: ['openrouter'] }),
+      ],
+      { providerType: 'claude-billing', next: 'byok-key' },
+    ],
+    [[attempt('openai-chatgpt', 'failed')], { providerType: 'openai-chatgpt', next: 'none' }],
+    [[attempt('openai-chatgpt', 'served')], null],
+    [[attempt('vercel', 'failed-over', { byok_provider_ids: ['openai'] })], null],
+    [[], null],
+  ])('reads %j', (attempts, expected) => {
+    expect(firstRouteFailureOf(attempts)).toEqual(expected);
+  });
+});
+
+describe('resultOfFinalAttempt after a failed subscription route', () => {
+  test('bills the owner key that took over from a failed ChatGPT connection', () => {
+    expect(
+      describeResult(
+        resultOfFinalAttempt(
+          {
+            kind: 'provider',
+            route: 'chatgpt',
+            provider_type: 'openai-chatgpt',
+            byok_provider_ids: [],
+            payer: 'chatgpt-subscription',
+            is_free: false,
+          },
+          {
+            provider_type: 'openrouter',
+            byok_provider_ids: ['openrouter'],
+            outcome: 'served',
+          }
+        )
+      )
+    ).toEqual({ title: 'Sent to OpenRouter', paidBy: 'OpenRouter key' });
   });
 });
 

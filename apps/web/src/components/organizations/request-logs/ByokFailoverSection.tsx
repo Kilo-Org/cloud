@@ -95,6 +95,16 @@ function byokFailoverDescription(
   return `${BYOK_DESCRIPTION} Failover never uses Kilo credits.`;
 }
 
+function partnerFallbackDescription(
+  attempts: RequestLogByokFailoverAttempt[],
+  partnerInferenceProvider: string | undefined
+): string {
+  const intro = `${capitalize(partnerName(partnerInferenceProvider))} returned an error, so Kilo sent the request through its own gateway instead. Both are paid with Kilo credits;`;
+  return attempts.at(-1)?.outcome === 'served'
+    ? `${intro} only the attempt that served is charged.`
+    : `${intro} the gateway failed too, so nothing was served.`;
+}
+
 export function ByokFailoverSection({
   attempts,
   partnerInferenceProvider,
@@ -118,7 +128,7 @@ export function ByokFailoverSection({
       title={partner ? 'Provider fallback' : 'BYOK failover'}
       description={
         partner
-          ? `${capitalize(partnerName(partnerInferenceProvider))} returned an error, so Kilo sent the request through its own gateway instead. Both are paid with Kilo credits; only the attempt that served is charged.`
+          ? partnerFallbackDescription(attempts, partnerInferenceProvider)
           : byokFailoverDescription(
               attempts,
               kiloCreditsFallback,

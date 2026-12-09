@@ -89,7 +89,9 @@ async function call<T>(
   try {
     response = await send(`${trimOrigin(config.origin)}${path}`, {
       method,
-      redirect: 'error',
+      // `error` is not a valid redirect mode in workerd, which rejects the request before it is
+      // sent. `manual` is valid everywhere and hands back the 3xx unchecked below.
+      redirect: 'manual',
       headers: {
         authorization: `Bearer ${config.token}`,
         'content-type': 'application/json',
@@ -102,6 +104,18 @@ async function call<T>(
     return refusal(null, 'transport_error', 'The Session Sync request did not complete');
   }
 
+  // The request carries a bearer token, so a redirect target never receives it: a 3xx answer (or a
+  // browser-style opaque redirect with status 0) fails like a transport error.
+  const responseType: string = response.type;
+  if (responseType === 'opaqueredirect' || (response.status >= 300 && response.status <= 399)) {
+    await response.body?.cancel().catch(() => undefined);
+    return refusal(
+      response.status >= 300 ? response.status : null,
+      'transport_error',
+      'The Session Sync request was redirected'
+    );
+  }
+
   let text: string;
   try {
     if (!response.body) text = '';
@@ -109,7 +123,7 @@ async function call<T>(
       const read = await readBoundedStream(response.body, MAX_RESPONSE_BYTES);
       if (!read.ok)
         return refusal(response.status, 'invalid_response', 'The response is too large');
-      text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
     }
   } catch {
     return refusal(response.status, 'invalid_response', 'The response could not be read');

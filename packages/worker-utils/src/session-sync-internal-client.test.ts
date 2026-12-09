@@ -69,7 +69,7 @@ describe('Session Sync internal client', () => {
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(`${ORIGIN}/internal/sessions/ses_1/precreate`);
     expect(init.method).toBe('POST');
-    expect(init.redirect).toBe('error');
+    expect(init.redirect).toBe('manual');
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer service-token');
     expect(init.body).toBe(JSON.stringify({ version: 1, principal, allocationID: 'alloc-1' }));
   });
@@ -233,5 +233,34 @@ describe('Session Sync internal client', () => {
         sessionIds: ['ses_1'],
       })
     ).resolves.toMatchObject({ ok: false, code: 'invalid_response' });
+  });
+
+  it('refuses a redirect without reading its body or forwarding the token', async () => {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('<html>moved</html>'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { fetch, api } = client(
+      new Response(body, {
+        status: 302,
+        headers: { location: 'https://redirect-target.example/' },
+      })
+    );
+
+    await expect(
+      api.precreateHostedSession('ses_1', { version: 1, principal, allocationID: 'alloc-1' })
+    ).resolves.toEqual({
+      ok: false,
+      status: 302,
+      code: 'transport_error',
+      message: 'The Session Sync request was redirected',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(cancelled).toBe(true);
   });
 });

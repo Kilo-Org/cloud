@@ -332,11 +332,11 @@ overrides:
   # one copy.
   minimatch@^10: 11.0.10
   minimatch@^11: 11.0.10
-  # get-uri 6.0.5 asks for basic-ftp ^5.0.2; 6.2.4 is the first release outside
-  # GHSA-5pm8-86m8-9m6r. The 6.x API keeps the Client methods get-uri calls, and
-  # its new default refuses a separate transfer host, which only matters for an
-  # FTP server that redirects the data connection.
-  basic-ftp: 6.2.4
+  # get-uri 6.0.5 asks for basic-ftp ^5.0.2; 6.2.6 is the first release outside
+  # both GHSA-5pm8-86m8-9m6r and GHSA-2w5v-vj22-jp27. The 6.x API keeps the
+  # Client methods get-uri calls, and its new default refuses a separate transfer
+  # host, which only matters for an FTP server that redirects the data connection.
+  basic-ftp: 6.2.6
   # Parent-scoped because only @vercel/backends needs this fix.
   '@vercel/backends>srvx': 0.11.22
   # zod 4 below 4.6.6 grows issue lists without bound on oversized arrays.
@@ -390,9 +390,12 @@ overrides:
   '@expo/spawn-async': 1.8.0
   # 7.0.6 and below mishandle quoting when they run a .bat/.cmd through cmd.exe
   # on Windows (GHSA-ghv9-86vm-4v8m), which is why the whole tree was pinned to
-  # 7.1.0. 7.1.1 fixes GHSA-w3gc-668g-rf8f on the same 7.x API, so the pin
+  # 7.1.1 fixes GHSA-w3gc-668g-rf8f on the same 7.x API, so the pin
   # moves one patch release.
   cross-spawn: 7.1.1
+  # EAS pins ts-deepmerge 6 and calls its removed default export. The patch below
+  # adapts EAS to the named export in the security-fixed 8.x release.
+  'eas-cli@27.9.0>ts-deepmerge': 8.0.0
 packageExtensions:
   # Undeclared upstream deps that break config evaluation outside the Expo CLI
   # under pnpm's isolated linker (autoInstallPeers is false). An injected
@@ -423,6 +426,10 @@ packageExtensions:
     peerDependencies:
       '@types/react': '*'
 patchedDependencies:
+  # EAS calls ts-deepmerge's default export, which 8.x removed. The override
+  # above moves EAS to 8.0.0, so this patch switches the single call site to the
+  # named merge export. The key must equal the `'eas-cli@27.9.0>'` override above.
+  eas-cli@27.9.0: patches/eas-cli@27.9.0.patch
   # @cloudflare/workers-types@5 declares untyped `Buffer: any` / `process: any`
   # globals (both on ServiceWorkerGlobalScope and as `declare var`). A workspace
   # that also includes @types/node merges those declarations with its typed

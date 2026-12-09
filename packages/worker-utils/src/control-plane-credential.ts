@@ -1,9 +1,13 @@
 import { Buffer } from 'node:buffer';
 
 /**
- * Pure identity owner for control-plane credentials, shared by the Worker, the wrapper and the
- * stack proxy. The managed credential module mints values; readers use these validators to
+ * Pure identity owner for control-plane credentials, used by the stack proxy and the Worker. The
+ * managed credential module in cloud-agent-next mints values; readers use these validators to
  * classify a credential without pulling in minting.
+ *
+ * The isolated wrapper build cannot resolve worker-utils values, so cloud-agent-next keeps its
+ * own copy in `src/shared/control-plane-credential.ts`; that module's parity test holds these
+ * parsers equal.
  */
 export type ControlCredentialPurpose = 'kilo' | 'github' | 'gitlab' | 'bitbucket' | 'secret';
 

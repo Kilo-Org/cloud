@@ -1,6 +1,65 @@
+import { Buffer } from 'node:buffer';
+
 /**
- * The wire format is shared with the stack proxy, which must recognize the sandbox-facing alias
- * before it asks this Worker for an admission decision. The validators live in worker-utils so
- * both sides use one parser.
+ * Pure identity owner for control-plane credentials. The managed credential
+ * module mints values and re-exports these validators; the wrapper imports this
+ * shared module so it can classify a credential without pulling in minting.
+ *
+ * The isolated wrapper build cannot resolve `@kilocode/worker-utils` values, so
+ * the stack proxy keeps its own copy in worker-utils and
+ * `control-plane-credential.parity.test.ts` holds the two parsers equal.
  */
-export * from '@kilocode/worker-utils/control-plane-credential';
+export type ControlCredentialPurpose = 'kilo' | 'github' | 'gitlab' | 'bitbucket' | 'secret';
+
+export const CONTROL_CREDENTIAL_PREFIX = 'kcp1';
+export const MAX_CONTROL_CREDENTIAL_LENGTH = 512;
+
+export function isSafeSandboxId(sandboxId: string): boolean {
+  return (
+    sandboxId.length > 0 &&
+    sandboxId.length <= 256 &&
+    !/[^A-Za-z0-9._:-]/.test(sandboxId) &&
+    sandboxId !== '.' &&
+    sandboxId !== '..'
+  );
+}
+
+export function isControlCredentialPurpose(purpose: string): purpose is ControlCredentialPurpose {
+  return (
+    purpose === 'kilo' ||
+    purpose === 'github' ||
+    purpose === 'gitlab' ||
+    purpose === 'bitbucket' ||
+    purpose === 'secret'
+  );
+}
+
+export function parseControlPlaneCredential(
+  credential: string
+): { sandboxId: string; purpose: ControlCredentialPurpose } | null {
+  if (credential.length > MAX_CONTROL_CREDENTIAL_LENGTH) return null;
+  const parts = credential.split('.');
+  if (parts.length !== 4) return null;
+  const [prefix, encodedSandboxId, purpose, secret] = parts;
+  if (
+    prefix !== CONTROL_CREDENTIAL_PREFIX ||
+    !encodedSandboxId ||
+    !isControlCredentialPurpose(purpose) ||
+    secret.length !== 64 ||
+    /[^0-9a-f]/.test(secret)
+  ) {
+    return null;
+  }
+  const sandboxId = Buffer.from(encodedSandboxId, 'base64url').toString('utf8');
+  if (
+    !isSafeSandboxId(sandboxId) ||
+    Buffer.from(sandboxId).toString('base64url') !== encodedSandboxId
+  ) {
+    return null;
+  }
+  return { sandboxId, purpose };
+}
+
+export function isControlPlaneCredential(credential: string): boolean {
+  return credential.startsWith(CONTROL_CREDENTIAL_PREFIX);
+}

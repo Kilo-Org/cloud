@@ -96,11 +96,26 @@ describe('the stamp trigger', () => {
       since: new Date(Date.now() - 20 * MINUTE),
     });
     expect(recent.status === 'read' && recent.entries.some(entry => entry.id === id)).toBe(true);
-    // A later sign-out everywhere updates the subject row and leaves `revoked_at` alone.
+    // A later sign-out everywhere updates the subject row. The update keeps the absolute expiry
+    // it already holds (0060), so the feed time does not slide while the remaining duration
+    // shrinks by the time since the insert.
+    const expiry = (
+      await owner.query<{ feed_expires_at: Date }>(
+        'SELECT feed_expires_at FROM uts.revocations WHERE subject_id = $1',
+        [id]
+      )
+    ).rows[0]?.feed_expires_at;
     await owner.query(`UPDATE uts.revocations SET revoked_before = now() WHERE subject_id = $1`, [
       id,
     ]);
-    expect(await read()).toEqual({ fresh: true, kept: { hours: 1, minutes: 10 } });
+    const expiryAfter = (
+      await owner.query<{ feed_expires_at: Date }>(
+        'SELECT feed_expires_at FROM uts.revocations WHERE subject_id = $1',
+        [id]
+      )
+    ).rows[0]?.feed_expires_at;
+    expect(expiryAfter).toEqual(expiry);
+    expect((await read())?.fresh).toBe(true);
     // An update that sets the feed time keeps the value it set.
     await owner.query(
       `UPDATE uts.revocations SET feed_expires_at = now() + interval '3 hours' WHERE subject_id = $1`,

@@ -13,6 +13,22 @@ export type SessionEraseRoute = 'scheduled_sweep' | 'http_session_delete' | 'rpc
 type SessionEraseFailureReason = 'pending_query_failed' | 'local_state_failed' | 'sweep_failed';
 
 /**
+ * A failed worklist query. An RPC caller must still reject, so it receives this fixed code
+ * instead of the database exception, which can quote the owner and session identifiers.
+ */
+class SessionEraseQueryError extends Error {
+  constructor() {
+    super('session_erase_query_failed');
+    this.name = 'SessionEraseQueryError';
+  }
+}
+
+/** Maps a caught drain failure to the fixed reason recorded in the safe event. */
+export function sessionEraseFailureReason(error: unknown): SessionEraseFailureReason {
+  return error instanceof SessionEraseQueryError ? 'pending_query_failed' : 'sweep_failed';
+}
+
+/**
  * Logs the stable record of a failed erase step. The worklist rows and a caught error can quote
  * the owner and session identifiers, so the record carries only the route and a fixed reason.
  */
@@ -51,10 +67,8 @@ export async function drainSessionErases(
       .limit(ERASE_BATCH_SIZE + 1)
       .for('key share');
   } catch {
-    // A caller treats the worklist as pending; a scheduled caller must not receive this failure,
-    // because an uncaught message reaches the platform log pipeline.
-    logSessionErasePending(route, 'pending_query_failed');
-    return false;
+    // A scheduled caller catches this and resolves; an RPC caller must still reject.
+    throw new SessionEraseQueryError();
   }
 
   const more = rows.length > ERASE_BATCH_SIZE;

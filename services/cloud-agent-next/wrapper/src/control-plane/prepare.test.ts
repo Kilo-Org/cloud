@@ -4709,6 +4709,7 @@ describe('control-plane runtime profiles', () => {
       expect(env.KILO_GITHUB_REVIEW_API_BASE).toBeUndefined();
       const config = JSON.parse(env.KILO_CONFIG_CONTENT);
       expect(config.mcp.code_review.command).toEqual(['github-review-publish-mcp']);
+      expect(config.mcp.code_review.codemode).toBe(false);
       expect(config.permission.code_review_publish_review_summary).toBe('allow');
       expect(config.permission.bash['gh api repos/*/issues/*/comments* --input*']).toBe('deny');
       expect(config.permission.bash['gh pr comment']).toBe('deny');

@@ -14,10 +14,8 @@ import {
   passkeyCredentials,
   pendingMailboxMoves,
   signInMethods,
-  ssoConnections,
   subjectTombstones,
   webAccountMirrors,
-  webOrganizationAuthorityDomains,
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -35,7 +33,6 @@ import {
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { syncPrimaryEmail } from './mailbox-sync';
-import { syncOrgMembership } from './membership-sync';
 import { rejectAuthorityEffect } from './held-effects';
 import { readWebInvalidationFloor } from './web-invalidation-floor';
 import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
@@ -63,19 +60,6 @@ const deleted = refuse('deleted');
 
 function methodKey(provider: string, subject: string) {
   return `${provider}\0${subject}`;
-}
-
-/**
- * Transition only (PR 4 drops it with the mirror): the mirror row a PR 2a worker compares a WorkOS
- * method against. The write is a subquery into the mirror, never a read of UTS's authority, and a
- * connection the mirror does not hold leaves the column NULL, which the method guards permit.
- */
-function transitionalSsoConnectionId(workosConnectionId: string | null) {
-  return workosConnectionId === null
-    ? sql`null::uuid`
-    : sql`(select ${ssoConnections.id} from ${ssoConnections}
-        where ${ssoConnections.workosConnectionId} = ${workosConnectionId}
-          and ${ssoConnections.status} = 'active' limit 1)`;
 }
 
 function snapshotHash(request: WebMirrorImportRequest) {
@@ -114,9 +98,6 @@ export type MirrorAuthority = {
 async function lockMirrorAuthority(tx: UtsDb, subject: string, request: LiveSnapshot) {
   const domain = mailboxDomain(request.primary_email);
   await lockSsoDomain(tx, domain, 'shared');
-  const d = webOrganizationAuthorityDomains;
-  const [reservation] = await tx.select({ domain: d.domain }).from(d).where(eq(d.domain, domain));
-  if (reservation) rejectAuthorityEffect('40001');
   const h = authorityHolds;
   const [held] = await tx
     .select({ id: h.intentId })
@@ -527,7 +508,6 @@ export async function reconcileWebAccount(
         .set({
           verifiedEmail: desired.verifiedEmail,
           workosConnectionId: desired.workosConnectionId,
-          ssoConnectionId: transitionalSsoConnectionId(desired.workosConnectionId),
         })
         .where(eq(m.id, row.id));
       updatedMethods.push(desired);
@@ -550,13 +530,12 @@ export async function reconcileWebAccount(
   if (wantedMethods.size !== 0)
     await tx.execute(sql`
     INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id,
-      sso_connection_id, legacy_credential_ref, added_at)
+      legacy_credential_ref, added_at)
     VALUES ${sql.join(
       [...wantedMethods.values()].map(
         row => sql`(${subject}, ${row.provider},
       ${row.providerSubject}, ${row.verifiedEmail}, ${row.workosConnectionId},
-      ${transitionalSsoConnectionId(row.workosConnectionId)}, ${row.legacyCredentialRef},
-      ${row.addedAt})`
+      ${row.legacyCredentialRef}, ${row.addedAt})`
       ),
       sql`, `
     )}
@@ -576,16 +555,6 @@ export async function reconcileWebAccount(
       sql`, `
     )}
   `);
-  if (sso && orgId && !replay) {
-    // The mirror row stays current until PR 3 stops writing it; its own version guard refuses a
-    // snapshot older than the row, so no prior read is needed here.
-    await syncOrgMembership(tx, {
-      ...operation,
-      operationId: randomUUID(),
-      orgId,
-      role: sso.role,
-    });
-  }
   if (account && account.primaryEmail !== email) {
     // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
     const result = await syncPrimaryEmail(

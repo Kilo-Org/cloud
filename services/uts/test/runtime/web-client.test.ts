@@ -11,6 +11,7 @@ import {
   UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   resourceOriginOf,
   type UtsScopeEntry,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
@@ -1521,6 +1522,85 @@ describe('a kilo-web scope that needs a step-up', () => {
     );
     expect(await errorOf(response)).toBe('insufficient_user_authentication');
     expect(sessions.calls[0].input).toMatchObject({ scope: STEP_UP, stepUp: true });
+  });
+});
+
+describe('the credential-recovery clear scope, which only the per-session mint issues', () => {
+  const exchangeFields = async (extra: Record<string, string>) => ({
+    grant_type: 'authorization_code',
+    code: randomCredential(),
+    redirect_uri: REDIRECT,
+    code_verifier: randomCredential(),
+    ...extra,
+    ...(await assertionFields(TOKEN_URL)),
+  });
+
+  it('is refused at /authorize, with iss, and stores no code', async () => {
+    const url = new URL(`${ISSUER}/authorize`);
+    for (const [name, value] of Object.entries({
+      client_id: 'kilo-web',
+      redirect_uri: REDIRECT,
+      response_type: 'code',
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      code_challenge: randomCredential(),
+      code_challenge_method: 'S256',
+    })) {
+      url.searchParams.set(name, value);
+    }
+    const grants = fakeGrants();
+    const response = await handleOAuthRequest(
+      new Request(url),
+      '/authorize',
+      oauthDeps(grants.access, { config, web: webDeps(fakeSessions()) })
+    );
+    const location = new URL(response?.headers.get('Location') ?? 'invalid:');
+    expect(location.searchParams.get('error')).toBe('invalid_scope');
+    expect(location.searchParams.get('iss')).toBe(ISSUER);
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('is refused by the code exchange, named or held by the code', async () => {
+    const named = fakeSessions();
+    const namedAnswer = await call(
+      formRequest('/token', await exchangeFields({ scope: UTS_RECOVERY_CLEAR_SCOPE })),
+      webDeps(named)
+    );
+    expect(await errorOf(namedAnswer)).toBe('invalid_scope');
+    expect(named.calls).toEqual([]);
+
+    // A code that holds the scope: the answer is refused before anything is signed.
+    const held = fakeSessions({
+      exchangeCode: async () => ({ outcome: 'issued', ...minted([UTS_RECOVERY_CLEAR_SCOPE]) }),
+    });
+    const heldAnswer = await call(formRequest('/token', await exchangeFields({})), webDeps(held));
+    expect(heldAnswer.status).toBe(400);
+    expect(await errorOf(heldAnswer)).toBe('invalid_scope');
+  });
+
+  it('is still minted by the browser-session token call for its staff session', async () => {
+    const sessions = fakeSessions({
+      mint: async () => ({
+        outcome: 'issued',
+        ...minted([UTS_RECOVERY_CLEAR_SCOPE]),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+      }),
+    });
+    const response = await call(
+      formRequest('/account/browser-sessions/token', {
+        ...(await assertionFields(`${ISSUER}/account/browser-sessions/token`)),
+        session_handle: randomCredential(),
+        scope: UTS_RECOVERY_CLEAR_SCOPE,
+        resource: ISSUER,
+      }),
+      webDeps(sessions)
+    );
+    expect(response.status).toBe(200);
+    expect(sessions.calls[0].input).toMatchObject({
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stepUp: false,
+      staff: { accountIds: expect.any(Set) },
+    });
   });
 });
 

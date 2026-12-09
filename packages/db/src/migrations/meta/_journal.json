@@ -3165,6 +3165,13 @@
       "when": 1796748685814,
       "tag": "0451_purge_uts_org_authority_sync_rows",
       "breakpoints": true
+    },
+    {
+      "idx": 452,
+      "version": "7",
+      "when": 1796769084220,
+      "tag": "0452_drop_uts_org_authority_tables",
+      "breakpoints": true
     }
   ]
 }

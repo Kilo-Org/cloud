@@ -75,11 +75,7 @@ export const TICKET_PURPOSES = [
 ] as const;
 export const CREDENTIAL_STATUSES = ['active', 'revoked'] as const;
 export const BOT_KEY_STATUSES = ['active', 'flagged', 'kept', 'revoked'] as const;
-export const SSO_CONNECTION_STATUSES = ['active', 'inactive'] as const;
-export const SSO_DOMAIN_STATUSES = ['pending', 'verified'] as const;
-export const SSO_ENFORCEMENTS = ['off', 'optional', 'required'] as const;
 export const ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
-export const MEMBERSHIP_STATUSES = ['active', 'removed'] as const;
 export const CLIENT_STATUSES = ['active', 'blocked'] as const;
 export const SANDBOX_GRANT_STATUSES = ['active', 'ended'] as const;
 export const REVOCATION_KINDS = [
@@ -176,11 +172,6 @@ export const IDENTITY_STORE_ENUMS = {
   ticket_purpose: TICKET_PURPOSES,
   credential_status: CREDENTIAL_STATUSES,
   bot_key_status: BOT_KEY_STATUSES,
-  sso_connection_status: SSO_CONNECTION_STATUSES,
-  sso_domain_status: SSO_DOMAIN_STATUSES,
-  sso_enforcement: SSO_ENFORCEMENTS,
-  org_role: ORG_ROLES,
-  membership_status: MEMBERSHIP_STATUSES,
   client_status: CLIENT_STATUSES,
   sandbox_grant_status: SANDBOX_GRANT_STATUSES,
   revocation_kind: REVOCATION_KINDS,

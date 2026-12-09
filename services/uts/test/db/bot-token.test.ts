@@ -21,12 +21,15 @@ import {
 import { IdentityStore } from '../../src/db/client';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
 
 /**
  * The bot-token mint's statement (migration 0026, `uts.mint_bot_token`) through the Worker's own
  * store (`src/bot-token/store.ts`), run as the app login: the issued and denied audit rows, the
- * membership rule, and the access block that stops a bot account's tokens.
+ * workload and payer rule, and the access block that stops a bot account's tokens.
  */
+
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -45,19 +48,13 @@ afterAll(() => db.drop());
 const ORG = randomUUID();
 const AuditRowSchema = z.object({ event_type: z.string(), event: z.unknown() });
 
-/** A bot account, an active member of `ORG` in `role` unless `role` is null. */
-async function insertBot(role: string | null = 'member', accountId?: string): Promise<string> {
+/** A bot account. UTS holds no membership for it: the workload and the payer are its authority. */
+async function insertBot(accountId?: string): Promise<string> {
   const id = accountId ?? `bot-internal-test-${randomBytes(6).toString('hex')}`;
   await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
     id,
     `${randomBytes(4).toString('hex')}-internal-bot@example.com`,
   ]);
-  if (role !== null) {
-    await owner.query(
-      'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
-      [ORG, id, role]
-    );
-  }
   return id;
 }
 
@@ -112,15 +109,9 @@ describe('uts.mint_bot_token', () => {
       'membership_denied'
     );
     // UTS reads no membership for a bot token: the workload and the payer organization are its
-    // whole authority, so the mint and the ensure do not change with a mirrored role.
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'owner', 1)`,
-      [org, id]
-    );
+    // whole authority, so the ensure and the mint never consult a role.
     expect(await ensure()).toMatchObject({ outcome: 'ensured', membershipCreated: false });
     expect((await store.mint(ciInput)).outcome).toBe('issued');
-    await owner.query('DELETE FROM uts.org_memberships WHERE account_id = $1', [id]);
     await owner.query(
       "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
       [id]
@@ -129,9 +120,9 @@ describe('uts.mint_bot_token', () => {
     expect((await store.mint(ciInput)).outcome).toBe('account_inactive');
   });
 
-  it('issues for an active owner or member and writes bot_token.issued with the workload as actor', async () => {
-    for (const role of ['member', 'owner']) {
-      const accountId = await insertBot(role);
+  it('issues for an active account and writes bot_token.issued with the workload as actor', async () => {
+    for (let index = 0; index < 2; index += 1) {
+      const accountId = await insertBot();
       const result = await store.mint(input(accountId));
       if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
       const rows = await auditRows(accountId);
@@ -164,8 +155,8 @@ describe('uts.mint_bot_token', () => {
   ])(
     'mints the %s catalog scope for any active account, with no mirrored role',
     async (workload, audience, scope) => {
-      for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
-        const accountId = await insertBot(role);
+      for (let index = 0; index < 4; index += 1) {
+        const accountId = await insertBot();
         const result = await store.mint(
           input(accountId, { workload, scope, lifetimeSeconds: 600 })
         );
@@ -181,7 +172,7 @@ describe('uts.mint_bot_token', () => {
   );
 
   it('issues for a per-organization product bot account as the webhook ingest creates it', async () => {
-    const accountId = await insertBot('member', `bot-webhook-${randomUUID()}`);
+    const accountId = await insertBot(`bot-webhook-${randomUUID()}`);
     const result = await store.mint(input(accountId));
     if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
     const rows = await auditRows(accountId);
@@ -209,14 +200,11 @@ describe('uts.mint_bot_token', () => {
   });
 
   it('mints for every active account its workload names, with no membership read', async () => {
-    const outsider = await insertBot(null);
-    const removed = await insertBot('member');
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE account_id = $1`,
-      [removed]
-    );
-    const admin = await insertBot('admin');
-    const billing = await insertBot('billing_manager');
+    const outsider = await insertBot();
+    const removed = await insertBot();
+    authorityFixture.forgetMember(removed);
+    const admin = await insertBot();
+    const billing = await insertBot();
     for (const accountId of [outsider, removed, admin, billing]) {
       expect((await store.mint(input(accountId))).outcome).toBe('issued');
       const rows = await auditRows(accountId);

@@ -6,7 +6,10 @@ import { IdentityStore } from '../../src/db/client';
 import { type SubjectDeps, runAccountImport } from '../../src/subjects/operations';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertAccount } from './harness';
-import { mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * An import that loses its provider identity to a concurrent link: the link holds the identity
@@ -35,7 +38,7 @@ function depsFor(importClient: pg.Client): SubjectDeps {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
   return {

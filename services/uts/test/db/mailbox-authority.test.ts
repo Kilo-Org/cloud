@@ -7,7 +7,10 @@ import { openBrowserSession, signInWithMethod } from '../../src/signin/identity-
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { TestDatabase } from './harness';
-import { mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -25,7 +28,7 @@ beforeAll(async () => {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
   importer = identityStoreSubjects(
@@ -34,7 +37,7 @@ beforeAll(async () => {
     undefined,
     false,
     {
-      sso: mirrorSsoAuthority(owner),
+      sso: authorityFixture.sso,
     }
   );
 });
@@ -518,19 +521,14 @@ it.each([false, true])(
     const subject = request.app_user_id;
     const domain = `company-${randomUUID()}.example.test`;
     if (requiresSso) {
-      expect(
-        await subjects.syncSsoOrganization({
-          ...caller,
-          actor,
-          operationId: randomUUID(),
-          sourceVersion: 1,
-          orgId: randomUUID(),
-          workosOrganizationId: `org_${randomUUID()}`,
-          workosConnectionIds: [`conn_${randomUUID()}`],
-          verifiedDomains: [domain],
-          enforcement: 'required',
-        })
-      ).toMatchObject({ outcome: 'applied' });
+      const orgId = randomUUID();
+      const connection = `conn_${randomUUID()}`;
+      authorityFixture.policy(orgId, 'required');
+      authorityFixture.connection(orgId, {
+        workosConnectionId: connection,
+        workosOrganizationId: `org_${randomUUID()}`,
+      });
+      authorityFixture.domain(orgId, domain);
     }
     const primaryEmail = `account@${domain}`;
     const operationId = randomUUID();

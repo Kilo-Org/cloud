@@ -5,16 +5,11 @@ import {
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
-  type MembershipProjectionAnswer,
-  type MembershipProjectionRequest,
-  type MembershipRepair,
   type SubjectOperation,
   type UtsEnvironment,
   type WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
-import { and, eq, inArray } from 'drizzle-orm';
 import type { IdentityStore } from '../db/client';
-import { accounts, orgMemberships } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { accountEmail } from '../sso-authority/prefetch';
@@ -30,10 +25,8 @@ import {
 import { syncCredentialRemoval } from './credential-removal';
 import { authorityHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
-import { syncOrgMembership } from './membership-sync';
 import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
-import { syncSsoOrganization } from './sso-sync';
 import { advanceWebInvalidationFloor } from './web-invalidation-floor';
 import {
   reconcileWebAccount,
@@ -109,19 +102,6 @@ export type EmailSyncInput = SyncCommon & {
   primaryEmail: string;
   move?: 'unconfirmed';
 };
-export type MembershipSyncInput = SyncCommon & {
-  subject: string;
-  orgId: string;
-  role: 'owner' | 'admin' | 'member' | 'billing_manager' | null;
-  repair?: MembershipRepair;
-};
-export type SsoOrganizationSyncInput = SyncCommon & {
-  orgId: string;
-  workosOrganizationId: string;
-  workosConnectionIds: readonly string[];
-  verifiedDomains: readonly string[];
-  enforcement: 'off' | 'optional' | 'required';
-};
 
 export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
 
@@ -141,7 +121,7 @@ export type SyncRow =
     }
   | {
       outcome: 'retry_later';
-      error: 'connection_conflict' | 'domain_conflict' | 'email_taken';
+      error: 'email_taken';
     };
 
 export type AuthorityHoldInput = Caller &
@@ -160,11 +140,6 @@ export type SubjectStore = {
   ): Promise<MirrorImportRow>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
-  syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
-  readMembershipProjection(
-    request: MembershipProjectionRequest
-  ): Promise<MembershipProjectionAnswer>;
-  syncSsoOrganization(input: SsoOrganizationSyncInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
 };
 
@@ -359,53 +334,6 @@ export function identityStoreSubjects(
         return result;
       });
     },
-
-    syncMembership: input =>
-      store.transaction(async tx => {
-        const result = await syncOrgMembership(tx, input);
-        if (input.workload === 'web' && input.role === null && 'feedEntries' in result)
-          await advanceWebInvalidationFloor(
-            tx,
-            input.subject,
-            input.sourceVersion,
-            input.operationId
-          );
-        return result;
-      }),
-
-    async readMembershipProjection({ subject, organization_ids }) {
-      const rows = await store.drizzle(db =>
-        db
-          .select({
-            accountStatus: accounts.status,
-            membership: {
-              organization_id: orgMemberships.orgId,
-              role: orgMemberships.role,
-              status: orgMemberships.status,
-              source_version: orgMemberships.eventVersion,
-            },
-          })
-          .from(accounts)
-          .leftJoin(
-            orgMemberships,
-            and(
-              eq(orgMemberships.accountId, accounts.id),
-              inArray(orgMemberships.orgId, organization_ids)
-            )
-          )
-          .where(eq(accounts.id, subject))
-      );
-      if (!rows[0]) return { outcome: 'absent' };
-      if (rows[0].accountStatus !== 'active') return { outcome: 'inactive' };
-      return {
-        outcome: 'active',
-        memberships: rows.flatMap(({ membership }) =>
-          membership ? [{ ...membership, source_version: Number(membership.source_version) }] : []
-        ),
-      };
-    },
-
-    syncSsoOrganization: input => syncSsoOrganization(store, input),
 
     authorityHold: input => authorityHold(store, input, requireFreshHold),
   };

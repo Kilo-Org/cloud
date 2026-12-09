@@ -58,7 +58,7 @@ const RemovableDomainSchema = OrgIdSchema.extend({
   domain: z.string().trim().toLowerCase().min(1),
 });
 
-/** `SsoOrganizationSyncRequestSchema.verified_domains` caps the set at 100. */
+/** The verified-domain set one organization's SSO policy holds. */
 const MAX_SSO_DOMAINS_PER_ORGANIZATION = 100;
 
 async function getWorkOsOrganizationByExternalId(externalId: string) {

@@ -12,7 +12,10 @@ import { identityStoreSignIn } from '../../src/signin/store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { selectedOrganizationMobileCurrent } from '../../src/subjects/selected-organization';
 import { TestDatabase, insertAccount, insertDeviceSession } from './harness';
-import { mirrorAuthorityPorts } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /** An optional-SSO organization whose authority the scope carries anyway. */
 function optionalPorts(orgId: string): AuthorityPorts {
@@ -46,26 +49,32 @@ it('matches mobile current through the store against an active, row-locked and r
     const orgId = randomUUID();
     const subject = await insertAccount(owner);
     const device = await insertDeviceSession(owner, subject, 'mobile');
-    await owner.query(
-      `insert into uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       values ($1, 'conn_mobile', 'org_mobile')`,
-      [orgId]
-    );
-    await owner.query(
-      `insert into uts.org_memberships (org_id, account_id, role, event_version) values ($1, $2, 'member', 1)`,
-      [orgId, subject]
-    );
+    authorityFixture.connection(orgId, {
+      workosConnectionId: 'conn_mobile',
+      workosOrganizationId: 'org_mobile',
+    });
+    authorityFixture.member(subject, orgId, 'member');
     const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
     const grantId = randomUUID();
+    const proof = authorityFixture.connectionOf(orgId);
     await owner.query(
       `insert into uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
         token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at,
         selected_sso_connection, selected_sso_organization, selected_sso_activation)
-       select $1, $2, $3, $4, 'mobile', decode(repeat('00', 32), 'hex'), decode(repeat('01', 32), 'hex'),
+       values ($1, $2, $3, $4, 'mobile', decode(repeat('00', 32), 'hex'), decode(repeat('01', 32), 'hex'),
          array[$5::text], $6, now()+interval '1 hour', now()+interval '1 day',
-         workos_connection_id, workos_organization_id, selected_sso_activation
-       from uts.sso_connections where org_id = $6`,
-      [grantId, subject, device, KILO_MOBILE_CLIENT_ID, scope, orgId]
+         $7, $8, $9)`,
+      [
+        grantId,
+        subject,
+        device,
+        KILO_MOBILE_CLIENT_ID,
+        scope,
+        orgId,
+        proof.workosConnectionId,
+        proof.workosOrganizationId,
+        proof.selectedSsoActivation,
+      ]
     );
     const readCurrent = selectedOrganizationMobileCurrent(
       { IDENTITY_STORE: { connectionString: db.url('uts_app_a') } },
@@ -74,7 +83,7 @@ it('matches mobile current through the store against an active, row-locked and r
           cleanup.push(promise);
         },
       },
-      mirrorAuthorityPorts(owner)
+      authorityFixture.ports
     );
     if (!readCurrent) throw new Error('Loopback identity store binding not ready');
     const request: SelectedOrganizationMobileCurrentRequest = {
@@ -89,11 +98,7 @@ it('matches mobile current through the store against an active, row-locked and r
     await owner.query('select 1 from uts.refresh_grants where id = $1 for update', [grantId]);
     await expect(readCurrent(request)).rejects.toMatchObject({ sqlState: '55P03' });
     await owner.query('rollback');
-    await owner.query(
-      `update uts.org_memberships set status = 'removed', removed_at = now(), event_version = 2
-       where org_id = $1 and account_id = $2`,
-      [orgId, subject]
-    );
+    authorityFixture.removeMember(subject, orgId);
     expect(await readCurrent(request)).toEqual({ current: false });
   } finally {
     await Promise.all(cleanup);

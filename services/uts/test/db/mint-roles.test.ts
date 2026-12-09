@@ -13,7 +13,10 @@ import { IdentityStore } from '../../src/db/client';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { orgScopeRefusal } from '../../src/scopes/policy';
 import { TestDatabase, insertAccount } from './harness';
-import { mirrorAuthorityPorts } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * `accessTokenLifetimeSeconds` of `src/token/mint.ts` (which loads Worker-only modules), as the
@@ -43,7 +46,7 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   grants = identityStoreGrants(
     new IdentityStore(await db.connect('uts_app_a')),
-    mirrorAuthorityPorts(owner)
+    authorityFixture.ports
   );
 });
 afterAll(() => db.drop());
@@ -63,10 +66,7 @@ const device = {
 async function member(role: UtsOrgRole) {
   const accountId = await insertAccount(owner);
   const orgId = randomUUID();
-  await owner.query(
-    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)`,
-    [orgId, accountId, role]
-  );
+  authorityFixture.member(accountId, orgId, role);
   return { accountId, orgId };
 }
 
@@ -134,10 +134,7 @@ async function grantFor(accountId: string, orgId: string | null, scopes: string[
 }
 
 async function setRole(orgId: string, accountId: string, role: UtsOrgRole) {
-  await owner.query(
-    'UPDATE uts.org_memberships SET role = $3 WHERE org_id = $1 AND account_id = $2',
-    [orgId, accountId, role]
-  );
+  authorityFixture.member(accountId, orgId, role);
 }
 
 /** What the account has in the identity store: codes, sessions, grants and audit row types. */

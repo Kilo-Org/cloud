@@ -2420,14 +2420,8 @@ INHERIT FALSE` passes on no privilege until the session switches, and reports su
   trust policies, third-party consents and device approval arrive in later pull requests, and
   until then none of these flows has a write path.
 - A PAT bound to an organization, and every org bot key, needs an active membership (owner or
-  admin for a bot key). The write step locks the account row first, then holds the membership row
-  `FOR SHARE` until commit, so a member removal that runs at the same time waits for the new
-  credential. The removal sees it only if it updates the membership row in one statement and
-  revokes the member's org-bound PATs and flags the member's keys in later statements of a
-  VOLATILE function (each statement takes a fresh snapshot), or does that from a row trigger on
-  `uts.org_memberships`; `uts.remove_org_member` (migration 0005) does the former. A removal
-  written as one statement, with data-modifying CTEs, keeps the snapshot it took before the wait
-  and misses the new credential. An account holds at most 100 live PATs and an organization at
+  admin for a bot key), which the account statements read from Web's live authority; the identity
+  store keeps no membership row. An account holds at most 100 live PATs and an organization at
   most 100 live bot keys, counted behind a lock; behind the same lock an account creates at most 20
   PATs and an organization gets at most 20 bot keys in any hour (migration 0019), which bounds the
   feed entries a create-and-revoke loop can add.
@@ -2716,8 +2710,8 @@ primary-key probes for the rows that hang off it (`test/db/index-probes.test.ts`
 
 | Read | Indexes |
 |---|---|
-| Mint and first-party refresh (`uts.read_refresh_grant`) | `refresh_grants_token_hash_key`, then `device_sessions_pkey`, `accounts_pkey`, `org_memberships_pkey`, `org_sso_policies_pkey` |
-| Third-party refresh (`uts.read_third_party_refresh_token`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey`, `org_memberships_pkey`, `org_sso_policies_pkey` |
+| Mint and first-party refresh (`uts.read_refresh_grant`) | `refresh_grants_token_hash_key`, then `device_sessions_pkey`, `accounts_pkey` |
+| Third-party refresh (`uts.read_third_party_refresh_token`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey` |
 | Replaced third-party token (`uts.read_rotated_third_party_token`), only when the hash is no current token | `third_party_rotated_tokens_pkey`, then `third_party_grant_families_pkey` |
 | PAT lookup (`uts.lookup_pat`) | `personal_access_tokens_token_hash_key`, then `accounts_pkey` |
 | Org bot key lookup (`uts.lookup_bot_key`) | `org_bot_keys_token_hash_key` |

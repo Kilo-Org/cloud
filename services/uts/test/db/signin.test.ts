@@ -26,7 +26,10 @@ import {
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
-import { mirrorAuthorityPorts, mirrorOrgsDirectory, mirrorSsoAuthority } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The sign-in, device-grant and ticket functions (migration 0008) through the Worker's own
@@ -49,11 +52,11 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
-  signIn = identityStoreSignIn(store, mirrorSsoAuthority(owner), {
-    freshOrgs: mirrorOrgsDirectory(owner),
+  signIn = identityStoreSignIn(store, authorityFixture.sso, {
+    freshOrgs: authorityFixture.orgs,
   });
-  grants = identityStoreGrants(store, mirrorAuthorityPorts(owner));
-  tickets = identityStoreTickets(store, mirrorAuthorityPorts(owner));
+  grants = identityStoreGrants(store, authorityFixture.ports);
+  tickets = identityStoreTickets(store, authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -184,29 +187,16 @@ describe('browser sessions', () => {
     const session = await browserSession(accountId);
     const selected = (requireSso: boolean) => ({ organizationId: orgId, requireSso });
     expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     expect(await signIn.readSession(session.hash, selected(false))).toMatchObject({
       sessionId: session.id,
       accountId,
     });
     expect(await signIn.readSession(session.hash, selected(true))).toBeNull();
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
+    authorityFixture.policy(orgId, 'required');
     expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
-    await owner.query(
-      `UPDATE uts.org_sso_policies SET enforcement = 'off', event_version = 2 WHERE org_id = $1`,
-      [orgId]
-    );
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
-       WHERE org_id = $1 AND account_id = $2`,
-      [orgId, accountId]
-    );
+    authorityFixture.policy(orgId, 'off');
+    authorityFixture.removeMember(accountId, orgId);
     expect(await signIn.readSession(session.hash, selected(false))).toBeNull();
   });
 
@@ -376,19 +366,11 @@ describe('passkey sign-in', () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
     const domain = `${randomBytes(4).toString('hex')}.example.org`;
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id) VALUES ($1, $2)`,
-      [orgId, `conn_${randomBytes(6).toString('hex')}`]
-    );
-    await owner.query(
-      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
-       VALUES ($1, $2, 'verified', $3, now())`,
-      [orgId, domain, randomBytes(32)]
-    );
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
+    });
+    authorityFixture.domain(orgId, domain);
+    authorityFixture.policy(orgId, 'required');
     await owner.query('UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', [
       accountId,
       `member@${domain}`,
@@ -420,31 +402,23 @@ describe('passkey sign-in', () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
     const domain = `${randomBytes(4).toString('hex')}.example.org`;
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3)`,
-      [orgId, `conn_${randomBytes(6).toString('hex')}`, `org_${randomBytes(6).toString('hex')}`]
-    );
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
+      workosOrganizationId: `org_${randomBytes(6).toString('hex')}`,
+    });
     const email = `member@${domain}`;
     await owner.query('UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', [
       accountId,
       email,
     ]);
-    const cached = memoizeSsoAuthority(mirrorSsoAuthority(owner));
+    const cached = memoizeSsoAuthority(authorityFixture.sso);
     const fresh = identityStoreSignIn(new IdentityStore(app), cached, {
-      freshSso: mirrorSsoAuthority(owner),
+      freshSso: authorityFixture.sso,
     });
     // A page served before the policy existed memoizes the absence for 15 seconds.
     expect(await cached({ kind: 'domain', domain })).toEqual({ outcome: 'not_found' });
-    await owner.query(
-      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at)
-       VALUES ($1, $2, 'verified', $3, now())`,
-      [orgId, domain, randomBytes(32)]
-    );
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
+    authorityFixture.domain(orgId, domain);
+    authorityFixture.policy(orgId, 'required');
     const passkey = await storedPasskey(accountId, 7);
     const { hash } = await challenge('sign_in');
     expect(
@@ -956,10 +930,7 @@ describe('device grant', () => {
       );
       const guesses = Promise.all(
         connections.map((connection, index) =>
-          identityStoreSignIn(
-            new IdentityStore(connection),
-            mirrorSsoAuthority(owner)
-          ).readDeviceCode({
+          identityStoreSignIn(new IdentityStore(connection), authorityFixture.sso).readDeviceCode({
             userCodeHash: randomBytes(32),
             sessionTokenHash: index === 0 ? first.hash : second.hash,
             clientIp,
@@ -1475,10 +1446,7 @@ describe('one-time tickets', () => {
     const memberGrant = async () => {
       const accountId = await insertAccount(owner);
       const orgId = randomUUID();
-      await owner.query(
-        `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-        [orgId, accountId]
-      );
+      authorityFixture.member(accountId, orgId, 'member');
       return { orgId, grant: await firstPartyGrant(accountId, ['gateway:models.read'], orgId) };
     };
 
@@ -1491,10 +1459,7 @@ describe('one-time tickets', () => {
       orgId: removed.orgId,
     });
     const afterRemoval = await mint(removed.grant);
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1`,
-      [removed.orgId]
-    );
+    authorityFixture.removeOrganizationMembers(removed.orgId);
     expect(
       await tickets.redeem(environment, sha256(afterRemoval), 'gateway', 'stream', null)
     ).toEqual({
@@ -1504,10 +1469,7 @@ describe('one-time tickets', () => {
     // The grant signed in with a passkey; an SSO requirement set after the mint refuses it.
     const ssoRequired = await memberGrant();
     const afterPolicy = await mint(ssoRequired.grant);
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [ssoRequired.orgId]
-    );
+    authorityFixture.policy(ssoRequired.orgId, 'required');
     expect(
       await tickets.redeem(environment, sha256(afterPolicy), 'gateway', 'stream', null)
     ).toEqual({
@@ -1588,25 +1550,16 @@ describe('one-time tickets', () => {
     // An organization ticket needs an active membership, at mint and at redemption.
     const orgId = randomUUID();
     expect(await issue({ orgId })).toEqual({ outcome: 'org_denied' });
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const orgTicket = token();
     expect((await issue({ orgId, ticketHash: sha256(orgTicket) })).outcome).toBe('issued');
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1`,
-      [orgId]
-    );
+    authorityFixture.removeOrganizationMembers(orgId);
     expect(await redeem(orgTicket)).toEqual({ outcome: 'unknown' });
     expect(await issue({ orgId })).toEqual({ outcome: 'org_denied' });
 
     // A grant bound to one organization mints for that organization only.
     const boundOrg = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [boundOrg, accountId]
-    );
+    authorityFixture.member(accountId, boundOrg, 'member');
     const bound = await mobileGrant(accountId, [STREAM_SCOPE], boundOrg);
     expect(await issue({ orgId }, bound)).toEqual({ outcome: 'org_denied' });
     const boundTicket = token();

@@ -53,7 +53,6 @@ import {
   aaguidOrNull,
   reasonAllowed,
   SsoDomainSchema,
-  SsoOrganizationSyncRequestSchema,
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
@@ -111,6 +110,8 @@ import {
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
+import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 
 const THUMBPRINT = 'A'.repeat(43);
 
@@ -907,44 +908,6 @@ describe('subject operation contracts', () => {
     ).toBe(false);
   });
 
-  it('refuse an SSO organization sync that names a connection or a domain twice, or a bad domain', () => {
-    const sync = {
-      operation_id: '00000000-0000-4000-8000-000000000003',
-      actor: 'system:scim',
-      source_version: 1,
-      app_organization_id: '00000000-0000-4000-8000-000000000004',
-      workos_organization_id: 'org_1',
-      workos_connection_ids: ['conn_1', 'conn_2'],
-      verified_domains: ['example.com', 'eu.example-corp.co.uk'],
-      enforcement: 'required',
-    };
-    expect(SsoOrganizationSyncRequestSchema.safeParse(sync).success).toBe(true);
-    expect(
-      SsoOrganizationSyncRequestSchema.safeParse({ ...sync, verified_domains: [] }).success
-    ).toBe(true);
-    expect(
-      SsoOrganizationSyncRequestSchema.safeParse({
-        ...sync,
-        workos_connection_ids: ['conn_1', 'conn_1'],
-      }).success
-    ).toBe(false);
-    const { verified_domains: _domains, ...withoutDomains } = sync;
-    expect(SsoOrganizationSyncRequestSchema.safeParse(withoutDomains).success).toBe(false);
-    for (const verified_domains of [
-      ['example.com', 'example.com'],
-      ['Example.com'],
-      ['localhost'],
-      ['example.com.'],
-      [`${'a'.repeat(64)}.example.com`],
-      [`${'a.'.repeat(126)}com`],
-      Array.from({ length: 101 }, (_, index) => `d${index}.example.com`),
-    ]) {
-      expect(
-        SsoOrganizationSyncRequestSchema.safeParse({ ...sync, verified_domains }).success
-      ).toBe(false);
-    }
-  });
-
   it('accept punycode domains and refuse a label that starts or ends with a hyphen', () => {
     for (const domain of [
       'example.xn--p1ai',
@@ -1223,5 +1186,25 @@ describe('the native email start', () => {
 
   it('names attestation_required as a native refusal the app can act on', () => {
     expect(UTS_NATIVE_SIGNIN_ERRORS).toContain('attestation_required');
+  });
+});
+
+describe('the staff scope step-up policy', () => {
+  it('leaves the recovery clear to the Web target-bound step-up and keeps the UTS mint step-up on the key removal', () => {
+    // The Web repair binds its own target-bound passkey step-up to the account before it mints
+    // this token, so UTS must not demand a second ceremony from an SSO browser session.
+    expect(utsScopeEntry(UTS_RECOVERY_CLEAR_SCOPE)).toMatchObject({
+      audience: 'uts',
+      allowedClients: ['kilo-web'],
+      stepUp: false,
+      privileged: true,
+      requiresSession: true,
+      subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
+    });
+    expect(utsScopeEntry(UTS_KEYS_REVOKE_KID_SCOPE)).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      requiresSession: true,
+    });
   });
 });

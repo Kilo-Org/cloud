@@ -393,6 +393,13 @@
       "when": 1796752235928,
       "tag": "0055_credential_recovery_operator",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1796768735704,
+      "tag": "0056_drop_org_authority_tables",
+      "breakpoints": true
     }
   ]
 }

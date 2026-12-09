@@ -19,7 +19,10 @@ import {
   identityStoreWorkflowGrants,
 } from '../../src/workflow-grants/store';
 import { TestDatabase, insertAccount, insertBrowserSession } from './harness';
-import { mirrorAuthorityPorts } from './sso-stub';
+import { AuthorityFixture, type OrgRole } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The durable workflow grant statements through the Worker's own store, run as
@@ -36,8 +39,8 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   const app = new IdentityStore(await db.connect('uts_app_a'));
-  grants = identityStoreWorkflowGrants(app, mirrorAuthorityPorts(owner));
-  sessions = identityStoreWebSessions(app, mirrorAuthorityPorts(owner));
+  grants = identityStoreWorkflowGrants(app, authorityFixture.ports);
+  sessions = identityStoreWebSessions(app, authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -79,12 +82,9 @@ async function sessionFor(accountId: string, handleValue = handle()) {
   return { sessionId, handle: handleValue };
 }
 
-async function member(role = 'member') {
+async function member(role: OrgRole = 'member') {
   const accountId = await insertAccount(owner);
-  await owner.query(
-    'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
-    [ORG, accountId, role]
-  );
+  authorityFixture.member(accountId, ORG, role);
   return accountId;
 }
 
@@ -147,15 +147,9 @@ it('retires only the named Bitbucket grant, refuses the next mint and republishe
     grants.revokeBitbucketCodeReview({ ...revoke, grantId: unrelated.grantId })
   ).resolves.toEqual([]);
   await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued', subjectId: manager });
-  await owner.query(
-    "UPDATE uts.org_memberships SET role = 'member' WHERE account_id = $1 AND org_id = $2",
-    [manager, ORG]
-  );
+  authorityFixture.member(manager, ORG, 'member');
   await expect(grants.mint(mint)).resolves.toEqual({ outcome: 'membership_denied' });
-  await owner.query(
-    "UPDATE uts.org_memberships SET role = 'owner' WHERE account_id = $1 AND org_id = $2",
-    [manager, ORG]
-  );
+  authorityFixture.member(manager, ORG, 'owner');
   await expect(grants.mint(mint)).resolves.toMatchObject({ outcome: 'issued' });
   const entries = await grants.revokeBitbucketCodeReview(revoke);
   expect(entries).toMatchObject([{ kind: 'workflow_grant', id: grantId }]);
@@ -200,22 +194,15 @@ describe('uts.create_workflow_grant', () => {
     const session = await sessionFor(accountId);
     const connection = `conn_${randomUUID()}`;
     const workosOrg = `org_${randomUUID()}`;
-    await owner.query(
-      "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)",
-      [org, accountId]
-    );
-    await owner.query(
-      "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
-      [org]
-    );
-    const other = await owner.query<{ activation: string }>(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
-      [otherOrg, connection, workosOrg]
-    );
+    authorityFixture.member(accountId, org, 'member');
+    authorityFixture.policy(org, 'required');
+    const other = authorityFixture.connection(otherOrg, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
     await owner.query(
       "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
-      [session.sessionId, connection, workosOrg, other.rows[0].activation]
+      [session.sessionId, connection, workosOrg, other.selectedSsoActivation]
     );
     const consent = () =>
       grants.create({
@@ -229,14 +216,13 @@ describe('uts.create_workflow_grant', () => {
       });
     expect(await consent()).toEqual({ outcome: 'org_denied' });
     const requestedConnection = `conn_${randomUUID()}`;
-    const requested = await owner.query<{ activation: string }>(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, $3) RETURNING selected_sso_activation::text AS activation`,
-      [org, requestedConnection, workosOrg]
-    );
+    const requested = authorityFixture.connection(org, {
+      workosConnectionId: requestedConnection,
+      workosOrganizationId: workosOrg,
+    });
     await owner.query(
       'UPDATE uts.browser_sessions SET sso_connection_id = $2, selected_sso_activation = $3 WHERE id = $1',
-      [session.sessionId, requestedConnection, requested.rows[0].activation]
+      [session.sessionId, requestedConnection, requested.selectedSsoActivation]
     );
     expect(await consent()).toMatchObject({ outcome: 'created' });
   });
@@ -347,7 +333,7 @@ describe('uts.mint_workflow_token', () => {
 
     const second = await member();
     const secondGrant = await liveGrant(second, { orgId: ORG });
-    await owner.query('DELETE FROM uts.org_memberships WHERE account_id = $1', [second]);
+    authorityFixture.forgetMember(second);
     expect((await mint(second, secondGrant)).outcome).toBe('membership_denied');
 
     const third = await member();
@@ -515,7 +501,7 @@ describe('POST /account/devices/revoke of a workflow grant', () => {
     const observer = await db.connectAsOwner();
     const other = identityStoreWebSessions(
       new IdentityStore(await db.connect('uts_app_a')),
-      mirrorAuthorityPorts(owner)
+      authorityFixture.ports
     );
     const revoke = (store: WebSessionStore) =>
       store.revokeDevice({

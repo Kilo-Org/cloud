@@ -17,7 +17,7 @@ import {
   tokenSelection,
 } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
-import { needsStepUp } from '../scopes/policy';
+import { needsPerSessionMint } from '../scopes/policy';
 import { browserSessionHandleOfExchange, isRandomCredential, sha256 } from '../token/credentials';
 import { tokenResponseBody } from '../token/mint';
 import {
@@ -54,8 +54,12 @@ function stepUpRefusal(scopes: readonly string[], deps: WebClientDeps): Response
   if (scopes.some(isPersonalRuntimeControlScope)) {
     return oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session');
   }
-  return needsStepUp(scopes, deps.scopes)
-    ? oauthError('invalid_scope', 400, 'a scope that needs a step-up is minted only per session')
+  return needsPerSessionMint(scopes, deps.scopes)
+    ? oauthError(
+        'invalid_scope',
+        400,
+        'a staff or step-up scope is minted only per browser session'
+      )
     : null;
 }
 

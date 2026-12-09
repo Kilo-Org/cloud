@@ -233,8 +233,9 @@ environmentGrants:
       # only after the admin console's passkey step-up, and admitted by UTS for this workload in
       # production alone.
       - uts:keys.revoke-kid
-      # The credential-recovery clear (`POST /internal/recovery/clear`, 0051): the same staff
-      # action shape, clearing one account's quarantine after a refused authority sync.
+      # The credential-recovery clear (`POST /internal/recovery/clear`, 0051): a staff action that
+      # clears one account's quarantine after a refused authority sync; Web binds its own
+      # target-bound step-up before it mints the operator's token.
       - uts:recovery.clear
       - uts:browser-sessions.end
       # The D206 Web authority lifecycle writer and its readiness check: one

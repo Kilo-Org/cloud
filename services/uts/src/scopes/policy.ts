@@ -46,13 +46,16 @@ export function clientScopeRefusal(
 }
 
 /**
- * Whether any of `scopes` needs a passkey step-up (`stepUp`, design 5.3). A web BFF session mints
- * such a scope only through `POST /account/browser-sessions/token`, which checks the session's
- * passkey; `/authorize`, the code exchange and the legacy bridge refuse it for `kilo-web`
- * (`uts.scopes_need_step_up` mirrors this in the identity store).
+ * Whether any of `scopes` is minted only from a live browser session (design 5.3): a scope behind
+ * a passkey step-up, or a staff-only scope such as the credential-recovery clear. A web BFF
+ * session mints such a scope only through `POST /account/browser-sessions/token`; `/authorize`,
+ * the `kilo-web` code exchange and the legacy bridge refuse it.
  */
-export function needsStepUp(scopes: readonly string[], registry: ScopeRegistry): boolean {
-  return scopes.some(scope => registry(scope)?.stepUp === true);
+export function needsPerSessionMint(scopes: readonly string[], registry: ScopeRegistry): boolean {
+  return scopes.some(scope => {
+    const entry = registry(scope);
+    return entry?.stepUp === true || entry?.subjects.kind === 'staff';
+  });
 }
 
 /**

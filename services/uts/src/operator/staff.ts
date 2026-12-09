@@ -1,22 +1,35 @@
+import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { bearerTokenKid, checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
-import { readStaffStepUp } from '../keys/revoke-store';
+import { readStaffSession, type StaffSession } from '../keys/revoke-store';
 import { jsonResponse } from '../responses';
 
 /**
  * The approving operator's credential, as the two staff routes read it: the route's own scope, the
- * staff account list, and a live browser session whose passkey step-up is still fresh.
+ * staff account list, and a live browser session, plus a fresh passkey step-up on it when the
+ * scope's registry entry requires one.
  */
 export type StaffCheck =
   | { status: 'ok'; accountId: string; sessionId: string }
   | { status: 'missing' | 'invalid' | 'not_staff' | 'step_up_required' | 'unavailable' };
 
 /**
+ * Whether a staff route re-reads a fresh passkey step-up on the operator's browser session: the
+ * scope registry's own answer. The emergency key removal requires it; the credential-recovery
+ * clear does not, because the Web action binds its own target-bound passkey step-up to the
+ * account before it mints the operator's token.
+ */
+export function staffStepUpRequired(scope: string): boolean {
+  return utsScopeEntry(scope)?.stepUp === true;
+}
+
+/**
  * One staff admission, shared by every route that takes two credentials: the STS workload token
  * proves the admin console asked, and this proves a named staff account approved from its own live
  * browser session. It re-reads the session on the primary identity store, so a session the operator
- * ended or a step-up that aged out is refused here even if the token is still valid.
+ * ended, or a step-up that aged out where the scope requires one, is refused here even if the token
+ * is still valid.
  */
 export function staffAdmission(params: {
   config: UtsConfig;
@@ -27,6 +40,7 @@ export function staffAdmission(params: {
   /** The route's one scope, which the operator's own token must carry. */
   scope: string;
 }): (authorization: string | null) => Promise<StaffCheck> {
+  const requireStepUp = staffStepUpRequired(params.scope);
   return async authorization => {
     const check = await checkAccountBearer(
       authorization,
@@ -41,18 +55,18 @@ export function staffAdmission(params: {
     if (!params.config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
     const kid = bearerTokenKid(authorization);
     if (kid === null) return { status: 'invalid' };
-    let stepUp;
+    let session: StaffSession | null;
     try {
-      stepUp = await withIdentityStore(
+      session = await withIdentityStore(
         params.connectionString,
         params.context,
-        store => readStaffStepUp(store, check.caller.grantId, kid),
+        store => readStaffSession(store, check.caller.grantId, kid, { requireStepUp }),
         { connectionTimeoutMillis: 5_000 }
       );
     } catch {
       return { status: 'unavailable' };
     }
-    if (stepUp === null || stepUp.accountId !== check.caller.accountId) {
+    if (session === null || session.accountId !== check.caller.accountId) {
       return { status: 'invalid' };
     }
     return {

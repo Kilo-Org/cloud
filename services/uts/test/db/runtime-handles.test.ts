@@ -10,7 +10,10 @@ import {
 import { identityStoreSandboxGrants } from '../../src/sandbox/store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { insertAccount, randomHash, TestDatabase } from './harness';
-import { mirrorAuthorityPorts } from './sso-stub';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -49,7 +52,7 @@ async function grant() {
   } satisfies RuntimeHandleBinding;
   const issued = await identityStoreSandboxGrants(
     new IdentityStore(app),
-    mirrorAuthorityPorts(owner)
+    authorityFixture.ports
   ).issue({
     accountId,
     orgId: null,
@@ -79,7 +82,7 @@ describe('UTS runtime handles', () => {
 
   async function verify(hash: Buffer, expiryOnly = false) {
     return new IdentityStore(app).drizzle(db =>
-      verifyRuntimeHandle(db, mirrorAuthorityPorts(owner), hash, expiryOnly)
+      verifyRuntimeHandle(db, authorityFixture.ports, hash, expiryOnly)
     );
   }
 
@@ -125,7 +128,7 @@ describe('UTS runtime handles', () => {
     expect(await verify(firstHash)).toBeNull();
     expect((await issue(binding, randomHash(), firstHash)).rows).toEqual([]);
 
-    await identityStoreSandboxGrants(new IdentityStore(app), mirrorAuthorityPorts(owner)).end({
+    await identityStoreSandboxGrants(new IdentityStore(app), authorityFixture.ports).end({
       environment: 'development',
       sessionId: binding.sandboxSessionKey,
       authorizationId: binding.authorizationId,
@@ -172,11 +175,7 @@ describe('UTS runtime handles', () => {
   it('rejects a handle revoked while the live authority read was in flight', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const iat = Math.floor(Date.now() / 1000);
     const sessionId = `agent_${randomUUID()}`;
     const binding = {
@@ -200,7 +199,7 @@ describe('UTS runtime handles', () => {
     } satisfies RuntimeHandleBinding;
     const issuedGrant = await identityStoreSandboxGrants(
       new IdentityStore(app),
-      mirrorAuthorityPorts(owner)
+      authorityFixture.ports
     ).issue({
       accountId,
       orgId,
@@ -220,7 +219,7 @@ describe('UTS runtime handles', () => {
         issueRuntimeHandle(tx, 'development', hash, null, binding, null)
       )
     ).not.toBeNull();
-    const base = mirrorAuthorityPorts(owner);
+    const base = authorityFixture.ports;
     const ports: AuthorityPorts = {
       // The revocation lands while the authority read is in flight; the final local check runs
       // after it, so the handle cannot verify on an answer read before the revocation.
@@ -265,6 +264,6 @@ it('refuses direct rebinding to another runtime or a backward fence without inva
     ).rejects.toMatchObject({ code: '23514', constraint });
   }
   expect(
-    await store.drizzle(db => verifyRuntimeHandle(db, mirrorAuthorityPorts(owner), hash, false))
+    await store.drizzle(db => verifyRuntimeHandle(db, authorityFixture.ports, hash, false))
   ).toEqual(issued?.claims);
 });

@@ -20,8 +20,9 @@ import type { ClearCredentialRecoveryOutcome } from './store';
  * - an STS service token for `uts:recovery.clear` from the `web` workload, which proves the admin
  *   console asked;
  * - the approving operator's own UTS access token for the same scope, minted from their live
- *   browser session after a passkey step-up, which proves a named staff account approved. The
- *   route checks the account against the staff list and re-reads the session's passkey freshness.
+ *   browser session after the Web guard's target-bound passkey step-up, which proves a named staff
+ *   account approved. The route checks the account against the staff list and re-reads that
+ *   session: live, active, and unrevoked, but not a second passkey ceremony.
  *
  * The identity store writes the receipt, the audit row, the account's `unblocked_account` feed
  * entry and the account update in one transaction; the feed then publishes the entry. A store that
@@ -35,7 +36,7 @@ import type { ClearCredentialRecoveryOutcome } from './store';
 export type ClearRecoveryDeps = {
   /** The STS check of the route's one scope (src/subjects/service-tokens.ts). */
   callers: ServiceTokenVerifier;
-  /** The approving operator's token: signature, scope, staff list and live passkey step-up. */
+  /** The approving operator's token: signature, scope, staff list and live browser session. */
   staff: (authorization: string | null) => Promise<StaffCheck>;
   /** The identity-store write, one transaction; null while the operator store is unbound. */
   record:

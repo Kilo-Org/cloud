@@ -18,8 +18,9 @@ import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
  * Neither credential alone can clear a quarantine: this call carries the `web` workload's STS
  * service token for `uts:recovery.clear` in `Authorization`, which proves the admin console asked,
  * and the approving operator's own UTS access token for the same scope in
- * `X-Uts-Staff-Authorization`, minted from their live browser session after a passkey step-up,
- * which proves a named staff account approved.
+ * `X-Uts-Staff-Authorization`, minted from their live browser session, which the Web guard bound
+ * to the exact account with a target-bound passkey step-up, and which proves a named staff account
+ * approved.
  *
  * The body is the route's exact contract (`ClearCredentialRecoveryRequestSchema`): the account and
  * the app's own authority version for it. The operator's free-text reason stays in the Web admin

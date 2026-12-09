@@ -17,21 +17,30 @@ import type { KidRemoval } from './lifecycle';
  */
 export const KID_REVOCATION_MIN_LIFETIME_MS = UTS_SIGNER_KEYS_HOLD_MS + 5_000;
 
-/** A live browser session's step-up, as the removal route needs it. */
-export type StaffStepUp = { accountId: string };
+/** The live browser session both staff routes read, as they need it. */
+export type StaffSession = { accountId: string };
 
 /**
  * The approving operator's browser session, read like `liveWebSession`: by its id, active and
- * unexpired, its account active and not revoked since the handle was issued, signed in with a
- * passkey within the last 10 minutes (design 5.7, 5.14). The key that signed the operator's own
- * token must not be revoked either: a compromised signing key cannot authorize removing another.
- * `null` when no session satisfies every check.
+ * unexpired, its account active and not revoked since the handle was issued. The key that signed
+ * the operator's own token must not be revoked either: a compromised signing key cannot authorize
+ * removing another. With `requireStepUp`, it also needs a passkey sign-in within the last 10
+ * minutes (design 5.7, 5.14); the credential-recovery clear does not, because the Web action it
+ * runs from binds a target-bound passkey step-up before it mints the operator's token. `null`
+ * when no session satisfies every check.
  */
-export async function readStaffStepUp(
+export async function readStaffSession(
   store: IdentityStore,
   sessionId: string,
-  kid: string
-): Promise<StaffStepUp | null> {
+  kid: string,
+  options: { requireStepUp: boolean }
+): Promise<StaffSession | null> {
+  const stepUpConditions = options.requireStepUp
+    ? [
+        sql`${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]`,
+        sql`${browserSessions.handleAuthTime} > now() - interval '10 minutes'`,
+      ]
+    : [];
   const [row] = await store.drizzle(db =>
     db
       .select({ accountId: browserSessions.accountId })
@@ -44,15 +53,14 @@ export async function readStaffStepUp(
           sql`${browserSessions.idleExpiresAt} > now()`,
           sql`${browserSessions.expiresAt} > now()`,
           eq(accounts.status, 'active'),
-          sql`${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]`,
-          sql`${browserSessions.handleAuthTime} > now() - interval '10 minutes'`,
           subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt),
           notExists(
             db
               .select({ id: revocations.id })
               .from(revocations)
               .where(and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, kid)))
-          )
+          ),
+          ...stepUpConditions
         )
       )
       .limit(1)

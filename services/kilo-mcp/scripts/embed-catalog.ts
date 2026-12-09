@@ -12,6 +12,11 @@
  * never the index: listing the whole production index times out, and a history
  * union means one failed run cannot strand a vector.
  *
+ * A freshly minted deploy token can answer HTTP 401 with Cloudflare error code
+ * 10000 for a moment while the token propagates across Cloudflare nodes.
+ * cfRequest retries only that response (bounded by AUTH_RETRY_TIMEOUT_MS) and
+ * fails every other error on its first attempt.
+ *
  * Subcommands:
  *   (none)|upsert  embed + upsert every catalog row, then prune the ids the
  *                  current catalog no longer has
@@ -51,6 +56,24 @@ export const EMBED_BATCH_SIZE = 64;
 /** Ids per delete_by_ids request. */
 export const PRUNE_BATCH_SIZE = 100;
 
+/**
+ * Budget for retrying a freshly minted deploy token that a Cloudflare node has
+ * not propagated yet: such a node answers 401 with error code 10000 for a few
+ * hundred milliseconds after the token verifies on another node.
+ */
+export const AUTH_RETRY_TIMEOUT_MS = 30_000;
+
+/** Delay between auth-propagation retries; the last wait is clamped to the budget. */
+export const AUTH_RETRY_DELAY_MS = 1_000;
+
+/** Injectable clock and sleep, so the retry timing is deterministic in tests. */
+export type AuthRetryOptions = {
+  timeoutMs?: number;
+  delayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+};
+
 /** One upsert record: vector id = procedure path, values = embedding, metadata. */
 type UpsertRecord = {
   id: string;
@@ -77,6 +100,8 @@ type EmbedOptions = EmbedEnv & {
   catalog: Catalog;
   fetchImpl?: FetchLike;
   log?: (message: string) => void;
+  /** Retry timing for a not-yet-propagated token; defaults to AUTH_RETRY_* below. */
+  authRetry?: AuthRetryOptions;
 };
 
 /** Cloudflare REST envelope: `{success, errors, messages, result}`. */
@@ -90,49 +115,104 @@ function defaultFetch(): FetchLike {
   return (url, init) => fetch(url, init);
 }
 
+/** Wait by real time; tests inject their own sleep over a fake clock. */
+function defaultSleep(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
+
+/** Render the Cloudflare error list as one `code N: message` detail string. */
+function errorDetail(body: CfEnvelope): string {
+  return (body.errors ?? [])
+    .map(({ code, message }) =>
+      code === undefined ? (message ?? '') : `code ${code}${message ? `: ${message}` : ''}`
+    )
+    .filter(Boolean)
+    .join('; ');
+}
+
+/**
+ * True only for a token that is still propagating: the answering node has not
+ * seen the freshly minted token yet, so it reports HTTP 401 with code 10000.
+ * A 403, another code, or any other status is a real authorization failure and
+ * is never retried.
+ */
+function isPropagatingAuthError(status: number, body: CfEnvelope): boolean {
+  return status === 401 && (body.errors ?? []).some(error => error.code === 10000);
+}
+
 async function cfRequest(
+  options: EmbedOptions,
   fetchImpl: FetchLike,
-  env: EmbedEnv,
   path: string,
   init?: { method?: string; headers?: Record<string, string>; body?: string }
 ): Promise<unknown> {
-  const response = await fetchImpl(`${API_ROOT}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
-      'Content-Type': 'application/json',
-      ...init?.headers,
-    },
-  });
-  let body: CfEnvelope = {};
-  try {
-    body = (await response.json()) as CfEnvelope;
-  } catch {
-    // A non-JSON body is reported through the status check below.
+  const retry = options.authRetry ?? {};
+  const timeoutMs = retry.timeoutMs ?? AUTH_RETRY_TIMEOUT_MS;
+  const delayMs = retry.delayMs ?? AUTH_RETRY_DELAY_MS;
+  // Validate the timing before any request: a bad budget would otherwise
+  // surface as a confusing error after Cloudflare has already been called.
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw new RangeError(`authRetry.timeoutMs must be a finite number >= 0; got ${timeoutMs}`);
   }
-  if (!response.ok || body.success === false) {
-    const detail = (body.errors ?? [])
-      .map(({ code, message }) =>
-        code === undefined ? (message ?? '') : `code ${code}${message ? `: ${message}` : ''}`
-      )
-      .filter(Boolean)
-      .join('; ');
-    throw new CfApiError(
-      `Cloudflare API ${init?.method ?? 'GET'} ${path} failed (HTTP ${response.status}): ${detail || 'no error detail'}`,
-      response.status
-    );
+  if (!Number.isFinite(delayMs) || delayMs <= 0) {
+    throw new RangeError(`authRetry.delayMs must be a finite number > 0; got ${delayMs}`);
   }
-  return body.result;
+  const sleep = retry.sleep ?? defaultSleep;
+  // A monotonic clock: a wall-clock jump (NTP, leap second) must not shrink or
+  // extend the retry budget.
+  const now = retry.now ?? (() => performance.now());
+  const startedAt = now();
+  // One attempt per iteration: a propagating 401 sleeps while the budget holds
+  // and loops, and every other failure, or a spent budget, throws.
+  for (;;) {
+    const response = await fetchImpl(`${API_ROOT}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${options.CLOUDFLARE_API_TOKEN}`,
+        'Content-Type': 'application/json',
+        ...init?.headers,
+      },
+    });
+    let body: CfEnvelope = {};
+    try {
+      body = (await response.json()) as CfEnvelope;
+    } catch {
+      // A non-JSON body is reported through the status check below.
+    }
+    if (!response.ok || body.success === false) {
+      const apiError = new CfApiError(
+        `Cloudflare API ${init?.method ?? 'GET'} ${path} failed (HTTP ${response.status}): ${errorDetail(body) || 'no error detail'}`,
+        response.status
+      );
+      const elapsed = now() - startedAt;
+      if (isPropagatingAuthError(response.status, body) && timeoutMs > 0 && elapsed < timeoutMs) {
+        const waitMs = Math.min(delayMs, timeoutMs - elapsed);
+        options.log?.(
+          `  Cloudflare API 401 (code 10000) on ${init?.method ?? 'GET'} ${path}: the token is not propagated yet; retrying in ${waitMs}ms`
+        );
+        await sleep(waitMs);
+        // The sleep can overshoot the deadline; never send another request on
+        // a budget that is already spent.
+        if (now() - startedAt > timeoutMs) throw apiError;
+      } else {
+        throw apiError;
+      }
+    } else {
+      return body.result;
+    }
+  }
 }
 
 /** Like cfRequest but maps HTTP 404 to null (index lookups). */
 async function cfRequestOptional(
+  options: EmbedOptions,
   fetchImpl: FetchLike,
-  env: EmbedEnv,
   path: string
 ): Promise<unknown> {
   try {
-    return await cfRequest(fetchImpl, env, path);
+    return await cfRequest(options, fetchImpl, path);
   } catch (error) {
     if (error instanceof CfApiError && error.status === 404) return null;
     throw error;
@@ -162,8 +242,8 @@ export async function ensureIndex(
   const indexName = options.VECTORIZE_INDEX_NAME;
 
   const existing = await cfRequestOptional(
-    fetchImpl,
     options,
+    fetchImpl,
     `/accounts/${options.CLOUDFLARE_ACCOUNT_ID}/vectorize/v2/indexes/${indexName}`
   );
   if (existing !== null) {
@@ -171,8 +251,8 @@ export async function ensureIndex(
     return { created: false, indexName };
   }
   await cfRequest(
-    fetchImpl,
     options,
+    fetchImpl,
     `/accounts/${options.CLOUDFLARE_ACCOUNT_ID}/vectorize/v2/indexes`,
     {
       method: 'POST',
@@ -207,8 +287,8 @@ export async function embedAndUpsert(options: EmbedOptions): Promise<{ vectors: 
   for (let start = 0; start < rows.length; start += EMBED_BATCH_SIZE) {
     const batch = rows.slice(start, start + EMBED_BATCH_SIZE);
     const result = (await cfRequest(
-      fetchImpl,
       options,
+      fetchImpl,
       `/accounts/${options.CLOUDFLARE_ACCOUNT_ID}/ai/run/${EMBEDDING_MODEL}`,
       { method: 'POST', body: JSON.stringify({ text: batch.map(row => row.searchBlob) }) }
     )) as { data?: number[][] };
@@ -228,8 +308,8 @@ export async function embedAndUpsert(options: EmbedOptions): Promise<{ vectors: 
     // Vectorize v2 upsert accepts NDJSON (one record per line).
     const ndjson = records.map(record => JSON.stringify(record)).join('\n');
     const upsert = (await cfRequest(
-      fetchImpl,
       options,
+      fetchImpl,
       `/accounts/${options.CLOUDFLARE_ACCOUNT_ID}/vectorize/v2/indexes/${options.VECTORIZE_INDEX_NAME}/upsert`,
       { method: 'POST', headers: { 'Content-Type': 'application/x-ndjson' }, body: ndjson }
     )) as { count?: number };
@@ -286,8 +366,8 @@ export async function pruneRemovedPaths(
   for (let start = 0; start < removed.length; start += PRUNE_BATCH_SIZE) {
     const batch = removed.slice(start, start + PRUNE_BATCH_SIZE);
     await cfRequest(
-      fetchImpl,
       options,
+      fetchImpl,
       `/accounts/${options.CLOUDFLARE_ACCOUNT_ID}/vectorize/v2/indexes/${options.VECTORIZE_INDEX_NAME}/delete_by_ids`,
       { method: 'POST', body: JSON.stringify({ ids: batch }) }
     );

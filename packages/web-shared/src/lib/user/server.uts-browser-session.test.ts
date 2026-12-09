@@ -745,7 +745,7 @@ describe('account and SSO policy', () => {
     expect(result.ssoSourceOrganizationId).toBe(organization.id);
   });
 
-  test('a stepped-up SSO session omits authenticatedAt', async () => {
+  test('marks stepped-up sessions without hiding authenticatedAt', async () => {
     const owner = await insertTestUser();
     const domain = `sso-${randomUUID().slice(0, 8)}.example`;
     const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
@@ -766,6 +766,7 @@ describe('account and SSO policy', () => {
     const fresh = await getUserFromAuth({ adminOnly: false });
     expect(fresh.user?.id).toBe(member.id);
     expect(fresh.authenticatedAt).toBe(signedInAt);
+    expect(fresh.authTimeFromStepUp).toBe(false);
     expect(fresh.ssoSourceOrganizationId).toBe(organization.id);
 
     // In-place passkey step-up on a recently issued handle (`issued_at` 60s old, `auth_time` now).
@@ -774,7 +775,8 @@ describe('account and SSO policy', () => {
     resetBrowserSessionReadCacheForTest();
     const inPlace = await getUserFromAuth({ adminOnly: false });
     expect(inPlace.user?.id).toBe(member.id);
-    expect(inPlace.authenticatedAt).toBeUndefined();
+    expect(inPlace.authenticatedAt).toBe(signedInAt);
+    expect(inPlace.authTimeFromStepUp).toBe(true);
     expect(inPlace.ssoSourceOrganizationId).toBe(organization.id);
 
     // Passkey step-up folded at code exchange (`auth_time === issued_at`, `amr` includes passkey).
@@ -784,10 +786,11 @@ describe('account and SSO policy', () => {
     resetBrowserSessionReadCacheForTest();
     const folded = await getUserFromAuth({ adminOnly: false });
     expect(folded.user?.id).toBe(member.id);
-    expect(folded.authenticatedAt).toBeUndefined();
+    expect(folded.authenticatedAt).toBe(issuedAt);
+    expect(folded.authTimeFromStepUp).toBe(true);
     expect(folded.ssoSourceOrganizationId).toBe(organization.id);
 
-    // Direct passkey sign-in without a second method keeps `authenticatedAt`.
+    // Direct passkey sign-in without a second method is not marked as a step-up.
     const passkeyUser = await insertTestUser();
     requestWith(await signInThroughUts(passkeyUser, { amr: ['passkey'] }));
     const passkeySession = [...uts.sessions.values()].find(item => item.subject === passkeyUser.id);
@@ -795,6 +798,7 @@ describe('account and SSO policy', () => {
     const directPasskey = await getUserFromAuth({ adminOnly: false });
     expect(directPasskey.user?.id).toBe(passkeyUser.id);
     expect(directPasskey.authenticatedAt).toBe(passkeySession.auth_time);
+    expect(directPasskey.authTimeFromStepUp).toBe(false);
   });
 });
 

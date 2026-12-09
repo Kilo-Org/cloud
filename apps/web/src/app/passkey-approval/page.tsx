@@ -204,6 +204,7 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
               userId: auth.user.id,
               email: auth.user.google_user_email,
               authenticatedAt: auth.authenticatedAt,
+              authTimeFromStepUp: auth.authTimeFromStepUp,
               ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
             }
           : null,

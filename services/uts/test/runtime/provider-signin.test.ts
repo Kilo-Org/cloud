@@ -772,9 +772,11 @@ describe('provider routes', () => {
         },
       })
     );
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain('Your organization requires single sign-on.');
+    // The proven address is filled in: one click continues at the organization.
+    expect(html).toContain('action="/signin/sso/start"');
+    expect(html).toContain('value="member@sso.example.test"');
     expect(html).not.toContain('already exists');
     expect(html).toContain('href="/device"');
     expect(calls).toEqual([]);

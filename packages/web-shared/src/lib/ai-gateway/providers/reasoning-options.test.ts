@@ -4,6 +4,7 @@ import {
   getFallbackReasoningOptions,
   REASONING_TOGGLE,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
+import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 
 describe('getFallbackReasoningOptions', () => {
   test.each([
@@ -26,7 +27,7 @@ describe('getFallbackReasoningOptions', () => {
     ['xai/grok-4.5', ['low', 'medium', 'high']],
     ['moonshotai/kimi-k3', ['low', 'high', 'max']],
     ['inception/mercury-2', ['none', 'low', 'medium', 'high']],
-    ['meta/muse-1', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']],
+    ['meta/muse-1', ['minimal', 'low', 'medium', 'high', 'xhigh']],
     ['nvidia/nemotron-3-super-120b-a12b:free', ['none', 'medium', 'high']],
     ['openai/gpt-5.6-sol', ['none', 'low', 'medium', 'high', 'xhigh', 'max']],
     ['qwen/qwen3.8', ['minimal', 'low', 'medium', 'high', 'xhigh']],
@@ -34,6 +35,24 @@ describe('getFallbackReasoningOptions', () => {
   ])('lists %s efforts from least to most intensive', (model, values) => {
     expect(getFallbackReasoningOptions(model)).toEqual([{ type: 'effort', values }]);
   });
+
+  test.each(['meta/muse-ember-1.1:free', 'meta/muse-spark-1.3', 'meta/muse-wonder'])(
+    'offers no way to disable mandatory reasoning for %s',
+    model => {
+      const options = getFallbackReasoningOptions(model);
+
+      expect(options).toEqual([
+        { type: 'effort', values: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+      ]);
+      expect(Object.keys(toLegacyVariants(options, 'openai') ?? {})).toEqual([
+        'minimal',
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+      ]);
+    }
+  );
 
   test('returns nothing for unknown models', () => {
     expect(getFallbackReasoningOptions('vendor/unknown')).toBeUndefined();

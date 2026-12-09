@@ -4,13 +4,17 @@ import {
   defineGatewayProvider,
   withApiKey,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { dropMuseEmberFreeReasoningDisable } from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
 
 // Routing and display metadata are synchronous; only live transports resolve the platform key.
 export const OPENROUTER = defineGatewayProvider({
   type: 'openrouter',
   apiUrl: 'https://openrouter.ai/api/v1',
   apiKey: { serverSecret: 'OPENROUTER_API_KEY' },
-  transformRequest: dropThinkingBlocksOnPrefixMismatch,
+  transformRequest(context) {
+    dropThinkingBlocksOnPrefixMismatch(context);
+    dropMuseEmberFreeReasoningDisable(context.request);
+  },
 });
 
 export function createUserOpenRouterProvider(apiKey: string): Provider {

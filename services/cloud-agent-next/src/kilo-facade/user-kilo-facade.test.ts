@@ -116,6 +116,31 @@ function mockPendingOwnershipRows(results: PendingOwnershipFixture[][]) {
   return { select, from, leftJoin, where, limit };
 }
 
+/**
+ * The facade reads root sessions from Session Sync. The fixture keeps its single fake root source by
+ * translating the new call to the ingest stub it already configures.
+ */
+vi.mock('../session-sync-root-sessions.js', () => ({
+  listHostedRootSessions: async (
+    env: Env,
+    _ctx: unknown,
+    params: {
+      userId: string;
+      limit?: number;
+      cursor?: string;
+      workspaceId?: `worktree_${string}`;
+      start?: number;
+    }
+  ) =>
+    env.SESSION_INGEST.listCloudAgentRootSessions({
+      kiloUserId: params.userId,
+      ...(params.limit === undefined ? {} : { limit: params.limit }),
+      ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
+      ...(params.workspaceId === undefined ? {} : { workspaceId: params.workspaceId }),
+      ...(params.start === undefined ? {} : { start: params.start }),
+    }),
+}));
+
 function envStub(stop?: SandboxSessionV2['stop']): Env {
   return {
     SESSION_INGEST: {

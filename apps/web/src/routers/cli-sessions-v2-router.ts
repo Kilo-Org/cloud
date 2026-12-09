@@ -94,6 +94,7 @@ import {
   projectPrivateWorktreePaths,
   projectKnownCloudAgentPath,
   getSessionMessagesPageInputSchema,
+  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   type SessionDiffRead,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
@@ -168,6 +169,17 @@ import {
   withControlPlaneReadBudget,
   controlPlaneReadBudgetMs,
 } from '@/lib/control-plane-read-budget';
+import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
+import {
+  hostedSummariesConfigured,
+  logHostedSummaryFallback,
+} from '@/lib/cloud-agent/session-sync-summaries';
+import {
+  readHostedSessionCandidates,
+  readHostedSessionRow,
+  type HostedSessionCandidate,
+} from '@/lib/cloud-agent/hosted-session-rows';
+import { mergeOrderedSessionPages } from '@/lib/cloud-agent/session-list-merge';
 import {
   isSessionNotFoundError,
   isTransientRuntimeError,
@@ -637,6 +649,15 @@ async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTena
     )
     .limit(1);
 
+  // A hosted session that Session Sync owns and the retired row no longer carries. Access is
+  // decided by the same tenant check as an owned row, and only a summary in the caller's own
+  // tenant index can resolve at all.
+  if (!session && hostedSummariesConfigured()) {
+    const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId });
+    if (hosted !== null) await assertCliSessionTenant(ctx, hosted.organizationId);
+    return hosted?.row;
+  }
+
   if (session) await assertCliSessionTenant(ctx, session.organization_id);
 
   return session;
@@ -951,6 +972,93 @@ function renameNotifyFailure(error: unknown): {
     report: skipped,
     tags: { credential_stage: failure.stage, credential_reason: failure.reason },
   };
+}
+
+/**
+ * A hosted session in the row shape the message list already returns, so `projectAssociatedPr`
+ * and every client stay unchanged. Columns the retired session row owned and Session Sync does not
+ * carry are null: cost, the verified PR link and the public share id.
+ */
+function hostedSessionRow(candidate: HostedSessionCandidate) {
+  const summary = candidate.summary;
+  return {
+    session_id: summary.sessionID,
+    title: summary.title,
+    cloud_agent_session_id: summary.cloudAgentSessionId,
+    cloud_agent_worktree_id: candidate.worktreeId,
+    parent_session_id: null,
+    organization_id: summary.tenant.type === 'organization' ? summary.tenant.id : null,
+    created_on_platform: summary.createdOnPlatform ?? 'unknown',
+    git_url: candidate.gitUrl,
+    git_branch: candidate.gitBranch,
+    status: summary.status,
+    status_updated_at:
+      summary.statusUpdatedAt === null ? null : new Date(summary.statusUpdatedAt).toISOString(),
+    created_at: new Date(summary.createdAt).toISOString(),
+    updated_at: new Date(summary.updatedAt).toISOString(),
+    last_activity_at: new Date(summary.lastActivityAt).toISOString(),
+    version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+    latest_run_status: candidate.run?.latestRunStatus ?? null,
+    latest_run_failure_kind: candidate.run?.latestRunFailureKind ?? null,
+    latest_run_terminal_at: candidate.run?.latestRunTerminalAt ?? null,
+    pr_url: candidate.pr?.prUrl ?? null,
+    pr_number: candidate.pr?.prNumber ?? null,
+    pr_state: candidate.pr?.prState ?? null,
+    pr_title: candidate.pr?.prTitle ?? null,
+    pr_head_sha: candidate.pr?.prHeadSha ?? null,
+    pr_observations: candidate.pr?.prObservations ?? null,
+    pr_last_synced_at: candidate.pr?.prLastSyncedAt ?? null,
+    pr_review_decision: candidate.pr?.prReviewDecision ?? null,
+    review_decision_pending: candidate.pr?.reviewDecisionPending ?? null,
+    pr_base_ref: candidate.pr?.prBaseRef ?? null,
+    stack_number: candidate.pr?.stackNumber ?? null,
+    stack_position: candidate.pr?.stackPosition ?? null,
+    stack_size: candidate.pr?.stackSize ?? null,
+    pr_from_workspace: candidate.pr !== null,
+    session_pr_platform: null,
+    session_pr_url: null,
+    session_pr_number: null,
+    session_pr_head_ref: null,
+    session_pr_head_sha: null,
+    session_pr_verified_at: null,
+    total_cost_microdollars: null as number | null,
+  };
+}
+
+function createdOnPlatformMatches(
+  platform: string | null,
+  filter: string | string[] | undefined
+): boolean {
+  if (filter === undefined) return true;
+  const platforms = Array.isArray(filter) ? filter : [filter];
+  if (platform === null) return false;
+  const concrete = platforms.filter(value => value !== 'other');
+  if (concrete.includes(platform)) return true;
+  return platforms.includes('other') && !(KNOWN_PLATFORMS as readonly string[]).includes(platform);
+}
+
+function hostedOrderValue(
+  candidate: HostedSessionCandidate,
+  orderBy: 'created_at' | 'updated_at' | 'activity'
+): string {
+  const summary = candidate.summary;
+  if (orderBy === 'created_at') return new Date(summary.createdAt).toISOString();
+  if (orderBy === 'updated_at') return new Date(summary.updatedAt).toISOString();
+  return new Date(summary.lastActivityAt).toISOString();
+}
+
+function rowOrderValue(
+  row: { created_at: string; updated_at: string; last_activity_at: string | null },
+  orderBy: 'created_at' | 'updated_at' | 'activity'
+): string {
+  const value =
+    orderBy === 'created_at'
+      ? row.created_at
+      : orderBy === 'updated_at'
+        ? row.updated_at
+        : (row.last_activity_at ?? row.created_at);
+  // PostgreSQL hands back its own timestamp text; the procedure contract is ISO 8601.
+  return new Date(value).toISOString();
 }
 
 /**
@@ -1486,8 +1594,27 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
 
       const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
+      const hostedScope = { userId: ctx.user.id, organizationId: organizationId ?? null };
+      const hostedAvailable =
+        hostedSummariesConfigured() &&
+        !sharedOnly &&
+        (version === undefined || version === CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2);
+      // Session Sync is authoritative for hosted sessions whenever it answers; the legacy arm then
+      // lists only the local CLI rows, so a hosted session is never counted twice.
+      const hosted = hostedAvailable
+        ? await readHostedSessionCandidates(db, {
+            ...hostedScope,
+            limit: SESSION_SYNC_LIST_MAX_LIMIT,
+          })
+        : null;
+      if (hostedAvailable && hosted !== null && !hosted.ok) {
+        logHostedSummaryFallback('session_list', hostedScope);
+      }
+      if (hosted?.ok === true) {
+        whereConditions.push(isNull(cli_sessions_v2.cloud_agent_session_id));
+      }
 
-      const rawResults = await db
+      const pgResults = await db
         .select(commonSessionFieldsWithPr)
         .from(cli_sessions_v2)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
@@ -1495,10 +1622,47 @@ export const cliSessionsV2Router = createTRPCRouter({
         .orderBy(desc(orderColumn))
         .limit(effectiveLimit + 1);
 
+      const hostedRows =
+        hosted?.ok === true
+          ? hosted.candidates
+              .filter(candidate => {
+                const summary = candidate.summary;
+                if (input.standaloneOnly && candidate.worktreeId !== null) return false;
+                if (worktreeId !== undefined && candidate.worktreeId !== worktreeId) return false;
+                if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
+                  return false;
+                }
+                if (gitUrl !== undefined) {
+                  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
+                  if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
+                }
+                const orderValue = hostedOrderValue(candidate, orderBy);
+                if (cursor !== undefined && orderValue >= cursor) return false;
+                if (
+                  updatedSince !== undefined &&
+                  (orderBy === 'activity'
+                    ? new Date(summary.lastActivityAt).toISOString()
+                    : orderBy === 'updated_at'
+                      ? new Date(summary.updatedAt).toISOString()
+                      : new Date(summary.createdAt).toISOString()) < updatedSince
+                ) {
+                  return false;
+                }
+                return true;
+              })
+              .map(hostedSessionRow)
+          : [];
+
+      const merged = mergeOrderedSessionPages(
+        [...pgResults, ...hostedRows],
+        row => rowOrderValue(row, orderBy),
+        { offset: 0, limit: effectiveLimit }
+      );
+
       // A UTS read grant lists only. The caller-controlled refresh claims tenant rows, calls GitHub
       // and writes the results, so it needs its own authorization; it never runs under this scope.
       if (input.fetchReviewDecision && ctx.userBearerFamily !== 'uts') {
-        const hasPendingPrRows = rawResults.some(r => r.review_decision_pending === true);
+        const hasPendingPrRows = merged.page.some(r => r.review_decision_pending === true);
         after(() =>
           triggerBatchReviewDecisionFetchIfNeeded(hasPendingPrRows, {
             userId: ctx.user.id,
@@ -1507,26 +1671,13 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      const results = rawResults.map(projectAssociatedPr);
-
-      const hasMore = results.length > effectiveLimit;
-      const resultSessions = hasMore ? results.slice(0, effectiveLimit) : results;
-
-      const nextCursor =
-        resultSessions.length > 0
-          ? new Date(
-              orderBy === 'activity'
-                ? (resultSessions[resultSessions.length - 1].last_activity_at ??
-                    resultSessions[resultSessions.length - 1].created_at)
-                : orderBy === 'updated_at'
-                  ? resultSessions[resultSessions.length - 1].updated_at
-                  : resultSessions[resultSessions.length - 1].created_at
-            ).toISOString()
-          : null;
+      const resultSessions = merged.page.map(projectAssociatedPr);
+      const lastRow = merged.page.at(-1);
+      const nextCursor = lastRow === undefined ? null : rowOrderValue(lastRow, orderBy);
 
       return {
         cliSessions: resultSessions,
-        nextCursor: hasMore ? nextCursor : null,
+        nextCursor: merged.hasMore ? nextCursor : null,
       };
     }),
 
@@ -1621,31 +1772,69 @@ export const cliSessionsV2Router = createTRPCRouter({
         whereConditions.push(sql`(${sql.join(matchArms, sql` OR `)})`);
       }
 
+      const hostedScope = { userId: ctx.user.id, organizationId: organizationId ?? null };
+      const hostedAvailable = hostedSummariesConfigured() && !sharedOnly;
+      // Session Sync answers hosted matches, including a title match older than the page; the
+      // legacy arm then holds only local CLI rows. A failed read falls back to the full legacy
+      // search with a counted fallback event.
+      const hosted = hostedAvailable
+        ? await readHostedSessionCandidates(db, {
+            ...hostedScope,
+            limit: SESSION_SYNC_LIST_MAX_LIMIT,
+            ...(needle.length === 0 ? {} : { search: needle }),
+          })
+        : null;
+      if (hostedAvailable && hosted !== null && !hosted.ok) {
+        logHostedSummaryFallback('session_search', hostedScope);
+      }
+      if (hosted?.ok === true) {
+        whereConditions.push(isNull(cli_sessions_v2.cloud_agent_session_id));
+      }
+
       const baseWhere = and(...whereConditions);
 
-      // Fetch one row past the page to learn whether another page exists, the
-      // same way `list` does. The previous companion `COUNT(*)` had to walk and
-      // join every session the user owns on every keystroke — it could never
-      // stop early the way this ordered LIMIT does — and its `total` was never
-      // rendered anywhere.
+      // A merged page needs every row from both sources, so the legacy arm reads from the start
+      // and the page is sliced after the sort. Without Session Sync it keeps offset paging.
       const rawResults = await db
         .select(commonSessionFieldsWithPr)
         .from(cli_sessions_v2)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
         .where(baseWhere)
         .orderBy(desc(orderColumn))
-        .limit(limit + 1)
-        .offset(pageOffset);
+        .limit(hosted?.ok === true ? pageOffset + limit + 1 : limit + 1)
+        .offset(hosted?.ok === true ? 0 : pageOffset);
 
-      const hasMore = rawResults.length > limit;
+      const hostedRows =
+        hosted?.ok === true
+          ? hosted.candidates
+              .filter(candidate => {
+                const summary = candidate.summary;
+                if (worktreeId !== undefined && candidate.worktreeId !== worktreeId) return false;
+                if (!createdOnPlatformMatches(summary.createdOnPlatform, createdOnPlatform)) {
+                  return false;
+                }
+                if (gitUrl !== undefined) {
+                  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
+                  if (candidate.gitUrl === null || !urls.includes(candidate.gitUrl)) return false;
+                }
+                return true;
+              })
+              .map(hostedSessionRow)
+          : [];
 
-      const results = (hasMore ? rawResults.slice(0, limit) : rawResults).map(projectAssociatedPr);
+      const merged = mergeOrderedSessionPages(
+        [...rawResults, ...hostedRows],
+        row => rowOrderValue(row, orderBy),
+        { offset: hosted?.ok === true ? pageOffset : 0, limit }
+      );
+
+      const results = merged.page.map(projectAssociatedPr);
 
       return {
         results,
         limit,
         offset: pageOffset,
-        nextCursor: hasMore ? pageOffset + results.length : null,
+        nextCursor: merged.hasMore ? pageOffset + results.length : null,
       };
     }),
 
@@ -1679,11 +1868,54 @@ export const cliSessionsV2Router = createTRPCRouter({
         ORDER BY last_used_at DESC
         LIMIT 10`);
 
+      // A workspace whose chats have no legacy row still names the repository the user used. Its
+      // last edit time stands in for the retired session activity, so the lists merge cleanly.
+      const workspaceConditions: SQL[] = [
+        eq(cloud_agent_worktrees.kilo_user_id, ctx.user.id),
+        isNotNull(cloud_agent_worktrees.git_url),
+        gte(cloud_agent_worktrees.updated_at, input.updatedSince),
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        sql`jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0`,
+      ];
+      if (input.organizationId === undefined) {
+        workspaceConditions.push(
+          activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, ctx.user.id) as SQL
+        );
+      } else if (input.organizationId === null) {
+        workspaceConditions.push(isNull(cloud_agent_worktrees.organization_id));
+      } else {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+        workspaceConditions.push(eq(cloud_agent_worktrees.organization_id, input.organizationId));
+      }
+      const workspaceRepositories = await db
+        .select({
+          gitUrl: cloud_agent_worktrees.git_url,
+          lastUsedAt: sql<string>`MAX(${cloud_agent_worktrees.updated_at})`,
+        })
+        .from(cloud_agent_worktrees)
+        .where(and(...workspaceConditions))
+        .groupBy(cloud_agent_worktrees.git_url)
+        .orderBy(sql`MAX(${cloud_agent_worktrees.updated_at}) DESC`)
+        .limit(10);
+
+      const merged = new Map<string, string>();
+      const candidates = [
+        ...rows.map(row => ({ gitUrl: row.git_url, lastUsedAt: row.last_used_at })),
+        ...workspaceRepositories.flatMap(row =>
+          row.gitUrl === null ? [] : [{ gitUrl: row.gitUrl, lastUsedAt: row.lastUsedAt }]
+        ),
+      ];
+      for (const row of candidates) {
+        const current = merged.get(row.gitUrl);
+        if (current === undefined || row.lastUsedAt > current)
+          merged.set(row.gitUrl, row.lastUsedAt);
+      }
       return {
-        repositories: rows.map(row => ({
-          gitUrl: row.git_url,
-          lastUsedAt: row.last_used_at,
-        })),
+        repositories: [...merged.entries()]
+          .sort((a, b) => b[1].localeCompare(a[1]))
+          .slice(0, 10)
+          .map(([gitUrl, lastUsedAt]) => ({ gitUrl, lastUsedAt })),
       };
     }),
 
@@ -1725,6 +1957,29 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
 
+      // A hosted session is read from Session Sync first, whether or not the dual-written legacy
+      // row still exists: the cutover must not stay hidden behind that row. A local CLI session and
+      // a Session Sync outage keep the legacy row.
+      if (
+        hostedSummariesConfigured() &&
+        (session === undefined || session.cloud_agent_session_id !== null)
+      ) {
+        const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
+        if (hosted !== null) {
+          await assertCliSessionTenant(ctx, hosted.organizationId);
+          return {
+            ...hosted.row,
+            prLinkVerificationKey: getPrLinkVerificationKey(hosted.row),
+          };
+        }
+        if (session !== undefined && session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: session.organization_id,
+          });
+        }
+      }
+
       if (!session) {
         throw new TRPCError(
           sessions.length > 0
@@ -1763,6 +2018,26 @@ export const cliSessionsV2Router = createTRPCRouter({
           )
         )
         .limit(1);
+
+      // Session Sync is the identity basis for a hosted Cloud Agent session; the legacy row is
+      // the fallback a dual-write deployment still provides.
+      if (hostedSummariesConfigured()) {
+        const hosted = await readHostedSessionRow(db, ctx.user.id, {
+          cloudAgentSessionId: cloud_agent_session_id,
+        });
+        if (hosted !== null) {
+          if (hosted.organizationId) {
+            await ensureOrganizationAccess(ctx, hosted.organizationId);
+          }
+          return hosted.row;
+        }
+        if (session !== undefined) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: session.organization_id,
+          });
+        }
+      }
 
       if (!session) {
         throw new TRPCError({

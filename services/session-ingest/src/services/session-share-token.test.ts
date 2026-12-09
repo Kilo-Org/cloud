@@ -385,11 +385,13 @@ describe('session share tokens', () => {
 
   it('matches the session public_id to the token generation', async () => {
     let whereCondition: unknown;
+    let whereCalls = 0;
     const select = {
       from: vi.fn(() => select),
       leftJoin: vi.fn(() => select),
       where: vi.fn((condition: unknown) => {
-        whereCondition = condition;
+        // The legacy generation predicate is the first read; the share-table fallback follows it.
+        if (whereCalls++ === 0) whereCondition = condition;
         return select;
       }),
       limit: vi.fn(() => select),
@@ -412,6 +414,84 @@ describe('session share tokens', () => {
     expect(sql).toContain('"cli_sessions_v2"."public_id" is not null');
     expect(sql).toContain('"cli_sessions_v2"."public_id" = $2');
     expect(rendered.params).toEqual([SESSION_ID, PUBLIC_ID]);
+  });
+
+  it('resolves a hosted share through the share table without a session row', async () => {
+    const selectResult = vi
+      .fn<() => Promise<unknown[]>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          sessionId: SESSION_ID,
+          kiloUserId: 'usr_123',
+          ownerName: 'Shared owner',
+          createdAt: '2026-08-19T10:00:00.000Z',
+        },
+      ]);
+    const select = {
+      from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
+      where: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => select) } as never);
+
+    const token = await signSessionShareToken(
+      makeEnv(),
+      { sessionId: SESSION_ID, publicId: PUBLIC_ID },
+      FIXED_CLOCK
+    );
+
+    await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).resolves.toEqual({
+      sessionId: SESSION_ID,
+      publicId: PUBLIC_ID,
+      kiloUserId: 'usr_123',
+      title: null,
+      ownerName: 'Shared owner',
+      gitUrl: null,
+      gitBranch: null,
+      createdAt: '2026-08-19T10:00:00.000Z',
+      contentCutoffMs: NOW_MS,
+    });
+  });
+
+  it('stops resolving a revoked or rotated share link', async () => {
+    // Both a revoked generation and a rotated-out predecessor leave no live share row.
+    const selectResult = vi
+      .fn<() => Promise<unknown[]>>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+    let shareCondition: unknown;
+    let whereCalls = 0;
+    const select = {
+      from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
+      where: vi.fn((condition: unknown) => {
+        if (whereCalls++ === 1) shareCondition = condition;
+        return select;
+      }),
+      limit: vi.fn(() => select),
+      then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => select) } as never);
+
+    const token = await signSessionShareToken(
+      makeEnv(),
+      { sessionId: SESSION_ID, publicId: PUBLIC_ID },
+      FIXED_CLOCK
+    );
+    await expect(resolveSessionShareToken(makeEnv(), token, FIXED_CLOCK)).resolves.toBeNull();
+
+    if (!(shareCondition instanceof SQL)) {
+      throw new Error('Expected a share-table predicate');
+    }
+    const rendered = new PgDialect().sqlToQuery(shareCondition);
+    expect(rendered.sql.toLowerCase()).toContain(
+      '"shared_cloud_agent_sessions"."revoked_at" is null'
+    );
+    expect(rendered.params).toContain(PUBLIC_ID);
+    expect(rendered.params).toContain(SESSION_ID);
   });
 
   it('propagates database failures as operational errors', async () => {

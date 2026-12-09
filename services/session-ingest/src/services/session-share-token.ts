@@ -6,6 +6,7 @@ import {
   kilocode_users,
   organization_memberships,
   organizations,
+  shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import {
   getSessionShareExpiresAt,
@@ -251,8 +252,41 @@ export async function resolveSessionShareToken(
     )
     .limit(1);
 
-  const row = rows[0];
   const contentCutoffMs =
     payload.version === 1 || payload.include_new_messages ? null : payload.shared_at;
-  return row ? { ...row, publicId: payload.jti, contentCutoffMs } : null;
+  const row = rows[0];
+  if (row) return { ...row, publicId: payload.jti, contentCutoffMs };
+
+  // A hosted session shared without a legacy row resolves through the share table. The row is the
+  // generation authority: a rotated predecessor is revoked and a revoked link has no live row.
+  const [shared] = await db
+    .select({
+      sessionId: shared_cloud_agent_sessions.session_id,
+      kiloUserId: shared_cloud_agent_sessions.kilo_user_id,
+      ownerName: kilocode_users.google_user_name,
+      createdAt: shared_cloud_agent_sessions.created_at,
+    })
+    .from(shared_cloud_agent_sessions)
+    .leftJoin(kilocode_users, eq(shared_cloud_agent_sessions.kilo_user_id, kilocode_users.id))
+    .where(
+      and(
+        eq(shared_cloud_agent_sessions.public_id, payload.jti),
+        eq(shared_cloud_agent_sessions.session_id, payload.sub),
+        isNull(shared_cloud_agent_sessions.revoked_at),
+        payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
+          ? isNull(shared_cloud_agent_sessions.organization_id)
+          : personalOrInheritedOrganizationCondition(shared_cloud_agent_sessions.organization_id)
+      )
+    )
+    .limit(1);
+  return shared
+    ? {
+        ...shared,
+        title: null,
+        gitUrl: null,
+        gitBranch: null,
+        publicId: payload.jti,
+        contentCutoffMs,
+      }
+    : null;
 }

@@ -6,6 +6,7 @@ import {
 import { z } from 'zod';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
+import { listHostedRootSessions } from '../../session-sync-root-sessions.js';
 
 export const listHostedSessionsInput = z
   .object({
@@ -47,11 +48,19 @@ export const listHostedSessions = protectedProcedure
   .input(listHostedSessionsInput)
   .output(listHostedSessionsOutput)
   .query(async ({ input, ctx }) => {
+    // An organization-bound credential lists only that organization's roots. A caller with no
+    // hosted tenant, or a personal one, stays in its personal index: this endpoint has no
+    // organization selector, so the narrower tenant is the correct one.
     const tenant = effectiveHostedTenant(ctx);
-    const params = { kiloUserId: ctx.userId, limit: input.limit, cursor: input.cursor };
-    const page = tenant
-      ? await ctx.env.SESSION_INGEST.listTenantCloudAgentRootSessions(tenant.organizationId, params)
-      : await ctx.env.SESSION_INGEST.listCloudAgentRootSessions(params);
+    const page = await listHostedRootSessions(ctx.env, undefined, {
+      userId: ctx.userId,
+      organizationId: tenant?.organizationId ?? null,
+      limit: input.limit,
+      cursor: input.cursor,
+    });
+    if (page === null) {
+      throw new Error('Session Sync summaries are unavailable');
+    }
     return {
       items: page.items.map(item => ({ ...item, userId: ctx.userId })),
       nextCursor: page.nextCursor,

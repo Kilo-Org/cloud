@@ -907,7 +907,18 @@ export async function canDestroyWorktreeSandbox(
       )
       .map(item => item.worktree_id)
   );
-  const roots = await db
+  // A workspace chat's identity is its workspace manifest entry. A standalone chat (no workspace)
+  // is not in any manifest, so its retired row remains its only identity and must stay in this
+  // safety check: dropping it could destroy a sandbox another live chat is using.
+  const manifestRoots = worktrees.flatMap(item =>
+    readWorktreeSessionManifest(item.session_manifest).entries.map(entry => ({
+      sessionId: entry.sessionId,
+      cloudAgentSessionId: entry.cloudAgentSessionId,
+      worktreeId: item.worktree_id,
+      organizationId: item.organization_id,
+    }))
+  );
+  const standaloneRoots = await db
     .select({
       sessionId: cli_sessions_v2.session_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
@@ -919,9 +930,11 @@ export async function canDestroyWorktreeSandbox(
       and(
         eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
         isNull(cli_sessions_v2.parent_session_id),
-        isNotNull(cli_sessions_v2.cloud_agent_session_id)
+        isNotNull(cli_sessions_v2.cloud_agent_session_id),
+        isNull(cli_sessions_v2.cloud_agent_worktree_id)
       )
     );
+  const roots = [...manifestRoots, ...standaloneRoots];
   const owners = new Map<
     string,
     { owner: UnresolvedCloudAgentSandboxOwner; locations: CloudAgentWorktreeLocation[] }

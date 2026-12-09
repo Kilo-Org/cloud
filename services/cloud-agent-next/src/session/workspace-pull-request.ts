@@ -214,7 +214,9 @@ export async function readWorkspacePullRequestSummaries(
       review_decision_pending: github_branch_pull_requests.review_decision_pending,
     })
     .from(cloud_agent_worktrees)
-    .innerJoin(
+    // A workspace chat's identity is its manifest entry; the retired row is only needed for the
+    // verified per-session PR link arm, so a rowless workspace still matches on its branch.
+    .leftJoin(
       cli_sessions_v2,
       and(
         eq(cli_sessions_v2.cloud_agent_worktree_id, cloud_agent_worktrees.worktree_id),
@@ -269,7 +271,8 @@ export async function readWorkspacePullRequestSummaries(
           )
         ),
         eq(cloud_agent_worktrees.kilo_user_id, params.userId),
-        isNull(cloud_agent_worktrees.deletion_completed_at)
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        sql`jsonb_array_length(${cloud_agent_worktrees.session_manifest}) > 0`
       )
     )
     .orderBy(

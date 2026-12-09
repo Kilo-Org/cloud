@@ -6,8 +6,8 @@ import {
   type CloudAgentRunnerAuthorization,
   type CloudAgentSyncAuthorization,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
 import { readRuntimeCredentialProxyGrant } from './sandbox-session/session-rpc.js';
@@ -155,8 +155,28 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     ];
     if (sessionID !== undefined && !roots.includes(sessionID)) {
       const db = getPgDb(this.env);
-      // Stored lineage comes from runtime events, so it cannot claim another user's session.
-      // Any user can add a row for a known ID, so a session is foreign only without the caller's row.
+      // Foreign-owner proof first: a workspace or legacy row that names the uploaded session for
+      // another user denies before any runtime lineage runs.
+      const [workspace] = await db
+        .select({
+          userId: cloud_agent_worktrees.kilo_user_id,
+          organizationId: cloud_agent_worktrees.organization_id,
+        })
+        .from(cloud_agent_worktrees)
+        .where(
+          sql`EXISTS (
+            SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+            WHERE entry->>'sessionId' = ${sessionID}
+          )`
+        )
+        .limit(1);
+      if (
+        workspace !== undefined &&
+        (workspace.userId !== claims.userId ||
+          workspace.organizationId !== (credential.organizationId ?? null))
+      ) {
+        return null;
+      }
       const [owner] = await db
         .select({ userId: cli_sessions_v2.kilo_user_id })
         .from(cli_sessions_v2)
@@ -164,32 +184,60 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         .orderBy(desc(eq(cli_sessions_v2.kilo_user_id, claims.userId)))
         .limit(1);
       if (owner && owner.userId !== claims.userId) return null;
-      const rows = await db
-        .select({
-          sessionId: cli_sessions_v2.cloud_agent_session_id,
-          rootId: cli_sessions_v2.session_id,
-        })
-        .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.kilo_user_id, claims.userId),
-            inArray(cli_sessions_v2.session_id, roots),
-            credential.organizationId
-              ? eq(cli_sessions_v2.organization_id, credential.organizationId)
-              : isNull(cli_sessions_v2.organization_id)
-          )
-        );
+
+      // Every verified root of this credential: the handle's own root first, then each active
+      // scope member with the Cloud Agent session that owns its native lineage. One root may be a
+      // standalone session with no workspace manifest, and a sibling chat may hold the ancestry,
+      // so all of them are tried under the same deadline.
+      const rootPairs = [
+        ...new Map(
+          [
+            { kiloSessionId: claims.kiloSessionId, cloudAgentSessionId: claims.sessionId },
+            ...(credential.scopeView?.memberRoots ?? []),
+          ].map(root => [`${root.kiloSessionId}\u0000${root.cloudAgentSessionId}`, root])
+        ).values(),
+      ];
       let owned = false;
-      for (const row of rows) {
+      for (const root of rootPairs) {
         if (Date.now() >= deadlineAt) throw new Error('Native session ownership lookup timed out');
-        const cloudSessionId = row.sessionId;
-        if (!cloudSessionId) continue;
         owned = await withCallScope({ deadlineAt }, () =>
-          getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
+          getSandboxSessionStub(this.env, claims.userId, root.cloudAgentSessionId, {
             retry: stubRetryForDeadline(deadlineAt),
-          }).hasSessionSyncDescendant(row.rootId, sessionID)
+          }).hasSessionSyncDescendant(root.kiloSessionId, sessionID)
         );
         if (owned) break;
+      }
+
+      // A child session is not a manifest member: its retired row is the only record of the
+      // lineage, so it is the last source of ancestry for a scope member without a scope view.
+      if (!owned) {
+        const rows = await db
+          .select({
+            sessionId: cli_sessions_v2.cloud_agent_session_id,
+            rootId: cli_sessions_v2.session_id,
+          })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.kilo_user_id, claims.userId),
+              inArray(cli_sessions_v2.session_id, roots),
+              credential.organizationId
+                ? eq(cli_sessions_v2.organization_id, credential.organizationId)
+                : isNull(cli_sessions_v2.organization_id)
+            )
+          );
+        for (const row of rows) {
+          if (Date.now() >= deadlineAt)
+            throw new Error('Native session ownership lookup timed out');
+          const cloudSessionId = row.sessionId;
+          if (!cloudSessionId) continue;
+          owned = await withCallScope({ deadlineAt }, () =>
+            getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
+              retry: stubRetryForDeadline(deadlineAt),
+            }).hasSessionSyncDescendant(row.rootId, sessionID)
+          );
+          if (owned) break;
+        }
       }
       // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
       if (!owned) throw new Error('Native session ownership is not available');

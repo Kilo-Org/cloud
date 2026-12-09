@@ -3744,6 +3744,8 @@ describe('api routes', () => {
     } as never);
     // Warm access answers from the database and fills the cache.
     fns.selectResult
+      // The manifest membership read runs first; this historical row has none.
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {
           kiloSessionId: sessionId,

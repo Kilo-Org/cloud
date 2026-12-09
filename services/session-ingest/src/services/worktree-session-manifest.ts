@@ -1,9 +1,10 @@
+import type { WorkerDb } from '@kilocode/db/client';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import {
   worktreeSessionManifestEntrySchema,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import type { WorktreeTransaction } from './worktree-deletion.js';
@@ -112,4 +113,39 @@ export async function removeDeletedSessionsFromManifests(
       .set({ session_manifest: next })
       .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
   }
+}
+
+/**
+ * The hosted binding behind a Kilo session: the workspace's Cloud Agent runtime id and tenant.
+ * `null` means the session is a local CLI session (or its workspace row predates the registry).
+ */
+export async function findHostedSessionBinding(
+  db: Pick<WorkerDb, 'select'>,
+  params: { kiloUserId: string; kiloSessionId: string }
+): Promise<{ cloudAgentSessionId: string; organizationId: string | null } | null> {
+  const [row] = await db
+    .select({
+      organizationId: cloud_agent_worktrees.organization_id,
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+          WHERE entry->>'sessionId' = ${params.kiloSessionId}
+        )`
+      )
+    )
+    .limit(1);
+  if (row === undefined) return null;
+  const entry = readWorktreeSessionManifest(row.sessionManifest).entries.find(
+    item => item.sessionId === params.kiloSessionId
+  );
+  return entry === undefined
+    ? null
+    : { cloudAgentSessionId: entry.cloudAgentSessionId, organizationId: row.organizationId };
 }

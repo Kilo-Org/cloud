@@ -11,8 +11,26 @@ const cursor = encodeCloudAgentRootSessionsCursor({
   sessionId,
 });
 
+/**
+ * The handler reads Session Sync, so this fixture records the tenant it asks for: a caller with
+ * no hosted tenant must read its personal index, and a legacy token bound to an organization must
+ * read that organization directly rather than filter an unscoped page.
+ */
+const hostedRoots = vi.hoisted(() => ({
+  params: [] as Array<Record<string, unknown>>,
+  page: { items: [] as unknown[], nextCursor: null as string | null },
+}));
+
+vi.mock('../../session-sync-root-sessions.js', () => ({
+  listHostedRootSessions: async (_env: unknown, _ctx: unknown, params: Record<string, unknown>) => {
+    hostedRoots.params.push(params);
+    return hostedRoots.page;
+  },
+}));
+
 function fixture(legacyTokenOrganizationId?: string) {
-  const listCloudAgentRootSessions = vi.fn(async () => ({
+  hostedRoots.params = [];
+  hostedRoots.page = {
     items: [
       {
         kiloSessionId: sessionId,
@@ -30,14 +48,16 @@ function fixture(legacyTokenOrganizationId?: string) {
       },
     ],
     nextCursor: cursor,
-  }));
-  const listTenantCloudAgentRootSessions = vi.fn(async () => ({ items: [], nextCursor: null }));
+  };
+  const listCloudAgentRootSessions = vi.fn(() => {
+    throw new Error('Hosted session discovery must read Session Sync, not the retired list');
+  });
   const durableObjectAccess = vi.fn(() => {
     throw new Error('Hosted session discovery must not access Durable Objects');
   });
   const ctx = {
     env: {
-      SESSION_INGEST: { listCloudAgentRootSessions, listTenantCloudAgentRootSessions },
+      SESSION_INGEST: { listCloudAgentRootSessions },
       CLOUD_AGENT_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
       SANDBOX_SESSION: { idFromName: durableObjectAccess, get: durableObjectAccess },
     } as unknown as Env,
@@ -48,8 +68,6 @@ function fixture(legacyTokenOrganizationId?: string) {
   } satisfies TRPCContext;
   return {
     caller: router({ listHostedSessions }).createCaller(ctx),
-    listCloudAgentRootSessions,
-    listTenantCloudAgentRootSessions,
     durableObjectAccess,
   };
 }
@@ -68,36 +86,28 @@ describe('listHostedSessions', () => {
       ],
       nextCursor: cursor,
     });
-    expect(test.listCloudAgentRootSessions).toHaveBeenCalledWith({
-      kiloUserId: userId,
-      limit: 25,
-      cursor,
-    });
+    expect(hostedRoots.params).toEqual([{ userId, organizationId: null, limit: 25, cursor }]);
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
 
-  it('rejects a client-supplied owner and invalid cursor before calling session ingest', async () => {
+  it('rejects a client-supplied owner and invalid cursor before reading any root source', async () => {
     const test = fixture();
 
     await expect(
       test.caller.listHostedSessions({ limit: 25, cursor: 'not-a-cursor', userId } as never)
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(test.listCloudAgentRootSessions).not.toHaveBeenCalled();
+    expect(hostedRoots.params).toEqual([]);
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
 
-  it('paginates the organization roots directly instead of filtering an unscoped page', async () => {
+  it('reads the organization roots of a legacy token tenant directly instead of the personal index', async () => {
     const organizationId = '11111111-1111-4111-8111-111111111111';
     const test = fixture(organizationId);
-    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toEqual({
-      items: [],
-      nextCursor: null,
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toMatchObject({
+      nextCursor: cursor,
     });
-    expect(test.listCloudAgentRootSessions).not.toHaveBeenCalled();
-    expect(test.listTenantCloudAgentRootSessions).toHaveBeenCalledWith(organizationId, {
-      kiloUserId: userId,
-      limit: 25,
-      cursor,
-    });
+    expect(hostedRoots.params).toEqual([{ userId, organizationId, limit: 25, cursor }]);
+    expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
 });

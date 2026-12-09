@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
@@ -9,7 +10,18 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
+import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { WORKSPACE_STALE_STATUS_MS } from './workspace-activity';
+import { getHostedSessionSummaries, logHostedSummaryFallback } from './session-sync-summaries';
+import {
+  readLatestSessionRuns,
+  readWorkspacePullRequests,
+  readWorkspaceRegistryRows,
+  workspacePullRequestKey,
+  type SessionRunOutcome,
+  type WorkspacePullRequest,
+  type WorkspaceRegistryRow,
+} from './worktree-session-manifest';
 
 export type WorkspaceReadScope = { userId: string; organizationId: string | null };
 type WorkspaceDirectoryFilters = {
@@ -306,7 +318,7 @@ export function workspaceDirectoryQuery(
     ORDER BY w.worktree_id`;
 }
 
-export async function readWorkspaceDirectory(
+export async function readLegacyWorkspaceDirectory(
   ...args: Parameters<typeof workspaceDirectoryQuery>
 ): Promise<WorkspaceDirectoryRow[]> {
   const { rows } = await db.execute(workspaceDirectoryQuery(...args));
@@ -349,7 +361,7 @@ export function workspaceStackDirectoryQuery(
     ORDER BY w.worktree_id`;
 }
 
-export async function readWorkspaceStackDirectory(
+export async function readLegacyWorkspaceStackDirectory(
   scope: WorkspaceReadScope,
   worktreeIds: readonly string[],
   options: WorkspaceDirectoryFilters = {}
@@ -370,6 +382,8 @@ const hydratedRowSchema = z.object({
   hasOpenRun: z.boolean(),
   observations: z.unknown(),
 });
+
+export type WorkspaceHydratedRow = z.infer<typeof hydratedRowSchema>;
 
 function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: string[]) {
   return sql`WITH scoped_workspaces AS (${scopedDirectory(scope)}),
@@ -425,13 +439,16 @@ function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: 
 
 const chatIsClosed = sql`array_position(w.closed_session_ids, s.session_id) IS NOT NULL`;
 
-export async function hydrateWorkspaceSummaries(scope: WorkspaceReadScope, worktreeIds: string[]) {
+export async function readLegacyWorkspaceHydration(
+  scope: WorkspaceReadScope,
+  worktreeIds: string[]
+) {
   if (worktreeIds.length === 0) return [];
   const { rows } = await db.execute(workspaceSummaryHydrationQuery(scope, worktreeIds));
   return z.array(hydratedRowSchema).parse(rows);
 }
 
-export async function readWorkspaceChatPage(
+export async function readLegacyWorkspaceChatPage(
   scope: WorkspaceReadScope,
   input: {
     worktreeId: string;
@@ -512,6 +529,617 @@ export async function readWorkspaceChatPage(
             createdAt: last.cursorCreatedAt,
             sessionId: last.chat.sessionId,
             ...(version ? { tabOrderVersion: version } : {}),
+          }
+        : null,
+  };
+}
+
+/* ------------------------------------------------------------------- manifest-first read path */
+
+/**
+ * The manifest-first half of the workspace read model. A workspace's `session_manifest` is its
+ * complete chat membership and Session Sync's summary index carries each chat's title, status and
+ * activity. A workspace whose manifest is still empty is read by the legacy SQL above until the
+ * backfill reaches it; once a manifest names the chats, this path owns the workspace.
+ */
+
+type ManifestChat = WorkspaceChatSummary & {
+  createdOnPlatform: string | null;
+  rawCreatedAt: string;
+  latestRunFailureKind: 'failed' | 'system_interrupted' | null;
+  latestRunTerminalAt: string | null;
+  hasOpenRun: boolean;
+};
+
+type ManifestWorkspace = {
+  row: WorkspaceRegistryRow;
+  /** Visible chats, newest activity first. */
+  chats: ManifestChat[];
+  summariesOk: boolean;
+  pr: WorkspacePullRequest | null;
+};
+
+function hasRecentOpenRun(run: SessionRunOutcome | undefined): boolean {
+  return (
+    run !== undefined &&
+    (run.latestRunStatus === 'queued' || run.latestRunStatus === 'accepted') &&
+    run.queuedAt !== null &&
+    Date.parse(run.queuedAt) > Date.now() - WORKSPACE_STALE_STATUS_MS
+  );
+}
+
+function manifestChatOf(
+  sessionId: string,
+  manifestCreatedAt: string,
+  summary: SessionSummary | undefined,
+  run: SessionRunOutcome | undefined,
+  summariesOk: boolean
+): ManifestChat | null {
+  const openRun = hasRecentOpenRun(run);
+  if (summary === undefined) {
+    // A missing summary can be a placeholder the control plane never wrote. After a failed read it
+    // says nothing, so the chat stays visible and the workspace still renders.
+    if (summariesOk) return null;
+    return {
+      sessionId,
+      title: null,
+      createdAt: manifestCreatedAt,
+      updatedAt: manifestCreatedAt,
+      lastActivityAt: null,
+      cloudAgentSessionId: null,
+      sessionStatus: null,
+      sessionStatusUpdatedAt: null,
+      createdOnPlatform: null,
+      rawCreatedAt: manifestCreatedAt,
+      latestRunFailureKind: run?.latestRunFailureKind ?? null,
+      latestRunTerminalAt: run?.latestRunTerminalAt ?? null,
+      hasOpenRun: false,
+    };
+  }
+  if (
+    summariesOk &&
+    summary.title === null &&
+    summary.status === null &&
+    (summary.createdOnPlatform ?? 'unknown') === 'unknown'
+  ) {
+    return null;
+  }
+  return {
+    sessionId,
+    title: summary.title,
+    createdAt: new Date(summary.createdAt).toISOString(),
+    updatedAt: new Date(summary.updatedAt).toISOString(),
+    lastActivityAt:
+      summary.lastActivityAt === null ? null : new Date(summary.lastActivityAt).toISOString(),
+    cloudAgentSessionId: summary.cloudAgentSessionId,
+    sessionStatus: summary.status,
+    sessionStatusUpdatedAt:
+      summary.statusUpdatedAt === null ? null : new Date(summary.statusUpdatedAt).toISOString(),
+    createdOnPlatform: summary.createdOnPlatform,
+    rawCreatedAt: new Date(summary.createdAt).toISOString(),
+    latestRunFailureKind: run?.latestRunFailureKind ?? null,
+    latestRunTerminalAt: run?.latestRunTerminalAt ?? null,
+    hasOpenRun: openRun,
+  };
+}
+
+function manifestActivityTime(chat: Pick<ManifestChat, 'lastActivityAt' | 'createdAt'>): number {
+  return new Date(chat.lastActivityAt ?? chat.createdAt).getTime();
+}
+
+async function loadManifestWorkspaces(
+  scope: WorkspaceReadScope,
+  scopeRows: readonly WorkspaceRegistryRow[],
+  rows: readonly WorkspaceRegistryRow[]
+): Promise<ManifestWorkspace[]> {
+  const sessionIds = [...new Set(rows.flatMap(row => row.manifest.map(entry => entry.sessionId)))];
+  const read = await getHostedSessionSummaries(scope, sessionIds);
+  if (!read.ok) logHostedSummaryFallback('workspaces', scope);
+  const summaries = new Map(
+    read.ok ? read.value.map(summary => [summary.sessionID, summary] as const) : []
+  );
+  const runs = await readLatestSessionRuns(
+    scopeDb(),
+    rows.flatMap(row => row.manifest.map(entry => entry.cloudAgentSessionId))
+  );
+  const prs = await readWorkspacePullRequests(
+    scopeDb(),
+    scope,
+    scopeRows.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
+  );
+
+  return rows.map(row => ({
+    row,
+    chats: row.manifest
+      .flatMap(entry => {
+        const chat = manifestChatOf(
+          entry.sessionId,
+          entry.createdAt,
+          summaries.get(entry.sessionId),
+          runs.get(entry.cloudAgentSessionId),
+          read.ok
+        );
+        return chat === null ? [] : [chat];
+      })
+      .sort(
+        (left, right) =>
+          manifestActivityTime(right) - manifestActivityTime(left) ||
+          right.sessionId.localeCompare(left.sessionId)
+      ),
+    summariesOk: read.ok,
+    pr: prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch)) ?? null,
+  }));
+}
+
+function scopeDb(): Parameters<typeof readWorkspaceRegistryRows>[0] {
+  return db as unknown as Parameters<typeof readWorkspaceRegistryRows>[0];
+}
+
+function chatMatchesPlatform(chat: ManifestChat, platforms: readonly string[]): boolean {
+  const platform = chat.createdOnPlatform;
+  if (platform === null) return false;
+  const concrete = platforms.filter(value => value !== 'other');
+  return (
+    concrete.includes(platform) ||
+    (platforms.includes('other') && !(KNOWN_PLATFORMS as readonly string[]).includes(platform))
+  );
+}
+
+function filterManifestChats(
+  chats: readonly ManifestChat[],
+  createdOnPlatform: string | string[] | undefined,
+  summariesOk: boolean
+): ManifestChat[] {
+  // A failed summary read says nothing about a chat's platform, so the filter is not applied.
+  if (createdOnPlatform === undefined || !summariesOk) return [...chats];
+  const platforms = Array.isArray(createdOnPlatform) ? createdOnPlatform : [createdOnPlatform];
+  return chats.filter(chat => chatMatchesPlatform(chat, platforms));
+}
+
+function isRecentStatus(chat: ManifestChat, now: number): boolean {
+  if (chat.sessionStatus === 'question' || chat.sessionStatus === 'permission') return true;
+  const observed = new Date(chat.sessionStatusUpdatedAt ?? chat.updatedAt).getTime();
+  return observed > now - WORKSPACE_STALE_STATUS_MS;
+}
+
+function manifestActiveChats(chats: readonly ManifestChat[], now: number): ManifestChat[] {
+  return chats.filter(
+    chat =>
+      chat.sessionStatus !== null &&
+      ['question', 'permission', 'busy', 'retry'].includes(chat.sessionStatus) &&
+      isRecentStatus(chat, now)
+  );
+}
+
+function toManifestWireChat(chat: ManifestChat): WorkspaceChatSummary {
+  return {
+    sessionId: chat.sessionId,
+    title: chat.title,
+    createdAt: chat.createdAt,
+    updatedAt: chat.updatedAt,
+    lastActivityAt: chat.lastActivityAt,
+    cloudAgentSessionId: chat.cloudAgentSessionId,
+    sessionStatus: chat.sessionStatus,
+    sessionStatusUpdatedAt: chat.sessionStatusUpdatedAt,
+  };
+}
+
+function toManifestActivity(chat: ManifestChat) {
+  return {
+    ...toManifestWireChat(chat),
+    latestRunFailureKind: chat.latestRunFailureKind,
+    latestRunTerminalAt: chat.latestRunTerminalAt,
+  };
+}
+
+function manifestSearchMatches(
+  row: WorkspaceRegistryRow,
+  chats: readonly ManifestChat[],
+  pr: WorkspacePullRequest | null,
+  needle: string
+): boolean {
+  if (needle.length === 0) return true;
+  const branch = (row.gitBranch ?? '').toLowerCase();
+  const haystacks = [row.name, row.gitUrl, row.worktreeId, pr?.prTitle ?? null];
+  return (
+    haystacks.some(value => value !== null && value.toLowerCase().includes(needle)) ||
+    branch.includes(needle) ||
+    branch.includes(encodePercentEncodedSegments(needle).toLowerCase()) ||
+    (pr?.prNumber !== null && pr?.prNumber !== undefined && String(pr.prNumber) === needle) ||
+    chats.some(chat => chat.title !== null && chat.title.toLowerCase().includes(needle))
+  );
+}
+
+function manifestDirectoryRow(
+  workspace: ManifestWorkspace,
+  needle: string,
+  options: WorkspaceDirectoryFilters,
+  visibleWorktreeIds: ReadonlySet<string>
+): WorkspaceDirectoryRow | null {
+  const chats = filterManifestChats(
+    workspace.chats,
+    options.createdOnPlatform,
+    workspace.summariesOk
+  );
+  const latest = chats[0];
+  if (latest === undefined) return null;
+  const { row, pr } = workspace;
+  return {
+    worktreeId: row.worktreeId,
+    name: row.name,
+    gitUrl: row.gitUrl,
+    branch: row.gitBranch,
+    folderId: row.folderId,
+    sidebarPosition: row.sidebarPosition,
+    parentWorktreeId:
+      row.parentWorktreeId !== null && visibleWorktreeIds.has(row.parentWorktreeId)
+        ? row.parentWorktreeId
+        : null,
+    baseBranch: row.baseBranch,
+    baseSha: row.baseSha,
+    createdAt: row.createdAt,
+    lastActivityAt: new Date(
+      Math.max(
+        new Date(row.lastActivityAt ?? row.createdAt).getTime(),
+        manifestActivityTime(latest),
+        new Date(row.createdAt).getTime()
+      )
+    ).toISOString(),
+    latest: toManifestActivity(latest),
+    active: manifestActiveChats(chats, Date.now()).map(toManifestActivity),
+    pr: manifestPrOf(pr),
+    searchMatch: manifestSearchMatches(row, chats, pr, needle),
+  };
+}
+
+function manifestPrOf(pr: WorkspacePullRequest | null) {
+  if (pr === null) return null;
+  return {
+    pr_url: pr.prUrl,
+    pr_number: pr.prNumber,
+    pr_state: pr.prState,
+    pr_title: pr.prTitle,
+    pr_head_sha: pr.prHeadSha,
+    pr_last_synced_at: pr.prLastSyncedAt,
+    pr_review_decision: pr.prReviewDecision,
+    review_decision_pending: pr.reviewDecisionPending,
+    pr_base_ref: pr.prBaseRef,
+    stack_number: pr.stackNumber,
+    stack_position: pr.stackPosition,
+    stack_size: pr.stackSize,
+  };
+}
+
+function manifestGitUrlMatches(
+  workspace: ManifestWorkspace,
+  options: WorkspaceDirectoryFilters
+): boolean {
+  if (options.gitUrl === undefined) return true;
+  const urls = (Array.isArray(options.gitUrl) ? options.gitUrl : [options.gitUrl]).map(
+    normalizeGitUrl
+  );
+  return workspace.row.gitUrl !== null && urls.includes(workspace.row.gitUrl);
+}
+
+function manifestRegistryFamily(
+  rows: readonly WorkspaceRegistryRow[],
+  seeds: readonly string[]
+): Set<string> {
+  const byId = new Map(rows.map(row => [row.worktreeId, row]));
+  const family = new Set<string>();
+  const pending = seeds.filter(id => byId.has(id));
+  while (pending.length > 0) {
+    const id = pending.pop();
+    if (id === undefined || family.has(id)) continue;
+    family.add(id);
+    const row = byId.get(id);
+    if (row?.parentWorktreeId) pending.push(row.parentWorktreeId);
+  }
+  for (let depth = 0; depth < MAX_STACK_ANCESTRY; depth += 1) {
+    const before = family.size;
+    for (const row of rows) {
+      if (row.parentWorktreeId !== null && family.has(row.parentWorktreeId)) {
+        family.add(row.worktreeId);
+      }
+    }
+    if (family.size === before) break;
+  }
+  return family;
+}
+
+function manifestStackDirectoryRows(
+  rows: readonly WorkspaceRegistryRow[],
+  family: ReadonlySet<string>,
+  prs: ReadonlyMap<string, WorkspacePullRequest>
+): WorkspaceRegistryRow[] {
+  const repositoryUrls = new Set(
+    rows.flatMap(row => (family.has(row.worktreeId) && row.gitUrl ? [row.gitUrl] : []))
+  );
+  const baseRefs = new Set(
+    rows.flatMap(row => {
+      if (!family.has(row.worktreeId) || !row.gitUrl) return [];
+      const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
+      return pr?.prBaseRef ? [`${row.gitUrl}\u0000${pr.prBaseRef}`] : [];
+    })
+  );
+  const familyParents = new Set(
+    rows.flatMap(row =>
+      family.has(row.worktreeId) && row.parentWorktreeId ? [row.parentWorktreeId] : []
+    )
+  );
+  return rows.filter(row => {
+    if (family.has(row.worktreeId)) return true;
+    if (!row.gitUrl || !repositoryUrls.has(row.gitUrl)) return false;
+    if (row.parentWorktreeId !== null || familyParents.has(row.worktreeId)) return true;
+    return row.gitBranch !== null && baseRefs.has(`${row.gitUrl}\u0000${row.gitBranch}`);
+  });
+}
+
+function revision(...parts: unknown[]): string {
+  return createHash('md5').update(JSON.stringify(parts)).digest('hex');
+}
+
+async function manifestDirectory(
+  scope: WorkspaceReadScope,
+  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string }
+): Promise<WorkspaceDirectoryRow[]> {
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const manifestRows = registry.filter(row => row.manifest.length > 0);
+  if (manifestRows.length === 0) return [];
+  const visibleWorktreeIds = new Set(registry.map(row => row.worktreeId));
+  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
+  const selected = options.directoryIds === undefined ? null : new Set(options.directoryIds);
+  const needle = options.search ?? '';
+  return loaded.flatMap(item => {
+    if (selected !== null && !selected.has(item.row.worktreeId)) return [];
+    if (!manifestGitUrlMatches(item, options)) return [];
+    const row = manifestDirectoryRow(item, needle, options, visibleWorktreeIds);
+    return row === null ? [] : [row];
+  });
+}
+
+async function manifestStackDirectory(
+  scope: WorkspaceReadScope,
+  worktreeIds: readonly string[],
+  options: WorkspaceDirectoryFilters
+): Promise<WorkspaceStackDirectoryRow[]> {
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const manifestRows = registry.filter(row => row.manifest.length > 0);
+  if (manifestRows.length === 0) return [];
+  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
+  const prs = new Map(
+    loaded.flatMap(item =>
+      item.pr === null
+        ? []
+        : [[workspacePullRequestKey(item.row.gitUrl, item.row.gitBranch), item.pr] as const]
+    )
+  );
+  const family = manifestRegistryFamily(registry, worktreeIds);
+  const included = new Set(
+    manifestStackDirectoryRows(registry, family, prs).map(row => row.worktreeId)
+  );
+  return loaded.flatMap(item => {
+    if (!included.has(item.row.worktreeId)) return [];
+    if (!manifestGitUrlMatches(item, options)) return [];
+    const chats = filterManifestChats(item.chats, options.createdOnPlatform, item.summariesOk);
+    if (chats.length === 0) return [];
+    return [
+      {
+        worktreeId: item.row.worktreeId,
+        parentWorktreeId: item.row.parentWorktreeId,
+        branch: item.row.gitBranch,
+        baseBranch: item.row.baseBranch,
+        gitUrl: item.row.gitUrl,
+        pr: manifestPrOf(item.pr),
+      },
+    ];
+  });
+}
+
+async function manifestHydration(
+  scope: WorkspaceReadScope,
+  worktreeIds: string[]
+): Promise<WorkspaceHydratedRow[]> {
+  if (worktreeIds.length === 0) return [];
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope, worktreeIds);
+  const manifestRows = registry.filter(row => row.manifest.length > 0);
+  if (manifestRows.length === 0) return [];
+  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
+  return loaded.flatMap(item => {
+    const { row, chats } = item;
+    if (chats.length === 0) return [];
+    const closed = new Set(row.closedSessionIds);
+    const root = [...chats].sort(
+      (left, right) =>
+        Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+        left.sessionId.localeCompare(right.sessionId)
+    )[0] as ManifestChat;
+    const latestOpen = chats.find(chat => !closed.has(chat.sessionId)) ?? null;
+    return [
+      {
+        worktreeId: row.worktreeId,
+        rootSessionId: root.sessionId,
+        rootTitle: root.title,
+        latestOpenSessionId: latestOpen?.sessionId ?? null,
+        latestOpenCloudAgentSessionId: latestOpen?.cloudAgentSessionId ?? null,
+        chatCount: chats.length,
+        closedChatCount: chats.filter(chat => closed.has(chat.sessionId)).length,
+        chatTabsRevision: revision(row.worktreeId, row.closedSessionIds, row.tabOrder),
+        hasOpenRun: chats.some(chat => chat.hasOpenRun),
+        observations: item.pr?.prObservations ?? null,
+      },
+    ];
+  });
+}
+
+export async function readWorkspaceDirectory(
+  ...args: Parameters<typeof readLegacyWorkspaceDirectory>
+): Promise<WorkspaceDirectoryRow[]> {
+  const [scope, options] = args;
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
+  const legacy =
+    legacyIds.length === 0
+      ? []
+      : await readLegacyWorkspaceDirectory(scope, {
+          ...(options ?? {}),
+          directoryIds: legacyIds,
+        });
+  const manifest = await manifestDirectory(scope, options ?? {});
+  const byId = new Map(legacy.map(row => [row.worktreeId, row]));
+  for (const row of manifest) byId.set(row.worktreeId, row);
+  return [...byId.values()].sort((left, right) => left.worktreeId.localeCompare(right.worktreeId));
+}
+
+export async function readWorkspaceStackDirectory(
+  ...args: Parameters<typeof readLegacyWorkspaceStackDirectory>
+): Promise<WorkspaceStackDirectoryRow[]> {
+  const [scope, worktreeIds, options = {}] = args;
+  if (worktreeIds.length === 0) return [];
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
+  const legacy =
+    legacyIds.length === 0
+      ? []
+      : await readLegacyWorkspaceStackDirectory(scope, worktreeIds, options);
+  const manifest = await manifestStackDirectory(scope, worktreeIds, options);
+  const byId = new Map(legacy.map(row => [row.worktreeId, row]));
+  for (const row of manifest) byId.set(row.worktreeId, row);
+  return [...byId.values()].sort((left, right) => left.worktreeId.localeCompare(right.worktreeId));
+}
+
+export async function hydrateWorkspaceSummaries(
+  ...args: Parameters<typeof readLegacyWorkspaceHydration>
+): Promise<WorkspaceHydratedRow[]> {
+  const [scope, worktreeIds] = args;
+  if (worktreeIds.length === 0) return [];
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope, worktreeIds);
+  const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
+  const legacy = legacyIds.length === 0 ? [] : await readLegacyWorkspaceHydration(scope, legacyIds);
+  const manifest = await manifestHydration(scope, worktreeIds);
+  const byId = new Map(legacy.map(row => [row.worktreeId, row]));
+  for (const row of manifest) byId.set(row.worktreeId, row);
+  return [...byId.values()];
+}
+
+export async function readWorkspaceChatPage(
+  ...args: Parameters<typeof readLegacyWorkspaceChatPage>
+) {
+  const [scope, input] = args;
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope, [input.worktreeId]);
+  const row = registry[0];
+  if (row === undefined || row.manifest.length === 0) {
+    return readLegacyWorkspaceChatPage(scope, input);
+  }
+  const loaded = await loadManifestWorkspaces(scope, registry, [row]);
+  const workspace = loaded[0];
+  if (workspace === undefined) return { chats: [], nextCursor: null };
+  return manifestChatPage(workspace, input);
+}
+
+async function manifestChatPage(
+  workspace: ManifestWorkspace,
+  input: {
+    worktreeId: string;
+    limit: number;
+    cursor?: { createdAt: string; sessionId: string; tabOrderVersion?: string };
+    tabState?: 'open' | 'closed';
+    sessionId?: string;
+  }
+) {
+  const { row, chats } = workspace;
+  const closedSessionIds = row.closedSessionIds;
+  const tabOrder = row.tabOrder;
+  const positionOf = (sessionId: string): number => {
+    if (input.tabState === 'open') {
+      const index = tabOrder.indexOf(sessionId);
+      return index >= 0 ? index : 2_147_483_647;
+    }
+    if (input.tabState === 'closed') {
+      const index = closedSessionIds.indexOf(sessionId);
+      return index >= 0 ? index : 0;
+    }
+    return 0;
+  };
+  const tabOrderVersion =
+    input.tabState === 'closed'
+      ? revision(row.worktreeId, closedSessionIds)
+      : input.tabState === 'open'
+        ? revision(row.worktreeId, closedSessionIds, tabOrder)
+        : null;
+  if (
+    input.tabState !== undefined &&
+    input.cursor?.tabOrderVersion !== undefined &&
+    tabOrderVersion !== null &&
+    input.cursor.tabOrderVersion !== tabOrderVersion
+  ) {
+    console.warn({ event: 'workspace_tab_cursor_conflict', tabState: input.tabState });
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Workspace tabs changed. Start paging again without a cursor.',
+    });
+  }
+
+  const cursorTuple: [number, number, string] | null = input.cursor
+    ? [
+        positionOf(input.cursor.sessionId),
+        Date.parse(input.cursor.createdAt),
+        input.cursor.sessionId,
+      ]
+    : null;
+  const filtered = chats
+    .filter(chat => {
+      const closed = closedSessionIds.includes(chat.sessionId);
+      if (input.tabState === 'closed' && !closed) return false;
+      if (input.tabState === 'open' && closed) return false;
+      if (input.sessionId !== undefined && chat.sessionId !== input.sessionId) return false;
+      if (cursorTuple !== null) {
+        const tuple: [number, number, string] = [
+          positionOf(chat.sessionId),
+          Date.parse(chat.createdAt),
+          chat.sessionId,
+        ];
+        const comparison =
+          tuple[0] !== cursorTuple[0]
+            ? tuple[0] - cursorTuple[0]
+            : tuple[1] !== cursorTuple[1]
+              ? tuple[1] - cursorTuple[1]
+              : tuple[2] < cursorTuple[2]
+                ? -1
+                : tuple[2] > cursorTuple[2]
+                  ? 1
+                  : 0;
+        if (comparison <= 0) return false;
+      }
+      return true;
+    })
+    .sort(
+      (left, right) =>
+        positionOf(left.sessionId) - positionOf(right.sessionId) ||
+        Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+        left.sessionId.localeCompare(right.sessionId)
+    );
+
+  const hasMore = filtered.length > input.limit;
+  const page = hasMore ? filtered.slice(0, input.limit) : filtered;
+  const last = page.at(-1);
+  return {
+    chats: page.map(chat => {
+      const tabIndex = tabOrder.indexOf(chat.sessionId);
+      const closedIndex = closedSessionIds.indexOf(chat.sessionId);
+      return {
+        ...toManifestWireChat(chat),
+        tabClosed: closedIndex >= 0,
+        tabPosition: tabIndex >= 0 ? tabIndex : null,
+        closedPosition: closedIndex >= 0 ? closedIndex : null,
+      };
+    }),
+    nextCursor:
+      hasMore && last !== undefined
+        ? {
+            createdAt: last.rawCreatedAt,
+            sessionId: last.sessionId,
+            ...(tabOrderVersion === null ? {} : { tabOrderVersion }),
           }
         : null,
   };

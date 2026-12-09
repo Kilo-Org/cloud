@@ -30,6 +30,11 @@ import { sessionAssociatedPr } from '@/lib/session-associated-pr';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { associatedPrSchema, formatAssociatedPr } from '@/lib/session-associated-pr';
+import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
+import {
+  readHostedSessionCandidates,
+  type HostedSessionCandidate,
+} from '@/lib/cloud-agent/hosted-session-rows';
 
 export const activeSessionSchema = z.object({
   id: z.string(),
@@ -354,6 +359,65 @@ function mapCloudCandidateRow(row: CloudCandidateRow): ActiveSession {
   const associatedPr = associatedPrFromRow(row);
   if (associatedPr) {
     mapped.associatedPr = associatedPr;
+  }
+  return mapped;
+}
+
+/**
+ * A hosted cloud session from Session Sync's summary index, in the same wire shape as a legacy
+ * cloud candidate. The run state upgrades a non-attention status to `busy`, exactly like the
+ * legacy path, and the workspace branch supplies the pull request badge.
+ */
+function mapHostedCandidate(candidate: HostedSessionCandidate): ActiveSession {
+  const summary = candidate.summary;
+  const runOpen =
+    candidate.run?.latestRunStatus === 'queued' || candidate.run?.latestRunStatus === 'accepted';
+  const status = resolveCloudCandidateStatus(summary.status, runOpen);
+  const mapped: ActiveSession = {
+    id: summary.sessionID,
+    status,
+    title: summary.title ?? '',
+    connectionId: CLOUD_AGENT_CONNECTION_ID,
+    ...(candidate.gitUrl === null ? {} : { gitUrl: candidate.gitUrl }),
+    ...(candidate.gitBranch === null ? {} : { gitBranch: candidate.gitBranch }),
+    ...(summary.createdOnPlatform === null ? {} : { createdOnPlatform: summary.createdOnPlatform }),
+    createdAt: new Date(summary.createdAt).toISOString(),
+    updatedAt: new Date(summary.updatedAt).toISOString(),
+    lastActivityAt: new Date(summary.lastActivityAt).toISOString(),
+    organizationId: summary.tenant.type === 'organization' ? summary.tenant.id : null,
+  };
+  if (summary.statusUpdatedAt !== null && status === summary.status) {
+    mapped.statusUpdatedAt = new Date(summary.statusUpdatedAt).toISOString();
+  }
+  const pr = candidate.pr;
+  if (pr !== null) {
+    const associatedPr = formatAssociatedPr(
+      {
+        platform: 'github',
+        pr_url: null,
+        pr_number: null,
+        updated_at: pr.updatedAt,
+        git_url: pr.gitUrl,
+        pr_link_verified_at: null,
+      },
+      {
+        pr_url: pr.prUrl,
+        pr_number: pr.prNumber,
+        pr_state: pr.prState,
+        pr_title: pr.prTitle,
+        pr_head_sha: pr.prHeadSha,
+        pr_observations: pr.prObservations,
+        pr_last_synced_at: pr.prLastSyncedAt,
+        pr_review_decision: pr.prReviewDecision,
+        review_decision_pending: pr.reviewDecisionPending,
+        pr_base_ref: pr.prBaseRef,
+        stack_number: pr.stackNumber,
+        stack_position: pr.stackPosition,
+        stack_size: pr.stackSize,
+        pr_from_workspace: true,
+      }
+    );
+    if (associatedPr) mapped.associatedPr = associatedPr;
   }
   return mapped;
 }
@@ -789,6 +853,27 @@ export async function listActiveSessions({
   // here, before phase 2a is awaited, so neither read queues behind the other.
   // Own outcome; failure semantics mirror Query 1 (D16).
   let cloudRead: Promise<PhaseOutcome<CloudCandidateRow[]>> | undefined;
+  /**
+   * Phase 2c — hosted candidates from Session Sync's summary index. Only an explicit scope
+   * addresses one tenant Durable Object; an unfiltered caller keeps the legacy rows, which span
+   * every tenant the caller belongs to.
+   */
+  let hostedRead: Promise<PhaseOutcome<HostedSessionCandidate[]>> | undefined;
+  if (includeCloudAgentSessions && organizationId !== undefined) {
+    hostedRead = startPhase(
+      () =>
+        readHostedSessionCandidates(db, {
+          userId,
+          organizationId,
+          // Session Sync caps one summary page at 200; the reader follows nextCursor for the rest.
+          limit: SESSION_SYNC_LIST_MAX_LIMIT,
+          activeOrRecentSince: Date.now() - 15 * 60_000,
+        }).then(result => result.candidates),
+      mergeDeadlineAt,
+      'hosted cloud-agent candidates',
+      'cloud_candidates'
+    );
+  }
   if (includeCloudAgentSessions) {
     const orgPredicate =
       organizationId === null
@@ -956,6 +1041,21 @@ export async function listActiveSessions({
         // CLI adoption wins: keep the worker row's real connectionId/status.
         if (heartbeatIds.has(row.session_id)) continue;
         sessions.push(mapCloudCandidateRow(row));
+      }
+    }
+  }
+
+  // Phase 2c outcome: hosted sessions Session Sync holds. A failure degrades to the legacy
+  // candidates above; the merged answer never claims that nothing runs because this read failed.
+  if (hostedRead) {
+    const hosted = await hostedRead;
+    if (!hosted.ok) {
+      console.warn('[active-sessions] hosted candidates read failed:', hosted.error);
+    } else {
+      const seen = new Set(sessions.map(session => session.id));
+      for (const candidate of hosted.rows) {
+        if (seen.has(candidate.summary.sessionID)) continue;
+        sessions.push(mapHostedCandidate(candidate));
       }
     }
   }

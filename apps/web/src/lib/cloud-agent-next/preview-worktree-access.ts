@@ -1,20 +1,49 @@
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, isNotNull, isNull, or } from 'drizzle-orm';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
+import { and, eq, isNotNull, isNull, type SQL } from 'drizzle-orm';
+import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
 
+/**
+ * Whether a caller may reach the preview of a workspace. The workspace row owns that answer: it
+ * names the owner and tenant, and its `session_manifest` proves the workspace still has a chat.
+ *
+ * A workspace created before the registry rows existed has no row here; for those, and only those,
+ * a root chat row in the same workspace still proves the same thing.
+ */
 async function verifyWorktreeAccess(
   fromDb: typeof db,
   worktreeId: string,
   userId: string,
   organizationId: string | null
 ): Promise<boolean> {
+  const [worktree] = await fromDb
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.worktree_id, worktreeId),
+        eq(cloud_agent_worktrees.kilo_user_id, userId),
+        organizationId === null
+          ? isNull(cloud_agent_worktrees.organization_id)
+          : and(
+              eq(cloud_agent_worktrees.organization_id, organizationId),
+              activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, userId) as SQL
+            ),
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        isNull(cloud_agent_worktrees.deletion_completed_at)
+      )
+    )
+    .limit(1);
+  if (worktree !== undefined && readWorktreeSessionManifest(worktree.sessionManifest).length > 0) {
+    return true;
+  }
+
+  // No workspace row, or a manifest the backfill has not reached: a root chat row in the same
+  // workspace still proves the caller owns a chat there.
   const [root] = await fromDb
     .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
     .from(cli_sessions_v2)
-    .leftJoin(
-      cloud_agent_worktrees,
-      eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id)
-    )
     .where(
       and(
         eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId),
@@ -23,22 +52,10 @@ async function verifyWorktreeAccess(
           ? isNull(cli_sessions_v2.organization_id)
           : eq(cli_sessions_v2.organization_id, organizationId),
         isNull(cli_sessions_v2.parent_session_id),
-        isNotNull(cli_sessions_v2.cloud_agent_session_id),
-        or(
-          isNull(cloud_agent_worktrees.worktree_id),
-          and(
-            eq(cloud_agent_worktrees.kilo_user_id, userId),
-            organizationId === null
-              ? isNull(cloud_agent_worktrees.organization_id)
-              : eq(cloud_agent_worktrees.organization_id, organizationId),
-            isNull(cloud_agent_worktrees.deletion_started_at),
-            isNull(cloud_agent_worktrees.deletion_completed_at)
-          )
-        )
+        isNotNull(cli_sessions_v2.cloud_agent_session_id)
       )
     )
     .limit(1);
-
   return root !== undefined;
 }
 

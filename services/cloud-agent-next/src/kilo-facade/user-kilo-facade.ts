@@ -20,6 +20,7 @@ import type {
   SessionMessageAdmissionResult,
 } from '../execution/types.js';
 import { getPgDb } from '../db/pg.js';
+import { listHostedRootSessions } from '../session-sync-root-sessions.js';
 import type { Env } from '../types.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -1266,10 +1267,14 @@ export async function handleKiloFacadeRequest(params: {
     if (query instanceof Response) {
       return query;
     }
-    const listParams = { ...query, kiloUserId: userId };
-    const sessions = tenant
-      ? await env.SESSION_INGEST.listTenantCloudAgentRootSessions(tenant.organizationId, listParams)
-      : await env.SESSION_INGEST.listCloudAgentRootSessions(listParams);
+    const sessions = await listHostedRootSessions(env, undefined, {
+      userId,
+      organizationId: tenant?.organizationId ?? null,
+      ...query,
+    });
+    if (sessions === null) {
+      return Response.json({ error: 'Session Sync summaries are unavailable' }, { status: 503 });
+    }
     return Response.json(sessions.items.map(projectPublicListedSession));
   }
 
@@ -2056,12 +2061,14 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     openNativeTail: KiloFacadeNativeTailOpener
   ): Promise<void> {
     if (!this.subscribers.has(subscriberId)) return;
-    const sessionIngest = this.env.SESSION_INGEST;
-    if (!sessionIngest) return;
-    const { items: roots } = await sessionIngest.listCloudAgentRootSessions({
-      kiloUserId: userId,
+    const page = await listHostedRootSessions(this.env, undefined, {
+      userId,
+      organizationId: null,
       limit: 100,
     });
+    // An unavailable list must not close a live tail: keep what the subscriber already has.
+    if (page === null) return;
+    const roots = page.items;
     if (!this.subscribers.has(subscriberId)) return;
     let tails = this.globalNativeTails.get(subscriberId);
     if (tails === undefined) {

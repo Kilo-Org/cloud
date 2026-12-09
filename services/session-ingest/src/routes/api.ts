@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { sql, eq, and, inArray, isNull } from 'drizzle-orm';
+import { sql, eq, and, desc, inArray, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_session_retirements,
@@ -9,6 +9,7 @@ import {
   cloud_agent_worktrees,
   organization_memberships,
   organizations,
+  shared_cloud_agent_sessions,
   user_deletion_requests,
   user_deletion_steps,
 } from '@kilocode/db/schema';
@@ -73,6 +74,7 @@ import {
 } from '../session-events';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { isPersonalDiffSession, resolveAccessibleKiloSession } from '../services/session-access';
+import { findHostedSessionBinding } from '../services/worktree-session-manifest';
 import {
   applyReportedSessionTitle,
   reportSessionTitleSchema,
@@ -1829,6 +1831,12 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
+  // The hosted binding makes the share resolvable without a session row: the public token maps to
+  // `shared_cloud_agent_sessions` and the transcript stays in the session stores.
+  const hosted = await findHostedSessionBinding(db, {
+    kiloUserId,
+    kiloSessionId: parsed.data,
+  });
 
   const publicId = crypto.randomUUID();
   const removeSnapshot = async () => {
@@ -1897,7 +1905,46 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         )
         .limit(1)
         .for('update');
-      if (!previous) return null;
+      if (!previous && !hosted) return null;
+      if (!previous) {
+        if (!hosted) return null;
+        // A rowless hosted session shares through the new table only.
+        const [liveShared] = await tx
+          .select({ publicId: shared_cloud_agent_sessions.public_id })
+          .from(shared_cloud_agent_sessions)
+          .where(
+            and(
+              eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+              eq(shared_cloud_agent_sessions.session_id, parsed.data),
+              isNull(shared_cloud_agent_sessions.revoked_at)
+            )
+          )
+          .orderBy(desc(shared_cloud_agent_sessions.created_at))
+          .limit(1)
+          .for('update');
+        await tx
+          .update(shared_cloud_agent_sessions)
+          .set({ revoked_at: sql`now()` })
+          .where(
+            and(
+              eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+              eq(shared_cloud_agent_sessions.session_id, parsed.data),
+              isNull(shared_cloud_agent_sessions.revoked_at)
+            )
+          );
+        await tx.insert(shared_cloud_agent_sessions).values({
+          public_id: publicId,
+          kilo_user_id: kiloUserId,
+          organization_id: accessibleSession.organizationId,
+          session_id: parsed.data,
+          cloud_agent_session_id: hosted.cloudAgentSessionId,
+          snapshot_at: shareOptions.data.include_new_messages
+            ? null
+            : new Date(sharedAt).toISOString(),
+          include_new_messages: shareOptions.data.include_new_messages,
+        });
+        return liveShared ? { publicId: liveShared.publicId } : { publicId: null };
+      }
       const result = await tx.execute<{ public_id: string }>(sql`
       UPDATE ${cli_sessions_v2}
       SET public_id = ${publicId}
@@ -1933,7 +1980,33 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         )
       RETURNING ${cli_sessions_v2.public_id}
     `);
-      return result.rows[0] ? previous : null;
+      if (!result.rows[0]) return null;
+      if (hosted) {
+        // The same transaction revokes the predecessor, so a rotated token stops resolving even
+        // while its signature is still valid.
+        await tx
+          .update(shared_cloud_agent_sessions)
+          .set({ revoked_at: sql`now()` })
+          .where(
+            and(
+              eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+              eq(shared_cloud_agent_sessions.session_id, parsed.data),
+              isNull(shared_cloud_agent_sessions.revoked_at)
+            )
+          );
+        await tx.insert(shared_cloud_agent_sessions).values({
+          public_id: publicId,
+          kilo_user_id: kiloUserId,
+          organization_id: accessibleSession.organizationId,
+          session_id: parsed.data,
+          cloud_agent_session_id: hosted.cloudAgentSessionId,
+          snapshot_at: shareOptions.data.include_new_messages
+            ? null
+            : new Date(sharedAt).toISOString(),
+          include_new_messages: shareOptions.data.include_new_messages,
+        });
+      }
+      return previous;
     })
     .catch(async error => {
       await removeSnapshot();
@@ -1980,7 +2053,6 @@ api.post('/session/:sessionId/unshare', async c => {
   if (!accessibleSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-
   const previous = await db.transaction(async tx => {
     const [session] = await tx
       .select({ publicId: cli_sessions_v2.public_id })
@@ -1994,17 +2066,43 @@ api.post('/session/:sessionId/unshare', async c => {
       )
       .limit(1)
       .for('update');
-    if (!session) return null;
-    await tx
-      .update(cli_sessions_v2)
-      .set({ public_id: null })
+    const [liveShared] = await tx
+      .select({ publicId: shared_cloud_agent_sessions.public_id })
+      .from(shared_cloud_agent_sessions)
       .where(
         and(
-          eq(cli_sessions_v2.session_id, parsed.data),
-          eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+          eq(shared_cloud_agent_sessions.session_id, parsed.data),
+          isNull(shared_cloud_agent_sessions.revoked_at)
+        )
+      )
+      .orderBy(desc(shared_cloud_agent_sessions.created_at))
+      .limit(1)
+      .for('update');
+    if (!session && !liveShared) return null;
+    if (session) {
+      await tx
+        .update(cli_sessions_v2)
+        .set({ public_id: null })
+        .where(
+          and(
+            eq(cli_sessions_v2.session_id, parsed.data),
+            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
+          )
+        );
+    }
+    // Revocation is atomic with clearing the legacy generation, so neither link resolves after it.
+    await tx
+      .update(shared_cloud_agent_sessions)
+      .set({ revoked_at: sql`now()` })
+      .where(
+        and(
+          eq(shared_cloud_agent_sessions.kilo_user_id, kiloUserId),
+          eq(shared_cloud_agent_sessions.session_id, parsed.data),
+          isNull(shared_cloud_agent_sessions.revoked_at)
         )
       );
-    return session;
+    return { publicId: session?.publicId ?? liveShared?.publicId ?? null };
   });
   if (!previous) {
     return c.json({ success: false, error: 'session_not_found' }, 404);

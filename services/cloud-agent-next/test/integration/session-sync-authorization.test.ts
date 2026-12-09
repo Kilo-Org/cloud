@@ -15,17 +15,43 @@ vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
 
 type Statement = { sql: string; params: unknown[] };
 
-/** Answers the caller-first owner lookup, then the owned-root lookup. */
-function postgres(input: { owner?: string; roots?: [string, string][] }) {
+type ManifestWorkspace = {
+  userId: string;
+  organizationId: string | null;
+  manifest: { sessionId: string; cloudAgentSessionId: string }[];
+};
+
+/**
+ * Answers the workspace-manifest read, the caller-first owner lookup and the owned-root lookup by
+ * the shape of the statement, so adding a read never shifts another answer.
+ */
+function postgres(input: {
+  owner?: string;
+  roots?: [string, string][];
+  workspace?: ManifestWorkspace;
+}) {
   const statements: Statement[] = [];
   getPgDb.mockReturnValue(
     drizzle(async (sql, params) => {
       statements.push({ sql, params });
-      if (statements.length === 1) return { rows: input.owner ? [[input.owner]] : [] };
+      if (sql.includes('jsonb_array_elements')) {
+        return {
+          rows: input.workspace
+            ? [[input.workspace.userId, input.workspace.organizationId, input.workspace.manifest]]
+            : [],
+        };
+      }
+      if (/order by/i.test(sql)) return { rows: input.owner ? [[input.owner]] : [] };
       return { rows: input.roots ?? [] };
     })
   );
   return statements;
+}
+
+function statementMatching(statements: Statement[], pattern: RegExp): Statement {
+  const match = statements.find(statement => pattern.test(statement.sql));
+  if (match === undefined) throw new Error(`No statement matching ${String(pattern)}`);
+  return match;
 }
 
 afterEach(async () => {
@@ -199,12 +225,20 @@ describe('Session Sync descendant authorization', () => {
   const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
 
   async function spyDescendant(f: Awaited<ReturnType<typeof fixture>>, owned: boolean) {
+    return spyDescendantFor(f, () => owned);
+  }
+
+  /** Answers each root separately, so a test can prove the credential checks more than one root. */
+  async function spyDescendantFor(
+    f: Awaited<ReturnType<typeof fixture>>,
+    ownedFor: (root: string) => boolean
+  ) {
     const calls: [string, string][] = [];
     await runInDurableObject(f.stub, instance => {
       vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockImplementation(
         async (root: unknown, child: unknown) => {
           calls.push([String(root), String(child)]);
-          return owned;
+          return ownedFor(String(root));
         }
       );
     });
@@ -216,28 +250,62 @@ describe('Session Sync descendant authorization', () => {
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
       memberRootKiloSessionIds: [],
+      memberRoots: [],
     });
     expect(
       await f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
     ).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
   });
 
-  it('checks a descendant against the handle root and every scope member', async () => {
+  it('checks the handle root and then every scope member until one owns the descendant', async () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
       memberRootKiloSessionIds: [memberRoot],
+      memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
-    const statements = postgres({ roots: [[memberCloudSessionId, memberRoot]] });
+    const statement = postgres({});
+    const calls = await spyDescendantFor(f, root => root === memberRoot);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      userID: f.userId,
+      expiresAt: expect.any(Number),
+    });
+    expect(statement).toHaveLength(2);
+    expect(calls).toEqual([
+      [f.kiloSessionId, childId],
+      [memberRoot, childId],
+    ]);
+  });
+
+  it('authorizes a standalone root descendant with no cli_sessions_v2 rows', async () => {
+    const f = await fixture({ scopeId: 'synthetic-scope', expectedOrganizationId: null });
+    const statements = postgres({});
     const calls = await spyDescendant(f, true);
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
     });
     expect(statements).toHaveLength(2);
-    expect(statements[0].params).toEqual([childId, f.userId, 1]);
-    expect(statements[1].params).toEqual([f.userId, f.kiloSessionId, memberRoot]);
-    expect(calls).toEqual([[memberRoot, childId]]);
+    expect(calls).toEqual([[f.kiloSessionId, childId]]);
+  });
+
+  it('authorizes a second sibling root descendant with no cli_sessions_v2 rows', async () => {
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRootKiloSessionIds: [memberRoot],
+      memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
+    });
+    postgres({});
+    const calls = await spyDescendantFor(f, root => root === memberRoot);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      userID: f.userId,
+      expiresAt: expect.any(Number),
+    });
+    expect(calls).toEqual([
+      [f.kiloSessionId, childId],
+      [memberRoot, childId],
+    ]);
   });
 
   it('rejects a session that another user owns before it reads runtime lineage', async () => {
@@ -260,8 +328,47 @@ describe('Session Sync descendant authorization', () => {
       userID: f.userId,
       expiresAt: expect.any(Number),
     });
-    expect(statements[0].sql).toMatch(/order by .*"kilo_user_id" = \$2.* desc/i);
+    expect(statementMatching(statements, /order by/i).sql).toMatch(
+      /order by .*"kilo_user_id" = \$2.* desc/i
+    );
     expect(calls).toEqual([[f.kiloSessionId, childId]]);
+  });
+
+  it('keeps a caller workspace that holds the uploaded session', async () => {
+    const f = await fixture({ scopeId: 'synthetic-scope', expectedOrganizationId: null });
+    const statements = postgres({
+      workspace: {
+        userId: f.userId,
+        organizationId: null,
+        manifest: [{ sessionId: childId, cloudAgentSessionId: memberCloudSessionId }],
+      },
+    });
+    const calls = await spyDescendant(f, true);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      userID: f.userId,
+      expiresAt: expect.any(Number),
+    });
+    expect(statements).toHaveLength(2);
+    expect(calls).toEqual([[f.kiloSessionId, childId]]);
+  });
+
+  it('rejects a manifest that belongs to another user before reading lineage', async () => {
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRootKiloSessionIds: [memberRoot],
+      memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
+    });
+    postgres({
+      workspace: {
+        userId: 'synthetic-other-owner',
+        organizationId: null,
+        manifest: [{ sessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
+      },
+    });
+    const calls = await spyDescendant(f, true);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toBeNull();
+    expect(calls).toEqual([]);
   });
 
   it('asks the uploader to retry while descendant lineage is not stored yet', async () => {

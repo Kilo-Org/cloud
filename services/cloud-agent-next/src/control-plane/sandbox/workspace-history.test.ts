@@ -1,9 +1,10 @@
 import { getWorkerDb } from '@kilocode/db/client';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { RouteRecord } from './routes.js';
 import {
   createWorkspaceHistoryReader,
-  workspaceHistorySessionsQuery,
+  workspaceHistorySessionsStatement,
 } from './workspace-history.js';
 
 const workspaceId = 'worktree_6a7199ec-d6d7-4788-b5a5-d74960f401e3';
@@ -41,49 +42,44 @@ const route: RouteRecord = {
 // Only render SQL: these policy checks do not need a running PostgreSQL server.
 const db = getWorkerDb('postgres://unused:unused@localhost/unused');
 
-describe('workspace history ownership query', () => {
+describe('workspace history ownership statement', () => {
   it('accepts production stored routes retaining the runtime isolation compatibility field', () => {
     expect(route.spec.runtimeIsolation).toBe('per-session');
-    expect(workspaceHistorySessionsQuery(db, route)).not.toBeNull();
-  });
-  it('selects the five most recently updated root chats, with a deterministic tie-breaker', () => {
-    const query = workspaceHistorySessionsQuery(db, route)?.toSQL();
-    expect(query?.sql).toContain(
-      'order by "cli_sessions_v2"."updated_at" desc, "cli_sessions_v2"."session_id" desc'
-    );
-    expect(query?.params.at(-1)).toBe(5);
-    expect(query?.sql).toContain('"cli_sessions_v2"."parent_session_id" is null');
-    expect(query?.sql).toContain('"cli_sessions_v2"."cloud_agent_session_id" is not null');
-    expect(query?.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
+    expect(workspaceHistorySessionsStatement(db, route)).not.toBeNull();
   });
 
-  it('checks workspace, owner and personal scope for the anchor, target and workspace ledger', () => {
-    const query = workspaceHistorySessionsQuery(db, route)?.toSQL();
-    for (const table of ['anchor', 'cli_sessions_v2', 'cloud_agent_worktrees']) {
-      expect(query?.sql).toContain(`"${table}"."kilo_user_id" =`);
-      expect(query?.sql).toContain(`"${table}"."organization_id" is null`);
-    }
-    expect(query?.sql).toContain('exists (select');
-    expect(query?.sql).toContain('"anchor"."cloud_agent_session_id" =');
-    expect(query?.sql).toContain('"anchor"."session_id" =');
-    expect(query?.sql).toContain('"anchor"."cloud_agent_worktree_id" =');
-    expect(query?.sql).toContain('"cli_sessions_v2"."cloud_agent_worktree_id" =');
-    expect(query?.params.filter(value => value === 'oauth/example')).toHaveLength(3);
-    expect(query?.params.filter(value => value === workspaceId)).toHaveLength(2);
-    expect(query?.params).toContain(route.sessionId);
-    expect(query?.params).toContain(route.spec.kiloSessionId);
+  it('expands the manifest newest first and bounds the preload', () => {
+    const statement = workspaceHistorySessionsStatement(db, route);
+    const query = new PgDialect().sqlToQuery(statement!);
+    expect(query.sql).toContain("entry->>'cloudAgentSessionId'");
+    expect(query.sql).toContain("entry->>'sessionId'");
+    expect(query.sql).toContain("ORDER BY entry->>'createdAt' DESC");
+    expect(query.params).toContain(5);
+    expect(query.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
+  });
+
+  it('checks workspace, owner and personal scope for the workspace ledger', () => {
+    const query = new PgDialect().sqlToQuery(workspaceHistorySessionsStatement(db, route)!);
+    expect(query.sql).toContain('"cloud_agent_worktrees"."kilo_user_id" =');
+    expect(query.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
+    expect(query.params.filter(value => value === 'oauth/example')).toHaveLength(1);
+    expect(query.params).toContain(workspaceId);
+    expect(query.params).toContain(route.sessionId);
+    expect(query.params).toContain(route.spec.kiloSessionId);
   });
 
   it('requires the exact organization and both target session ids on sibling page reads', () => {
     const orgId = '777b0ec6-4261-4bf0-ae06-b0c466ca49a3';
     const target = { sessionId: 'workspace_sibling', kiloSessionId: `ses_${'b'.repeat(26)}` };
     const scoped = { ...route, credentialSource: { ...route.credentialSource!, orgId } };
-    const query = workspaceHistorySessionsQuery(db, scoped, target)?.toSQL();
-    expect(query?.params.filter(value => value === orgId)).toHaveLength(3);
-    expect(query?.params).toContain(target.sessionId);
-    expect(query?.params).toContain(target.kiloSessionId);
-    expect(query?.params.at(-1)).toBe(1);
-    expect(query?.sql).not.toContain('"organization_id" is null');
+    const query = new PgDialect().sqlToQuery(
+      workspaceHistorySessionsStatement(db, scoped, target)!
+    );
+    expect(query.params.filter(value => value === orgId)).toHaveLength(1);
+    expect(query.params).toContain(target.sessionId);
+    expect(query.params).toContain(target.kiloSessionId);
+    expect(query.params).toContain(1);
+    expect(query.sql).not.toContain('"organization_id" is null');
   });
 
   it.each([
@@ -94,7 +90,7 @@ describe('workspace history ownership query', () => {
       spec: { ...route.spec, kilo: { ...route.spec.kilo!, scopeId: 'not-a-workspace' } },
     },
   ])('does not authorize a missing, failed or invalid workspace route (%j)', candidate => {
-    expect(workspaceHistorySessionsQuery(db, candidate)).toBeNull();
+    expect(workspaceHistorySessionsStatement(db, candidate)).toBeNull();
   });
 });
 

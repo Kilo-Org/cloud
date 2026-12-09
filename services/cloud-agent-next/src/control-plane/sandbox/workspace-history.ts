@@ -1,8 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
+import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
-import { and, desc, eq, exists, isNotNull, isNull } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   WORKSPACE_HISTORY_PRELOAD_LIMIT,
   workspaceHistorySessionsSchema,
@@ -10,63 +9,48 @@ import {
 } from '../../shared/control-plane-protocol.js';
 import type { RouteRecord } from './routes.js';
 
-/** The ownership ledger, not a caller-supplied workspace id, authorizes these reads. */
-export function workspaceHistorySessionsQuery(
+/**
+ * The workspace membership ledger is the authorization: the route names a workspace, its owner and
+ * its tenant, and the workspace's `session_manifest` names every member chat. The anchor chat must
+ * be a member, which proves the route's own session belongs to this workspace, and every sibling
+ * the reader preloads is another member of the same manifest.
+ *
+ * Ordering is the manifest's immutable creation time, newest first. The retired session row ordered
+ * by mutable activity; a preload of the five most recent chats only needs a stable, recent set.
+ */
+export function workspaceHistorySessionsStatement(
   db: WorkerDb,
   route: RouteRecord,
   target?: WorkspaceHistorySession
-) {
+): SQL | null {
   const source = route.credentialSource;
   const worktree = cloudAgentWorktreeIdSchema.safeParse(route.spec.kilo?.scopeId);
   if (!source || !worktree.success || route.state === 'failed') return null;
-  const anchor = alias(cli_sessions_v2, 'anchor');
   const organization = source.orgId;
-  const anchorQuery = db
-    .select({ id: anchor.session_id })
-    .from(anchor)
-    .where(
-      and(
-        eq(anchor.kilo_user_id, source.userId),
-        eq(anchor.cloud_agent_session_id, route.sessionId),
-        eq(anchor.session_id, route.spec.kiloSessionId),
-        eq(anchor.cloud_agent_worktree_id, worktree.data),
-        organization ? eq(anchor.organization_id, organization) : isNull(anchor.organization_id),
-        isNull(anchor.parent_session_id)
-      )
-    );
-  return db
-    .select({
-      sessionId: cli_sessions_v2.cloud_agent_session_id,
-      kiloSessionId: cli_sessions_v2.session_id,
-    })
-    .from(cli_sessions_v2)
-    .innerJoin(
-      cloud_agent_worktrees,
-      and(
-        eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
-        eq(cloud_agent_worktrees.kilo_user_id, source.userId),
-        organization
-          ? eq(cloud_agent_worktrees.organization_id, organization)
-          : isNull(cloud_agent_worktrees.organization_id),
-        isNull(cloud_agent_worktrees.deletion_started_at)
-      )
-    )
-    .where(
-      and(
-        eq(cli_sessions_v2.kilo_user_id, source.userId),
-        eq(cli_sessions_v2.cloud_agent_worktree_id, worktree.data),
-        organization
-          ? eq(cli_sessions_v2.organization_id, organization)
-          : isNull(cli_sessions_v2.organization_id),
-        isNull(cli_sessions_v2.parent_session_id),
-        isNotNull(cli_sessions_v2.cloud_agent_session_id),
-        exists(anchorQuery),
-        target ? eq(cli_sessions_v2.cloud_agent_session_id, target.sessionId) : undefined,
-        target ? eq(cli_sessions_v2.session_id, target.kiloSessionId) : undefined
-      )
-    )
-    .orderBy(desc(cli_sessions_v2.updated_at), desc(cli_sessions_v2.session_id))
-    .limit(target ? 1 : WORKSPACE_HISTORY_PRELOAD_LIMIT);
+  return sql`
+    SELECT entry->>'cloudAgentSessionId' AS session_id, entry->>'sessionId' AS kilo_session_id
+    FROM ${cloud_agent_worktrees},
+         jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+    WHERE ${and(
+      eq(cloud_agent_worktrees.worktree_id, worktree.data),
+      eq(cloud_agent_worktrees.kilo_user_id, source.userId),
+      organization
+        ? eq(cloud_agent_worktrees.organization_id, organization)
+        : isNull(cloud_agent_worktrees.organization_id),
+      isNull(cloud_agent_worktrees.deletion_started_at),
+      sql`EXISTS (
+        SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS anchor
+        WHERE anchor->>'sessionId' = ${route.spec.kiloSessionId}
+          AND anchor->>'cloudAgentSessionId' = ${route.sessionId}
+      )`,
+      sql`entry->>'cloudAgentSessionId' IS NOT NULL`,
+      target === undefined
+        ? undefined
+        : sql`entry->>'cloudAgentSessionId' = ${target.sessionId} AND entry->>'sessionId' = ${target.kiloSessionId}`
+    )}
+    ORDER BY entry->>'createdAt' DESC, entry->>'sessionId' DESC
+    LIMIT ${target === undefined ? WORKSPACE_HISTORY_PRELOAD_LIMIT : 1}
+  `;
 }
 
 export async function readWorkspaceHistorySessions(
@@ -74,8 +58,15 @@ export async function readWorkspaceHistorySessions(
   route: RouteRecord,
   target?: WorkspaceHistorySession
 ): Promise<WorkspaceHistorySession[]> {
-  const query = workspaceHistorySessionsQuery(db, route, target);
-  return query === null ? [] : workspaceHistorySessionsSchema.parse(await query);
+  const statement = workspaceHistorySessionsStatement(db, route, target);
+  if (statement === null) return [];
+  const result = await db.execute<{ session_id: string; kilo_session_id: string }>(statement);
+  return workspaceHistorySessionsSchema.parse(
+    result.rows.map(row => ({
+      sessionId: row.session_id,
+      kiloSessionId: row.kilo_session_id,
+    }))
+  );
 }
 
 /** Reuse discovery authorization only for its ten-second preload, never across sockets. */

@@ -11,6 +11,7 @@ import {
 } from '@kilocode/db/schema';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { CLOUD_AGENT_CONTAINER_SKUS } from '@kilocode/worker-utils/cloud-agent-compute';
+import { findManifestWorkspaceForSession } from './worktree-session-manifest';
 
 type Database = typeof defaultDb;
 export const COMPUTE_CHARGE_PAGE_SIZE = 100;
@@ -59,15 +60,31 @@ export async function readSessionComputeCharges(
       ? isNull(cli_sessions_v2.organization_id)
       : eq(cli_sessions_v2.organization_id, input.organizationId)
   );
-  const [session] = await database
-    .select({
-      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-    })
-    .from(cli_sessions_v2)
-    .where(and(scope, eq(cli_sessions_v2.session_id, input.kiloSessionId)))
-    .limit(1);
-  if (!session?.cloudAgentSessionId) return null;
+  // The workspace manifest names the chat and every sibling that shared its sandbox. The retired
+  // row is consulted only for a chat no manifest carries.
+  const placement = await findManifestWorkspaceForSession(
+    database,
+    { userId: input.userId, organizationId: input.organizationId },
+    input.kiloSessionId
+  );
+  let cloudAgentSessionId: string | null = null;
+  let worktreeId: string | null = null;
+  if (placement !== null) {
+    cloudAgentSessionId = placement.cloudAgentSessionId;
+    worktreeId = placement.worktreeId;
+  } else {
+    const [session] = await database
+      .select({
+        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+        worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
+      })
+      .from(cli_sessions_v2)
+      .where(and(scope, eq(cli_sessions_v2.session_id, input.kiloSessionId)))
+      .limit(1);
+    cloudAgentSessionId = session?.cloudAgentSessionId ?? null;
+    worktreeId = session?.worktreeId ?? null;
+  }
+  if (!cloudAgentSessionId) return null;
 
   const sessions = database
     .select({ id: cli_sessions_v2.cloud_agent_session_id })
@@ -75,9 +92,9 @@ export async function readSessionComputeCharges(
     .where(
       and(
         scope,
-        session.worktreeId === null
-          ? eq(cli_sessions_v2.cloud_agent_session_id, session.cloudAgentSessionId)
-          : eq(cli_sessions_v2.cloud_agent_worktree_id, session.worktreeId)
+        worktreeId === null
+          ? eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId)
+          : eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId)
       )
     );
   const interval = container_usage_interval;
@@ -147,7 +164,7 @@ export async function readSessionComputeCharges(
   return {
     amountMicrodollars: totalAmount,
     seconds: totalSeconds,
-    scope: session.worktreeId === null ? ('session' as const) : ('workspace' as const),
+    scope: worktreeId === null ? ('session' as const) : ('workspace' as const),
     runs: runs.map(run => ({
       startedAt: new Date(run.startedAt).toISOString(),
       stoppedAt: run.stoppedAt === null ? null : new Date(run.stoppedAt).toISOString(),

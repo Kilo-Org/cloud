@@ -798,6 +798,29 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             checkoutArgs = ['checkout', '-b', branch];
           }
         }
+      } else {
+        // The route asked for a branch recorded at admission, so the fresh clone
+        // must advertise it. Name a missing ref here, at the choice that depends
+        // on it: `git checkout -B <branch> origin/<branch>` prints a message no
+        // classifier recognizes, which used to collapse into the unknown subtype.
+        const remoteBranch = await runBranchGit([
+          'show-ref',
+          '--verify',
+          '--quiet',
+          `refs/remotes/origin/${branch}`,
+        ]);
+        signal.throwIfAborted();
+        if (remoteBranch.exitCode === 1) {
+          throw workspaceBootstrapError(
+            'git_branch_missing',
+            'Requested repository branch was not found',
+            undefined,
+            false
+          );
+        }
+        if (remoteBranch.exitCode !== 0) {
+          throw gitOperationError(remoteBranch, 'checkout', redact, gitRoute);
+        }
       }
       const checked = await runBranchGit(['checkout', '--progress', ...checkoutArgs.slice(1)], {
         onOutput: createGitProgressReporter(progressText =>

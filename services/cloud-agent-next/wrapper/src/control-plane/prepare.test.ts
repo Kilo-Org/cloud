@@ -2283,6 +2283,56 @@ describe('createPreparationManager', () => {
     ]);
   });
 
+  it('reports a requested branch the fresh clone does not advertise', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'show-ref' && args[3] === 'refs/remotes/origin/feature/one') return result(1);
+      if (args[0] === 'checkout') {
+        return result(
+          128,
+          "fatal: 'origin/feature/one' is not a commit and a branch 'feature/one' cannot be created from it"
+        );
+      }
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    // The missing ref is named at the choice that needs it; the unmatched
+    // checkout message never becomes the subtype.
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+    });
+    expect(harness.gitCalls.some(args => args[0] === 'checkout')).toBe(false);
+  });
+
+  it('checks out a requested branch the fresh clone advertises', async () => {
+    const harness = createHarness();
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls).toContainEqual([
+      'show-ref',
+      '--verify',
+      '--quiet',
+      'refs/remotes/origin/feature/one',
+    ]);
+    expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
+      ['checkout', '--progress', '-B', 'feature/one', 'origin/feature/one'],
+    ]);
+    expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+  });
+
   it('creates a stacked branch from the exact base SHA with --no-track', async () => {
     const harness = createHarness();
     const baseSha = 'a'.repeat(40);

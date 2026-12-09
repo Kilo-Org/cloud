@@ -1147,6 +1147,48 @@ it('moves a proven GitHub sign-in onto its own unproved method as the primary ma
   ).toEqual([{ provider: 'github' }]);
 });
 
+it.each([
+  ['pending authority', 'retry'],
+  ['account block', 'refused'],
+  ['deletion request', 'refused'],
+] as const)('rechecks %s after the first snapshot', async (change, outcome) => {
+  const fixture = await seed('github');
+  const actual = jest.requireActual<typeof AccountSnapshotModule>(
+    '@kilocode/web-shared/lib/uts-bff/account-snapshot'
+  );
+  mockMirror.mockImplementationOnce(async id => {
+    const snapshot = await actual.loadWebAccountMirror(id);
+    if (change === 'pending authority') {
+      await db.insert(uts_web_authority_outbox).values({
+        operation_id: randomUUID(),
+        stream: 'user',
+        subject: id,
+        source_version: 3,
+        kind: 'revoke',
+        body: { actor: 'system:fixture', reason: 'access_block' },
+      });
+    } else {
+      const now = new Date().toISOString();
+      await db
+        .update(kilocode_users)
+        .set(
+          change === 'account block'
+            ? { blocked_at: now, blocked_reason: 'abuse' }
+            : { account_deletion_requested_at: now }
+        )
+        .where(eq(kilocode_users.id, id));
+    }
+    return snapshot;
+  });
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome });
+  expect(await proofOf(fixture.id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('retries without recording live proof when a matching handoff starts after the snapshot', async () => {
   const fixture = await seed('github');
   const actual = jest.requireActual<typeof AccountSnapshotModule>(

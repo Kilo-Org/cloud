@@ -561,7 +561,7 @@ async function persistLiveMailboxProof(
   providerClientId: string | undefined,
   providerObservedAt: string | undefined,
   environment: WebStsDeployment['environment']
-): Promise<'recorded' | 'skipped' | 'retry'> {
+): Promise<'recorded' | 'skipped' | 'retry' | 'refused'> {
   // Only these two are legacy providers whose row proves its subject but never its mailbox.
   if (provider !== 'github' && provider !== 'discord') return 'skipped';
   const issuer = LIVE_PROOF_ISSUERS[provider];
@@ -580,11 +580,11 @@ async function persistLiveMailboxProof(
       .from(users)
       .where(eq(users.id, accountId))
       .for('update');
-    if (!account) return 'skipped';
-    if (isBlockedAccount(account) || hasPendingDeletionRequest(account)) return 'skipped';
+    if (!account || isBlockedAccount(account) || hasPendingDeletionRequest(account))
+      return 'refused';
+    if (await mailboxWriteBlocked(tx, accountId)) return 'refused';
+    if (await pendingAuthority(tx, accountId)) return 'retry';
     if (getDeliveredEmailAddress(account.email) !== mailbox) return 'skipped';
-    if (await mailboxWriteBlocked(tx, accountId)) return 'skipped';
-    if (await pendingAuthority(tx, accountId)) return 'skipped';
     // Use the same receipt scope and observation window as the mirror.
     const [handoff] = await tx
       .select({
@@ -747,6 +747,7 @@ async function resolve(
       environment
     );
     if (proof === 'retry') return retry;
+    if (proof === 'refused') return refused;
     if (proof === 'recorded') source = await loadWebAccountMirror(subject);
   }
   if (source.outcome === 'temporarily_unavailable') return retry;

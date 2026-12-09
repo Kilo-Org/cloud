@@ -1576,7 +1576,9 @@ async function provisionGitLabProjectAccessToken(
       // refused the overwrite. Revoke the orphan so no live, unstored token is left behind;
       // a failed revocation is logged and never masks the storing failure.
       try {
-        await revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl, signal);
+        await (signal
+          ? revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl, signal)
+          : revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl));
       } catch (revokeError) {
         logExceptInTest(
           '[getOrCreateProjectAccessToken] Failed to revoke orphaned project access token',

@@ -1025,48 +1025,54 @@ describe('mint', () => {
   it('refuses a scoped mint for sts, uts or uts-feed outside their dedicated identities', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    // The shipped pins stay for this test only: every other mint here runs with TEST_PINS.
     DeployTokenDO.cloudflareDeployPins = CLOUDFLARE_DEPLOY_PINS;
-    const mint = (workload: string, script: string) =>
-      runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
-        new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
-          environment: 'production',
-          caller: {
-            workload,
-            identity: 'github',
-            channel: 'http',
-            run: {
-              jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
-              runId: '1',
+    try {
+      const mint = (workload: string, script: string) =>
+        runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+          new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
+            environment: 'production',
+            caller: {
+              workload,
+              identity: 'github',
+              channel: 'http',
+              run: {
+                jobWorkflowRef:
+                  'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+                runId: '1',
+              },
             },
-          },
-          grant: shippedGrant(workload),
-          script,
-          requestedAt: Date.now(),
-        })
-      );
+            grant: shippedGrant(workload),
+            script,
+            requestedAt: Date.now(),
+          })
+        );
 
-    // The shared deploy identity maps no tag for these Workers, so the mint fails closed instead
-    // of falling back to the account-wide Workers Scripts Write set every grant declares.
-    for (const script of ['sts', 'uts', 'uts-feed']) {
-      expect(await mint('ci-deploy-cloud', script)).toEqual({
+      // The shared deploy identity maps no tag for these Workers, so the mint fails closed instead
+      // of falling back to the account-wide Workers Scripts Write set every grant declares.
+      for (const script of ['sts', 'uts', 'uts-feed']) {
+        expect(await mint('ci-deploy-cloud', script)).toEqual({
+          status: 'refused',
+          reason: 'script_not_allowed',
+        });
+      }
+      // Each dedicated identity mints only for the one Worker its policy maps.
+      expect(await mint('ci-deploy-sts', 'uts')).toEqual({
         status: 'refused',
         reason: 'script_not_allowed',
       });
+      expect(await mint('ci-deploy-uts', 'uts-feed')).toEqual({
+        status: 'refused',
+        reason: 'script_not_allowed',
+      });
+      expect(await mint('ci-deploy-uts-feed', 'sts')).toEqual({
+        status: 'refused',
+        reason: 'script_not_allowed',
+      });
+      expect(cloudflare.calls).toEqual([]);
+    } finally {
+      DeployTokenDO.cloudflareDeployPins = TEST_PINS;
     }
-    // Each dedicated identity mints only for the one Worker its policy maps.
-    expect(await mint('ci-deploy-sts', 'uts')).toEqual({
-      status: 'refused',
-      reason: 'script_not_allowed',
-    });
-    expect(await mint('ci-deploy-uts', 'uts-feed')).toEqual({
-      status: 'refused',
-      reason: 'script_not_allowed',
-    });
-    expect(await mint('ci-deploy-uts-feed', 'sts')).toEqual({
-      status: 'refused',
-      reason: 'script_not_allowed',
-    });
-    expect(cloudflare.calls).toEqual([]);
   });
 
   it('refuses an inherited object key as a Worker name, with no Cloudflare call', async () => {

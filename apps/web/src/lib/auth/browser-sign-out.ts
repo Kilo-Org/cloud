@@ -112,6 +112,27 @@ export function revocationOutcome(body: unknown): boolean | null {
   return parsed.success ? parsed.data.revoked : null;
 }
 
+/** The callback parameter that marks a sign-out this browser proved had no live server session. */
+const LOCAL_SIGN_OUT_PARAM = 'signout_scope';
+
+/**
+ * `callbackUrl` carrying the local-only outcome: the server answered `revoked: false`, so this
+ * browser signs out without a confirmed global revocation. `signOut` navigates away, so the
+ * parameter is what carries that distinction past the page. Existing parameters and the fragment
+ * survive, for a relative or an absolute URL.
+ */
+export function withLocalSignOutNotice(callbackUrl: string): string {
+  const hashIndex = callbackUrl.indexOf('#');
+  const hash = hashIndex === -1 ? '' : callbackUrl.slice(hashIndex);
+  const beforeHash = hashIndex === -1 ? callbackUrl : callbackUrl.slice(0, hashIndex);
+  const queryIndex = beforeHash.indexOf('?');
+  const target = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+  const params = new URLSearchParams(queryIndex === -1 ? '' : beforeHash.slice(queryIndex + 1));
+  params.set(LOCAL_SIGN_OUT_PARAM, 'local');
+  const query = params.toString();
+  return `${target}${query === '' ? '' : `?${query}`}${hash}`;
+}
+
 const endedEndSchema = z.strictObject({ status: z.literal('ended') });
 const preparedEndSchema = z.strictObject({
   status: z.literal('prepared'),
@@ -119,7 +140,9 @@ const preparedEndSchema = z.strictObject({
 });
 
 function postEnd(
-  body: { action: 'prepare'; revokeAllBrowsers: boolean } | { action: 'commit'; receipt: string }
+  body:
+    | { action: 'prepare'; revokeAllBrowsers: boolean; expectedUserId?: string }
+    | { action: 'commit'; receipt: string }
 ) {
   return fetch(END_PATH, {
     method: 'POST',
@@ -222,12 +245,18 @@ export async function signOutBrowser(
     const body: unknown = await response.json().catch(() => null);
     // Both answers confirm the server side is settled: `true` revoked live sessions, `false`
     // proved this cookie names none (already ended elsewhere or expired). Either way this browser
-    // signs out; a 2xx that names neither leaves every cookie and offers no retry.
-    if (revocationOutcome(body) === null) throw new SignOutUnfinishedError(null);
-    await signOut({ callbackUrl });
+    // signs out; a 2xx that names neither leaves every cookie and offers no retry. Only the
+    // proven-local answer is marked, so a later page can tell it from a confirmed global sign-out.
+    const outcome = revocationOutcome(body);
+    if (outcome === null) throw new SignOutUnfinishedError(null);
+    await signOut({ callbackUrl: outcome ? callbackUrl : withLocalSignOutNotice(callbackUrl) });
     return;
   }
-  const response = await postEnd({ action: 'prepare', revokeAllBrowsers }).catch(() => null);
+  const response = await postEnd({
+    action: 'prepare',
+    revokeAllBrowsers,
+    ...(expectedUserId === undefined ? {} : { expectedUserId }),
+  }).catch(() => null);
   if (response === null) throw new SignOutUnfinishedError(null);
   if (!response.ok) throw new SignOutUnfinishedError(retryAfterSeconds(response));
   const body: unknown = await response.json().catch(() => null);

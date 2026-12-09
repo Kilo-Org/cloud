@@ -15,6 +15,7 @@ import type {
 import type { UpsertPlatformIntegrationResult } from '@/lib/integrations/db/platform-integrations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type * as UtilsServerModule from '@kilocode/web-shared/lib/utils.server';
 import type * as GithubAppsRouterModule from './github-apps-router';
 import type * as SigningKeyModule from '@/lib/integrations/platforms/github/signing-key';
@@ -159,25 +160,34 @@ jest.mock('@/lib/integrations/github-apps-service', () => ({
     mockCancelPendingInstallation(owner, integrationId),
 }));
 
-jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: (
-    ctx: { user: User },
-    organizationId: string,
-    roles?: readonly OrganizationRole[]
-  ) => mockEnsureOrganizationAccess(ctx, organizationId, roles),
-  resolveOrganizationAccess: (
-    ctx: { user: User },
-    organizationId: string,
-    roles?: readonly OrganizationRole[]
-  ) => mockResolveOrganizationAccess(ctx, organizationId, roles),
-  requireOrganizationStaffAuthority: (ctx: { user: User }, organizationId: string) =>
-    mockRequireOrganizationStaffAuthority(ctx, organizationId),
-  ensureMemberOrganizationAccess: (
-    user: User,
-    organizationId: string,
-    roles?: readonly OrganizationRole[]
-  ) => mockEnsureOrganizationAccess({ user }, organizationId, roles),
-}));
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    // Keep the credential guards real: the tenant-bound cases below must see
+    // the boundary the router applies in production.
+    assertSignedOrganizationTarget: actual.assertSignedOrganizationTarget,
+    assertOrganizationSso: actual.assertOrganizationSso,
+    ensureOrganizationAccess: (
+      ctx: { user: User },
+      organizationId: string,
+      roles?: readonly OrganizationRole[]
+    ) => mockEnsureOrganizationAccess(ctx, organizationId, roles),
+    resolveOrganizationAccess: (
+      ctx: { user: User },
+      organizationId: string,
+      roles?: readonly OrganizationRole[]
+    ) => mockResolveOrganizationAccess(ctx, organizationId, roles),
+    requireOrganizationStaffAuthority: (ctx: { user: User }, organizationId: string) =>
+      mockRequireOrganizationStaffAuthority(ctx, organizationId),
+    ensureMemberOrganizationAccess: (
+      user: User,
+      organizationId: string,
+      roles?: readonly OrganizationRole[]
+    ) => mockEnsureOrganizationAccess({ user }, organizationId, roles),
+  };
+});
 
 // Pass through to the real audit writer; only the isolated organization cancel
 // cases below replace it.
@@ -319,7 +329,7 @@ jest.mock('@/lib/integrations/platforms/github/signing-key', () => {
   };
 });
 
-let createCaller: (ctx: { user: User }) => {
+let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
   provideUserToken: (input: unknown) => Promise<unknown>;
   connectUserAuthorization: () => Promise<{ authorizationUrl: string }>;
   getUserAuthorization: () => Promise<unknown>;
@@ -891,6 +901,38 @@ describe('githubAppsRouter organization install capability', () => {
 
     expect(mockGetGitHubAppTypeForOrganization).not.toHaveBeenCalled();
     expect(mockCreateInstallState).not.toHaveBeenCalled();
+  });
+
+  it('refuses a credential signed for another organization before minting install state', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    const caller = createCaller({
+      user: { id: 'user-1', is_admin: false } as User,
+      signedOrganizationId: '00000000-0000-4000-8000-00000000000b',
+    });
+
+    await expect(caller.mintInstallState({ organizationId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    // The tenant guard decides before membership and before any state exists.
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockCreateInstallState).not.toHaveBeenCalled();
+  });
+
+  it('mints install state for the organization its credential signs', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    const caller = createCaller({
+      user: { id: 'user-1', is_admin: false } as User,
+      signedOrganizationId: organizationId,
+    });
+
+    await expect(caller.mintInstallState({ organizationId })).resolves.toEqual({
+      token: 'install-token',
+    });
+    expect(mockCreateInstallState).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerId: organizationId })
+    );
   });
 
   it('preserves upstream uninstall behavior while connection management is disabled', async () => {

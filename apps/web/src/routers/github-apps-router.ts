@@ -602,6 +602,12 @@ export const githubAppsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        // The credential's signed organization and its live SSO policy decide
+        // before an install state exists for that organization.
+        assertSignedOrganizationTarget(ctx, input.organizationId);
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
       // The app shell's own start route mints through the same helper, so both
       // entry points enforce the same owner check and installation slot rule.
       const { token } = await beginGitHubAppInstall(ctx, {

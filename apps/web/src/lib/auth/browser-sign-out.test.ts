@@ -18,6 +18,7 @@ import {
   isPeerSignOutNotice,
   signOutBrowser,
   useBrowserSignOut,
+  withLocalSignOutNotice,
   type BrowserSignOutAttemptOptions,
 } from './browser-sign-out';
 
@@ -142,6 +143,22 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(mockSignOut).not.toHaveBeenCalled();
   });
 
+  test('a session_changed refusal leaves the replacement account intact', async () => {
+    // The bound account is no longer the cookie's: the route answers before revoking anything.
+    fetchSpy.mockResolvedValueOnce(Response.json({ error: 'session_changed' }, { status: 409 }));
+    await expect(
+      signOutBrowser('nextauth', {
+        callbackUrl: '/',
+        revokeAllBrowsers: true,
+        expectedUserId: 'user-a',
+      })
+    ).rejects.toMatchObject({ retryAfterSeconds: null });
+    expect(postedPaths()).toEqual([REVOKE]);
+    // Neither NextAuth's sign-out nor the navigation runs: the newer session stays where it is.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
   test('a 500 revocation answer is not a completed global sign-out', async () => {
     fetchSpy.mockResolvedValueOnce(answer(500));
     const error = await signOutBrowser('nextauth', {
@@ -199,13 +216,26 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
   });
 
-  test('a 200 that proved no live session signs this browser out cleanly', async () => {
+  test('a 200 that proved no live session signs this browser out as a local-only sign-out', async () => {
     fetchSpy.mockResolvedValueOnce(
       Response.json({ success: true, revoked: false }, { status: 200 })
     );
     await signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true });
-    expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/' });
+    // The server proved no live session: the callback carries that local-only outcome instead of
+    // passing for a confirmed global sign-out.
+    expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/?signout_scope=local' });
     expect(postedPaths()).toEqual([REVOKE]);
+  });
+
+  test('a confirmed global revocation keeps the callback exactly as given', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(200));
+    await signOutBrowser('nextauth', {
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin&next=1#frag',
+      revokeAllBrowsers: true,
+    });
+    expect(mockSignOut).toHaveBeenCalledWith({
+      callbackUrl: '/users/sign_in?callbackPath=%2Fadmin&next=1#frag',
+    });
   });
 
   test('a 2xx that names no revocation outcome keeps the cookies and never signs out', async () => {
@@ -220,6 +250,25 @@ describe('NextAuth mode keeps the sign-out of before', () => {
 });
 
 describe('UTS mode signs out only what the server confirmed', () => {
+  test('a bound sign-out forwards the rendered account to the cookie-free prepare', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+      expectedUserId: 'user-a',
+    });
+    expect(signOutBodies()).toEqual([
+      { action: 'prepare', revokeAllBrowsers: true, expectedUserId: 'user-a' },
+      { action: 'commit', receipt },
+    ]);
+  });
+
+  test('an unbound sign-out sends no account binding at all', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', { callbackUrl: '/', revokeAllBrowsers: true });
+    expect(signOutBodies()[0]).toEqual({ action: 'prepare', revokeAllBrowsers: true });
+  });
+
   test('an already-settled prepare completes exactly once without sending commit', async () => {
     fetchSpy.mockResolvedValueOnce(confirmed());
     await signOutBrowser('uts', { callbackUrl: '/users/sign_in', revokeAllBrowsers: true });
@@ -334,6 +383,35 @@ describe('UTS mode signs out only what the server confirmed', () => {
     expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: false }]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('withLocalSignOutNotice', () => {
+  test.each([
+    ['a bare relative path', '/users/sign_in', '/users/sign_in?signout_scope=local'],
+    [
+      'an existing query',
+      '/users/sign_in?callbackPath=%2Fadmin%2Fusers',
+      '/users/sign_in?callbackPath=%2Fadmin%2Fusers&signout_scope=local',
+    ],
+    [
+      'a fragment',
+      '/users/sign_in?callbackPath=%2Fadmin#step',
+      '/users/sign_in?callbackPath=%2Fadmin&signout_scope=local#step',
+    ],
+    [
+      'an absolute URL',
+      'https://app.example.test/users/sign_in?next=%2Fadmin',
+      'https://app.example.test/users/sign_in?next=%2Fadmin&signout_scope=local',
+    ],
+    // The marker is a mobile-safe, idempotent value, never a duplicated parameter.
+    [
+      'an existing marker',
+      '/users/sign_in?signout_scope=other',
+      '/users/sign_in?signout_scope=local',
+    ],
+  ])('marks %s and keeps every other part', (_name, callbackUrl, expected) => {
+    expect(withLocalSignOutNotice(callbackUrl)).toBe(expected);
   });
 });
 

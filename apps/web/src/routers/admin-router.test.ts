@@ -378,6 +378,49 @@ describe('admin action audit logging', () => {
     expect(audits.filter(audit => audit.outcome === 'success')).toEqual([]);
   });
 
+  test('keys staff sign-outs by the target primary pepper so a retry republishes the same batch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+
+    // UTS committed the batch but its publication failed: the pepper and the success audit stay.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    const untouched = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(untouched?.web_session_pepper).toBe('pepper-before-sign-out');
+    expect((await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')).toEqual(
+      []
+    );
+
+    // The retry names the exact batch the first attempt committed, so UTS republishes it.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id });
+    const rotated = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(rotated?.web_session_pepper).not.toBe('pepper-before-sign-out');
+
+    // The pepper rotated, so a later staff sign-out names its own batch instead of replaying one
+    // that already ended.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      'pepper:pepper-before-sign-out',
+      'pepper:pepper-before-sign-out',
+      `pepper:${rotated?.web_session_pepper}`,
+    ]);
+    expect(
+      (await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')
+    ).toHaveLength(2);
+  });
+
   test('balance recompute is recorded against the target user', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const user = await insertTestUser();

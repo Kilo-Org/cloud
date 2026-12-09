@@ -1,16 +1,18 @@
 'use client';
 
 import React from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   SignOutUnfinishedError,
   retryAfterSeconds,
   revocationOutcome,
   signOutBrowser,
   useBrowserSessionMode,
+  withLocalSignOutNotice,
   type BrowserSessionMode,
   type BrowserSignOutOptions,
 } from '@/lib/auth/browser-sign-out';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { usePathname } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 
@@ -52,12 +54,15 @@ export function scrubbedReauthUrl(pathname: string, search: string, hash: string
 export async function performStepUpReauth(deps: {
   mode: BrowserSessionMode;
   pathname: string;
+  /** The account this page rendered, when it knows it. */
+  expectedUserId?: string;
   revoke: () => Promise<unknown>;
   signOut: (options: BrowserSignOutOptions) => Promise<unknown>;
 }): Promise<void> {
   const callbackUrl = stepUpReauthCallbackUrl(deps.pathname);
+  const binding = deps.expectedUserId === undefined ? {} : { expectedUserId: deps.expectedUserId };
   if (deps.mode !== 'nextauth') {
-    await deps.signOut({ callbackUrl, revokeAllBrowsers: true });
+    await deps.signOut({ callbackUrl, revokeAllBrowsers: true, ...binding });
     return;
   }
   let revoked: unknown;
@@ -68,6 +73,9 @@ export async function performStepUpReauth(deps: {
     // the button and every cookie so the operator can retry from here.
     throw new SignOutUnfinishedError(null);
   }
+  // A 2xx naming `revoked: false` proves this cookie had no live session: the sign-out is local
+  // only, and the callback says so instead of passing for a confirmed global revocation.
+  let localOnly = false;
   if (revoked instanceof Response) {
     // A scoped browser (409) or any other unconfirmed withdrawal (500, 503, …) must not be
     // followed by a raw sign-out: that would destroy this browser's proof while the account's
@@ -77,9 +85,14 @@ export async function performStepUpReauth(deps: {
     // A 2xx that names neither outcome (no live session, or a binding for another account) is not
     // a settled revocation either.
     const body: unknown = await revoked.json().catch(() => null);
-    if (revocationOutcome(body) === null) throw new SignOutUnfinishedError(null);
+    const outcome = revocationOutcome(body);
+    if (outcome === null) throw new SignOutUnfinishedError(null);
+    localOnly = outcome === false;
   }
-  await deps.signOut({ callbackUrl });
+  await deps.signOut({
+    callbackUrl: localOnly ? withLocalSignOutNotice(callbackUrl) : callbackUrl,
+    ...binding,
+  });
 }
 
 /**
@@ -101,23 +114,33 @@ export function StepUpSignInAgainButton({
 }) {
   const pathname = usePathname();
   const mode = useBrowserSessionMode();
+  const viewer = useBrowserViewer();
   const [isPending, setIsPending] = useState(false);
+  // The account this page rendered, pinned at the control's first identity: an explicit prop
+  // wins, otherwise the viewer the provider resolved for this page. A later sign-in as another
+  // account never rebinds the control, so its sign-out is refused instead of ending the newer one.
+  const pinnedUserId = useRef<string | undefined>(expectedUserId);
+  useEffect(() => {
+    if (pinnedUserId.current === undefined) pinnedUserId.current = viewer.id;
+  }, [viewer.id]);
 
   async function handleClick() {
     if (isPending) return;
+    const renderedUserId = pinnedUserId.current;
     setIsPending(true);
     try {
       await performStepUpReauth({
         mode,
         pathname,
+        ...(renderedUserId === undefined ? {} : { expectedUserId: renderedUserId }),
         revoke: () =>
           fetch('/api/auth/revoke-web-session', {
             method: 'POST',
-            ...(expectedUserId === undefined
+            ...(renderedUserId === undefined
               ? {}
               : {
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ expectedUserId }),
+                  body: JSON.stringify({ expectedUserId: renderedUserId }),
                 }),
           }),
         signOut: options => signOutBrowser(mode, options),

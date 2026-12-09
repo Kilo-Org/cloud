@@ -2537,6 +2537,32 @@ describe('organization credential binding', () => {
     ).resolves.toBeUndefined();
   });
 
+  test('the batched role resolver refuses a batch that names another signed organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      getOrganizationsAccessRoles(utsCtx(user, { signedOrganizationId: signed.id }), [
+        signed.id,
+        other.id,
+      ])
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      getOrganizationsAccessRoles(utsCtx(user, { signedOrganizationId: signed.id }), [signed.id])
+    ).resolves.toEqual(new Map([[signed.id, 'owner']]));
+    // An unbound caller keeps its multi-organization lookup.
+    await expect(getOrganizationsAccessRoles(utsCtx(user), [signed.id, other.id])).resolves.toEqual(
+      new Map([
+        [signed.id, 'owner'],
+        [other.id, 'owner'],
+      ])
+    );
+  });
+
   test('refuses a personal bearer on an SSO-required organization in a batch', async () => {
     const user = await insertTestUser({ is_admin: false });
     const organization = await ownedOrganization(user.id);

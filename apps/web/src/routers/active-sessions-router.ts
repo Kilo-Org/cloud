@@ -644,38 +644,65 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input, signal }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
+      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      // A tenant-bound credential never reads a personal or foreign context.
+      if (signedOrganizationId !== undefined) {
+        if (requestedOrganizationId === null) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Organization does not match the credential',
+          });
+        }
+        if (requestedOrganizationId !== undefined) {
+          assertSignedOrganizationTarget(ctx, requestedOrganizationId);
+        }
+      }
+      // `undefined` asks for the account-wide roster. A tenant-bound credential
+      // has no account-wide read, so an omitted context resolves to its own
+      // organization; the membership and SSO checks below then apply to it.
+      const organizationId =
+        requestedOrganizationId === undefined ? signedOrganizationId : requestedOrganizationId;
       // A mobile caller's procedure window may already be partly spent; the
       // roster read may not end after it, even though its own 4.5 s is newer.
       const readBudgetMs = controlPlaneReadBudgetMs(ctx);
       const deadlineAt = readBudgetMs === null ? undefined : Date.now() + readBudgetMs;
       // A native UTS bearer reads only a roster it is entitled to: its personal
-      // one by default, or an explicitly requested organization's after a live
-      // membership check. An interactive UTS browser reads the scoped roster.
+      // one, its signed organization's by default, or an explicitly requested
+      // organization's after a live membership check. An interactive UTS
+      // browser reads the scoped roster.
       if (ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true) {
-        if (typeof requestedOrganizationId === 'string') {
-          // Only the mobile app's personal token may widen its read to a member
-          // organization's roster: the extension and CLI read personal only.
-          if (ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID) {
+        if (typeof organizationId === 'string') {
+          // Only a personal token is gated to the mobile app: a tenant-bound
+          // token may name only its own organization (asserted here), so its
+          // read never widens and the client gate does not apply.
+          if (
+            signedOrganizationId === undefined &&
+            ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID
+          ) {
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
-          assertSignedOrganizationTarget(ctx, requestedOrganizationId);
-          await ensureMemberOrganizationAccess(ctx.user, requestedOrganizationId);
-          // A personal token never reads an organization roster that requires
-          // SSO, or whose SSO policy cannot be resolved.
-          const sso = await resolveEffectiveOrganizationSsoPolicy(requestedOrganizationId);
-          if (sso.status === 'required' || sso.status === 'misconfigured') {
-            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          assertSignedOrganizationTarget(ctx, organizationId);
+          await ensureMemberOrganizationAccess(ctx.user, organizationId);
+          if (signedOrganizationId === undefined) {
+            // A personal token carries no SSO context: it never reads an
+            // organization roster that requires SSO, or whose policy cannot
+            // be resolved.
+            const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
+            if (sso.status === 'required' || sso.status === 'misconfigured') {
+              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+            }
+          } else {
+            await assertOrganizationSso(ctx, organizationId);
           }
         }
         return listActiveSessions({
           userId: ctx.user.id,
-          organizationId: requestedOrganizationId ?? null,
+          organizationId: organizationId ?? null,
           includeCloudAgentSessions,
           signal,
           ...(deadlineAt === undefined ? {} : { deadlineAt }),
         });
       }
-      const organizationId = requestedOrganizationId;
       if (organizationId !== undefined && ctx.interactiveUtsBrowser === true) {
         if (organizationId !== null) {
           assertSignedOrganizationTarget(ctx, organizationId);

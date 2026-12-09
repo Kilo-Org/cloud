@@ -1159,6 +1159,29 @@ describe('scopes', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
+  test('resolveOrgUsers refuses a signed bearer for an organization it does not sign', async () => {
+    const signed = utsCallerFor(user, { signedOrganizationId: orgA.id });
+
+    const own = await signed.resolveOrgUsers({ organizationIds: [orgA.id], userIds: [user.id] });
+    expect(own.users).toEqual([expect.objectContaining({ id: user.id })]);
+
+    for (const organizationIds of [[orgB.id], [orgA.id, orgB.id]]) {
+      await expect(
+        signed.resolveOrgUsers({ organizationIds, userIds: [user.id] })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+
+    // An unbound browser keeps the multi-organization lookup.
+    const unbound = await callerFor().resolveOrgUsers({
+      organizationIds: [orgA.id, orgB.id],
+      userIds: [user.id],
+    });
+    expect(unbound.users).toEqual([expect.objectContaining({ id: user.id })]);
+  });
+
   test('organizationIds refuse a personal bearer on an SSO-required organization', async () => {
     await db.insert(organization_sso_domains).values({
       organization_id: orgA.id,

@@ -9,6 +9,7 @@ import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCr
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthority,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
@@ -157,7 +158,10 @@ import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
@@ -1510,12 +1514,14 @@ export const userRouter = createTRPCRouter({
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
         async () => {
-          if (webAccountCopyEnabled()) {
+          if (webAccountCopyEnabled() || webAuthorityEnabled()) {
             // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
-            // the pepper untouched, so the app's retry repeats the same sign-out. The current
-            // pepper keys the operation, so a sign-out after a rotation never reuses the batch an
-            // earlier one already ended.
-            const endedSession = `pepper:${ctx.webSessionPepper ?? ctx.user.web_session_pepper ?? 'none'}`;
+            // the pepper untouched, so the app's retry repeats the same sign-out. The primary
+            // pepper keys the operation, never the request's replica snapshot: after a rotation
+            // that replica may lag, and a later sign-out must end its own batch instead of
+            // replaying one an earlier sign-out already ended.
+            const primaryPepper = await readWebSessionPepper(ctx.user.id);
+            const endedSession = `pepper:${primaryPepper ?? 'none'}`;
             const environment = utsSignOutEnvironment();
             if (
               environment === null ||

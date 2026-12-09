@@ -288,6 +288,43 @@ test('a revocation whose UTS end is still pending answers retryable without rota
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
+test('a legacy-authority-only deployment still requires the UTS end', async () => {
+  const saved = {
+    copy: process.env.UTS_WEB_ACCOUNT_COPY,
+    sessions: process.env.UTS_BROWSER_SESSIONS,
+    scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
+    outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+  };
+  delete process.env.UTS_WEB_ACCOUNT_COPY;
+  delete process.env.UTS_BROWSER_SESSIONS;
+  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  try {
+    jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null } as never);
+    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+
+    // The copy is off, but the authority deployment still holds the account's UTS sessions, so
+    // its pepper rotation may not pass for a confirmed revocation.
+    const pending = await revoke(
+      'next-auth.session-token=fixture',
+      {},
+      { expectedUserId: user.id }
+    );
+    expect(pending.status).toBe(503);
+    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('staging', user.id, expect.any(String));
+    expect(revokeWebSessions).not.toHaveBeenCalled();
+  } finally {
+    if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
+    else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
+    if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
+    if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
+    if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
+  }
+});
+
 test('a retry after a pending UTS end refuses an account the cookie now belongs to', async () => {
   jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null });
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);

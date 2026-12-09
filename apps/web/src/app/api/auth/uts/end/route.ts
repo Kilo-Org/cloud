@@ -45,7 +45,12 @@ import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-au
 import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 
 const requestSchema = z.discriminatedUnion('action', [
-  z.strictObject({ action: z.literal('prepare'), revokeAllBrowsers: z.boolean() }),
+  z.strictObject({
+    action: z.literal('prepare'),
+    revokeAllBrowsers: z.boolean(),
+    /** The account the page rendered, when it knows it: a newer sign-in is refused, not ended. */
+    expectedUserId: z.string().min(1).max(255).optional(),
+  }),
   z.strictObject({ action: z.literal('commit'), receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
 ]);
 const scopeSchema = z.enum(['end', 'end_all']);
@@ -123,6 +128,10 @@ export async function POST(request: Request): Promise<Response> {
       retryAfterSeconds,
       setCookies: expiryCookies,
     });
+  // The account this action was rendered for is no longer the session's. Nothing may be ended or
+  // retired, and no cookie is touched: the newer sign-in stays intact for its own action.
+  const sessionChanged = () =>
+    browserSessionResponse({ status: 409, json: { error: 'session_changed' } });
 
   const expired = body.data.action === 'commit' && !receiptIsLive(body.data.receipt);
   let originalBinding: string | undefined;
@@ -167,15 +176,19 @@ export async function POST(request: Request): Promise<Response> {
         return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
       if (!auth.user || auth.browserSessionFamily === 'uts' || auth.webSessionPepper === undefined)
         return refused();
+      if (body.data.expectedUserId !== undefined && auth.user.id !== body.data.expectedUserId) {
+        // Another tab signed in as someone else between rendering this control and pressing it.
+        // Ending now would sign the newer account out, so answer before any cookie or pepper move.
+        return sessionChanged();
+      }
       if (rollback && selected.kind === 'initial') {
         if (body.data.revokeAllBrowsers) {
           const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
           // UTS ends the account's sessions before the local pepper rotates; an unconfirmed end
-          // keeps the cookie, the pepper and every expired cookie untouched for a retry.
-          if (
-            webAccountCopyEnabled() &&
-            !(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession))
-          )
+          // keeps the cookie, the pepper and every expired cookie untouched for a retry. A
+          // rollback deployment holds no local UTS copy, but its registered deployment can still
+          // hold live UTS sessions for this account, so the end is always confirmed.
+          if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
             return retry();
         }
         if (
@@ -225,6 +238,14 @@ export async function POST(request: Request): Promise<Response> {
         (revokeAll && reservation.kind === 'end')
       ) {
         return refused();
+      }
+      if (
+        body.data.expectedUserId !== undefined &&
+        authority.user_id !== body.data.expectedUserId
+      ) {
+        // The authority now names another account than the page rendered. A receipt would outlive
+        // the check and end that newer account, so refuse before issuing or storing one.
+        return sessionChanged();
       }
       const receipt = newEndReceipt();
       await storeBrowserContinuation(receipt, authority, {

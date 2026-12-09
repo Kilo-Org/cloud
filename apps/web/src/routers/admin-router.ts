@@ -154,7 +154,10 @@ import { TRPCError } from '@trpc/server';
 import { assertNoError, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { endUtsBrowserSessionsOf, utsSignOutEnvironment } from '@/lib/auth/uts-sign-out-everywhere';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
@@ -887,14 +890,26 @@ export const adminRouter = createTRPCRouter({
         setAdminAuditTarget(userActionTarget(input.userId));
         // UTS ends the account's browser sessions before the pepper rotates and before the
         // completion is audited: an unconfirmed end leaves both untouched so staff can retry.
-        if (webAccountCopyEnabled()) {
+        // A rollback or legacy-authority deployment still holds a UTS copy to end, so only a
+        // deployment with neither skips the confirmation.
+        if (webAccountCopyEnabled() || webAuthorityEnabled()) {
           const environment = utsSignOutEnvironment();
+          // The primary pepper keys the operation, exactly as the web and mobile sign-outs do:
+          // while UTS is unconfirmed the pepper has not rotated, so every retry names the batch
+          // the first attempt committed and UTS republishes it. Once the pepper rotates, a later
+          // staff sign-out names a new batch instead of replaying one that already ended.
+          const primaryPepper = await readWebSessionPepper(input.userId);
           if (
             environment === null ||
-            !(await endUtsBrowserSessionsOf(environment, input.userId, crypto.randomUUID(), {
-              actor: `admin:${ctx.user.id}`,
-              reason: 'staff_signout',
-            }))
+            !(await endUtsBrowserSessionsOf(
+              environment,
+              input.userId,
+              `pepper:${primaryPepper ?? 'none'}`,
+              {
+                actor: `admin:${ctx.user.id}`,
+                reason: 'staff_signout',
+              }
+            ))
           ) {
             throw new TRPCError({
               code: 'SERVICE_UNAVAILABLE',

@@ -203,7 +203,7 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
     method: 'POST',
     cache: 'no-store',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true }),
+    body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true, expectedUserId: user.id }),
   };
   const endCommit = {
     method: 'POST',

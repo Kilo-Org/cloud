@@ -2,6 +2,7 @@ import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   browserSessionSetup,
   isAppOriginSubmission,
@@ -53,16 +54,17 @@ async function readExpectedUserId(
 }
 
 /**
- * Ends the account's UTS browser sessions before the legacy pepper rotates. A copy-disabled
- * deployment holds no UTS copy to end, so its pepper rotation is the whole revocation. A copy
- * without a registered deployment cannot be confirmed and answers retryable.
+ * Ends the account's UTS browser sessions before the legacy pepper rotates. A deployment with
+ * neither the account copy nor the legacy authority holds no UTS copy to end, so its pepper
+ * rotation is the whole revocation. A copy or authority without a registered deployment cannot be
+ * confirmed and answers retryable.
  */
 async function endUtsBrowserSessionsFor(
   environment: UtsEnvironment | undefined,
   userId: string,
   endedSession: string
 ): Promise<boolean> {
-  if (!webAccountCopyEnabled()) return true;
+  if (!(webAccountCopyEnabled() || webAuthorityEnabled())) return true;
   const target = environment ?? utsSignOutEnvironment();
   return target !== null && (await endUtsBrowserSessionsOf(target, userId, endedSession));
 }

@@ -800,6 +800,9 @@ function groupRolesByOrganization(rows: CallerRoleRow[]): Map<string, Organizati
  * Resolves the caller's effective role for each of `organizationIds` in a fixed
  * number of queries instead of one per organization.
  *
+ * A signed credential binds the whole batch, so every requested organization
+ * must equal it before any membership row is read.
+ *
  * The role is the highest one among the caller's direct and inherited
  * membership rows (a parent org owner, admin, or billing_manager inherits on
  * its children; only live organizations contribute rows). Organizations
@@ -826,6 +829,11 @@ export async function getOrganizationsAccessRoles(
   const result = new Map<string, OrganizationRole>();
   if (uniqueIds.length === 0) {
     return result;
+  }
+  // The credential's own tenant decides before membership, for every
+  // organization in the batch. An unbound caller keeps its multi-org lookup.
+  for (const organizationId of uniqueIds) {
+    assertSignedOrganizationTarget(ctx, organizationId);
   }
   const rolesByOrg = groupRolesByOrganization(
     await selectCallerRoleRows(ctx.user.id, column => inArray(column, uniqueIds), callerRoleFields)

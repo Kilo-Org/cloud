@@ -664,6 +664,41 @@ describe('session and API token reset mutations', () => {
     expect(endedSessions[0]).not.toBe(endedSessions[1]);
   });
 
+  it('keys a mobile sign-out by the primary pepper even when its caller holds a lagging replica value', async () => {
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const user = await insertNoticeRecipient({ web_session_pepper: 'pepper-before-sign-out' });
+    const first = await createCallerForUser(user.id);
+    // This request's user row was read before the rotation, like a replica that has not caught up.
+    const lagging = await createCallerForUser(user.id);
+
+    await first.user.signOutBrowserSessions();
+    const rotated = await findRequiredUser(user.id);
+    expect(rotated.web_session_pepper).not.toBe('pepper-before-sign-out');
+
+    await lagging.user.signOutBrowserSessions();
+    expect(endSessions.mock.calls.map(call => call[2])).toEqual([
+      'pepper:pepper-before-sign-out',
+      `pepper:${rotated.web_session_pepper}`,
+    ]);
+
+    // An unconfirmed end leaves the pepper untouched, so its retry repeats the exact same batch
+    // instead of replaying the one an earlier sign-out already ended.
+    const pepper = (await findRequiredUser(user.id)).web_session_pepper ?? '';
+    endSessions.mockResolvedValueOnce(false);
+    await expect(lagging.user.signOutBrowserSessions()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect((await findRequiredUser(user.id)).web_session_pepper).toBe(pepper);
+
+    await lagging.user.signOutBrowserSessions();
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toHaveLength(4);
+    expect(endedSessions[3]).toBe(`pepper:${pepper}`);
+    expect(endedSessions[2]).toBe(endedSessions[3]);
+  });
+
   it('keeps the pepper when UTS does not confirm the mobile browser sign-out', async () => {
     const user = await insertNoticeRecipient({ web_session_pepper: 'web-session-pepper-before' });
     const caller = await createCallerForUser(user.id);

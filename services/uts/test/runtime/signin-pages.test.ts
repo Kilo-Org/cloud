@@ -258,6 +258,22 @@ describe('device sign-in markup', () => {
     expect(html).not.toContain(accountEmail);
   });
 
+  it('escapes the account address only once in the no-passkey notice', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      { ...device, accountEmail: "o'reilly&co@corp.example", recent: false, hasPasskey: false },
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    ).text();
+    expect(html).toContain(
+      'Sign in again as o&#39;reilly&amp;co@corp.example, then type the code from your device.'
+    );
+    expect(html).not.toContain('o&amp;#39;reilly');
+  });
+
   it('renders the no-passkey notice hidden for a session that can approve', async () => {
     const html = await deviceApprovalPage(
       'ABCD-EFGH',

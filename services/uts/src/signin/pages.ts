@@ -840,12 +840,14 @@ export function deviceApprovalPage(
         ? 'sso'
         : 'sign_in';
   const accountEmail = escapeHtml(device.accountEmail);
+  // Escaped once, at the paragraph below: the address goes in raw here so an apostrophe or an
+  // ampersand is not escaped twice.
   const noPasskeyBody =
     noPasskeyMode === 'type_code'
-      ? `Approving a link for ${accountEmail} requires a passkey. Type the code from your device instead.`
+      ? `Approving a link for ${device.accountEmail} requires a passkey. Type the code from your device instead.`
       : noPasskeyMode === 'sso'
-        ? `Approving requires a passkey or a recent sign-in. Continue with SSO for ${accountEmail}, then type the code from your device.`
-        : `Approving requires a passkey or a recent sign-in. Sign in again as ${accountEmail}, then type the code from your device.`;
+        ? `Approving requires a passkey or a recent sign-in. Continue with SSO for ${device.accountEmail}, then type the code from your device.`
+        : `Approving requires a passkey or a recent sign-in. Sign in again as ${device.accountEmail}, then type the code from your device.`;
   const escapedApprovalSession = escapeHtml(approvalSession);
   const scopes =
     thirdParty === undefined || noEligibleOrganization

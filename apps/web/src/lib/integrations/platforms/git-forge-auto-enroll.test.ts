@@ -9,6 +9,7 @@ import {
   user_github_forge_grants,
 } from '@kilocode/db/schema';
 import { GITLAB_FORGE_GRANT_METADATA_KEY } from '@kilocode/worker-utils/gitlab-credential';
+import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -30,6 +31,7 @@ import {
 
 const GITHUB_SCOPE = 'git-token-service:github-user-authorizations.read';
 const BITBUCKET_WORKSPACE_SCOPE = 'git-token-service:bitbucket.workspace-access-token';
+const BITBUCKET_CODE_REVIEW_SCOPE = Object.values(BITBUCKET_CODE_REVIEW_SCOPES)[0];
 
 const mockCreateGrant = jest.fn<typeof GitForgeGrants.createGitForgeGrant>();
 const mockRetireWorkspaceGrant =
@@ -65,8 +67,9 @@ const EMPTY: GitForgeAutoEnrollCounts = { enrolled: 0, skipped: 0, failed: 0, de
 const headers = () => new Headers({ cookie: 'kilo-web=fixture-session' });
 
 beforeEach(() => {
-  jest.clearAllMocks();
+  jest.resetAllMocks();
   delete process.env.UTS_FORGE_GRANT_AUTO_ENROLL;
+  mockCreateGrant.mockResolvedValue({ kind: 'created', grantId: randomUUID() });
   mockRedisSet.mockResolvedValue('OK');
   mockRetireWorkspaceGrant.mockResolvedValue(undefined);
   mockEndCodeReviewGrant.mockResolvedValue(undefined);
@@ -486,14 +489,22 @@ describe('enrollUnenrolledGitForgeGrants', () => {
     });
 
     expect(summary.bitbucketCodeReview).toEqual(EMPTY);
-    expect(mockCreateGrant).not.toHaveBeenCalled();
+    expect(
+      mockCreateGrant.mock.calls.some(([, , request]) =>
+        request.scopes.includes(BITBUCKET_CODE_REVIEW_SCOPE)
+      )
+    ).toBe(false);
   });
 
   it('ends the minted Code Reviewer grant when a concurrent enrollment inserted first', async () => {
     const { manager, organization, workspaceUuid, integrationId } = await codeReviewFixture();
     const minted = randomUUID();
     const winner = randomUUID();
-    mockCreateGrant.mockImplementation(async () => {
+    const workspaceGrant = randomUUID();
+    mockCreateGrant.mockImplementation(async (_headers, _userId, request) => {
+      if (!request.scopes.includes(BITBUCKET_CODE_REVIEW_SCOPE)) {
+        return { kind: 'created', grantId: workspaceGrant };
+      }
       await db.insert(bitbucket_code_review_grants).values({
         grant_id: winner,
         organization_id: organization.id,

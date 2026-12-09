@@ -732,7 +732,7 @@ export async function enrollUnenrolledBitbucketWorkspaceAccessTokenGrant(input: 
     const [updated] = await tx
       .update(platform_integrations)
       .set({
-        metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || jsonb_build_object(${BITBUCKET_WORKSPACE_GRANT_ID_KEY}, ${input.grantId}::text, ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY}, ${input.userId}::text)`,
+        metadata: sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || jsonb_build_object(${BITBUCKET_WORKSPACE_GRANT_ID_KEY}::text, ${input.grantId}::text, ${BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY}::text, ${input.userId}::text)`,
         updated_at: sql`now()`,
       })
       .where(

@@ -1454,14 +1454,17 @@ describe('device code boxes', () => {
     expect(page.element('device-code-form').buttons[0].disabled).toBe(false);
   });
 
-  it('uppercases a typed character, advances, and drops anything outside the alphabet', async () => {
+  it('uppercases a typed character, advances, and rejects anything outside the alphabet', async () => {
     const page = await atDevice();
     await type(page, 1, 'b');
     expect(boxes(page)[0]).toBe('B');
     expect(page.focused()).toBe('user-code-2');
+    // A rejected entry leaves a filled box as it was and an empty box empty.
     for (const invalid of ['a', 'E', 'i', 'o', 'u', 'y', '1', '-', ' ', '@']) {
       await type(page, 1, invalid);
-      expect(boxes(page)[0]).toBe('');
+      expect(boxes(page)[0]).toBe('B');
+      await type(page, 2, invalid);
+      expect(boxes(page)[1]).toBe('');
     }
   });
 
@@ -1546,7 +1549,7 @@ describe('device code boxes', () => {
     expect(boxes(page).join('')).toBe('BCDF');
   });
 
-  it('keeps a box\'s character when the entry carries none of the alphabet', async () => {
+  it("keeps a box's character when the entry carries none of the alphabet", async () => {
     const page = await atDevice();
     await type(page, 1, 'b');
     expect(boxes(page)[0]).toBe('B');
@@ -1566,7 +1569,7 @@ describe('device code boxes', () => {
     await paste(page, 3, 'ZX');
     expect(boxes(page).join('')).toBe('BCZXGHJK');
     expect(page.focused()).toBe('user-code-5');
-    await paste(page, 1, 'WXY');
+    await paste(page, 1, 'WXV');
     expect(page.focused()).toBe('user-code-4');
     await paste(page, 6, 'BCDF-GHJK');
     expect(page.focused()).toBe('user-code-8');

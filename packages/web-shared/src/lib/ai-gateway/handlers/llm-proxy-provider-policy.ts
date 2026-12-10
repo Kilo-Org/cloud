@@ -395,7 +395,8 @@ export async function resolveProviderAndPolicy(
       modelResolution.kind === 'routed' ? modelResolution.signedEntryModel : undefined;
     if (
       (await unavailableCheck(model)) ||
-      (resolvedUnavailableTarget !== model && (await unavailableCheck(resolvedUnavailableTarget))) ||
+      (resolvedUnavailableTarget !== model &&
+        (await unavailableCheck(resolvedUnavailableTarget))) ||
       (signedEntryModel !== undefined &&
         signedEntryModel !== model &&
         (await unavailableCheck(signedEntryModel)))

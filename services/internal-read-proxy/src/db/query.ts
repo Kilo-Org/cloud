@@ -18,7 +18,8 @@ const CONNECT_TIMEOUT_MS = 5_000;
 const CURSOR_NAME = 'irp_cursor';
 const FETCH_BATCH_ROWS = 4;
 const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size -> FETCH 4 <= 1 MiB
-const MAX_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB hard socket cap
+const MAX_SINGLE_FETCH_WIRE_BYTES = 1_572_864; // 1.5 MiB per-FETCH socket cap (leaves headroom above 4 x 256 KiB)
+const MAX_EXPLAIN_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB EXPLAIN socket cap
 const ENCODER = new TextEncoder();
 
 type PgStreamLike = {
@@ -26,27 +27,43 @@ type PgStreamLike = {
   destroy?: (err?: Error) => void;
 };
 
+export type WireByteLimitHandle = {
+  tripped: () => boolean;
+  reset: () => void;
+};
+
 /**
  * Enforces an incoming wire-byte ceiling directly on the underlying `pg` TCP stream so neither
  * `/v1/db/query` nor `/v1/db/explain` (including constant-folded plans) can buffer unbounded
  * payloads into Worker memory before application-level checks run.
+ *
+ * Tracks `tripped` explicitly in JS because `pg-cloudflare`'s `CloudflareSocket.destroy(reason)`
+ * closes the socket without propagating `reason` to `pg.Client`, which otherwise surfaces a
+ * generic connection-termination error instead of HTTP 413 `response_too_large`.
  */
-function attachWireByteLimit(client: pg.Client, maxBytes: number): void {
+export function attachWireByteLimit(client: pg.Client, maxBytes: number): WireByteLimitHandle {
   // Ensure a mid-flight socket destroy only rejects the active query promise and never surfaces
   // as an unhandled EventEmitter `'error'` event on `pg.Client`.
   client.on('error', () => undefined);
   const stream = (client as unknown as { connection?: { stream?: PgStreamLike } }).connection
     ?.stream;
-  if (!stream?.on || !stream.destroy) return;
   let received = 0;
   let tripped = false;
-  stream.on('data', chunk => {
-    received += chunk.byteLength;
-    if (!tripped && received > maxBytes) {
-      tripped = true;
-      stream.destroy?.(new Error('IRP_WIRE_TOO_LARGE'));
-    }
-  });
+  if (stream?.on && stream.destroy) {
+    stream.on('data', chunk => {
+      received += chunk.byteLength;
+      if (!tripped && received > maxBytes) {
+        tripped = true;
+        stream.destroy?.(new Error('IRP_WIRE_TOO_LARGE'));
+      }
+    });
+  }
+  return {
+    tripped: () => tripped,
+    reset: () => {
+      received = 0;
+    },
+  };
 }
 
 export type QueryExecutionOutput = {
@@ -172,9 +189,10 @@ export async function executeReadOnlyQuery(
     query_timeout: timeoutMs + 2_000,
   });
 
+  let wireLimit: WireByteLimitHandle | null = null;
   try {
     await client.connect();
-    attachWireByteLimit(client, MAX_WIRE_BYTES_IN);
+    wireLimit = attachWireByteLimit(client, MAX_SINGLE_FETCH_WIRE_BYTES);
     await client.query('BEGIN TRANSACTION READ ONLY');
     await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
     await client.query(`SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'`);
@@ -213,6 +231,10 @@ export async function executeReadOnlyQuery(
       const isLookaheadOnly = rows.length === maxRows;
       const batchSize = isLookaheadOnly ? 1 : Math.min(FETCH_BATCH_ROWS, maxRows - rows.length);
 
+      // Reset the per-FETCH wire byte counter before each batch so multi-batch queries smoothly
+      // reach the 2 MiB JSON cap and return `ok` + `truncated: true` without aborting the prefix.
+      wireLimit.reset();
+
       let fetched: pg.QueryArrayResult;
       try {
         fetched = await client.query({
@@ -220,7 +242,10 @@ export async function executeReadOnlyQuery(
           rowMode: 'array',
         });
       } catch (fetchErr) {
-        if (isLookaheadOnly && mapPgError(fetchErr).status === 'response_too_large') {
+        if (
+          isLookaheadOnly &&
+          (wireLimit.tripped() || mapPgError(fetchErr).status === 'response_too_large')
+        ) {
           truncated = true;
           break;
         }
@@ -292,6 +317,10 @@ export async function executeReadOnlyQuery(
     }
     return { result, bytesOut };
   } catch (error) {
+    if (wireLimit?.tripped()) {
+      const res: InternalReadProxyDbQueryResult = { status: 'response_too_large' };
+      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    }
     const mapped = mapPgError(error);
     if (mapped.status === 'timeout') {
       const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
@@ -348,9 +377,10 @@ export async function executeReadOnlyExplain(
     query_timeout: timeoutMs + 2_000,
   });
 
+  let wireLimit: WireByteLimitHandle | null = null;
   try {
     await client.connect();
-    attachWireByteLimit(client, MAX_WIRE_BYTES_IN);
+    wireLimit = attachWireByteLimit(client, MAX_EXPLAIN_WIRE_BYTES_IN);
     await client.query('BEGIN TRANSACTION READ ONLY');
     await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
     await client.query(`SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'`);
@@ -375,6 +405,10 @@ export async function executeReadOnlyExplain(
     }
     return { result, bytesOut };
   } catch (error) {
+    if (wireLimit?.tripped()) {
+      const res: InternalReadProxyDbExplainResult = { status: 'response_too_large' };
+      return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+    }
     const mapped = mapPgError(error);
     if (mapped.status === 'timeout') {
       const res: InternalReadProxyDbExplainResult = { status: 'timeout' };

@@ -1,12 +1,16 @@
 import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import { executeReadOnlyExplain, executeReadOnlyQuery } from '../../src/db/query';
+import {
+  attachWireByteLimit,
+  executeReadOnlyExplain,
+  executeReadOnlyQuery,
+} from '../../src/db/query';
 import { normalizeSingleStatementSql, redactSqlPreview } from '../../src/db/sql-sanitize';
 
 const PG_SUPER_URL =
   process.env.DB_MIGRATION_LEASE_PG17_URL ?? process.env.DB_MIGRATION_LEASE_PG15_URL;
-
 describe('sql-sanitize', () => {
   it('redacts string, E-escape, non-ASCII dollar-quoted, hex/numeric, and non-simple quoted literals without lexer divergence', () => {
     const preview = redactSqlPreview(
@@ -51,11 +55,19 @@ describe('sql-sanitize', () => {
     expect(hexPreview).not.toContain('DEADBEEF');
     expect(hexPreview).not.toContain('10101');
 
-    // Full hyphenated token & DSN with comma/semicolon password suppress preview completely (zero fragment leak).
+    // Full hyphenated token & DSN with comma/semicolon password suppress preview while retaining safe table attribution.
     const fakeTok = ['kilo_irp', 'db', 'abc-def-ghi-' + 'A'.repeat(30)].join('_');
     const fakeDsn = ['postgres', '://', 'user', ':', 'sec,ret;pass', '@db.example/prod'].join('');
-    expect(redactSqlPreview(`SELECT ${fakeTok} FROM t`)).toBe('[redacted credential in sql]');
-    expect(redactSqlPreview(`SELECT ${fakeDsn} FROM t`)).toBe('[redacted credential in sql]');
+    const tokPreview = redactSqlPreview(`SELECT ${fakeTok} FROM kilocode_users`);
+    expect(tokPreview).toBe('[redacted credential in sql] [tables: kilocode_users]');
+    const dsnPreview = redactSqlPreview(`SELECT ${fakeDsn} FROM kilocode_users`);
+    expect(dsnPreview).toBe('[redacted credential in sql] [tables: kilocode_users]');
+    expect(dsnPreview).not.toContain('sec');
+    expect(dsnPreview).not.toContain('pass');
+    // Comment-embedded credential marker is also rejected from execution so it cannot evade audit preview.
+    expect(normalizeSingleStatementSql(`-- ${fakeTok}\nSELECT * FROM kilocode_users`).ok).toBe(
+      false
+    );
 
     // Continued E-string literals preserve backslash escape mode across newlines.
     const continuedE = redactSqlPreview("SELECT E'foo'\n'bar\\'secret_tail' FROM t");
@@ -69,23 +81,50 @@ describe('sql-sanitize', () => {
     expect(paddedPreview).toContain('public.other_tbl');
   });
 
-  it('rejects multiple statements, forbidden backend/lock/sleep/XML/dblink functions, U& escapes, CR-comment smuggling, unbalanced parens, and row-locking clauses', () => {
+  it('rejects multiple statements, forbidden backend/lock/sleep/XML/ts_stat/pg_stat_get_activity/dblink functions, U& escapes, CR-comment smuggling, unbalanced parens, and row-locking clauses', () => {
     expect(normalizeSingleStatementSql('SELECT 1;')).toEqual({ ok: true, sql: 'SELECT 1' });
     expect(normalizeSingleStatementSql('SELECT 1; SELECT 2').ok).toBe(false);
     expect(normalizeSingleStatementSql("SELECT 'a;b'").ok).toBe(true);
     expect(normalizeSingleStatementSql('SELECT pg_terminate_backend(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT pg_cancel_backend(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_activity').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_get_activity(NULL)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT pg_advisory_lock(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT pg_sleep(10)').ok).toBe(false);
     expect(normalizeSingleStatementSql("SELECT query_to_xml('SELECT 1', true, false, '')").ok).toBe(
       false
     );
+    expect(normalizeSingleStatementSql("SELECT * FROM ts_stat('SELECT 1')").ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT U&"pg_\\0073leep"(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT 1 -- comment\r, pg_sleep(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT 1) AS x UNION SELECT (1').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT id FROM t FOR UPDATE').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT id FROM t FOR SHARE').ok).toBe(false);
+  });
+
+  it('attachWireByteLimit records tripped even when CloudflareSocket-style destroy drops the error reason', () => {
+    const fakeClient = new EventEmitter();
+    const fakeStream = new EventEmitter() as EventEmitter & {
+      destroy: (err?: Error) => void;
+      destroyed: boolean;
+    };
+    fakeStream.destroyed = false;
+    fakeStream.destroy = () => {
+      // Mirrors pg-cloudflare CloudflareSocket.destroy(reason), which closes without emitting reason.
+      fakeStream.destroyed = true;
+    };
+    (fakeClient as unknown as { connection: { stream: typeof fakeStream } }).connection = {
+      stream: fakeStream,
+    };
+    const handle = attachWireByteLimit(fakeClient as unknown as pg.Client, 100);
+    fakeStream.emit('data', new Uint8Array(60));
+    expect(handle.tripped()).toBe(false);
+    handle.reset();
+    fakeStream.emit('data', new Uint8Array(60));
+    expect(handle.tripped()).toBe(false);
+    fakeStream.emit('data', new Uint8Array(60));
+    expect(handle.tripped()).toBe(true);
+    expect(fakeStream.destroyed).toBe(true);
   });
 });
 
@@ -174,6 +213,19 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
       });
       expect(giantExplain.result.status).toBe('response_too_large');
 
+      // Multi-batch large rows smoothly truncate at the 2 MiB JSON cap (returning `ok` + `truncated: true`,
+      // NOT discarding the valid prefix via cumulative socket byte counting).
+      const truncatingLargeRows = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, repeat('a', 180000) AS payload FROM generate_series(1, 20) AS g",
+        maxRows: 20,
+      });
+      expect(truncatingLargeRows.result.status).toBe('ok');
+      if (truncatingLargeRows.result.status === 'ok') {
+        expect(truncatingLargeRows.result.rowCount).toBeGreaterThan(0);
+        expect(truncatingLargeRows.result.rowCount).toBeLessThan(20);
+        expect(truncatingLargeRows.result.truncated).toBe(true);
+      }
+
       // Oversized lookahead row at row `maxRows + 1` preserves valid prefix with `truncated: true`.
       const lookaheadOversize = await executeReadOnlyQuery(connStr, {
         sql: "SELECT 1 AS k, 'small' AS v UNION ALL SELECT 2, repeat('z', 300000)",
@@ -184,7 +236,6 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         expect(lookaheadOversize.result.rowCount).toBe(1);
         expect(lookaheadOversize.result.truncated).toBe(true);
       }
-
       // READ ONLY transaction blocks writes and DDL.
       const writeAttempt = await executeReadOnlyQuery(connStr, {
         sql: "INSERT INTO items (id, label) VALUES (9999, 'hack') RETURNING id",

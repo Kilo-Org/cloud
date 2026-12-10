@@ -1,72 +1,14 @@
 import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contracts';
 
-const FORBIDDEN_FUNCTIONS = new Set([
-  'pg_terminate_backend',
-  'pg_cancel_backend',
-  'pg_advisory_lock',
-  'pg_advisory_lock_shared',
-  'pg_advisory_xact_lock',
-  'pg_advisory_xact_lock_shared',
-  'pg_try_advisory_lock',
-  'pg_try_advisory_lock_shared',
-  'pg_try_advisory_xact_lock',
-  'pg_try_advisory_xact_lock_shared',
-  'pg_advisory_unlock',
-  'pg_advisory_unlock_shared',
-  'pg_advisory_unlock_all',
-  'pg_sleep',
-  'pg_sleep_for',
-  'pg_sleep_until',
-  'pg_reload_conf',
-  'pg_rotate_logfile',
-  'pg_export_snapshot',
-  'pg_create_restore_point',
-  'pg_switch_wal',
-  'pg_log_backend_memory_contexts',
-  'pg_read_file',
-  'pg_read_binary_file',
-  'pg_ls_dir',
-  'pg_stat_file',
-  'pg_ls_logdir',
-  'pg_ls_waldir',
-  'pg_ls_tmpdir',
-  'pg_ls_archive_statusdir',
-  'pg_ls_logicalmapdir',
-  'pg_ls_logicalsnapdir',
-  'pg_ls_replslotdir',
-  'set_config',
-  // SQL-evaluating XML/table/cursor/schema/database catalog routines (can execute arbitrary inner SQL)
-  'query_to_xml',
-  'query_to_xmlschema',
-  'query_to_xml_and_xmlschema',
-  'table_to_xml',
-  'table_to_xmlschema',
-  'table_to_xml_and_xmlschema',
-  'cursor_to_xml',
-  'cursor_to_xmlschema',
-  'schema_to_xml',
-  'schema_to_xmlschema',
-  'schema_to_xml_and_xmlschema',
-  'database_to_xml',
-  'database_to_xmlschema',
-  'database_to_xml_and_xmlschema',
-  // Large-object & dblink routines
-  'lo_import',
-  'lo_export',
-  'lo_open',
-  'lo_create',
-  'lo_unlink',
-  'lo_from_bytea',
-  'lo_put',
-  'lo_get',
-  'dblink',
-  'dblink_exec',
-  'dblink_connect',
-  'dblink_connect_u',
-  'dblink_send_query',
-]);
-
-const FORBIDDEN_RELATIONS = new Set(['pg_stat_activity']);
+// Reject PostgreSQL catalog/system routines and views that:
+// - execute dynamic/inner SQL strings (`query_to_xml*`, `table_to_xml*`, `cursor_to_xml*`,
+//   `schema_to_xml*`, `database_to_xml*`, `ts_stat`, `dblink*`),
+// - expose other proxy principals' active SQL text or server internals (`pg_stat_*`,
+//   `pg_locks`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`, `pg_file_settings`,
+//   `pg_hba_file_rules`),
+// - signal backends, hold advisory locks, sleep, touch server files/large objects, or mutate config.
+const FORBIDDEN_IDENT_PATTERN =
+  /^(?:pg_stat_|pg_advisory_|pg_try_advisory_|pg_terminate_|pg_cancel_|pg_sleep|pg_read_|pg_ls_|pg_stat_file$|pg_reload_|pg_rotate_|pg_export_|pg_switch_|pg_create_restore_|pg_log_backend_|pg_locks$|pg_prepared_statements$|pg_cursors$|pg_settings$|pg_file_settings$|pg_hba_file_rules$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|set_config$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
@@ -375,10 +317,17 @@ export function normalizeSingleStatementSql(
   if (trimmed.length === 0) {
     return { ok: false, message: 'SQL statement must not be empty' };
   }
+  // Never execute SQL containing raw bearer token or Postgres URI prefixes (prevents credential
+  // exposure and blocks using credential markers inside comments to suppress audit previews).
+  if (RAW_CREDENTIAL_PREFIX.test(trimmed)) {
+    return {
+      ok: false,
+      message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
+    };
+  }
 
   const lexed = lexPostgresSql(trimmed);
   if (!lexed.ok) return lexed;
-
   const { tokens } = lexed;
   if (tokens.length === 0) {
     return { ok: false, message: 'SQL statement must not be empty' };
@@ -421,7 +370,7 @@ export function normalizeSingleStatementSql(
   for (let idx = 0; idx < effectiveTokens.length; idx += 1) {
     const name = identLower(effectiveTokens[idx]);
     if (name === null) continue;
-    if (FORBIDDEN_FUNCTIONS.has(name) || FORBIDDEN_RELATIONS.has(name)) {
+    if (FORBIDDEN_IDENT_PATTERN.test(name)) {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
     }
     if (name === 'for') {
@@ -595,13 +544,19 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
  */
 export function redactSqlPreview(sql: string): string {
   if (RAW_CREDENTIAL_PREFIX.test(sql)) {
+    // Still extract safe sanitized table names if lexable so audit logs retain relation attribution
+    // while guaranteeing zero credential bytes ever reach immutable audit storage.
+    const lexed = lexPostgresSql(sql);
+    if (lexed.ok) {
+      const relSuffix = formatRelationSuffix(extractReferencedRelations(lexed.tokens));
+      if (relSuffix.length > 0) return `[redacted credential in sql]${relSuffix}`;
+    }
     return '[redacted credential in sql]';
   }
   const lexed = lexPostgresSql(sql);
   if (!lexed.ok) {
     return '[unparseable sql]';
   }
-
   const parts: string[] = [];
   for (const tok of lexed.tokens) {
     switch (tok.kind) {

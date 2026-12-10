@@ -6,9 +6,7 @@ import { unstable_readConfig } from 'wrangler';
 // than the raw file, so a key the environment silently inherits is caught too.
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
-const PRODUCTION_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
-const STAGING_HYPERDRIVE = 'c9c9b6b68684471ba0fcc69fff3673cf';
 
 // Both channels are bound in both rollout stages: the routed name stays on the
 // KV class until the backend var flips, so a gradual deploy never sends a
@@ -89,7 +87,7 @@ describe('notifications wrangler.jsonc', () => {
 
     expect(production.name).toBe('notifications');
     expect(production.targetEnvironment).toBeUndefined();
-    expect(production.definedEnvironments).toEqual(['staging']);
+    expect(production.definedEnvironments).toEqual([]);
     expect(production.compatibility_date).toBe(COMPATIBILITY.date);
     expect(production.compatibility_flags).toEqual(COMPATIBILITY.flags);
     expect(production.routes).toEqual([
@@ -162,39 +160,8 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.secrets_store_secrets).toEqual([]);
   });
 
-  it('closes staging: its own objects only, push off, no signer, route or schedule', () => {
-    const staging = unstable_readConfig({ config, env: 'staging' });
-
-    expect(staging.name).toBe('notifications-staging');
-    expect(staging.targetEnvironment).toBe('staging');
-    expect(staging.compatibility_date).toBe(COMPATIBILITY.date);
-    expect(staging.compatibility_flags).toEqual(COMPATIBILITY.flags);
-    expect(staging.vars).toEqual({
-      WORKER_ENV: 'staging',
-      NOTIFICATIONS_PUSH_ENABLED: 'false',
-      NOTIFICATION_CHANNEL_BACKEND: 'sqlite',
-    });
-    // The current `workers.dev` and preview URL settings, pinned so a deploy
-    // neither re-enables nor adds ingress; no route and no custom domain.
-    expect(staging.workers_dev).toBe(true);
-    expect(staging.preview_urls).toBe(true);
-    expect(staging.routes ?? []).toEqual([]);
-    expect(staging.route).toBeUndefined();
-    expect(staging.triggers).toEqual({ crons: [] });
-    expect(staging.observability).toEqual({ enabled: true, traces: { enabled: false } });
-    expect(staging.logpush).toBe(true);
-
-    expect(boundKinds(staging)).toEqual(['durable_objects', 'hyperdrive']);
-    expect(staging.analytics_engine_datasets).toEqual([]);
-    expect(staging.hyperdrive).toEqual([{ binding: 'HYPERDRIVE', id: STAGING_HYPERDRIVE }]);
-    expect(staging.durable_objects).toEqual(CHANNEL_DO);
-    expect(staging.migrations).toEqual(MIGRATIONS);
-    expect(JSON.stringify(staging)).not.toContain(PRODUCTION_HYPERDRIVE);
-    expect(JSON.stringify(staging)).not.toContain(PRODUCTION_STORE);
-    expect(JSON.stringify(staging)).not.toContain('kiloapps.io');
-  });
-
   it('refuses an undeclared environment instead of rendering production', () => {
     expect(() => unstable_readConfig({ config, env: 'preview' })).toThrow();
+    expect(() => unstable_readConfig({ config, env: 'staging' })).toThrow();
   });
 });

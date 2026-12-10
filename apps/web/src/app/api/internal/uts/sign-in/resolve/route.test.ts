@@ -215,6 +215,41 @@ it('separates the collision prompt from exact provider ownership, even when emai
   );
 });
 
+it('migrates a legacy personal @googlemail.com Google sign-in directly', async () => {
+  const id = randomUUID();
+  const email = `${id}@googlemail.com`;
+  const subject = randomUUID();
+  users.push(id);
+  await db
+    .insert(kilocode_users)
+    .values(defineTestUserInsert({ id, google_user_email: email, hosted_domain: '@@personal@@' }));
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: subject,
+    kilo_user_id: id,
+    email,
+    hosted_domain: '@@personal@@',
+    avatar_url: '',
+  });
+  expect(await (await call({ provider: 'google', subject, emailHint: email })).json()).toEqual({
+    outcome: 'ready',
+    accountId: id,
+  });
+  expect(mockSend).toHaveBeenCalledWith(
+    expect.objectContaining({
+      app_user_id: id,
+      primary_email: email,
+      verified_identities: [
+        expect.objectContaining({
+          provider: 'google',
+          provider_subject: subject,
+          verified_email: email,
+        }),
+      ],
+    })
+  );
+});
+
 it('takes a LinkedIn method to the mailbox step until LinkedIn is approved, and enrolls it once confirmed', async () => {
   const fixture = await seed('linkedin');
   // The mirror leaves an unapproved LinkedIn method out, so nothing proves the primary yet.

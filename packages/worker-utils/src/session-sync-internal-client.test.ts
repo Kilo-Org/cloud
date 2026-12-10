@@ -235,6 +235,152 @@ describe('Session Sync internal client', () => {
     ).resolves.toMatchObject({ ok: false, code: 'invalid_response' });
   });
 
+  it('classifies post-header body disconnects and timeouts as transport/timeout errors, not invalid_response', async () => {
+    const disconnected = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error('peer reset mid-body'));
+            },
+          }),
+          { status: 200 }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      disconnected.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'transport_error',
+      message: 'The Session Sync response stream failed',
+    });
+
+    const timedOut = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new DOMException('The operation timed out', 'TimeoutError'));
+            },
+          }),
+          { status: 200 }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      timedOut.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync response timed out',
+    });
+
+    const forbiddenBrokenBody = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error('peer reset mid-body'));
+            },
+          }),
+          { status: 403 }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      forbiddenBrokenBody.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: 403,
+      code: 'http_error',
+      message: 'The service answered 403',
+    });
+
+    const badUtf8 = client(new Response(new Uint8Array([0xff, 0xfe]), { status: 200 }));
+    await expect(
+      badUtf8.api.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toMatchObject({ ok: false, status: 200, code: 'invalid_response' });
+  });
+
+  it('classifies real AbortSignal.timeout aborts in both fetch and body phases as timeout', async () => {
+    const fetchTimeout = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      timeoutMs: 15,
+      fetch: ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted by signal')), {
+            once: true,
+          });
+        })) as unknown as typeof fetch,
+    });
+    await expect(
+      fetchTimeout.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync request timed out',
+    });
+
+    const bodyTimeout = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      timeoutMs: 15,
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener(
+                'abort',
+                () => controller.error(new Error('body aborted by signal')),
+                { once: true }
+              );
+            },
+          }),
+          { status: 200 }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      bodyTimeout.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync response timed out',
+    });
+  });
+
   it('refuses a redirect without reading its body or forwarding the token', async () => {
     let cancelled = false;
     const body = new ReadableStream({
@@ -262,5 +408,39 @@ describe('Session Sync internal client', () => {
     });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(cancelled).toBe(true);
+  });
+
+  it('forwards generatedTitle on metadata updates and rejects setting both title and generatedTitle', async () => {
+    let body: unknown;
+    const internal = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        body = JSON.parse(init?.body as string);
+        return Response.json({ session: { ...binding, title: 'Generated title' } });
+      }) as unknown as typeof fetch,
+    });
+
+    await expect(
+      internal.updateHostedMetadata('ses_1', {
+        version: 1,
+        principal,
+        generatedTitle: 'Generated title',
+      })
+    ).resolves.toMatchObject({ ok: true, value: { session: { title: 'Generated title' } } });
+    expect(body).toEqual({
+      version: 1,
+      principal,
+      generatedTitle: 'Generated title',
+    });
+
+    expect(() =>
+      internal.updateHostedMetadata('ses_1', {
+        version: 1,
+        principal,
+        title: 'Manual title',
+        generatedTitle: 'Generated title',
+      })
+    ).toThrow(/cannot both be set/);
   });
 });

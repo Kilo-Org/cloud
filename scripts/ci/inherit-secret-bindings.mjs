@@ -2,10 +2,10 @@
 // shared Secrets Store. Each STS deploy job of deploy-workers.yml runs it right before
 // `wrangler deploy` (services/sts/README.md, "Cloudflare deploy tokens").
 //
-// Usage: node scripts/ci/inherit-secret-bindings.mjs <Worker config> <production|staging>
+// Usage: node scripts/ci/inherit-secret-bindings.mjs <Worker config> production
 //
-// The config is the file the deploy uses (wrangler.jsonc, or a generated JSON config), and the
-// environment picks its top level (production) or its `env.staging` block, as `--env` does.
+// The config is the file the deploy uses (wrangler.jsonc, or a generated JSON config), and
+// `production` picks its top level.
 // Without Secrets Store bindings there it changes nothing and calls nothing. Otherwise it:
 //
 // 1. reads the Worker's most recently uploaded version with CLOUDFLARE_API_TOKEN (the STS deploy
@@ -191,9 +191,9 @@ async function latestBindings(base, token, { accountId, worker }) {
 }
 
 async function main(args, env) {
-  if (args.length !== 2 || !['production', 'staging'].includes(args[1])) {
+  if (args.length !== 2 || args[1] !== 'production') {
     throw new Error(
-      'usage: node scripts/ci/inherit-secret-bindings.mjs <Worker config> <production|staging>'
+      'usage: node scripts/ci/inherit-secret-bindings.mjs <Worker config> production'
     );
   }
   const [file, environment] = args;

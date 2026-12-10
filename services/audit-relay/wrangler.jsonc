@@ -89,6 +89,22 @@
         "max_retries": 100,
         "retry_delay": 900,
       },
+      // Internal Read Proxy produces to its own queue so the relay validates its producer and events.
+      {
+        "queue": "kilo-audit-internal-read-proxy",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 24,
+        "retry_delay": 60,
+        "dead_letter_queue": "kilo-audit-internal-read-proxy-dlq",
+      },
+      {
+        "queue": "kilo-audit-internal-read-proxy-dlq",
+        "max_batch_size": 100,
+        "max_batch_timeout": 30,
+        "max_retries": 100,
+        "retry_delay": 900,
+      },
     ],
   },
   "durable_objects": {
@@ -268,6 +284,21 @@
           },
           {
             "queue": "kilo-audit-uts-local-dlq",
+            "max_batch_size": 100,
+            "max_batch_timeout": 30,
+            "max_retries": 100,
+            "retry_delay": 900,
+          },
+          {
+            "queue": "kilo-audit-internal-read-proxy-local",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "retry_delay": 10,
+            "dead_letter_queue": "kilo-audit-internal-read-proxy-local-dlq",
+          },
+          {
+            "queue": "kilo-audit-internal-read-proxy-local-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
             "max_retries": 100,

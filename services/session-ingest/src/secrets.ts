@@ -42,7 +42,7 @@ export function resetStsReadMarkerForTest(): void {
 }
 
 /**
- * Runtime reads use the STS bundle. Closed staging has no binding and refuses secret reads.
+ * Runtime reads use the STS bundle. A deployment with no binding refuses secret reads.
  * The invoking request or Durable Object keeps any revalidation it starts alive via `ctx`.
  */
 export async function readSessionIngestSecret(

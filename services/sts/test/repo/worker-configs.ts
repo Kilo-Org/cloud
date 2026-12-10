@@ -46,6 +46,9 @@ export const AUDIT_QUEUE_PRODUCERS: readonly Grant[] = [
   ['uts-local', 'kilo-audit-uts-local'],
   // services/uts/wrangler.test.jsonc, which only the Workers test pool runs.
   ['uts-test', 'kilo-audit-uts-local'],
+  ['internal-read-proxy', 'kilo-audit-internal-read-proxy'],
+  ['internal-read-proxy-local', 'kilo-audit-internal-read-proxy-local'],
+  ['internal-read-proxy-test', 'kilo-audit-internal-read-proxy-local'],
 ];
 
 /**
@@ -57,6 +60,8 @@ export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-dlq'],
   ['audit-relay', 'kilo-audit-uts'],
   ['audit-relay', 'kilo-audit-uts-dlq'],
+  ['audit-relay', 'kilo-audit-internal-read-proxy'],
+  ['audit-relay', 'kilo-audit-internal-read-proxy-dlq'],
   ['audit-relay-staging', 'kilo-audit-staging'],
   ['audit-relay-staging', 'kilo-audit-staging-dlq'],
   ['audit-relay-staging', 'kilo-audit-uts-staging'],
@@ -65,15 +70,19 @@ export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = [
   ['audit-relay-local', 'kilo-audit-local-dlq'],
   ['audit-relay-local', 'kilo-audit-uts-local'],
   ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
+  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local'],
+  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local-dlq'],
 ];
 
 export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-dlq'],
   ['audit-relay', 'kilo-audit-uts-dlq'],
+  ['audit-relay', 'kilo-audit-internal-read-proxy-dlq'],
   ['audit-relay-staging', 'kilo-audit-staging-dlq'],
   ['audit-relay-staging', 'kilo-audit-uts-staging-dlq'],
   ['audit-relay-local', 'kilo-audit-local-dlq'],
   ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
+  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local-dlq'],
 ];
 
 // No UTS sender is enrolled yet. The only producer binding is the authenticated relay's Web ingress.
@@ -140,6 +149,9 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   ['uts-staging', 'uts'],
   ['uts-local', 'uts-local'],
   ['uts-test', 'uts-test'],
+  ['internal-read-proxy', 'internal-read-proxy'],
+  ['internal-read-proxy-local', 'internal-read-proxy'],
+  ['internal-read-proxy-test', 'internal-read-proxy-test'],
 ]);
 
 /**
@@ -1016,6 +1028,17 @@ function auditQueueProblems(block: Block): string[] {
           `${block.where} dead-letters ${queue} into ${deadLetter}`
         )
       );
+    }
+    if (
+      queue.startsWith('kilo-audit-internal-read-proxy') ||
+      deadLetter?.startsWith('kilo-audit-internal-read-proxy')
+    ) {
+      const expectedDlq = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
+      if (!queue.startsWith('kilo-audit-internal-read-proxy') || deadLetter !== expectedDlq) {
+        problems.push(
+          `${block.where}: ${queue} must use only its own internal-read-proxy dead-letter queue`
+        );
+      }
     }
   }
   return problems;

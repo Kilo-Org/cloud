@@ -10,7 +10,9 @@ import type { SessionNotification } from '../../notifications/protocol';
 import type { Principal } from '../../protocol';
 import { snapshot, setHostedStatus } from './notifications';
 import {
+  effectiveTitle,
   isHosted,
+  isPlaceholderTitle,
   KEY,
   load,
   logHostedRefusal,
@@ -59,6 +61,7 @@ export function precreate(
     cloud_agent_session_id: request.cloudAgentSessionId ?? null,
     created_on_platform: request.createdOnPlatform ?? null,
     title_override: request.title === undefined ? null : boundedTitle(request.title),
+    generated_title: null,
     last_activity_at: request.lastActivityAt ?? now,
     position: 0,
     revision: 0,
@@ -280,8 +283,19 @@ export function updateMetadata(
       values.title_override = next;
       titleChanged = true;
     }
+  } else if (request.generatedTitle !== undefined) {
+    const candidate = boundedTitle(request.generatedTitle.trim());
+    if (
+      candidate !== '' &&
+      !isPlaceholderTitle(candidate) &&
+      meta.title_override === null &&
+      meta.generated_title === null &&
+      isPlaceholderTitle(effectiveTitle(db, meta))
+    ) {
+      values.generated_title = candidate;
+      titleChanged = true;
+    }
   }
-
   const statusChanged =
     request.status === undefined ? false : setHostedStatus(db, meta, request.status, now).changed;
 
@@ -342,6 +356,7 @@ export function fenceMissingHostedSession(
       cloud_agent_session_id: cloudAgentSessionId,
       created_on_platform: null,
       title_override: null,
+      generated_title: null,
       last_activity_at: now,
       position: 0,
       revision: 0,

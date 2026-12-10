@@ -4,6 +4,7 @@ import { handleAutoRoutingPreview, prepareAutoRoutingPreview } from './auto-rout
 import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { getConfiguredUnavailableModelIdSet } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { AutoRoutingPreviewResponse } from '@kilocode/auto-routing-contracts';
@@ -40,6 +41,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () =
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'),
   deniedAutoRoutingModelIdsForMember: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
+  getConfiguredUnavailableModelIdSet: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
 }));
@@ -53,6 +57,7 @@ const floodLimit = jest.mocked(gatewayAccountRateLimitRejection);
 const decide = jest.mocked(startBouncerDecide);
 const fetchPreview = jest.mocked(fetchAutoRoutingPreview);
 const deniedForMember = jest.mocked(deniedAutoRoutingModelIdsForMember);
+const getUnavailable = jest.mocked(getConfiguredUnavailableModelIdSet);
 const getTable = jest.mocked(getCachedRoutingTable);
 const getAccount = jest.mocked(getBalanceAndOrgSettings);
 const getRedis = jest.mocked(getDeferredRedisClient);
@@ -123,6 +128,7 @@ beforeEach(() => {
   decide.mockResolvedValue(null);
   fetchPreview.mockResolvedValue(responseFixture);
   deniedForMember.mockResolvedValue([]);
+  getUnavailable.mockResolvedValue(new Set());
   getAccount.mockResolvedValue({ balance: 10_000 });
   orgFeatures.mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
   getTable.mockResolvedValue(null);
@@ -289,6 +295,7 @@ test('applies the org policy before selection and rechecks returned pairs for ta
     userId: 'account-1',
     organizationId,
     organizationBot: false,
+    apiKind: 'chat_completions',
     modelIds: ['fixture/prediction'],
   });
   expect(result).toMatchObject({
@@ -337,4 +344,38 @@ test('keeps classification without a pick and returns unavailable for a missing 
     taskType: 'implementation',
   });
   expect((await handleAutoRoutingPreview(request())).status).toBe(503);
+});
+
+test('excludes operator-configured unavailable models from personal previews', async () => {
+  getUnavailable.mockResolvedValue(new Set(['fixture/prediction']));
+
+  const result = await prepareAutoRoutingPreview(request());
+
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.objectContaining({
+      routingPolicy: { deniedModelIds: ['fixture/prediction'] },
+    })
+  );
+  expect(result).toMatchObject({
+    kind: 'ok',
+    preview: { model: null, taskType: 'implementation' },
+    predictedModel: null,
+    comparisonContext: {
+      eligibleCandidates: [{ model: 'fixture/alternative', variant: null }],
+    },
+  });
+});
+
+test('passes chat_completions apiKind to org policy checks during preview', async () => {
+  authorize(organizationId);
+  getTable.mockResolvedValue(policyTable);
+
+  await prepareAutoRoutingPreview(request());
+
+  expect(deniedForMember).toHaveBeenCalledWith(
+    expect.objectContaining({
+      organizationId,
+      apiKind: 'chat_completions',
+    })
+  );
 });

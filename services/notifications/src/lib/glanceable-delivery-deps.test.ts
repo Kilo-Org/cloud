@@ -1,16 +1,12 @@
-import type { SessionLiveActivityContentState } from '@kilocode/notifications';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { sendLiveActivityApns } from './apns-live-activity';
 import type * as ApnsLiveActivityModule from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import type * as ApnsWidgetModule from './apns-widget';
-import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type * as ExpoPushModule from './expo-push';
 import { glanceableDeliveryDeps, selectWidgetTargets } from './glanceable-delivery-deps';
 import { checkWidgetGrantRevocations } from '../auth';
-import type { AndroidSessionSend, SessionCardSend } from './session-card-delivery';
 
 // Registration reads find no row unless a test sets `fakeDb.rows`; only the
 // provider gate and the cleanup failure label are under test.
@@ -55,31 +51,7 @@ vi.mock('./apns-widget', async importOriginal => ({
 }));
 vi.mock('../auth', () => ({ checkWidgetGrantRevocations: vi.fn() }));
 
-const APNS_TS = 1_800_000_000;
 const EXPO_TOKEN = 'expo-test-token';
-const CONTENT = { name: 'Agents', props: '{}' };
-const ALERT = { title: 'Agents', body: 'Working' };
-const IOS_TOKENS = [{ token: 'ios-activity-token', event: 'update' as const }];
-const EXPO_MESSAGE: ExpoPushMessage = { to: 'ExponentPushToken[device]' };
-const IOS_SESSION_SEND: SessionCardSend = {
-  token: 'ios-session-token',
-  event: 'update',
-  content: CONTENT,
-  priority: 10,
-  relevanceScore: 0.5,
-};
-// Only the gate reads this send, so its content is never built into a message.
-const ANDROID_SESSION_SEND: AndroidSessionSend = {
-  token: 'ExponentPushToken[android]',
-  sessionId: 'ses_1',
-  event: 'update',
-  content: {} as SessionLiveActivityContentState,
-};
-const OPEN_GATES: [string, { WORKER_ENV: string; NOTIFICATIONS_PUSH_ENABLED: string }][] = [
-  ['staging, switch true', { WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' }],
-  ['development, switch false', { WORKER_ENV: 'development', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-];
-
 function fakeEnv(vars: Record<string, unknown>) {
   const expoGet = vi.fn(async () => EXPO_TOKEN);
   const apnsGet = vi.fn(async () => 'apns-test-key');
@@ -96,101 +68,6 @@ function fakeEnv(vars: Record<string, unknown>) {
   } as unknown as Env;
   return { env, expoGet, apnsGet, getBundle };
 }
-
-describe('glanceableDeliveryDeps staging push gate', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(sendPushNotifications).mockResolvedValue({
-      ticketTokenPairs: [{ ticketId: 'ticket-1', token: 'ExponentPushToken[device]' }],
-      staleTokens: [],
-      ticketErrors: [],
-    });
-    vi.mocked(sendLiveActivityApns).mockResolvedValue({ attempted: 1, ok: 1, failed: 0 });
-    vi.mocked(sendWidgetApns).mockResolvedValue(undefined);
-  });
-
-  it.each([
-    ['absent', {}],
-    ['false', { NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-  ])('sends nothing in staging when the switch is %s', async (_label, vars) => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const { env, expoGet, apnsGet, getBundle } = fakeEnv({ WORKER_ENV: 'staging', ...vars });
-    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
-
-    const expo = await deps.sendExpoPush([EXPO_MESSAGE]);
-    const androidSession = await deps.sendAndroidSessionLiveUpdate?.(ANDROID_SESSION_SEND);
-    const iosAggregate = await deps.sendIosLiveActivity(IOS_TOKENS, CONTENT, ALERT, APNS_TS);
-    const iosSession = await deps.sendIosSessionLiveActivity?.(IOS_SESSION_SEND, APNS_TS);
-    const widget = await deps.sendIosWidgetHints?.('user-1', null);
-
-    expect({ expo, androidSession, iosAggregate, iosSession, widget }).toEqual({
-      expo: undefined,
-      androidSession: false,
-      iosAggregate: undefined,
-      iosSession: false,
-      widget: undefined,
-    });
-    expect(expoGet).not.toHaveBeenCalled();
-    expect(apnsGet).not.toHaveBeenCalled();
-    expect(getBundle).not.toHaveBeenCalled();
-    expect(sendPushNotifications).not.toHaveBeenCalled();
-    expect(sendLiveActivityApns).not.toHaveBeenCalled();
-    expect(sendWidgetApns).not.toHaveBeenCalled();
-    expect(log.mock.calls).toEqual([
-      ['notifications_push_disabled', { surface: 'expo_push' }],
-      ['notifications_push_disabled', { surface: 'expo_push' }],
-      ['notifications_push_disabled', { surface: 'apns' }],
-      ['notifications_push_disabled', { surface: 'apns' }],
-      ['notifications_push_disabled', { surface: 'apns' }],
-    ]);
-    // An intentional skip is not reported as a missing credential.
-    expect(warn).not.toHaveBeenCalled();
-  });
-
-  it.each(OPEN_GATES)('keeps every provider send in %s', async (_label, vars) => {
-    const { env, expoGet, apnsGet } = fakeEnv(vars);
-    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
-    // A target is sent to only after a list returned its row: here legacy rows, with no grant.
-    const row = { kind: 'ios_activity', updated_at: '2026-12-03T00:00:00.000Z', expired: false };
-    fakeDb.rows = [
-      { ...row, id: 'row-expo', token: String(EXPO_MESSAGE.to), locale: null },
-      { ...row, id: 'row-ios', token: IOS_TOKENS[0].token },
-      { ...row, id: 'row-session', token: IOS_SESSION_SEND.token, sessionId: 'ses_1' },
-    ];
-    await deps.listIosExpoTokens('user-1', null);
-    await deps.listIosActivityTokens('user-1', null);
-    await deps.listIosSessionActivityTokens?.('user-1', null);
-    fakeDb.rows = [];
-
-    await deps.sendExpoPush([EXPO_MESSAGE]);
-    await deps.sendIosLiveActivity(IOS_TOKENS, CONTENT, ALERT, APNS_TS);
-    const iosSession = await deps.sendIosSessionLiveActivity?.(IOS_SESSION_SEND, APNS_TS);
-    await deps.sendIosWidgetHints?.('user-1', null);
-
-    const credentials = {
-      teamId: 'TEAMID',
-      keyId: 'KEYID',
-      topic: 'com.example.app',
-      privateKeyPem: 'apns-test-key',
-    };
-    expect(iosSession).toBe(true);
-    expect(expoGet).toHaveBeenCalledOnce();
-    expect(sendPushNotifications).toHaveBeenCalledWith(
-      [EXPO_MESSAGE],
-      EXPO_TOKEN,
-      undefined,
-      expect.any(Function)
-    );
-    expect(apnsGet).toHaveBeenCalledTimes(3);
-    expect(sendLiveActivityApns).toHaveBeenCalledTimes(2);
-    for (const [params] of vi.mocked(sendLiveActivityApns).mock.calls) {
-      expect(params.credentials).toEqual(credentials);
-    }
-    expect(sendWidgetApns).toHaveBeenCalledOnce();
-    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].credentials).toEqual(credentials);
-  });
-});
 
 describe('glanceableDeliveryDeps activity token cleanup', () => {
   it('rejects with only a fixed label when an expired session row delete fails', async () => {
@@ -310,7 +187,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
         updated_at: '2026-11-28T00:00:00.000Z',
       }),
     ];
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
@@ -338,7 +215,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
         grant_expires_at: past(),
       }),
     ];
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
@@ -371,7 +248,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
       revoked: ['new'],
       held: [],
     });
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
@@ -404,7 +281,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
       revoked: [],
       held: ['held'],
     });
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
@@ -440,7 +317,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
       revoked: ['grant-revoked'],
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
@@ -474,7 +351,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
       revoked: [],
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
@@ -503,7 +380,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
         updated_at: '2026-11-28T00:00:02.000Z',
       }),
     ];
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
@@ -531,7 +408,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
         : { status: 'unavailable', retryAfterSeconds: 5 }
     );
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     try {
@@ -569,7 +446,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
       status: 'unavailable',
       retryAfterSeconds: 5,
     });
-    const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 
     let warned: unknown[] = [];

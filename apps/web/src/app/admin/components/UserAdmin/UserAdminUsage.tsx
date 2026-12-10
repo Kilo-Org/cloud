@@ -238,14 +238,17 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     return dimensions.join(',');
   };
 
+  const groupBy = buildGroupBy();
   const { data, error, isLoading } = useQuery<ApiResponse>({
-    queryKey: ['admin-user-usage', id, buildGroupBy(), showRawData, page, timeWindow],
-    queryFn: async (): Promise<ApiResponse> => {
+    queryKey: showRawData
+      ? ['admin-user-usage', id, 'raw', timeWindow, page]
+      : ['admin-user-usage', id, 'grouped', timeWindow, groupBy],
+    queryFn: async ({ signal }): Promise<ApiResponse> => {
       const endpoint = showRawData
         ? `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&since=${timeWindow}`
-        : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${buildGroupBy()}&since=${timeWindow}`;
+        : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${groupBy}&since=${timeWindow}`;
 
-      const response = await adminFetch(endpoint);
+      const response = await adminFetch(endpoint, { signal });
       if (!response.ok) {
         throw new Error('Failed to fetch usage data');
       }
@@ -280,8 +283,8 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   };
 
   const timeGroupingControls = (
-    <div>
-      <span className="text-sm font-medium">Time Grouping:</span>
+    <fieldset>
+      <legend className="float-left text-sm font-medium">Time Grouping:</legend>
       {(['day', 'week', 'month'] as const).map(option => (
         <label
           key={option}
@@ -299,7 +302,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
           />
         </label>
       ))}
-    </div>
+    </fieldset>
   );
   const otherGroupingControls = (
     <div className="flex gap-6">
@@ -468,6 +471,11 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
         ) : (
           /* Grouped Data Table */
           <div>
+            {'truncated' in data && data.truncated && (
+              <p className="text-muted-foreground mb-2 text-sm">
+                Showing only the {data.data.length} most recent groups.
+              </p>
+            )}
             <table className="w-max text-sm">
               <thead>
                 <tr className="border-b">

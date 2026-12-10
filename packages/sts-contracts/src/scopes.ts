@@ -1,4 +1,9 @@
 import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
+import {
+  STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+} from './internal-read-proxy';
 
 /**
  * STS service-token scopes by audience (design 5.3 scope model, 6.3 default deny). STS mints, and
@@ -1053,6 +1058,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_WEB_DISPATCH_HEALTH_READ,
   STS_WEB_PAGES_AUTH_EXCHANGE,
   STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
+  STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' },
   STS_USAGE_PUBLISH,
   STS_CREDENTIAL_ISSUANCE_PUBLISH,
@@ -1168,6 +1174,10 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // STS's own internal secret-CRUD routes (`secret-crud.ts`); only the `web` workload's
   // production grant may mint it, and STS verifies the token on those routes itself.
   { audience: 'sts', scope: 'sts:secret-crud' },
+  // Internal Read Proxy (`services/internal-read-proxy`): admin read-replica token management
+  // and demotion revocation; granted to `web` in production only.
+  STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
 ];
 
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(

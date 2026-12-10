@@ -5,6 +5,7 @@ import {
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
+  DeviceListSchema,
   DeviceRevokeSchema,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
@@ -162,6 +163,7 @@ function fakeSessions(implementation: Partial<WebSessionStore> = {}): FakeSessio
     end: recorded('end', implementation.end),
     endAll: recorded('endAll', implementation.endAll),
     revokeDevice: recorded('revokeDevice', implementation.revokeDevice),
+    listDevices: recorded('listDevices', implementation.listDevices),
   };
   return { calls, access: work => work(store) };
 }
@@ -1352,6 +1354,52 @@ describe('browser-session API', () => {
       webDeps(sessions)
     );
     expect(await errorOf(bad)).toBe('invalid_request');
+    const heldRevoke = fakeSessions({
+      revokeDevice: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const held = await call(formRequest(devicePath, await deviceFields(sid)), webDeps(heldRevoke));
+    expect(held.status).toBe(503);
+    expect(await errorOf(held)).toBe('account_held');
+    expect(held.headers.get('Retry-After')).toBe('2');
+  });
+
+  it('lists active device grants and answers 401 when the session ended', async () => {
+    const sid = crypto.randomUUID();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const device = {
+      sid,
+      client_id: 'kilo-cli',
+      device_label: 'MacBook Pro',
+      platform: 'darwin',
+      org: null,
+      signed_in_at: nowSec - 3600,
+      last_used_at: nowSec - 60,
+      expires_at: nowSec + 86_400,
+    };
+    const listPath = '/account/devices/list';
+    const listFields = async () => ({
+      ...(await assertionFields(`${ISSUER}${listPath}`)),
+      session_handle: randomCredential(),
+    });
+    const okSessions = fakeSessions({
+      listDevices: async () => ({ outcome: 'listed', devices: [device] }),
+    });
+    const ok = await call(formRequest(listPath, await listFields()), webDeps(okSessions));
+    expect(ok.status).toBe(200);
+    expect(DeviceListSchema.parse(await ok.json())).toEqual({ devices: [device] });
+    const staleSessions = fakeSessions({
+      listDevices: async () => ({ outcome: 'invalid_session' }),
+    });
+    const stale = await call(formRequest(listPath, await listFields()), webDeps(staleSessions));
+    expect(stale.status).toBe(401);
+    expect(await errorOf(stale)).toBe('invalid_session');
+    const heldSessions = fakeSessions({
+      listDevices: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const held = await call(formRequest(listPath, await listFields()), webDeps(heldSessions));
+    expect(held.status).toBe(503);
+    expect(await errorOf(held)).toBe('account_held');
+    expect(held.headers.get('Retry-After')).toBe('2');
   });
 
   it('answers 429 slow_down with Retry-After past 60 calls a minute for one handle', async () => {

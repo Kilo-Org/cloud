@@ -30,7 +30,6 @@ const LLM_WRITER_PATH = '/api/internal/usage/record';
  */
 const CANONICAL_WRITER_ORIGINS: Readonly<Record<string, string>> = {
   production: 'https://app.kilo.ai',
-  staging: 'https://staging-app.kilo.ai',
 };
 
 /** The explicit local-development writer: a loopback host, never a deployed destination. */
@@ -165,7 +164,7 @@ function writerEndpoints(env: Env): WriterEndpoints | null {
     return null;
   }
   const canonical =
-    env.STS_ENVIRONMENT === 'production' || env.STS_ENVIRONMENT === 'staging'
+    env.STS_ENVIRONMENT === 'production'
       ? CANONICAL_WRITER_ORIGINS[env.STS_ENVIRONMENT]
       : undefined;
   const loopback =

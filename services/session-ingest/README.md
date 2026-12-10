@@ -27,8 +27,7 @@ local UTS token to exercise authenticated user routes.
 
 ## Session share signing secret
 
-Production reads runtime secrets only from STS. Staging remains closed and has neither source
-bound. The existing production Secrets Store bindings remain configured but are not read.
+Production reads runtime secrets only from STS.
 
 ## Session access invalidation credentials
 
@@ -39,7 +38,7 @@ use their own `SESSION_INGEST_CALLER_ACCEPT` switch, which production sets to `b
 
 The STS token must carry audience `session-ingest`, scope
 `session-ingest:session-access.invalidate` and the `web` workload, from the issuer of
-`STS_ENVIRONMENT` (`production` only: staging is closed, and the local stack runs as staging).
+`STS_ENVIRONMENT` (`production`, or the local loopback stack in development).
 `GET /.well-known/oauth-protected-resource` serves the RFC 9728 document that every STS challenge
 names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`, aggregated
 per minute; the first admission of a bucket is written at once) under route `cloud_agent_internal`,
@@ -59,7 +58,7 @@ audience `session-ingest` and the exact route scope:
 | `POST /api/session/:sessionId/rename-notify` | `session-ingest:session-rename.notify` |
 | `POST /api/workspaces/notify` | `session-ingest:workspace-updates.notify` |
 
-Production Web holds these grants; staging does not. Production always requires the exact `web`
+Production Web holds these grants. Production always requires the exact `web`
 STS proof beside the user proof and refuses the shared secret. Deploy the workspace grant before
 or with Web. Without it, tab writes still persist but other browsers do not receive the live update.
 

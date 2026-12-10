@@ -103,6 +103,18 @@ describe('the UTS scope registry', () => {
       requiresSession: true,
       subjects: { kind: 'staff', list: UTS_KEYS_STAFF_LIST },
     });
+    expect(utsScopeEntry('internal-read-proxy:staff.manage')).toMatchObject({
+      audience: 'internal-read-proxy',
+      allowedClients: ['kilo-web'],
+      maxLifetimeSeconds: 300,
+      stepUp: true,
+      privileged: true,
+      requiresSession: true,
+      accountOnly: true,
+      patEligible: false,
+      thirdPartySafe: false,
+      delegable: false,
+    });
   });
 
   it('lists the session-bound account API scopes', () => {

@@ -13,7 +13,7 @@ import {
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
-  KWF_INTERNAL_BOT_GRANT,
+  KWF_INFERENCE_GRANTS,
   matchesInternalBotGrant,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
@@ -121,12 +121,12 @@ const gatewayInternalBotPolicies = new Map<string, GatewayInternalBotPolicy>(
         orgMismatch: 'benchmark_org',
         admits: route => route.allowBenchmarkBot !== false,
       },
-      {
-        grant: KWF_INTERNAL_BOT_GRANT,
+      ...KWF_INFERENCE_GRANTS.map((grant): GatewayInternalBotPolicy => ({
+        grant,
         kind: 'uts-internal-bot',
         orgMismatch: 'internal_bot_payer',
         admits: route => route.allowInternalBot === true,
-      },
+      })),
       ...Object.entries(GATEWAY_CI_BOTS).map(([workload, bot]): GatewayInternalBotPolicy => ({
         grant: {
           workload,

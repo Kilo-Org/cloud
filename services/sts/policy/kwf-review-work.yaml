@@ -1,0 +1,12 @@
+workload: kwf-review-work
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-review-work@kilocode.iam.gserviceaccount.com
+  subject: '115784385933761156953'
+secrets:
+  - KWF_GITHUB_READER_APP
+  - KWF_GITHUB_TOKEN
+scopes:
+  - uts:bot-token.mint

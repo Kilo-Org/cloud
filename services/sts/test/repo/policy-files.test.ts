@@ -35,10 +35,11 @@ function publicSecretNamesInPolicy(policy: {
   return names.filter(name => publicName.test(name));
 }
 
-const KWF_WORKLOAD = 'kwf-bot-token-refresh';
+const KWF_WORKLOAD = 'kwf-drain';
 const KWF_FILE = `${KWF_WORKLOAD}.yaml`;
-const KWF_EMAIL = 'kwf-bot-token-refresh@kilocode.iam.gserviceaccount.com';
-const KWF_SUBJECT = '110554538817887462695';
+const KWF_EMAIL = 'kwf-drain@kilocode.iam.gserviceaccount.com';
+const KWF_SUBJECT = '113771608034185910046';
+const KWF_SECRETS = ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS', 'KWF_SLACK_BOT_TOKEN'];
 const KWF_SOURCE = readFileSync(join(serviceRoot, 'policy', KWF_FILE), 'utf8');
 
 describe('policy files', () => {
@@ -79,7 +80,7 @@ describe('policy files', () => {
         identity: { kind: 'gcp-oidc', subject: KWF_SUBJECT, serviceAccountEmail: KWF_EMAIL },
         audiences: ['uts'],
         scopes: ['uts:bot-token.mint'],
-        secrets: [],
+        secrets: KWF_SECRETS,
         dynamic: [],
         environmentGrants: {},
       },
@@ -141,7 +142,7 @@ describe('policy files', () => {
           identity: `gcp-oidc|${KWF_EMAIL}|${KWF_SUBJECT}`,
           audiences: ['uts'],
           scopes: ['uts:bot-token.mint'],
-          secrets: [],
+          secrets: KWF_SECRETS,
         },
       ]);
     }

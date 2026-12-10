@@ -12,6 +12,16 @@ import { and, desc, eq, isNull } from 'drizzle-orm';
  */
 export const AUTOMATION_ADMISSION_BLOCKED_LOG_TAG = 'cloud_agent_automation_admission_blocked';
 
+/**
+ * One countable line per automation session creation whose entitlement lookup
+ * failed. The lookup failure is not a confirmed trial block, and its error is
+ * not logged: a query error can carry the organization id.
+ */
+export const AUTOMATION_ADMISSION_CHECK_FAILED_LOG_TAG =
+  'cloud_agent_automation_admission_check_failed';
+
+export const AUTOMATION_ADMISSION_CHECK_FAILED_MESSAGE = 'Could not verify organization access.';
+
 /** The product surface that started the run, coarse enough to log without an identifier. */
 export type AutomationAdmissionOrigin =
   | 'webhook'
@@ -129,11 +139,28 @@ export function automationAdmissionBlockedRecord(input: {
   };
 }
 
+export function automationAdmissionCheckFailedRecord(input: {
+  origin: AutomationAdmissionOrigin;
+  procedure: string;
+  now?: Date;
+}) {
+  return {
+    message: 'Cloud Agent automation admission check failed',
+    level: 'error' as const,
+    time: (input.now ?? new Date()).toISOString(),
+    logTag: AUTOMATION_ADMISSION_CHECK_FAILED_LOG_TAG,
+    reason: 'organization_access_lookup_failed',
+    origin: input.origin,
+    procedure: input.procedure,
+  };
+}
+
 /**
  * Refuses an automation session for an access-blocked organization before the
  * session is registered. The caller re-evaluates on the next attempt, so
  * renewal needs no stored state. Throws FORBIDDEN with the sentence the app
- * already maps to its plan-refusal copy.
+ * already maps to its plan-refusal copy. A failed entitlement read throws a
+ * generic INTERNAL_SERVER_ERROR and records its own stable event.
  */
 export async function assertOrganizationAutomationAdmitted(input: {
   db: WorkerDb;
@@ -142,7 +169,26 @@ export async function assertOrganizationAutomationAdmitted(input: {
   procedure: string;
   now?: Date;
 }): Promise<void> {
-  const blocked = await readOrganizationTrialBlocked(input);
+  let blocked: boolean | null;
+  try {
+    blocked = await readOrganizationTrialBlocked(input);
+  } catch {
+    // The database error can carry its bound parameters, including the
+    // organization id, so only the stable record below is emitted.
+    console.log(
+      JSON.stringify(
+        automationAdmissionCheckFailedRecord({
+          origin: input.origin,
+          procedure: input.procedure,
+          ...(input.now === undefined ? {} : { now: input.now }),
+        })
+      )
+    );
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: AUTOMATION_ADMISSION_CHECK_FAILED_MESSAGE,
+    });
+  }
   if (blocked !== true) return;
 
   console.log(

@@ -201,11 +201,11 @@ describe('session creation preflight', () => {
     assertOrganizationAutomationAdmittedMock.mockClear();
 
     // The web app admits its interactive creates under the `web` STS workload;
-    // that caller keeps its existing path.
+    // that caller keeps its existing path on the same route the organization UI uses.
     await preflightSessionCreation(
       creation,
       { ...context, internalServiceWorkload: 'web' },
-      'start'
+      'prepareSession'
     );
 
     expect(assertOrganizationAutomationAdmittedMock).not.toHaveBeenCalled();

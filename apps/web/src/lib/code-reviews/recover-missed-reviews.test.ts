@@ -42,7 +42,7 @@ const mockGetAgentConfig = jest.fn<Promise<unknown>, unknown[]>();
 const mockCouncilEntitled = jest.fn<Promise<boolean>, unknown[]>();
 const mockAssertAuthorized = jest.fn<Promise<void>, unknown[]>();
 const mockResolveRouting = jest.fn<Promise<unknown>, unknown[]>();
-const mockIsAutomatedReviewAdmissionBlocked = jest.fn<Promise<boolean>, unknown[]>();
+const mockReadAutomatedReviewAdmission = jest.fn();
 const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
@@ -108,8 +108,7 @@ jest.mock('@/lib/code-reviews/core/council-entitlement', () => ({
 }));
 
 jest.mock('@/lib/code-reviews/core/organization-admission', () => ({
-  isAutomatedReviewAdmissionBlocked: (...args: unknown[]) =>
-    mockIsAutomatedReviewAdmissionBlocked(...args),
+  readAutomatedReviewAdmission: (...args: unknown[]) => mockReadAutomatedReviewAdmission(...args),
   logAutomatedReviewAdmissionSkipped: (...args: unknown[]) =>
     mockLogAutomatedReviewAdmissionSkipped(...args),
 }));
@@ -328,7 +327,7 @@ beforeEach(() => {
   mockCouncilEntitled.mockResolvedValue(false);
   mockAssertAuthorized.mockResolvedValue();
   mockResolveRouting.mockResolvedValue({ status: 'workflow' });
-  mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(false);
+  mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
   handlerVerdict = 'started';
   mockHandlePullRequestCodeReview.mockClear();
 });
@@ -723,7 +722,7 @@ describe('recoverMissedReviews', () => {
       terminal_reason: 'assistant_timeout',
       trigger_source: 'webhook',
     });
-    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(true);
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
 
     const summary = await recoverMissedReviews({ now: FROZEN_NOW });
 
@@ -737,6 +736,28 @@ describe('recoverMissedReviews', () => {
     expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('github');
   });
 
+  it('does not count a failed entitlement lookup as an access-blocked skip', async () => {
+    mockGetAgentConfig.mockResolvedValue({ config: { model_slug: 'kilo/test' }, is_enabled: true });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'assistant_timeout',
+      trigger_source: 'webhook',
+    });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('check_failed');
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({
+      reviewsRetried: 0,
+      reviewsStarted: 0,
+      skippedRetryRefused: 1,
+      providerFailures: 0,
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
+  });
+
   it('restarts a review that failed because the organization was unavailable once it can run', async () => {
     mockGetAgentConfig.mockResolvedValue({ config: { model_slug: 'kilo/test' }, is_enabled: true });
     mockFindExistingReview.mockResolvedValue({
@@ -745,7 +766,9 @@ describe('recoverMissedReviews', () => {
       terminal_reason: 'organization_unavailable',
       trigger_source: 'webhook',
     });
-    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    mockReadAutomatedReviewAdmission
+      .mockResolvedValueOnce('access_blocked')
+      .mockResolvedValueOnce('admitted');
 
     const blocked = await recoverMissedReviews({ now: FROZEN_NOW });
 
@@ -996,7 +1019,7 @@ describe('recoverMissedReviews', () => {
         outputMode: 'kilo',
       },
     });
-    mockIsAutomatedReviewAdmissionBlocked.mockResolvedValue(true);
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
 
     const summary = await recoverMissedReviews({ now: FROZEN_NOW });
 

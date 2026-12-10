@@ -29,8 +29,8 @@ import {
 } from '@kilocode/worker-utils/code-review-council';
 import { isCouncilEntitledForOwner } from '@/lib/code-reviews/core/council-entitlement';
 import {
-  isAutomatedReviewAdmissionBlocked,
   logAutomatedReviewAdmissionSkipped,
+  readAutomatedReviewAdmission,
 } from '@/lib/code-reviews/core/organization-admission';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -318,19 +318,6 @@ export async function handlePullRequestCodeReview(
       return NextResponse.json({ message: 'Skipped excluded branch' }, { status: 200 });
     }
 
-    // An access-blocked organization cannot run a new review's session, so this
-    // delivery stops before a review row or check run exists. It runs after the
-    // merge-head carry-forward and supersession cleanup above, so a covered merge
-    // head still receives its verdict and a stale review is still cancelled.
-    // The next delivery, or the recovery sweep, re-evaluates the plan.
-    if (await isAutomatedReviewAdmissionBlocked(owner)) {
-      logAutomatedReviewAdmissionSkipped('github');
-      return NextResponse.json(
-        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
-        { status: 200 }
-      );
-    }
-
     // Feature-level guardrail: by default, skip automated reviews of bot-authored PRs
     // (dependabot/renovate/etc.) — high-volume, low-value dependency bumps otherwise consume review
     // compute and clutter the PR. Configurable per org via `skip_bot_pull_requests`. Applies to
@@ -359,6 +346,28 @@ export async function handlePullRequestCodeReview(
           sessionId: existingReview.session_id,
         },
         { status: 200 }
+      );
+    }
+
+    // An access-blocked organization cannot run a new review's session, so this
+    // delivery stops before a review row or check run exists. It runs after the
+    // merge-head carry-forward, supersession cleanup, the bot rule and the
+    // duplicate-head check above, so an existing review or a bot push is not
+    // counted as an entitlement skip. The next delivery, or the recovery sweep,
+    // re-evaluates the plan.
+    const admission = await readAutomatedReviewAdmission(owner, 'github');
+    if (admission === 'access_blocked') {
+      logAutomatedReviewAdmissionSkipped('github');
+      return NextResponse.json(
+        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+        { status: 200 }
+      );
+    }
+    if (admission === 'check_failed') {
+      // The lookup error can carry the organization id, so the response is generic.
+      return NextResponse.json(
+        { message: 'Could not check code review admission' },
+        { status: 503 }
       );
     }
 

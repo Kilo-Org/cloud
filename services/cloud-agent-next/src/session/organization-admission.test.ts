@@ -133,6 +133,47 @@ describe('assertOrganizationAutomationAdmitted', () => {
     expect(JSON.stringify(record)).not.toContain('org-secret-identifier');
   });
 
+  it('answers a failed entitlement lookup with a generic error and a stable event', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const failingDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              throw new Error('query failed for organization org-secret-identifier');
+            },
+          }),
+        }),
+      }),
+    } as unknown as WorkerDb;
+
+    await expect(
+      assertOrganizationAutomationAdmitted({
+        db: failingDb,
+        organizationId: 'org-secret-identifier',
+        origin: 'security-analysis',
+        procedure: 'prepareSession',
+        now,
+      })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Could not verify organization access.',
+    });
+
+    expect(log).toHaveBeenCalledTimes(1);
+    const record = JSON.parse(String(log.mock.calls[0]?.[0])) as Record<string, unknown>;
+    expect(record).toEqual({
+      message: 'Cloud Agent automation admission check failed',
+      level: 'error',
+      time: now.toISOString(),
+      logTag: 'cloud_agent_automation_admission_check_failed',
+      reason: 'organization_access_lookup_failed',
+      origin: 'security-analysis',
+      procedure: 'prepareSession',
+    });
+    expect(JSON.stringify(record)).not.toContain('org-secret-identifier');
+  });
+
   it('admits the same organization after an active seat purchase is recorded', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const rows: FakeRows = { organization: [organizationRow()] };

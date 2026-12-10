@@ -852,7 +852,7 @@ it.each([
   ],
   ['Request failed: Model unavailable: kilo/example', 'unknown'],
   [catalogFailure('HTTP 401'), 'provider_authentication'],
-  [catalogFailure('network'), 'unknown'],
+  [catalogFailure('network'), 'model_catalog_unavailable'],
   ['No model is selected', 'unknown'],
 ] as const)('classifies a native no-route failure %s as %s', (message, reason) => {
   const failure = classifyAssistantFailure(nativeTurnError({ type: 'provider.no-route', message }));

@@ -176,6 +176,13 @@ export type DirectorySyncConflictCode =
    */
   | 'sub_organization_bound_to_other_directory'
   /**
+   * Group upsert: several unbound children of the directory's organization
+   * share the group's normalized name. Terminal — a name is the weakest match
+   * available and picking one would bind the wrong tenant's organization, so
+   * only an operator can decide which child the group means.
+   */
+  | 'sub_organization_name_ambiguous'
+  /**
    * Membership add: no Kilo account is bound to the directory user. Retryable
    * — the user's create event may still be behind the cursor.
    */
@@ -228,6 +235,7 @@ export const TERMINAL_CONFLICT_CODES: Record<DirectorySyncConflictCode, boolean>
   directory_organization_ambiguous: true,
   directory_organization_binding_conflict: true,
   sub_organization_bound_to_other_directory: true,
+  sub_organization_name_ambiguous: true,
   user_not_found: false,
   user_provisioning_failed: false,
   domain_not_captured: true,

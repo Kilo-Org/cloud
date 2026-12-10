@@ -57,11 +57,11 @@ export async function beginSignUp(
     insert into ${p} (${col(p.admissionId)}, ${col(p.provider)}, ${col(p.subject)}, ${col(p.email)},
       ${col(p.emailProven)}, ${col(p.method)}, ${col(p.turnstilePassed)}, ${col(p.clientId)},
       ${col(p.hostedDomain)}, ${col(p.name)}, ${col(p.imageUrl)}, ${col(p.returnTo)},
-      ${col(p.cookieHash)}, ${col(p.expiresAt)})
+      ${col(p.cookieHash)}, ${col(p.vercelJa4)}, ${col(p.expiresAt)})
     values (${crypto.randomUUID()}, ${input.provider}, ${input.subject}, ${input.email},
       ${input.emailProven}, ${input.method}, ${input.turnstilePassed}, ${input.clientId},
       ${input.hostedDomain}, ${input.name}, ${input.imageUrl}, ${input.returnTo},
-      ${bytes(await sha256(secret))}, now() + interval '10 minutes')
+      ${bytes(await sha256(secret))}, ${input.vercelJa4 ?? null}, now() + interval '10 minutes')
     returning ${col(p.id)}
   `);
   const row = inserted.rows[0];
@@ -90,6 +90,7 @@ export async function readSignUp(
       name: p.name,
       imageUrl: p.imageUrl,
       returnTo: p.returnTo,
+      vercelJa4: p.vercelJa4,
     })
     .from(p)
     .where(

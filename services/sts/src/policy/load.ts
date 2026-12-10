@@ -10,10 +10,9 @@ import {
   DB_MIGRATION_LEASE_GRANT,
   GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
-  RegistrationSchema,
+  bundleFolder,
   cloudflareDeployGrant,
   effectivePolicy,
-  isRegistrationDocument,
   policyFileProblems,
   vercelEnvironmentKey,
   type DynamicGrant,
@@ -88,7 +87,7 @@ function dynamicKey(entry: DynamicGrant): string {
 /**
  * The loaded policies. The refresher uses the environment-wide view; Vercel staging requests use
  * the narrower view for the verified deployment target. `all` returns the files as written, for
- * identity matching only. A registration is absent from every read except `registered`.
+ * identity matching only.
  */
 export type PolicyIndex = {
   all(): Policy[];
@@ -98,19 +97,23 @@ export type PolicyIndex = {
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
   aliasApprovals(environment: StsEnvironment): readonly string[];
   hash(environment: StsEnvironment): Promise<string>;
-  /** Hash of the secret grants for a workload or one of its Vercel targets. */
+  /** Source folder and hash of the secret grants for a workload or one of its Vercel targets. */
   workloadHash(
     environment: StsEnvironment,
     workload: string,
     vercelTarget?: string
   ): Promise<string>;
-  registered(): readonly string[];
 };
 
 // Bundles sealed before strict interpolation handling, or before an approved alias blocked the
 // same-name `/shared` fallback, must go through projection rather than the fast path. A bump
 // re-projects every stored bundle on its next read even when its policy file did not change.
 const BUNDLE_POLICY_VERSION = 2;
+
+/** Prefix kept outside the digest so BundleDO can verify the source even across policy edits. */
+export function bundlePolicyHashPrefix(policy: Policy): string {
+  return `${bundleFolder(policy).path}:`;
+}
 
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');
@@ -130,6 +133,8 @@ function canonicalIdentity(policy: Policy): string {
       return 'worker-binding';
     case 'fly-oidc':
       return `fly-oidc|${identity.org}|${identity.orgId}|${identity.app}|${identity.appId}`;
+    case 'gcp-oidc':
+      return `gcp-oidc|${identity.serviceAccountEmail}|${identity.subject}`;
     case 'github-oidc': {
       const overrides =
         identity.jobWorkflowEvents === undefined
@@ -165,6 +170,8 @@ function bindingKeys(policy: Policy): string[] {
       return [];
     case 'fly-oidc':
       return [`fly-oidc|${identity.orgId}|${identity.appId}`];
+    case 'gcp-oidc':
+      return [`gcp-oidc|${identity.subject}`];
     case 'github-oidc':
       return identity.jobWorkflowRefs.map(
         workflow =>
@@ -188,7 +195,6 @@ export function loadPolicies(
   } = {}
 ): PolicyIndex {
   const policies: Policy[] = [];
-  const registered: string[] = [];
   for (const [file, source] of Object.entries(sources)) {
     let document: unknown;
     try {
@@ -196,20 +202,6 @@ export function loadPolicies(
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown parse error';
       throw new Error(`${file} is not valid YAML: ${detail}`);
-    }
-    if (isRegistrationDocument(document)) {
-      const registration = RegistrationSchema.safeParse(document);
-      if (!registration.success) {
-        throw new Error(
-          `${file} does not match the registration schema: ${registration.error.message}`
-        );
-      }
-      const { workload } = registration.data;
-      if (file !== `${workload}.yaml`) {
-        throw new Error(`${file} must be named ${workload}.yaml after its workload`);
-      }
-      registered.push(workload);
-      continue;
     }
     const parsed = PolicySchema.safeParse(document);
     if (!parsed.success) {
@@ -230,7 +222,6 @@ export function loadPolicies(
     policies.push(policy);
   }
   policies.sort((left, right) => left.workload.localeCompare(right.workload));
-  registered.sort((left, right) => left.localeCompare(right));
 
   const workloads = new Set<string>();
   const bindings = new Map<string, string>();
@@ -246,12 +237,6 @@ export function loadPolicies(
       }
       bindings.set(key, policy.workload);
     }
-  }
-  for (const workload of registered) {
-    if (workloads.has(workload)) {
-      throw new Error(`more than one policy file declares workload ${workload}`);
-    }
-    workloads.add(workload);
   }
 
   // Every unexpired deploy token of an environment counts against its share of the account's
@@ -467,9 +452,9 @@ export function loadPolicies(
             : {}),
         })
       );
-      workloadHashes.set(key, hash);
-      return hash;
+      const scopedHash = applied ? `${bundlePolicyHashPrefix(applied)}${hash}` : hash;
+      workloadHashes.set(key, scopedHash);
+      return scopedHash;
     },
-    registered: () => registered,
   };
 }

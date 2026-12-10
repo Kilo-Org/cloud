@@ -20,11 +20,7 @@ const bindings = {
 };
 
 import EventWorker from '../index';
-import {
-  serviceClaims,
-  signToken,
-  testSigner,
-} from '../../../session-ingest/src/sts-token.test-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 const call = (request: Request) =>
   EventWorker.prototype.fetch.call({ env: bindings, ctx: { waitUntil() {} } }, request);
 

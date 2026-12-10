@@ -9,8 +9,10 @@ import {
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_PAT_LOOKUP,
   STS_UTS_BOT_KEY_LOOKUP,
+  STS_UTS_SANDBOX_PAT_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
+  STS_UTS_SIGNUP_JA4_WRITE,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -49,6 +51,7 @@ const WEB_STAGING_UTS_SCOPES = [
   'uts:subjects.revoke',
   'uts:device-sessions.end',
   'uts:api-credentials.revoke',
+  STS_UTS_SIGNUP_JA4_WRITE.scope,
 ];
 const WEB_STAGING_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -126,6 +129,7 @@ const WEB_PRODUCTION_SECRETS = [
   'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
   'AI_GATEWAY_PROVIDER_API_KEY',
   'ANACONDA_CLIENT_SECRET',
+  'ANTHROPIC_USER_PROFILE_HASH_KEY',
   'APPLE_IAP_PRIVATE_KEY',
   'APPLE_PRIVATE_KEY',
   'ARTIFICIAL_ANALYSIS_API_KEY',
@@ -300,6 +304,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:device-sessions.end',
   'uts:api-credentials.revoke',
   'uts:discord-stream.issue',
+  STS_UTS_SIGNUP_JA4_WRITE.scope,
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -352,6 +357,7 @@ const GATEWAY_PRODUCTION_SECRETS = [
   'MISTRAL_API_KEY',
   'NEXTAUTH_SECRET',
   'AI_GATEWAY_PROVIDER_API_KEY',
+  'ANTHROPIC_USER_PROFILE_HASH_KEY',
   'CLAUDE_FEDERATION_PRIVATE_KEY',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2',
@@ -385,38 +391,30 @@ describe('policy token grants', () => {
     expect(policy).toMatchObject({ audiences: [], scopes: [], dynamic: [] });
   });
 
-  it('accepts registered scopes under listed audiences', () => {
+  it('derives its audiences from its scopes, once each in first-use order', () => {
     const index = loadPolicies(
       {
         'app-one.yaml': withGrants(
-          `audiences: [gateway, o11y]\nscopes: ['gateway:models.read', 'o11y:alerts.read']\n`
+          `scopes: ['gateway:models.read', 'o11y:alerts.read', 'gateway:usage.write']\n`
         ),
       },
       { scopeRegistry: REGISTRY }
     );
     expect(index.get('production', 'app-one')).toMatchObject({
       audiences: ['gateway', 'o11y'],
-      scopes: ['gateway:models.read', 'o11y:alerts.read'],
+      scopes: ['gateway:models.read', 'o11y:alerts.read', 'gateway:usage.write'],
     });
   });
 
-  it('refuses a scope outside the registry, under an unlisted audience, or an audience without a scope', () => {
+  it('refuses a scope outside the registry', () => {
     expectGrantThrow(
-      `audiences: [gateway]\nscopes: ['gateway:admin']\n`,
+      `scopes: ['gateway:admin']\n`,
       'scope gateway:admin is not in STS_SCOPE_REGISTRY'
-    );
-    expectGrantThrow(
-      `audiences: [o11y]\nscopes: ['o11y:alerts.read', 'gateway:models.read']\n`,
-      'which audiences does not list'
-    );
-    expectGrantThrow(
-      `audiences: [gateway, o11y]\nscopes: ['gateway:models.read']\n`,
-      'audience o11y has no scope'
     );
   });
 
   it('refuses any policy that grants the reserved denied probe or its audience, whatever the registry says', () => {
-    const probe = `audiences: [canary]\nscopes: ['canary:denied-probe']\n`;
+    const probe = `scopes: ['canary:denied-probe']\n`;
     // The shipped registry lists the probe, so only its reservation refuses it.
     expect(() => loadPolicies({ 'app-one.yaml': withGrants(probe) })).toThrow(
       'scope canary:denied-probe is reserved and no policy may grant it'
@@ -430,9 +428,7 @@ describe('policy token grants', () => {
     expect(() =>
       loadPolicies(
         {
-          'app-one.yaml': withGrants(
-            `audiences: [canary, web]\nscopes: ['canary:other', 'web:sts.canary']\n`
-          ),
+          'app-one.yaml': withGrants(`scopes: ['canary:other', 'web:sts.canary']\n`),
         },
         {
           scopeRegistry: {
@@ -449,7 +445,7 @@ describe('policy token grants', () => {
     });
   });
 
-  it('refuses an audience equal to the workload, duplicates, and an unknown dynamic grant', () => {
+  it('refuses an audience equal to the workload, duplicate scopes, and an unknown dynamic grant', () => {
     expect(() =>
       loadPolicies(
         {
@@ -459,7 +455,6 @@ environments: [production]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [o11y]
 scopes: ['o11y:alerts.read']
 `,
         },
@@ -467,8 +462,8 @@ scopes: ['o11y:alerts.read']
       )
     ).toThrow('audience o11y is the workload itself');
     expectGrantThrow(
-      `audiences: [gateway, gateway]\nscopes: ['gateway:models.read']\n`,
-      'audiences contains a duplicate'
+      `scopes: ['gateway:models.read', 'gateway:models.read']\n`,
+      'scopes contains a duplicate'
     );
     expectGrantThrow(`dynamic: [ci_migration_role]\n`, 'does not match the policy schema');
     expectGrantThrow(
@@ -480,7 +475,7 @@ scopes: ['o11y:alerts.read']
   it('checks shipped policies against the shipped registry, which lists only the pilot scopes', () => {
     expect(() =>
       loadPolicies({
-        'app-one.yaml': withGrants(`audiences: [gateway]\nscopes: ['gateway:models.read']\n`),
+        'app-one.yaml': withGrants(`scopes: ['gateway:models.read']\n`),
       })
     ).toThrow('is not in STS_SCOPE_REGISTRY');
   });
@@ -488,15 +483,13 @@ scopes: ['o11y:alerts.read']
   it('lists added and removed audience and scope grants in the policy.changed event', () => {
     const before = loadPolicies(
       {
-        'app-one.yaml': withGrants(`audiences: [gateway]\nscopes: ['gateway:models.read']\n`),
+        'app-one.yaml': withGrants(`scopes: ['gateway:models.read']\n`),
       },
       { scopeRegistry: REGISTRY }
     );
     const after = loadPolicies(
       {
-        'app-one.yaml': withGrants(
-          `audiences: [o11y, gateway]\nscopes: ['gateway:usage.write', 'o11y:alerts.read']\n`
-        ),
+        'app-one.yaml': withGrants(`scopes: ['gateway:usage.write', 'o11y:alerts.read']\n`),
       },
       { scopeRegistry: REGISTRY }
     );
@@ -1068,7 +1061,7 @@ ${options.extra ?? ''}`;
             'ci-release.yaml': github({
               environment: null,
               environments: '[staging]',
-              extra: `audiences: [gateway]\nscopes: ['gateway:models.read']\n`,
+              extra: `scopes: ['gateway:models.read']\n`,
             }),
           },
           { scopeRegistry: REGISTRY }
@@ -1214,7 +1207,7 @@ ${GRANT}
         expect(() =>
           loadPolicies(
             {
-              'ci-kilocode-app-key-v2.yaml': `${exact}audiences: [gateway]\nscopes: ['gateway:models.read']\n`,
+              'ci-kilocode-app-key-v2.yaml': `${exact}scopes: ['gateway:models.read']\n`,
             },
             { scopeRegistry: REGISTRY }
           )
@@ -1892,6 +1885,30 @@ secrets: [APP_TWO_SECRET]
       expect(granted[0]?.audiences).toContain(STS_UTS_BOT_KEY_LOOKUP.audience);
     }
   );
+
+  it.each(['staging', 'production'] as const)(
+    'grants the sandbox PAT lookup only to Cloud Agent in production, never to Gateway, in %s',
+    environment => {
+      const granted = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(STS_UTS_SANDBOX_PAT_LOOKUP.scope));
+      expect(granted.map(policy => policy.workload)).toEqual(
+        environment === 'production' ? ['cloud-agent-next'] : []
+      );
+      expect(
+        granted.every(policy => policy.audiences.includes(STS_UTS_SANDBOX_PAT_LOOKUP.audience))
+      ).toBe(true);
+      // Neither lookup may ride the other workload's grant.
+      for (const scope of [STS_UTS_PAT_LOOKUP.scope, STS_UTS_BOT_KEY_LOOKUP.scope]) {
+        expect(
+          policyIndex
+            .forEnvironment(environment)
+            .filter(policy => policy.scopes.includes(scope))
+            .map(policy => policy.workload)
+        ).toEqual(['ai-gateway']);
+      }
+    }
+  );
 });
 
 describe('dual-accept grants of the shipped policies', () => {
@@ -2024,6 +2041,7 @@ const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> =
   'cloud-agent-next': [
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
+    'uts:sandbox-pats.lookup',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
   ],
@@ -2060,10 +2078,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:code-review.agent-callback': ['cloud-agent-next'],
     'web:cloud-agent-automation.authorize': ['cloud-agent-next'],
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
-    'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
-    'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
     'session-sync:hosted-lifecycle.write': ['cloud-agent-next', 'session-ingest'],
-    'session-sync:summaries.read': ['cloud-agent-next', 'web'],
+    'session-sync:summaries.read': ['cloud-agent-next', 'session-ingest', 'web'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
     'cloud-agent-next:session.prepare': [
       'cloudflare-webhook-agent-ingest',
@@ -2119,7 +2135,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
     'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
     'ai-gateway:benchmark-case.inference': ['auto-routing-benchmark'],
-    'web:bot-token.watch.mint': ['bouncer-watch'],
     'byok-kms:envelope.create': ['ai-gateway', 'web'],
     'byok-kms:envelope.decrypt': ['ai-gateway', 'web'],
     'ai-attribution:admin.read': ['web'],
@@ -2168,6 +2183,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts-feed:revocation.read': 'UTS',
     [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     [STS_UTS_BOT_KEY_LOOKUP.scope]: 'UTS Gateway org bot key lookup',
+    [STS_UTS_SANDBOX_PAT_LOOKUP.scope]: 'UTS sandbox PAT lookup',
     'uts:subjects.revoke': 'UTS',
     'uts:authority.sync': 'UTS',
     'uts:browser-sessions.end': 'UTS',
@@ -2197,6 +2213,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-grant.migrate-git-forge': 'UTS',
     'uts:keys.revoke-kid': 'UTS',
     'uts:recovery.clear': 'UTS credential-recovery clear',
+    [STS_UTS_SIGNUP_JA4_WRITE.scope]: 'UTS Web sign-up JA4 registration',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -2221,11 +2238,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
-    'web:bot-token.benchmark.mint': 'retired Web bot-mint bridge; no shipped grant',
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
-    'github-egress-git:cloud-agent-next':
-      'no cloud-agent-next caller; sandbox traffic keeps its provider route',
   };
 
   it('grants Security Sync the Web dispatch audience and the two egress audiences', () => {
@@ -2291,7 +2305,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   );
 
   it.each(ACTIVATED)('serves %s as a production-only worker binding', workload => {
-    expect(policyIndex.registered()).not.toContain(workload);
     expect(policyIndex.get('production', workload)).toMatchObject({
       environments: ['production'],
       identity: { kind: 'worker-binding' },
@@ -2344,12 +2357,11 @@ describe('MCP catalog token mint grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no alias or dynamic grant', () => {
-    const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
+  it('grants only the Watch Worker its production bot mint scope and replica URL, with no alias or dynamic grant', () => {
     const production = policyIndex.get('production', 'bouncer-watch');
     expect(production).toMatchObject({
-      audiences: ['uts', 'web'],
-      scopes: mintScopes,
+      audiences: ['uts'],
+      scopes: ['uts:bot-token.mint'],
       identity: { kind: 'worker-binding' },
       secrets: [
         'BOUNCER_WATCH_AXIOM_QUERY_TOKEN',
@@ -2362,33 +2374,28 @@ describe('Bouncer Watch credentials', () => {
     // The column-scoped reporting login's own row: no alias to the Web runtime replica URL.
     expect(production?.aliases).toBeUndefined();
     expect(policyIndex.get('staging', 'bouncer-watch')).toBeNull();
-    const productionHolders: Readonly<Record<string, readonly string[]>> = {
-      'uts:bot-token.mint': [
-        'auto-routing-benchmark',
-        'bouncer-watch',
-        'ci-handbook-kilo-review',
-        'ci-handbook-weekly-digest',
-        'ci-kilo-bench-deepswe',
-        'ci-kilo-bench-eval',
-        'ci-kilo-bench-frontier',
-        'ci-kilo-bench-smoke',
-        'ci-kilocode-docs-sync',
-        'ci-kilocode-landing-review-bot',
-        'ci-kilocode-publish-version',
-        'ci-kilocode-v2-port-tracker',
-      ],
-      'web:bot-token.watch.mint': ['bouncer-watch'],
-    };
+    const productionHolders = [
+      'auto-routing-benchmark',
+      'bouncer-watch',
+      'ci-handbook-kilo-review',
+      'ci-handbook-weekly-digest',
+      'ci-kilo-bench-deepswe',
+      'ci-kilo-bench-eval',
+      'ci-kilo-bench-frontier',
+      'ci-kilo-bench-smoke',
+      'ci-kilocode-docs-sync',
+      'ci-kilocode-landing-review-bot',
+      'ci-kilocode-publish-version',
+      'ci-kilocode-v2-port-tracker',
+      'kwf-bot-token-refresh',
+    ];
     for (const environment of STS_ENVIRONMENTS) {
-      for (const scope of mintScopes) {
-        const holders = policyIndex
-          .forEnvironment(environment)
-          .filter(policy => policy.scopes.includes(scope))
-          .map(policy => policy.workload);
-        expect(holders.sort()).toEqual(
-          environment === 'production' ? productionHolders[scope] : []
-        );
-      }
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts:bot-token.mint'))
+        .map(policy => policy.workload)
+        .sort();
+      expect(holders).toEqual(environment === 'production' ? productionHolders : []);
     }
   });
 });
@@ -2488,6 +2495,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:device-sessions.end',
       'uts:api-credentials.revoke',
       'uts:discord-stream.issue',
+      STS_UTS_SIGNUP_JA4_WRITE.scope,
     ]);
   });
 
@@ -2514,6 +2522,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     'uts:runtime-handle.verify',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
+    'uts:sandbox-pats.lookup',
   ])('binds %s only to Cloud Agent in production', scope => {
     for (const environment of STS_ENVIRONMENTS) {
       const callers = policyIndex
@@ -2524,13 +2533,24 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants the copy and lifecycle scopes, but no other UTS scopes, in custom staging', () => {
+  it('grants only the declared UTS scopes in custom staging', () => {
     const staging = policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b');
     expect(staging?.audiences).toContain('uts');
     expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(
       WEB_STAGING_UTS_SCOPES
     );
     expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
+  });
+
+  it('grants Web sign-up JA4 only in custom staging and production, not in previews', () => {
+    const { audience, scope } = STS_UTS_SIGNUP_JA4_WRITE;
+    expect(STS_SCOPE_REGISTRY[audience].scopes).toContain(scope);
+    expect(
+      policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b')?.scopes
+    ).toContain(scope);
+    expect(policyIndex.get('production', 'web')?.scopes).toContain(scope);
+    expect(policyIndex.get('staging', 'web', 'preview')?.scopes ?? []).not.toContain(scope);
+    expect(policyIndex.get('production', 'web', 'preview')?.scopes ?? []).not.toContain(scope);
   });
 });
 
@@ -2597,92 +2617,6 @@ describe('GitHub App relay STS mint', () => {
   });
 });
 
-describe('policy registrations', () => {
-  const registration = `
-workload: app-two
-registered: true
-secrets: []
-`;
-  const ENVIRONMENTS = ['staging', 'production'] as const;
-
-  it('reserves a name that STS serves, admits, bundles, audits and hashes nothing for', async () => {
-    const policiesOnly = loadPolicies({ 'app-one.yaml': valid });
-    const index = loadPolicies({ 'app-one.yaml': valid, 'app-two.yaml': registration });
-    expect(index.registered()).toEqual(['app-two']);
-    expect(index.all()).toEqual(policiesOnly.all());
-    expect(index.has('app-two')).toBe(false);
-    for (const environment of ENVIRONMENTS) {
-      expect(index.get(environment, 'app-two')).toBeNull();
-      expect(index.forEnvironment(environment)).toEqual(policiesOnly.forEnvironment(environment));
-      expect(index.snapshot(environment)).toEqual(policiesOnly.snapshot(environment));
-      expect(await index.hash(environment)).toBe(await policiesOnly.hash(environment));
-      for (const workload of ['app-one', 'app-two']) {
-        expect(await index.workloadHash(environment, workload)).toBe(
-          await policiesOnly.workloadHash(environment, workload)
-        );
-      }
-    }
-  });
-
-  it('refuses any environment, identity, grant or secret, and registered other than true', () => {
-    const refused = 'does not match the registration schema';
-    for (const extra of [
-      'environments: [production]\n',
-      'identity:\n  kind: worker-binding\n',
-      'audiences: [gateway]\n',
-      "scopes: ['gateway:models.read']\n",
-      'dynamic: []\n',
-      'environmentGrants: {}\n',
-      'owner: someone\n',
-    ]) {
-      expectThrow({ 'app-two.yaml': `${registration}${extra}` }, refused);
-    }
-    expectThrow(
-      { 'app-two.yaml': registration.replace('secrets: []', 'secrets: [APP_TWO_SECRET]') },
-      refused
-    );
-    expectThrow({ 'app-two.yaml': registration.replace('secrets: []\n', '') }, refused);
-    expectThrow(
-      { 'app-two.yaml': registration.replace('registered: true', 'registered: false') },
-      refused
-    );
-    // A policy that also sets `registered` is read as a registration, so it is refused whole.
-    expectThrow({ 'app-one.yaml': `${valid}registered: true\n` }, refused);
-  });
-
-  it('rejects a file whose name is not its workload', () => {
-    expectThrow({ 'other.yaml': registration }, 'must be named app-two.yaml');
-  });
-
-  it('turns into a policy only by passing every policy check', () => {
-    const converted = valid.replaceAll('app-one', 'app-two').replace('APP_ONE', 'APP_TWO');
-    expect(loadPolicies({ 'app-two.yaml': converted }).get('production', 'app-two')).toMatchObject({
-      secrets: ['APP_TWO_SECRET'],
-    });
-    expectThrow(
-      { 'app-two.yaml': converted.replace('APP_TWO_SECRET', 'APP_TWO_SECRET_PROD') },
-      'carries an environment suffix'
-    );
-  });
-
-  it('refuses every shipped registration in every environment and keeps it out of the policies', () => {
-    const active = policyIndex.all().map(policy => policy.workload);
-    for (const workload of policyIndex.registered()) {
-      expect(active).not.toContain(workload);
-      expect(policyIndex.has(workload)).toBe(false);
-      for (const environment of ENVIRONMENTS) {
-        expect(policyIndex.get(environment, workload)).toBeNull();
-        expect(
-          policyIndex.forEnvironment(environment).map(policy => policy.workload)
-        ).not.toContain(workload);
-        expect(policyIndex.snapshot(environment).map(entry => entry.workload)).not.toContain(
-          workload
-        );
-      }
-    }
-  });
-});
-
 describe('policy environment grants', () => {
   const allEnvironments = `
 workload: app-one
@@ -2690,12 +2624,10 @@ environments: [staging, production]
 identity:
   kind: worker-binding
 secrets: [APP_ONE_SECRET]
-audiences: [gateway]
 scopes: ['gateway:models.read']
 `;
   const stagingGrants = `environmentGrants:
   staging:
-    audiences: [o11y]
     scopes: ['o11y:alerts.read', 'gateway:usage.write']
     secrets: [APP_ONE_EXTRA]
 `;
@@ -2760,15 +2692,6 @@ scopes: ['gateway:models.read']
       'staging: scope gateway:admin is not in STS_SCOPE_REGISTRY'
     );
     expectEnvironmentThrow(
-      grant(`    scopes: ['o11y:alerts.read']\n`),
-      'staging: scope o11y:alerts.read belongs to audience o11y, which audiences does not list'
-    );
-    expectEnvironmentThrow(grant(`    audiences: [o11y]\n`), 'staging: audience o11y has no scope');
-    expectEnvironmentThrow(
-      grant(`    audiences: [app-one]\n    scopes: ['app-one:read']\n`),
-      'staging: audience app-one is the workload itself'
-    );
-    expectEnvironmentThrow(
       grant(`    scopes: ['gateway:models.read']\n`),
       'staging: scopes contains a duplicate'
     );
@@ -2797,19 +2720,19 @@ scopes: ['gateway:models.read']
         { 'app-one.yaml': `${allEnvironments}environmentGrants:\n  staging:\n${body}` },
         { scopeRegistry: registry }
       );
-    expect(grant(`    audiences: [canary]\n    scopes: ['canary:denied-probe']\n`)).toThrow(
+    expect(grant(`    scopes: ['canary:denied-probe']\n`)).toThrow(
       'staging: scope canary:denied-probe is reserved and no policy may grant it'
     );
-    expect(grant(`    audiences: [canary]\n    scopes: ['canary:other']\n`)).toThrow(
+    expect(grant(`    scopes: ['canary:other']\n`)).toThrow(
       'staging: audience canary is reserved and no policy may grant it'
     );
     // The shipped registry lists the probe too, and the shipped web policy grants it nowhere.
     expect(() =>
       loadPolicies({
         'app-one.yaml': `${allEnvironments.replace(
-          "audiences: [gateway]\nscopes: ['gateway:models.read']\n",
+          "scopes: ['gateway:models.read']\n",
           ''
-        )}environmentGrants:\n  staging:\n    audiences: [canary]\n    scopes: ['canary:denied-probe']\n`,
+        )}environmentGrants:\n  staging:\n    scopes: ['canary:denied-probe']\n`,
       })
     ).toThrow('staging: scope canary:denied-probe is reserved and no policy may grant it');
     for (const environment of STS_ENVIRONMENTS) {

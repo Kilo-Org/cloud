@@ -6,6 +6,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   PatListSchema,
+  SANDBOX_V1_SCOPES,
   UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
   UtsPublicJwkSchema,
@@ -642,6 +643,42 @@ describe('PAT routes', () => {
     ]);
   });
 
+  it('refuses a sandbox capability PAT while the rollout names nobody', async () => {
+    const fake = fakeAccount({});
+    const response = await call(
+      request('/account/pats', {
+        method: 'POST',
+        token: await accessToken(),
+        json: { name: 'sandbox', scope: SANDBOX_V1_SCOPES.use },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'access_denied' });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it('mints one sandbox capability PAT for an allowlisted caller', async () => {
+    const fake = fakeAccount({ createPat: async () => ({ outcome: 'created', ...created }) });
+    const response = await call(
+      request('/account/pats', {
+        method: 'POST',
+        token: await accessToken(),
+        json: { name: 'sandbox', scope: SANDBOX_V1_SCOPES.use },
+      }),
+      deps(fake.access, {
+        config: { ...config, sandboxV1EnabledIds: { any: true, ids: new Set() } },
+      })
+    );
+    expect(response.status).toBe(201);
+    const body = CreatedPatSchema.parse(await response.json());
+    expect(body).toMatchObject({
+      audience: 'cloud-agent-next',
+      scope: SANDBOX_V1_SCOPES.use,
+    });
+    expect(fake.calls[0].input).toMatchObject({ scope: SANDBOX_V1_SCOPES.use, orgId: null });
+  });
+
   it('uses 90 days when the request names no lifetime', async () => {
     const fake = fakeAccount({ createPat: async () => ({ outcome: 'created', ...created }) });
     await call(
@@ -905,6 +942,23 @@ describe('org bot key routes', () => {
     expect(isWellFormedSecret('bot_key', body.token)).toBe(true);
     expect(body).toMatchObject({ org: ORG, created_by: ACCOUNT });
     expect(fake.calls[0].input).toMatchObject({ orgId: ORG, accountId: ACCOUNT, lifetimeDays: 90 });
+  });
+
+  it('always refuses a sandbox capability bot key, even for an allowlisted organization admin', async () => {
+    const fake = fakeAccount({});
+    const response = await call(
+      request(`/account/orgs/${ORG}/bot-keys`, {
+        method: 'POST',
+        token: await botToken(),
+        json: { name: 'deploy bot', scope: SANDBOX_V1_SCOPES.config },
+      }),
+      deps(fake.access, {
+        config: { ...config, sandboxV1EnabledIds: { any: true, ids: new Set() } },
+      })
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+    expect(fake.calls).toHaveLength(0);
   });
 
   it('answers 429 once the organization got 20 bot keys in the hour', async () => {

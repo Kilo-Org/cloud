@@ -1,6 +1,7 @@
 import { type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -12,6 +13,7 @@ import {
   thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
 } from '../db/schema';
+import type { DpopProof } from '../oauth/dpop';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
@@ -90,10 +92,17 @@ export function roleAllowsScopes(scopes: readonly string[], role: UtsOrgRole | n
   });
 }
 
-export async function consumeProof(tx: UtsDb, jkt: Buffer, jti: string): Promise<boolean> {
+export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Promise<boolean> {
   const rows = await tx
     .insert(dpopProofs)
-    .values({ jkt, jti, expiresAt: sql`now() + interval '121 seconds'` })
+    .values({
+      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
+      jti,
+      expiresAt: sql`greatest(
+        to_timestamp(${iat}) + interval '121 seconds',
+        now() + interval '121 seconds'
+      )`,
+    })
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
     .returning({ jti: dpopProofs.jti });
   return rows.length !== 0;

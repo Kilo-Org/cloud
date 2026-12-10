@@ -15,6 +15,5 @@ identity:
   events: [workflow_dispatch]
   directWorkflow: true
   legacySubject: true
-audiences: [uts]
 scopes: [uts:bot-token.mint]
 secrets: []

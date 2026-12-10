@@ -4,7 +4,10 @@ import {
   EnkryptPiiEntitySchema,
   type EnkryptDetectorId,
 } from '@kilocode/db/schema-types';
-import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
+import {
+  selectedPiiEntities,
+  type EnkryptDetectRequestDetectors,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 
 /**
@@ -340,7 +343,7 @@ function detectorSettings(
     const { pii, keyword_detector, topic_detector, policy_violation } = detectors;
     switch (detector) {
       case 'pii':
-        return [{ ...base, pii_entities: pii?.entities ?? [] }];
+        return [{ ...base, pii_entities: selectedPiiEntities(pii?.entities ?? []) }];
       case 'keyword_detector':
         return [{ ...base, banned_keyword_count: keyword_detector?.banned_keywords.length ?? 0 }];
       case 'topic_detector':

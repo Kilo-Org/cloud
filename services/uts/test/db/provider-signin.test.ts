@@ -2233,9 +2233,9 @@ describe('email sign-in', () => {
     ).toEqual([{ starts: 1 }]);
   });
 
-  it('caps device-proof attempts apart from sends, so failed proofs never spend a browser email', async () => {
+  it('limits each network to a small share of the project-wide decodes without spending a send', async () => {
     const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
-    for (let round = 0; round < 30; round += 1) {
+    for (let round = 0; round < 6; round += 1) {
       expect(await signIn.countEmailStartAttestationAttempt('203.0.113.9')).toEqual({
         allowed: true,
       });
@@ -2252,10 +2252,13 @@ describe('email sign-in', () => {
     });
     expect(
       (await owner.query('SELECT attempts FROM uts.network_email_start_attestations')).rows
-    ).toEqual([{ attempts: 30 }]);
+    ).toEqual([{ attempts: 6 }]);
     await expect(
       app.query('UPDATE uts.network_email_start_attestations SET attempts = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_start_window' });
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.10')).toEqual({
+      allowed: true,
+    });
   });
 
   it('caps the project-wide daily Play Integrity budget and keeps its count one-way', async () => {
@@ -2547,6 +2550,30 @@ describe('privileges and maintenance', () => {
     expect(left.rowCount).toBe(0);
   });
 
+  it('deletes only expired Web sign-up JA4 rows', async () => {
+    const expired = randomBytes(32);
+    const live = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.sign_in_signup_ja4 (tx_hash, ja4, created_at, expires_at)
+       VALUES ($1, 'expired', now() - interval '11 minutes', now() - interval '1 minute'),
+              ($2, 'live', now(), now() + interval '10 minutes')`,
+      [expired, live]
+    );
+    expect(
+      await sqlStateOf(() =>
+        app.query('DELETE FROM uts.sign_in_signup_ja4 WHERE tx_hash = $1', [live])
+      )
+    ).toBe('23514');
+
+    const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));
+    expect(rows.find(row => row.kind === 'sign_in_signup_ja4')?.deleted).toBe(1);
+    const left = await owner.query(
+      'SELECT ja4 FROM uts.sign_in_signup_ja4 WHERE tx_hash IN ($1, $2)',
+      [expired, live]
+    );
+    expect(left.rows).toEqual([{ ja4: 'live' }]);
+  });
+
   it('deletes network counts of wrong email codes whose hour has passed', async () => {
     await owner.query(
       `INSERT INTO uts.network_email_code_failures (client_network, failures, window_started_at)
@@ -2577,6 +2604,7 @@ describe('privileges and maintenance', () => {
       'network_email_start_attestations',
       'email_start_play_decode_budget',
       'sign_in_pending_signups',
+      'sign_in_signup_ja4',
     ]);
     const left = await owner.query(
       `SELECT client_network::text AS network FROM uts.network_email_code_failures

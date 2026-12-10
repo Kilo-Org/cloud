@@ -227,6 +227,10 @@ allocation:
    token. Settlement and reconciliation require the current token, so a stale
    claimant cannot overwrite the receipt. Retrying a failure keeps the
    original expiration time.
+9. If a buffered exec receipt exceeds 4 KiB, store the response body in
+   workspace artifact storage and keep its key and SHA-256 in the ledger.
+   Each claim uses a separate object. A replay verifies the saved body
+   before returning it. Expiration and workspace deletion remove the object.
 
 ### Quota
 

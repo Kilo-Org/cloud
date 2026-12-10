@@ -1,6 +1,6 @@
 import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-import type { ProofBinding } from '../grants/store';
+import type { DpopProof } from '../oauth/dpop';
 import { byteaParameter } from '../bff/session-queries';
 import { grantBinding, ticketBinding } from '../sso-authority/prefetch';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
@@ -14,7 +14,7 @@ export type IssueTicketInput = {
   tokenHash: Uint8Array;
   grantId: string;
   clientId: string;
-  proof: ProofBinding;
+  proof: DpopProof;
   ticketHash: Uint8Array;
   purpose: UtsTicketPurpose;
   audience: string;

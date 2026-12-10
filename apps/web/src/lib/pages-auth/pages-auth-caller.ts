@@ -10,7 +10,6 @@ import {
   webStsDeployment,
   type ServiceGrant,
 } from '@/lib/internal-api-auth';
-import { pagesAuthAcceptMode } from './pages-auth-accept';
 import { pagesAuthDeployment } from './pages-auth-clients';
 
 export const PAGES_AUTH_EXCHANGE_GRANT = {
@@ -51,15 +50,14 @@ function invalidClient(): PagesAuthCaller {
 }
 
 /**
- * Admits `request` for `audience` with a scoped STS token for `grant`. An unknown acceptance mode
- * or an audience that is not a configured deployment is refused before the token is checked.
+ * Admits `request` for `audience` with a scoped STS token for `grant`. An audience that is not a
+ * configured deployment is refused before the token is checked.
  */
 export async function pagesAuthCaller(
   request: Request,
   audience: string,
   grant: ServiceGrant
 ): Promise<PagesAuthCaller> {
-  if (pagesAuthAcceptMode() === null) return unavailable();
   const bearer = extractBearerToken(request.headers.get('authorization'));
   if (pagesAuthDeployment(audience) === null || !bearer) return invalidClient();
 

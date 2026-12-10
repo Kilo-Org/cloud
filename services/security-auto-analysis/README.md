@@ -251,13 +251,11 @@ The consumer rechecks attempt state. Remediation settlement also conditions the 
 running attempt, its proof hash and its session. A callback refused by the binding is never retried
 via the public URL or with an HMAC.
 
-`legacy-binding-and-sts` also accepts STS bearer tokens from `cloud-agent-next` on the two HTTP
-callback routes. Analysis and remediation require different scopes. STS callbacks must prove the
-current random attempt, just like binding callbacks. They cannot carry an HMAC as a second
-credential. Legacy HTTP requests without a bearer and the dedicated binding route keep their
-existing checks. Restore the preceding selector value (or unset it if previously unset) to roll
-back receiver admission. Enable receiver admission before switching any sender; deterministic
-restart targets must still deliver over legacy HMAC.
+The HTTP callback routes verify the legacy HMAC only; the dedicated binding route is their
+replacement, and STS service tokens are accepted on the web control routes alone. Restore the
+preceding selector value (or unset it if previously unset) to roll back receiver admission. Enable
+receiver admission before switching any sender; deterministic restart targets must still deliver
+over legacy HMAC.
 
 Production pins `binding-only` here and sets `SECURITY_CALLBACK_TARGET_AUTH=binding`, and Cloud
 Agent Next sets `CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding`. Both deploy orders are

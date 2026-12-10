@@ -69,7 +69,11 @@ export const DETECTOR_DETAILS: Record<EnkryptDetectorId, DetectorDetails> = {
 export const PII_ENTITY_DETAILS: Record<EnkryptPiiEntity, { label: string; description: string }> =
   {
     pii: { label: 'Personal data', description: 'Names, email addresses, phone numbers.' },
-    secrets: { label: 'Credentials and secrets', description: 'API keys, tokens, passwords.' },
+    secrets: {
+      label: 'Credentials and secrets',
+      description:
+        'API keys and tokens, access tokens, AWS secret keys, passwords, recovery codes.',
+    },
     ip_address: { label: 'IP addresses', description: 'IPv4 and IPv6 addresses.' },
     url: { label: 'URLs', description: 'Web addresses.' },
   };

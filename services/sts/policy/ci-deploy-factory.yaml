@@ -1,5 +1,4 @@
-# Add a script-scoped deploy grant only after operator bootstrap supplies both Worker tags
-# and GitHub branch and environment protections are in place.
+# Roll out this grant only after Factory's GitHub branch and environment protections are in place.
 workload: ci-deploy-factory
 environments: [production]
 identity:
@@ -13,3 +12,15 @@ identity:
   events: [push, workflow_dispatch]
   directWorkflow: true
 secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: factory-workers-deploy
+    permissionGroups:
+      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+    intendedScripts: [factory, factory-vault]
+    scriptTags:
+      factory: '3355b2a445fd485bb956fdc1308dceba'
+      factory-vault: '85174f28b36d45779399cbd1d11c32ad'
+    ttlSeconds: 900
+    maxActive: 2
+    maxPerHour: 12

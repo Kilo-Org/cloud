@@ -10,13 +10,15 @@ import {
   deviceSessions,
   pendingMailboxMoves,
   refreshGrants,
+  revocations,
   signInMethods,
   subjectOperations,
   subjectTombstones,
   thirdPartyGrantFamilies,
   unconfirmedMailboxReceipts,
+  workflowGrants,
 } from '../db/schema';
-import { endGrant } from '../grants/end';
+import { type FeedMode, endGrant } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import type { FeedEntry } from '../revocation/entries';
 import { lockSsoDomain, lockSubject } from './authority-locks';
@@ -35,6 +37,7 @@ import {
   settleAuthorityEffect,
 } from './held-effects';
 import { recordOperation, repeatedOperation } from './operation-receipts';
+import { revokeEmailCredentials } from './revoke-store';
 import type { EmailSyncInput, SyncRow } from './store';
 
 const operation = 'email_sync';
@@ -52,7 +55,12 @@ const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'sci
 
 type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
 
-async function revokeMailboxAccess(tx: UtsDb, subject: string) {
+async function revokeMailboxAccess(
+  tx: UtsDb,
+  subject: string,
+  environment: string,
+  feedMode: FeedMode
+) {
   const b = browserSessions;
   const browser = await tx
     .update(b)
@@ -68,7 +76,7 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string) {
     .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
   let endedEmailDeviceGrants = 0;
   for (const { id } of grants)
-    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move')) !== null)
+    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', feedMode)) !== null)
       endedEmailDeviceGrants++;
   await tx
     .update(d)
@@ -81,7 +89,7 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string) {
     .where(and(eq(f.accountId, subject), eq(f.status, 'active'), sql`${f.amr} && ${emailAmr}`));
   let endedEmailThirdPartyFamilies = 0;
   for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move')) !== null)
+    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', feedMode)) !== null)
       endedEmailThirdPartyFamilies++;
   const dc = deviceCodes;
   const codes = await tx
@@ -110,6 +118,47 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string) {
     endedEmailThirdPartyFamilies,
     deniedEmailDeviceCodes: codes.rowCount,
     removedEmailAuthorizationCodes: auth.rowCount,
+    ...(await revokeDerivedEmailAccess(tx, subject, environment)),
+  };
+}
+
+async function revokeDerivedEmailAccess(tx: UtsDb, subject: string, environment: string) {
+  const credentials = await revokeEmailCredentials(tx, subject, environment);
+  // Browser-created workflow grants have no durable session binding. End all of them, but
+  // keep server-migrated grants, which never derive from a mailbox session.
+  const workflows = await tx
+    .update(workflowGrants)
+    .set({ status: 'revoked', revokedAt: now })
+    .where(
+      and(
+        eq(workflowGrants.accountId, subject),
+        eq(workflowGrants.status, 'active'),
+        eq(workflowGrants.serverMigration, false)
+      )
+    )
+    .returning({ id: workflowGrants.id });
+  if (workflows.length !== 0)
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      SELECT 'workflow_grant', id, now() + interval '20 minutes'
+      FROM unnest(${sql.param(workflows.map(row => row.id))}::text[]) AS ids(id)
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
+  for (const { id } of workflows) {
+    await writeAuditEvent(tx, {
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.workflow_grant.revoked',
+      classUid: 3002,
+      activityId: 2,
+      outcome: 'success',
+      actor: { kind: 'system', id: 'uts' },
+      attributes: { grantId: id, reason: 'scim_mailbox_move' },
+    });
+  }
+  return {
+    ...credentials,
+    endedWorkflowGrants: workflows.length,
   };
 }
 
@@ -136,22 +185,19 @@ async function settleEmailRemoval(
   tx: UtsDb,
   input: EmailSyncInput,
   ssoRequired: boolean,
-  unmirrored: UnmirroredWorkos
+  unmirrored: UnmirroredWorkos,
+  feedMode: FeedMode
 ) {
   const { subject, primaryEmail } = input;
   const recoveryRequired = !(
     await remainingMethods(tx, subject, primaryEmail, ssoRequired, unmirrored)
   ).usable;
-  let counts = {
-    endedEmailSessions: 0 as number | null,
-    endedEmailDeviceGrants: 0,
-    endedEmailThirdPartyFamilies: 0,
-    deniedEmailDeviceCodes: 0 as number | null,
-    removedEmailAuthorizationCodes: 0 as number | null,
-  };
-  if (recoveryRequired)
-    await containCredentialRecovery(tx, subject, 'scim_mailbox_move', input.environment);
-  else counts = await revokeMailboxAccess(tx, subject);
+  let counts;
+  if (recoveryRequired) {
+    await containCredentialRecovery(tx, subject, 'scim_mailbox_move', input.environment, feedMode);
+  } else {
+    counts = await revokeMailboxAccess(tx, subject, input.environment, feedMode);
+  }
   const feedEntries = await feedEntriesOfTransaction(tx);
   await auditEmail(
     tx,
@@ -190,7 +236,8 @@ export async function syncPrimaryEmail(
   tx: UtsDb,
   request: EmailSyncInput,
   ssoRequired = false,
-  unmirrored: UnmirroredWorkos = new Map()
+  unmirrored: UnmirroredWorkos = new Map(),
+  feedMode: FeedMode = 'credential'
 ): Promise<SyncRow> {
   const { subject, primaryEmail: email, actor, sourceVersion: version, workload } = request;
   const operationId = request.operationId.toLowerCase();
@@ -281,7 +328,14 @@ export async function syncPrimaryEmail(
       .limit(1);
     if (reserved) return emailTaken;
     if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-    const applied = await syncMailboxRows(tx, input, unconfirmed, ssoRequired, unmirrored);
+    const applied = await syncMailboxRows(
+      tx,
+      input,
+      unconfirmed,
+      ssoRequired,
+      unmirrored,
+      feedMode
+    );
     if (applied.outcome === 'retry_later') {
       if (effect.kind === 'held')
         await settleAuthorityEffect(tx, {
@@ -311,7 +365,8 @@ async function syncMailboxRows(
   input: EmailSyncInput,
   unconfirmed: boolean,
   ssoRequired: boolean,
-  unmirrored: UnmirroredWorkos
+  unmirrored: UnmirroredWorkos,
+  feedMode: FeedMode
 ): Promise<SyncRow> {
   const { subject, primaryEmail: email, sourceVersion: version, operationId, actor } = input;
   const versionString = String(version);
@@ -392,7 +447,7 @@ async function syncMailboxRows(
       removedEmailMethods: removed.rowCount,
     });
     if (removed.rowCount !== 0) {
-      const settlement = await settleEmailRemoval(tx, input, ssoRequired, unmirrored);
+      const settlement = await settleEmailRemoval(tx, input, ssoRequired, unmirrored, feedMode);
       feedEntries = settlement.feedEntries;
       if (settlement.recoveryRequired) outcome = 'refused';
     }
@@ -413,7 +468,7 @@ async function syncMailboxRows(
           removed.rowCount === 0 &&
           !(await remainingMethods(tx, subject, email, ssoRequired, unmirrored)).usable;
         if (unusable || removed.rowCount !== 0) {
-          const settlement = await settleEmailRemoval(tx, input, ssoRequired, unmirrored);
+          const settlement = await settleEmailRemoval(tx, input, ssoRequired, unmirrored, feedMode);
           feedEntries = settlement.feedEntries;
           if (settlement.recoveryRequired) outcome = 'refused';
         }

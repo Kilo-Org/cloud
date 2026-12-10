@@ -1,5 +1,6 @@
 'use client';
 
+import { getModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useCallback, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
@@ -120,7 +121,7 @@ export function useCloudSessionFork(organizationId?: string, currentUserId?: str
                   model: model?.id,
                   gitLabInstanceUrl,
                   variant:
-                    variant && model && Object.hasOwn(model.opencode?.variants ?? {}, variant)
+                    variant && model && getModelVariantKeys(model.opencode).includes(variant)
                       ? variant
                       : undefined,
                 };

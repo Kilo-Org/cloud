@@ -1,3 +1,4 @@
+import { firstWorktreeSessionId } from './services/worktree-allocation';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
@@ -24,6 +25,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import {
+  activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
   hasOrganizationAccess,
   organizationMembershipJoinCondition,
@@ -157,6 +159,7 @@ import {
 } from './services/hosted-delete-ledger';
 import {
   lockWorktreeManifests,
+  readWorktreeSessionManifest,
   removeDeletedSessionsFromManifests,
 } from './services/worktree-session-manifest';
 import {
@@ -597,7 +600,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     }
 
     const hasMeaningfulChange = existingRow
-      ? existingRow.cloud_agent_session_scope_id !== parsed.cloudAgentSessionId ||
+      ? existingRow.cloud_agent_session_scope_id !== persistedRow?.cloud_agent_session_id ||
         (inputGitUrl !== undefined && existingRow.git_url == null)
       : true;
 
@@ -628,7 +631,13 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       );
     }
 
-    return { status: 'ready', clone: { sessionId: parsed.sessionId, copiedItemCount } };
+    return {
+      status: 'ready',
+      clone: { sessionId: parsed.sessionId, copiedItemCount },
+      ...(parsed.preferWorkspaceAnchor !== undefined && persistedRow?.cloud_agent_session_id
+        ? { cloudAgentSessionId: persistedRow.cloud_agent_session_id }
+        : {}),
+    };
   }
 
   /**
@@ -670,15 +679,45 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       if (!(await canCreateCliSessionForUser(tx, parsed.kiloUserId))) {
         throw new Error(USER_SESSION_ADMISSION_ERROR);
       }
-      await registerCloudAgentWorktree(tx, parsed);
+      const workspace = await registerCloudAgentWorktree(tx, parsed);
+      let cloudAgentSessionId = parsed.cloudAgentSessionId;
+      if (
+        workspace?.version === 2 &&
+        parsed.cloudAgentWorktreeId !== undefined &&
+        parsed.preferWorkspaceAnchor !== undefined
+      ) {
+        const [owned] = await tx
+          .select({ cloudId: cli_sessions_v2.cloud_agent_session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.cloud_agent_worktree_id, parsed.cloudAgentWorktreeId),
+              eq(cli_sessions_v2.session_id, parsed.sessionId),
+              eq(cli_sessions_v2.kilo_user_id, parsed.kiloUserId)
+            )
+          )
+          .limit(1);
+        if (owned?.cloudId) {
+          cloudAgentSessionId = owned.cloudId;
+        } else if (parsed.preferWorkspaceAnchor) {
+          const [sibling] = await tx
+            .select({ sessionId: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(eq(cli_sessions_v2.cloud_agent_worktree_id, parsed.cloudAgentWorktreeId))
+            .limit(1);
+          if (sibling === undefined) {
+            cloudAgentSessionId = firstWorktreeSessionId(parsed.cloudAgentWorktreeId);
+          }
+        }
+      }
 
       const [created] = await tx
         .insert(cli_sessions_v2)
         .values({
           session_id: parsed.sessionId,
           kilo_user_id: parsed.kiloUserId,
-          cloud_agent_session_id: parsed.cloudAgentSessionId,
-          cloud_agent_session_scope_id: parsed.cloudAgentSessionId,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_session_scope_id: cloudAgentSessionId,
           cloud_agent_worktree_id: parsed.cloudAgentWorktreeId ?? null,
           organization_id: parsed.organizationId ?? null,
           profile_id: parsed.profileId ?? null,
@@ -709,7 +748,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
               )
             );
         }
-        await appendCloudAgentWorktreeSession(tx, parsed);
+        await appendCloudAgentWorktreeSession(tx, { ...parsed, cloudAgentSessionId });
         return { existingRow: undefined, persistedRow: created };
       }
 
@@ -724,7 +763,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         )
         .limit(1)
         .for('update');
-      if (!existing || destinationIdentityConflicts(existing, parsed)) {
+      if (!existing || destinationIdentityConflicts(existing, { ...parsed, cloudAgentSessionId })) {
         throw new Error(CLOUD_AGENT_ROOT_SESSION_IDENTITY_CONFLICT_ERROR);
       }
 
@@ -741,7 +780,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       const [updated] = await tx
         .update(cli_sessions_v2)
         .set({
-          cloud_agent_session_scope_id: parsed.cloudAgentSessionId,
+          cloud_agent_session_scope_id: cloudAgentSessionId,
           ...(repositoryHealed ? { git_url: inputGitUrl } : {}),
         })
         .where(
@@ -752,7 +791,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         )
         .returning();
       // The replay names the same immutable session, so the membership entry stays as created.
-      await appendCloudAgentWorktreeSession(tx, parsed);
+      await appendCloudAgentWorktreeSession(tx, { ...parsed, cloudAgentSessionId });
       return { existingRow: existing, persistedRow: updated };
     });
   }
@@ -1229,6 +1268,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         organizationId: cli_sessions_v2.organization_id,
         name: cloud_agent_worktrees.name,
         gitUrl: canonicalGitUrl,
+        workspaceVersion: cloud_agent_worktrees.version,
         worktreeGitBranch: cloud_agent_worktrees.git_branch,
         rootSessionGitBranch: sql<
           string | null
@@ -1273,7 +1313,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         cloud_agent_worktrees.git_branch,
         cloud_agent_worktrees.created_at,
         cloud_agent_worktrees.updated_at,
-        cloud_agent_worktrees.deletion_started_at
+        cloud_agent_worktrees.deletion_started_at,
+        cloud_agent_worktrees.version
       )
       .having(having)
       .orderBy(desc(workspaceUpdatedAt), desc(cli_sessions_v2.cloud_agent_worktree_id))
@@ -1313,6 +1354,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           created: databaseTimestampToMilliseconds(row.createdAt),
           updated: databaseTimestampToMilliseconds(row.updatedAt),
           lastActivity: databaseTimestampToMilliseconds(row.lastActivityAt),
+          ...(row.workspaceVersion === 2 ? { sandboxV1: true as const } : {}),
           ...sessionPage,
         },
       };
@@ -1396,6 +1438,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           created: databaseTimestampToMilliseconds(row.createdAt),
           updated: databaseTimestampToMilliseconds(row.updatedAt),
           lastActivity: databaseTimestampToMilliseconds(row.updatedAt),
+          sandboxV1: true,
           sessions: [],
           nextSessionCursor: null,
         },
@@ -1750,6 +1793,35 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     organizationId?: string | null;
   }): Promise<{ cloudAgentSessionId: string } | null> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    // A workspace chat's root identity is its workspace manifest entry. The retired row is
+    // consulted only for a chat no manifest carries, for example one created before the registry.
+    const [workspace] = await db
+      .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+      .from(cloud_agent_worktrees)
+      .where(
+        and(
+          eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
+          isNull(cloud_agent_worktrees.deletion_started_at),
+          isNull(cloud_agent_worktrees.deletion_completed_at),
+          sql`EXISTS (
+            SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+            WHERE entry->>'sessionId' = ${params.kiloSessionId}
+          )`,
+          params.organizationId === undefined
+            ? activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.kiloUserId)
+            : params.organizationId === null
+              ? isNull(cloud_agent_worktrees.organization_id)
+              : eq(cloud_agent_worktrees.organization_id, params.organizationId)
+        )
+      )
+      .limit(1);
+    if (workspace !== undefined) {
+      const member = readWorktreeSessionManifest(workspace.sessionManifest).entries.find(
+        entry => entry.sessionId === params.kiloSessionId
+      );
+      if (member !== undefined) return { cloudAgentSessionId: member.cloudAgentSessionId };
+    }
+
     const rows = await db
       .select({ cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id })
       .from(cli_sessions_v2)

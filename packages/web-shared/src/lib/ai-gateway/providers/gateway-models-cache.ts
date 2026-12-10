@@ -163,50 +163,60 @@ export async function getCachedVercelInferenceProviderIdsForModel(
   return inferenceProviderIdsByModel.get(modelId) ?? null;
 }
 
-/** Per inference provider, the regions Vercel can pin the model's endpoints at that provider to. */
-export function extractVercelInferenceRegionsByProvider(
+export type VercelEndpointRoutingInfo = {
+  providerId: string;
+  hasNoTraining: boolean;
+  hasZdr: boolean;
+  regions: ReadonlySet<OrganizationDataRegion>;
+};
+
+/** Per-endpoint routing and data-handling metadata Vercel reports for a model. */
+export function extractVercelEndpointRoutingInfo(
   model: GatewayModelWithEndpoints
-): ReadonlyMap<string, ReadonlySet<OrganizationDataRegion>> {
-  const regionsByProvider = new Map<string, Set<OrganizationDataRegion>>();
+): VercelEndpointRoutingInfo[] {
+  const endpoints: VercelEndpointRoutingInfo[] = [];
   for (const endpoint of model.endpoints) {
     if (endpoint.provider_name === undefined) continue;
-    const regions = regionsByProvider.get(endpoint.provider_name) ?? new Set();
+    const regions = new Set<OrganizationDataRegion>();
     for (const { geo_region } of endpoint.inference_regions ?? []) {
       const region = OrganizationDataRegionSchema.safeParse(geo_region);
       if (region.success) regions.add(region.data);
     }
-    regionsByProvider.set(endpoint.provider_name, regions);
+    endpoints.push({
+      providerId: endpoint.provider_name,
+      hasNoTraining: endpoint.has_no_training === true,
+      hasZdr: endpoint.has_zdr === true,
+      regions,
+    });
   }
-  return regionsByProvider;
+  return endpoints;
 }
-
-type InferenceRegionsByProvider = ReadonlyMap<string, ReadonlySet<OrganizationDataRegion>>;
 
 // Memoized on the metadata snapshot like `vercelInferenceProviderIdsByModel`, so a cold-read
 // failure's empty fallback is replaced as soon as the metadata cache recovers.
-const vercelInferenceRegionsByModel = new WeakMap<
+const vercelLanguageModelEndpointsByModel = new WeakMap<
   GatewayModelMap,
-  ReadonlyMap<string, InferenceRegionsByProvider>
+  ReadonlyMap<string, readonly VercelEndpointRoutingInfo[]>
 >();
 
 /**
- * Per inference provider, the regions Vercel can pin the language model to, or null when Vercel
+ * Per-endpoint routing and privacy metadata for a Vercel language model, or null when Vercel
  * does not list it.
  */
-export async function getCachedVercelInferenceRegionsForModel(
+export async function getCachedVercelLanguageModelEndpointsForModel(
   vercelModelId: string
-): Promise<InferenceRegionsByProvider | null> {
+): Promise<readonly VercelEndpointRoutingInfo[] | null> {
   const models = await getVercelModelsMetadataFromDatabase();
-  let regionsByModel = vercelInferenceRegionsByModel.get(models);
-  if (regionsByModel === undefined) {
-    regionsByModel = new Map(
+  let endpointsByModel = vercelLanguageModelEndpointsByModel.get(models);
+  if (endpointsByModel === undefined) {
+    endpointsByModel = new Map(
       Object.values(models)
         .filter(model => model.type === 'language')
-        .map(model => [model.id, extractVercelInferenceRegionsByProvider(model)])
+        .map(model => [model.id, extractVercelEndpointRoutingInfo(model)])
     );
-    vercelInferenceRegionsByModel.set(models, regionsByModel);
+    vercelLanguageModelEndpointsByModel.set(models, endpointsByModel);
   }
-  return regionsByModel.get(vercelModelId) ?? null;
+  return endpointsByModel.get(vercelModelId) ?? null;
 }
 
 function createModelIdsFetcher(

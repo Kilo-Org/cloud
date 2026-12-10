@@ -835,8 +835,14 @@ export async function createOrUpdateUser(
     return successResult({ user: existingUser, isNew: false });
   }
 
-  // check to see if we have a user with the same email
-  const userByEmail = await findUserByEmail(args.google_user_email);
+  // check to see if we have a user with the same email. An identity provider may
+  // send a different casing than the stored address; missing the account here
+  // would fall through to signup and be refused as EMAIL-ALREADY-USED.
+  const userByEmail =
+    (await findUserByEmail(args.google_user_email)) ??
+    (args.provider === 'workos'
+      ? await findUserBySignInCodeEmail(args.google_user_email)
+      : undefined);
   if (userByEmail) {
     if (options.newAccountOnly) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
@@ -1513,7 +1519,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - kiloclaw_admin_audit_logs (actor PII nulled, target_user_id anonymized)
  * - admin_action_audit_logs (actor PII nulled, user target_id anonymized)
  * - GitHub and GitLab webhook payloads and headers in the R2 webhook events
- *   bucket (retained until the bucket's 60-day lifecycle rule deletes them;
+ *   bucket (retained until the bucket's 30-day lifecycle rule deletes them;
  *   their webhook_events_v2 rows are deleted below)
  * - auth_audit_logs (retained until pruned; user_id anonymized and the
  *   subject email hash nulled on the user's rows, and on rows owned by no
@@ -1711,6 +1717,7 @@ export async function anonymizeCloudUserData(
       can_view_sessions: false,
       can_manage_credits: false,
       can_export_api_request_logs: false,
+      can_export_org_usage: false,
       customer_source: null,
       signup_ip: null,
       external_id: null,

@@ -855,6 +855,162 @@ describe('upsertDirectorySubOrganization', () => {
     expect(child.name).toBe(`kilo-admins-${suffix}`);
   });
 
+  test('binds an unbound same-named child instead of creating a duplicate', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const child = await createChildOrganization(name, parentId);
+    trackOrganization(child.id);
+    organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
+
+    const bound = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name,
+    });
+
+    expect(bound).toEqual({ id: child.id, created: false });
+    expect(organizationBilling.getOrCreateStripeCustomerIdForOrganization).not.toHaveBeenCalled();
+
+    const children = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.parent_organization_id, parentId));
+    expect(children).toHaveLength(1);
+    expect(children[0]).toMatchObject({
+      id: child.id,
+      name,
+      parent_organization_id: parentId,
+      directory_id: directoryId,
+      directory_group_id: directoryGroupId,
+      directory_idp_id: directoryIdpId,
+    });
+    expect(children[0]?.directory_adopted_at).not.toBeNull();
+  });
+
+  test('matches a name regardless of case and surrounding whitespace', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`  KILO-Users-${suffix}  `, parentId);
+    trackOrganization(child.id);
+
+    const bound = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name: `kilo-users-${suffix}`,
+    });
+
+    expect(bound).toEqual({ id: child.id, created: false });
+  });
+
+  test('refuses two unbound children sharing the group name', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const first = await createChildOrganization(name, parentId);
+    const second = await createChildOrganization(` ${name.toUpperCase()} `, parentId);
+    trackOrganization(first.id);
+    trackOrganization(second.id);
+
+    await expect(
+      upsertDirectorySubOrganization(directoryGroupId, {
+        directoryId,
+        directoryIdpId,
+        name,
+      })
+    ).rejects.toMatchObject({ code: 'sub_organization_name_ambiguous' });
+
+    const children = await db
+      .select({
+        id: organizations.id,
+        groupId: organizations.directory_group_id,
+        directoryId: organizations.directory_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.parent_organization_id, parentId));
+    expect(children).toHaveLength(2);
+    expect(children.every(childRow => childRow.groupId === null)).toBe(true);
+    expect(children.every(childRow => childRow.directoryId === null)).toBe(true);
+  });
+
+  test('does not adopt a same-named child another group already bound', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const boundChild = await createChildOrganization(name, parentId);
+    trackOrganization(boundChild.id);
+    await bindDirectorySubOrganization({
+      organizationId: boundChild.id,
+      directoryId,
+      directoryGroupId: `directory_group_other_${suffix}`,
+      directoryIdpId: `idp_group_other_${suffix}`,
+      expectedParentOrganizationId: parentId,
+    });
+
+    const created = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name,
+    });
+    trackOrganization(created.id);
+
+    expect(created.created).toBe(true);
+    expect(created.id).not.toBe(boundChild.id);
+
+    const children = await db
+      .select({ id: organizations.id, groupId: organizations.directory_group_id })
+      .from(organizations)
+      .where(eq(organizations.parent_organization_id, parentId));
+    expect(children).toHaveLength(2);
+    expect(children.find(child => child.id === boundChild.id)?.groupId).toBe(
+      `directory_group_other_${suffix}`
+    );
+    expect(children.find(child => child.id === created.id)?.groupId).toBe(directoryGroupId);
+  });
+
+  test('a group-id match wins over a same-named unbound sibling', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const bound = await seedSubOrganization();
+    const sibling = await createChildOrganization(name, parentId);
+    trackOrganization(sibling.id);
+
+    const result = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name,
+    });
+
+    expect(result).toEqual({ id: bound, created: false });
+    const [siblingRow] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, sibling.id));
+    expect(siblingRow?.directory_group_id).toBeNull();
+    expect(siblingRow?.directory_adopted_at).toBeNull();
+  });
+
+  test('a group deletion after a name adoption releases the binding and keeps the child', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const child = await createChildOrganization(name, parentId);
+    trackOrganization(child.id);
+    await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name,
+    });
+
+    await expect(deleteDirectorySubOrganization(directoryGroupId)).resolves.toEqual({
+      id: child.id,
+      deleted: true,
+    });
+
+    const [row] = await db.select().from(organizations).where(eq(organizations.id, child.id));
+    expect(row?.deleted_at).toBeNull();
+    expect(row?.directory_id).toBeNull();
+    expect(row?.directory_group_id).toBeNull();
+    expect(row?.directory_idp_id).toBeNull();
+    expect(row?.directory_adopted_at).toBeNull();
+    expect(row?.parent_organization_id).toBe(parentId);
+  });
+
   test('rebinds a group under an enrolled directory root', async () => {
     const rootId = await seedOrganizationWithDomain(`enrolled-${suffix}.test`);
     const childId = await seedSubOrganization();

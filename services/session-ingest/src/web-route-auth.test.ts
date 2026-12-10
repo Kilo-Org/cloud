@@ -12,7 +12,12 @@ import { app } from './app';
 import { getUserConnectionDO, type UserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO, type SessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
@@ -109,9 +114,14 @@ beforeEach(() => {
           };
         }
         if (table === cloud_agent_worktrees) {
+          const rows = [{ worktreeId: WORKTREE_ID }];
           const query = {
             leftJoin: () => query,
-            where: async () => [{ worktreeId: WORKTREE_ID }],
+            // The manifest-first access read chains `.limit(1)`; other reads await the rows.
+            where: () => ({
+              limit: async () => rows,
+              then: (resolve: (value: unknown) => unknown) => resolve(rows),
+            }),
           };
           return query;
         }

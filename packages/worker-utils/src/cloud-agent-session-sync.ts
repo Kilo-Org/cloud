@@ -7,6 +7,11 @@ export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = 'https://session-sync.kiloapps.io
 export const SESSION_TRANSCRIPT_TOKEN_SCHEME = 'SessionTranscript';
 export const SESSION_TRANSCRIPT_TOKEN_AUDIENCE = 'session-sync:transcript';
 export const SESSION_TRANSCRIPT_TOKEN_ISSUER = 'kilo-web';
+/**
+ * Lifetime of a session transcript credential. The verifier accepts a token no older and no
+ * longer-lived than this, so a reader must finish inside it: the hosted share read caps its
+ * snapshot at 45 s to leave room for clock skew and transit.
+ */
 export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 60;
 export const RUNTIME_PROXY_ORIGIN_HEADER = 'x-kilo-runtime-proxy-origin';
 

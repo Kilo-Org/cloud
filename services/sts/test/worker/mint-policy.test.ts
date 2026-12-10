@@ -371,7 +371,6 @@ environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [uts]
 scopes: ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint']
 `;
   const OTHER_POLICY = `
@@ -380,7 +379,6 @@ environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [uts]
 scopes: ['uts:accounts.read']
 `;
   /**

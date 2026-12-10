@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, passkeyCredentials, signInMethods } from '../db/schema';
+import type { FeedMode } from '../grants/end';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { lockSsoDomain } from './authority-locks';
@@ -208,9 +209,10 @@ export async function containCredentialRecovery(
   tx: UtsDb,
   subject: string,
   reason: 'credential_change' | 'scim_mailbox_move',
-  environment: string
+  environment: string,
+  feedMode: FeedMode = 'credential'
 ) {
-  await revokeEverything(tx, subject, reason, 70, { environment });
+  await revokeEverything(tx, subject, reason, 70, { environment, auditPats: true }, feedMode);
   await tx
     .update(accounts)
     .set({

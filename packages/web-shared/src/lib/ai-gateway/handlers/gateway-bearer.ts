@@ -27,6 +27,7 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
 import type { GatewayInteractiveSso } from './gateway-interactive-sso';
+import type { GatewayInternalBotBearer } from './gateway-uts-access';
 import type { GatewayUtsBearerContext } from './gateway-uts-verifier';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
@@ -67,8 +68,7 @@ export type GatewayBearer =
       organizationId: string | null;
       interactiveSso?: GatewayInteractiveSso;
     }
-  | { kind: 'uts-watch'; subject: string; organizationId: string }
-  | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
+  | GatewayInternalBotBearer
   | ({ kind: 'uts-bot' } & GatewayBotLink)
   | {
       kind: 'uts-bot-runtime';
@@ -78,7 +78,6 @@ export type GatewayBearer =
       target: string;
       purpose?: 'slack-bot' | 'github-bot' | 'discord-bot';
     }
-  | { kind: 'uts-benchmark'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -138,7 +137,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat'
+  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat' | 'system-one'
 ): GatewayBearer | Promise<GatewayBearer> {
   const authorization = headers.get('authorization');
   if (authorization === null) return LEGACY;
@@ -152,10 +151,12 @@ export function resolveGatewayBearer(
     route && {
       requestedOrganizationId: requestedOrganizationId(headers),
       allowBot: route === 'bot-chat',
-      allowBotRuntime: true,
+      allowBotRuntime: route !== 'system-one',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
-      // The per-job CI bot grant serves every inference route (chat, messages, responses).
-      allowCiBot: true,
+      // The per-job CI bot grant serves chat, messages and responses.
+      allowCiBot: route !== 'system-one',
+      allowBenchmarkBot: route !== 'system-one',
+      allowInternalBot: true,
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       watch: route === 'ci-chat' || route === 'responses',
@@ -246,6 +247,7 @@ async function getGatewayUtsAccount(
         can_view_sessions: false,
         can_manage_credits: false,
         can_export_api_request_logs: false,
+        can_export_org_usage: false,
       },
       authFailedResponse: null,
       organizationId,
@@ -306,7 +308,7 @@ async function authorizePresentedBearer(
   headers: Headers
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
-  if (bearer.kind === 'uts-watch') {
+  if (bearer.kind === 'uts-watch' || bearer.kind === 'uts-internal-bot') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId, WATCH_BOT_REFUSAL);
   }
   if (bearer.kind === 'uts-ci-bot') {

@@ -118,12 +118,8 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 
-const PREVIEW_FLAG = 'CLOUD_AGENT_PREVIEW_OPTIONS_TOKEN_ISSUER';
 const WORKER_URL_VAR = 'NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL';
 const originalWorkerUrl = process.env[WORKER_URL_VAR];
-const STACKED_FLAG = 'CLOUD_AGENT_STACKED_WORKSPACE_READ_TOKEN_ISSUER';
-const originalPreviewFlag = process.env[PREVIEW_FLAG];
-const originalStackedFlag = process.env[STACKED_FLAG];
 
 const user = { id: 'request-controls-owner', is_admin: false } as User;
 const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -185,8 +181,6 @@ function legacyContext(): CallerContext {
 beforeEach(() => {
   jest.clearAllMocks();
   mockUseRealResolver = false;
-  process.env[PREVIEW_FLAG] = 'uts';
-  process.env[STACKED_FLAG] = 'uts';
   mockGetPreviewOptions.mockResolvedValue({ enabled: true, hostTemplate });
   mockQueryScopedPreviewOptions.mockResolvedValue({ enabled: true, hostTemplate });
   mockReadPersonalUtsStackedWorkspaceSource.mockResolvedValue({
@@ -204,10 +198,6 @@ beforeEach(() => {
 afterEach(() => {
   if (originalWorkerUrl === undefined) delete process.env[WORKER_URL_VAR];
   else process.env[WORKER_URL_VAR] = originalWorkerUrl;
-  if (originalPreviewFlag === undefined) delete process.env[PREVIEW_FLAG];
-  else process.env[PREVIEW_FLAG] = originalPreviewFlag;
-  if (originalStackedFlag === undefined) delete process.env[STACKED_FLAG];
-  else process.env[STACKED_FLAG] = originalStackedFlag;
 });
 
 describe('cloudAgentNextRouter.getPreviewOptions request controls', () => {

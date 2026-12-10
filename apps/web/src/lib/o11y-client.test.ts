@@ -60,7 +60,6 @@ function setRuntime(values: Runtime): void {
  * that registry's `ServiceTokenError`, the class the token module checks errors against.
  */
 async function loadClient(config: {
-  auth?: string;
   secret?: string;
   url?: string;
   runtime?: Runtime;
@@ -74,7 +73,6 @@ async function loadClient(config: {
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
-    O11Y_ALERTING_SENDER_AUTH: config.auth ?? '',
     STS_URL: config.stsUrl ?? '',
   }));
   const client = await import('./o11y-client');
@@ -125,34 +123,10 @@ afterEach(() => {
   setRuntime(savedRuntime);
 });
 
-describe('O11Y_ALERTING_SENDER_AUTH', () => {
-  test.each([undefined, '', 'legacy'])('%j is the retired shared-secret switch', auth => {
+describe('o11y alerting sender resolution', () => {
+  test('Vercel production goes only to the production o11y origin', () => {
     expect(
       resolveO11yAlertingSender({
-        auth,
-        serviceUrl: PRODUCTION_URL,
-        runtime: PRODUCTION,
-      })
-    ).toEqual({ kind: 'refused', reason: 'invalid_auth' });
-  });
-
-  test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'legacy-and-sts', 'off'])(
-    'refuses %j',
-    auth => {
-      expect(
-        resolveO11yAlertingSender({
-          auth,
-          serviceUrl: PRODUCTION_URL,
-          runtime: PRODUCTION,
-        })
-      ).toEqual({ kind: 'refused', reason: 'invalid_auth' });
-    }
-  );
-
-  test('sts on Vercel production goes only to the production o11y origin', () => {
-    expect(
-      resolveO11yAlertingSender({
-        auth: 'sts',
         serviceUrl: PRODUCTION_URL,
         runtime: PRODUCTION,
       })
@@ -163,7 +137,7 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       LOCAL_URL,
       '',
     ]) {
-      expect(resolveO11yAlertingSender({ auth: 'sts', serviceUrl, runtime: PRODUCTION })).toEqual({
+      expect(resolveO11yAlertingSender({ serviceUrl, runtime: PRODUCTION })).toEqual({
         kind: 'refused',
         reason: 'origin_mismatch',
       });
@@ -174,10 +148,9 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
     ['staging', STAGING],
     ['a preview', PREVIEW],
     ['Vercel development', { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }],
-  ])('sts is production only: %s is refused', (_name, runtime) => {
+  ])('is production only: %s is refused', (_name, runtime) => {
     expect(
       resolveO11yAlertingSender({
-        auth: 'sts',
         serviceUrl: PRODUCTION_URL,
         runtime,
       })
@@ -185,16 +158,17 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
   });
 
   test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
-    expect(
-      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: LOCAL_URL, runtime: LOCAL })
-    ).toEqual({ kind: 'sts', environment: 'staging' });
+    expect(resolveO11yAlertingSender({ serviceUrl: LOCAL_URL, runtime: LOCAL })).toEqual({
+      kind: 'sts',
+      environment: 'staging',
+    });
   });
 });
 
 describe('o11y alerting client, request failures', () => {
   test('returns a fixed transport error while retaining the upstream HTTP status when received', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
-    const { client } = await loadClient({ auth: 'sts' });
+    const { client } = await loadClient({});
     mockFetch.mockRejectedValueOnce(new Error(`transport exposed ${SECRET}`));
     await expect(send(client, 'GET')).rejects.toMatchObject({
       status: 502,
@@ -211,7 +185,7 @@ describe('o11y alerting client, request failures', () => {
     'reports a fixed 502 on malformed successful responses',
     async body => {
       mockTokenGet.mockResolvedValue(TOKEN);
-      const { client } = await loadClient({ auth: 'sts' });
+      const { client } = await loadClient({});
       mockFetch.mockResolvedValueOnce(new Response(body));
 
       const result = send(client, 'GET');
@@ -230,7 +204,7 @@ describe('o11y alerting client, sts', () => {
     '%s sends only a %o token from production STS, never the secret',
     async (method, scope) => {
       mockTokenGet.mockResolvedValue(TOKEN);
-      const { client } = await loadClient({ auth: 'sts', stsUrl: STS_ISSUERS.production });
+      const { client } = await loadClient({ stsUrl: STS_ISSUERS.production });
       await expect(send(client, method)).resolves.toEqual({ success: true });
 
       expect(mockCreateHttpServiceTokens).toHaveBeenCalledTimes(1);
@@ -251,7 +225,6 @@ describe('o11y alerting client, sts', () => {
   test('a local process naming the sts-local issuer mints from it for the local o11y', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({
-      auth: 'sts',
       url: LOCAL_URL,
       runtime: LOCAL,
       stsUrl: LOCAL_STS_ISSUER,
@@ -264,7 +237,6 @@ describe('o11y alerting client, sts', () => {
   test('a local process naming staging STS keeps minting from staging', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({
-      auth: 'sts',
       url: LOCAL_URL,
       runtime: LOCAL,
       stsUrl: STS_ISSUERS.staging,
@@ -276,7 +248,7 @@ describe('o11y alerting client, sts', () => {
 
   test('a local process naming no issuer mints from its environment STS', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
-    const { client } = await loadClient({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
+    const { client } = await loadClient({ url: LOCAL_URL, runtime: LOCAL });
     await send(client, 'GET');
     expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
@@ -285,7 +257,6 @@ describe('o11y alerting client, sts', () => {
   test('Vercel production never mints from the loopback issuer', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({
-      auth: 'sts',
       runtime: PRODUCTION,
       stsUrl: LOCAL_STS_ISSUER,
     });
@@ -301,7 +272,7 @@ describe('o11y alerting client, sts', () => {
   ] as const)(
     '%s fails the request with an error for the admin page; nothing is sent',
     async (_name, kind) => {
-      const { client, ServiceTokenError } = await loadClient({ auth: 'sts' });
+      const { client, ServiceTokenError } = await loadClient({});
       mockTokenGet.mockRejectedValue(
         kind === 'denied'
           ? new ServiceTokenError(
@@ -348,17 +319,11 @@ describe('o11y alerting client, sts', () => {
 
 describe('o11y alerting client, refused', () => {
   test.each([
-    ['an invalid switch', { auth: 'STS' }, 'invalid_auth', 'must be sts'],
-    ['sts on staging', { auth: 'sts', runtime: STAGING }, 'sts_production_only', 'production only'],
+    ['on staging', { runtime: STAGING }, 'sts_production_only', 'production only'],
+    ['on a preview', { runtime: PREVIEW }, 'sts_production_only', 'production only'],
     [
-      'sts on a preview',
-      { auth: 'sts', runtime: PREVIEW },
-      'sts_production_only',
-      'production only',
-    ],
-    [
-      'sts to another origin',
-      { auth: 'sts', url: 'https://o11y.example.test' },
+      'to another origin',
+      { url: 'https://o11y.example.test' },
       'origin_mismatch',
       "not o11y's origin",
     ],

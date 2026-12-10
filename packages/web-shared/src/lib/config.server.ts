@@ -191,6 +191,18 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
   'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS'
 );
 
+// Comma-separated Kilo organization ids whose members may store a personal GitHub commit
+// signing key. There is no wildcard, and an entry that is not a UUID is ignored. Keep the list
+// out of the repository.
+export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = getEnvVariable(
+  'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS'
+);
+
+// Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty
+// disables the three sandbox capabilities for everyone; `*` enables every user. The Cloud Agent
+// Worker enforces the same variable again, so a BFF mistake cannot open sandbox compute.
+export const SANDBOX_V1_ENABLED_IDS = getEnvVariable('SANDBOX_V1_ENABLED_IDS');
+
 // Slack
 export const SLACK_CLIENT_ID = getEnvVariable('SLACK_CLIENT_ID');
 // Linear (bot integration)
@@ -468,14 +480,6 @@ export const SECURITY_AUTO_ANALYSIS_WORKER_URL =
 
 // Agent observability ingest service
 export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
-// o11y accepts only STS. Both senders read these switches directly rather than through
-// `resolveServiceSenderAuth`, so this export carries the production pin itself.
-export const O11Y_API_METRICS_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('O11Y_API_METRICS_SENDER_AUTH')
-);
-export const O11Y_ALERTING_SENDER_AUTH = productionPinnedSenderAuth(
-  getEnvVariable('O11Y_ALERTING_SENDER_AUTH')
-);
 // The only proxy origin that may receive an STS service token. Unset or another origin
 // refuses the forward before any token read.
 export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');

@@ -7,7 +7,7 @@ import {
   kilocode_users,
   organizations,
 } from '@kilocode/db/schema';
-import { and, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import type { RouteRecord } from '../../src/control-plane/sandbox/routes.js';
 import { readWorkspaceHistorySessions } from '../../src/control-plane/sandbox/workspace-history.js';
 import type { WorkspaceHistorySession } from '../../src/shared/control-plane-protocol.js';
@@ -207,6 +207,47 @@ describe('workspace history authorization against PostgreSQL', () => {
           kiloSessionId: route.spec.kiloSessionId,
         })
       ).toEqual([]);
+    }
+  });
+
+  it('unions a manifest chat with the pre-manifest legacy roots of the same workspace', async () => {
+    const worktreeId = `worktree_${randomUUID()}`;
+    const manifestChat = {
+      sessionId: `workspace_${randomUUID()}`,
+      kiloSessionId: `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`,
+    };
+    await client.db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: users[0],
+      session_manifest: [
+        {
+          sessionId: manifestChat.kiloSessionId,
+          cloudAgentSessionId: manifestChat.sessionId,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    try {
+      // The anchor still exists only in the legacy row, as on a partially backfilled workspace.
+      const anchor = await insertSession({
+        kilo_user_id: users[0],
+        cloud_agent_worktree_id: worktreeId,
+      });
+      const route = routeFor(anchor, worktreeId);
+
+      const recent = await readWorkspaceHistorySessions(client.db, route);
+      expect(recent).toHaveLength(2);
+      expect(recent).toEqual(expect.arrayContaining([anchor, manifestChat]));
+      expect(
+        await readWorkspaceHistorySessions(client.db, route, {
+          sessionId: manifestChat.sessionId,
+          kiloSessionId: manifestChat.kiloSessionId,
+        })
+      ).toEqual([manifestChat]);
+    } finally {
+      await client.db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
     }
   });
 });

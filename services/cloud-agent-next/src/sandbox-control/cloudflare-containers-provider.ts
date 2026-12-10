@@ -108,13 +108,8 @@ export function createCloudflareContainersProviderAdapter(deps: {
     return decoded !== null && decoded.sandboxId === deps.allocationName ? decoded : null;
   };
 
-  const ensureBillingAdmission: ProviderAdapter['ensureBillingAdmission'] = async (
-    ref,
-    billing
-  ) => {
+  const admitStart: NonNullable<ProviderAdapter['admitStart']> = async billing => {
     if (!billing) throw new ProviderCreationError('invalid_configuration');
-    const parsed = decodeOwnedProviderRef(ref);
-    if (!parsed) throw new ProviderCreationError('invalid_configuration');
     let input: ReturnType<typeof parseSandboxBillingInput>;
     try {
       input = parseSandboxBillingInput(billing);
@@ -147,7 +142,15 @@ export function createCloudflareContainersProviderAdapter(deps: {
     }
   };
 
+  const ensureBillingAdmission: ProviderAdapter['ensureBillingAdmission'] = (ref, billing) => {
+    if (decodeOwnedProviderRef(ref) === null) {
+      throw new ProviderCreationError('invalid_configuration');
+    }
+    return admitStart(billing);
+  };
+
   return {
+    admitStart,
     environmentSnapshots: { provider: 'cloudflare-containers', phase: 'launch' },
     workspaceSnapshots: {
       provider: 'cloudflare-containers',

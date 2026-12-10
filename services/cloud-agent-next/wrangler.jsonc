@@ -484,6 +484,9 @@
         "KILO_SESSION_INGEST_URL": "http://localhost:8821",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
         "SANDBOX_SELECTION_IDS": "*",
+        // Local QA of the `/v1` Sandbox API. Production keeps both unset.
+        "SANDBOX_V1_ENABLED_IDS": "*",
+        "SANDBOX_V1_MANAGED_COMPUTE_IDS": "*",
         "WORKSPACE_SNAPSHOT_IDS": "",
         "CLOUD_WAKEUP_ORG_IDS": "",
         "BYOC_VERCEL_IDS": "",
@@ -492,6 +495,12 @@
         "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
       },
       "services": [
+        {
+          "binding": "STS",
+          "service": "sts-local",
+          "entrypoint": "SecretsBroker",
+          "props": { "caller": "cloud-agent-next" },
+        },
         { "binding": "SESSION_SYNC", "service": "session-sync-local" },
         {
           "binding": "SESSION_INGEST",

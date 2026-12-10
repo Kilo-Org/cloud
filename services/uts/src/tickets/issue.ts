@@ -122,7 +122,7 @@ async function issue(
       });
     return { outcome: 'dpop_mismatch' };
   }
-  if (!(await consumeProof(tx, grant.dpopJkt, input.proof.jti))) return { outcome: 'dpop_replay' };
+  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   let orgId = grant.orgId;
   if (scoped) {
     if (!grant.allowedScopes.includes(scoped.scope)) return { outcome: 'invalid_target' };

@@ -14,13 +14,20 @@ describe('toEligibleModelOptions', () => {
         opencode: { variants: { high: {}, low: {} } },
       },
       { id: 'google/gemini-2.5-flash', name: 'Flash' },
+      {
+        id: 'openai/gpt-5',
+        name: 'GPT-5',
+        opencode: { reasoning_options: [{ type: 'effort', values: ['low', 'high'] }] },
+      },
     ]);
 
     expect(options.map(option => option.id)).toEqual([
       'anthropic/claude-sonnet-4',
       'google/gemini-2.5-flash',
+      'openai/gpt-5',
     ]);
     expect(options[0]?.variants).toEqual(['high', 'low']);
     expect(options[1]?.variants).toBeUndefined();
+    expect(options[2]?.variants).toEqual(['low', 'high']);
   });
 });

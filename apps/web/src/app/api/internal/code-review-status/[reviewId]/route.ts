@@ -2584,6 +2584,7 @@ export async function POST(
       sessionId,
       cliSessionId,
       status,
+      ...(terminalReason ? { terminalReason } : {}),
     });
 
     // Only trigger dispatch for terminal states (completed/failed/cancelled)

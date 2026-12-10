@@ -202,11 +202,17 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   assert.equal(existsSync(join(modules, '.modules.yaml')), false);
   assert.equal(existsSync(join(modules, '.bin')), false);
   assert.equal(existsSync(join(modules, 'stale-package')), false);
-  assert.ok(
-    action.runs.steps.some(step =>
-      step.run?.includes('pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store')
-    )
-  );
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(configure?.run);
+  for (const setting of [
+    'pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store',
+    'pnpm_config_fetch_retries=4',
+    'pnpm_config_fetch_timeout=90000',
+    'pnpm_config_fetch_retry_mintimeout=5000',
+    'pnpm_config_fetch_retry_maxtimeout=20000',
+  ]) {
+    assert.ok(configure.run.includes(setting), `missing ${setting}`);
+  }
 
   const missingMountWorkspace = mkdtempSync(join(tmpdir(), 'pnpm-cache-missing-mount-'));
   t.after(() => rmSync(missingMountWorkspace, { recursive: true, force: true }));
@@ -1620,6 +1626,7 @@ const cloudAgentNextInstall = [
   "--filter 'notifications...'",
   "--filter 'cloudflare-git-token-service...'",
   "--filter 'web...'",
+  "--filter 'cloudflare-session-ingest...'",
   '--filter kilocode-monorepo',
 ].join(' ');
 
@@ -1858,7 +1865,7 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
 });
 
 // A Chrome e2e shard installs the workspace, builds one bundle and drives one
-// Playwright suite against it. The bundle resolves the extension, the two
+// Playwright suite against it. The bundle resolves the extension, the four
 // workspace packages it imports at run time and the inputs its install reads;
 // the web sources reach the extension as declarations only, which `verify`
 // typechecks. So the shard gate reads its own filter output: the affected
@@ -1876,8 +1883,10 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     [
       'apps/extension/**',
       '.github/workflows/extension-ci.yml',
+      'packages/app-shared/**',
       'packages/cloud-agent-sdk/**',
       'packages/session-ingest-contracts/**',
+      'packages/uts-contracts/**',
       'package.json',
       '.nvmrc',
       '.npmrc',
@@ -1890,8 +1899,10 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   );
   for (const path of [
     'apps/extension/src/shared/auth.ts',
+    'packages/app-shared/src/model-variants.ts',
     'packages/cloud-agent-sdk/src/session.ts',
     'packages/session-ingest-contracts/src/index.ts',
+    'packages/uts-contracts/src/index.ts',
     'pnpm-lock.yaml',
     'patches/some.patch',
   ]) {

@@ -2092,6 +2092,12 @@ describe('device grant at the token endpoint', () => {
           sign: signerAccess(env, config),
           scopes: testScopes,
           publish: recordingPublisher().publish,
+          refusals: {
+            write: async () => undefined,
+            background: () => undefined,
+            windows: new Map(),
+            now: Date.now,
+          },
         },
         store.deps.signIn
       ),
@@ -2141,7 +2147,18 @@ describe('device grant at the token endpoint', () => {
     });
     const { publish, batches } = recordingPublisher();
     const hook = deviceCodeGrant(
-      { config, sign: signerAccess(env, config), scopes: testScopes, publish },
+      {
+        config,
+        sign: signerAccess(env, config),
+        scopes: testScopes,
+        publish,
+        refusals: {
+          write: async () => undefined,
+          background: () => undefined,
+          windows: new Map(),
+          now: Date.now,
+        },
+      },
       store.deps.signIn
     );
     const response = await handleOAuthRequest(

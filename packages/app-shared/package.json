@@ -31,6 +31,7 @@
     "./moderation": "./src/moderation/index.ts",
     "./glanceable-agents-snapshot": "./src/glanceable-agents-snapshot.ts",
     "./model-data-disclosure": "./src/model-data-disclosure.ts",
+    "./model-variants": "./src/model-variants.ts",
     "./agent-briefing": "./src/agent-briefing.ts",
     "./agent-profile": "./src/agent-profile.ts",
     "./approval-key": "./src/approval-key.ts",

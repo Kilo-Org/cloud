@@ -13,7 +13,8 @@ export type PrivilegedGuardTier =
   | 'superadmin'
   | 'credit_manager'
   | 'session_viewer'
-  | 'api_request_log_exporter';
+  | 'api_request_log_exporter'
+  | 'org_usage_exporter';
 
 type GuardTagged = { [PRIVILEGED_GUARD_TIER]?: PrivilegedGuardTier };
 
@@ -103,6 +104,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   gatewayModelLists: platform,
   github: platform,
   impactReferrals: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  orgUsageExport: { read: 'support_read', write: 'support_write', target: 'organization' },
   maintenance: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   internalBotUsers: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   kiloclawCreditRenewals: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
@@ -443,6 +445,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     route: '/admin/api/api-request-log*',
     read: 'support_read',
     target: 'user',
+  },
+  {
+    id: 'rest.admin.orgUsageExport',
+    surface: 'rest',
+    route: '/admin/api/org-usage-export*',
+    read: 'support_read',
+    target: 'organization',
   },
   {
     id: 'rest.admin.organizations',
@@ -849,6 +858,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.is_super_admin;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
+      { snippet: 'return user.is_admin&&user.can_export_org_usage;', use: 'guard' },
     ],
   },
   {
@@ -1040,7 +1050,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'if(input.isAdmin)', use: 'target_metadata' },
       {
         snippet:
-          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
+          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_export_org_usage:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
         use: 'target_metadata',
       },
       { snippet: 'if(!input.isAdmin)', use: 'target_metadata' },
@@ -1188,6 +1198,10 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
+      {
+        snippet: 'if(internalBot&&user&&(!user.is_bot||user.is_admin||user.is_super_admin))',
+        use: 'guard',
+      },
     ],
   },
   {
@@ -1237,6 +1251,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
 /** Admin console GET handlers that write, and so must be audited like a write. */
 export const ADMIN_REST_WRITING_GET_ROUTES: readonly string[] = [
   '/admin/api/api-request-log/download',
+  '/admin/api/org-usage-export',
   '/admin/api/provider-metadata/download',
 ];
 

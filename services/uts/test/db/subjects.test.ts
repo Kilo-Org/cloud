@@ -28,8 +28,10 @@ import { identityStoreThirdParty } from '../../src/third-party/store';
 import {
   TestDatabase,
   insertAccount,
+  insertBotKey,
   insertBrowserSession,
   insertGatePass,
+  proofOf,
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
@@ -1243,7 +1245,7 @@ describe('credential removal authority', () => {
           grantId,
           clientId: 'kilo-cli',
           tokenHash,
-          proof: { jkt, jti: randomUUID() },
+          proof: proofOf(jkt),
           scopes: null,
           resources: null,
         });
@@ -1377,6 +1379,41 @@ describe('credential removal authority', () => {
       ).rows
     ).toEqual([]);
   });
+
+  it.each([true, false])(
+    'flags bot keys when credential removal retains another OAuth method: %s',
+    async keepMethod => {
+      const method = identity('google');
+      const request = importRequest({
+        verified_identities: [
+          imported(method),
+          ...(keepMethod ? [imported(identity('github'))] : []),
+        ],
+      });
+      const subject = request.app_user_id;
+      expect(await importAccount(request)).toMatchObject({ outcome: 'imported' });
+      const key = await insertBotKey(owner, subject);
+
+      expect(await removal(subject, method, 1)).toMatchObject(
+        keepMethod
+          ? { outcome: 'applied' }
+          : { outcome: 'refused', error: 'credential_recovery_required' }
+      );
+      expect(
+        (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key])).rows
+      ).toEqual([{ status: 'flagged' }]);
+      expect(
+        (
+          await owner.query(
+            `SELECT event #>> '{data,attributes,reason}' AS reason FROM uts.audit_events
+             WHERE account_id = $1 AND event_type = 'ai.kilo.uts.bot_key.flagged'
+               AND event #>> '{data,attributes,botKeyId}' = $2`,
+            [subject, key]
+          )
+        ).rows
+      ).toEqual([{ reason: 'credential_change' }]);
+    }
+  );
 });
 
 describe('uts.import_account', () => {
@@ -1754,6 +1791,22 @@ describe('uts.apply_subject_operation', () => {
     ).rejects.toMatchObject({ sqlState: '22023' });
   });
 
+  it('ends an approved first-party device code even when there are no grants to end', async () => {
+    const subject = await insertAccount(owner);
+    const approved = await approvedDeviceCode(subject);
+    const bystander = await approvedDeviceCode(await insertAccount(owner));
+
+    expect(await operation('end-device-sessions', subject, 'apple_consent_revoked', 1)).toEqual({
+      outcome: 'applied',
+      feedEntries: [],
+    });
+    expect((await deviceExchange(approved)).outcome).toBe('access_denied');
+    expect((await deviceExchange(bystander)).outcome).toBe('issued');
+    expect(
+      (await operation('end-device-sessions', subject, 'apple_consent_revoked', 2)).outcome
+    ).toBe('already_applied');
+  });
+
   it("ends a user's browser sessions for their own sign out everywhere, and no other reason", async () => {
     const accountId = await insertAccount(owner);
     await credentials(accountId);
@@ -1793,6 +1846,51 @@ describe('uts.apply_subject_operation', () => {
     expect(await operation('revoke', accountId, 'account_deleted', 4)).toMatchObject({
       outcome: 'applied',
     });
+    expect(await accountRow(accountId)).toBeNull();
+  });
+
+  it('only publishes live third-party credentials on account deletion', async () => {
+    const accountId = await insertAccount(owner);
+    const { browser, family: live } = await credentials(accountId);
+    const expired = randomUUID();
+    const unredeemed = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.third_party_grant_families (
+         id, account_id, client_id, consent_id, scopes, auth_time, amr, created_at, expires_at
+       )
+       SELECT seed.id, family.account_id, family.client_id, family.consent_id, family.scopes,
+         now() - interval '1 hour', seed.amr, now() - interval '1 hour', now() + interval '89 days'
+       FROM uts.third_party_grant_families AS family
+       CROSS JOIN (VALUES ($2::uuid, '{oauth}'::uts.auth_method[]),
+                          ($3::uuid, '{oauth,device_grant}'::uts.auth_method[])) AS seed(id, amr)
+       WHERE family.id = $1`,
+      [live, expired, unredeemed]
+    );
+    await owner.query(
+      `INSERT INTO uts.device_codes (
+         id, device_code_hash, user_code_hash, client_id, scopes, created_at, expires_at,
+         status, account_id, gate_pass_id, approved_at, auth_time, amr, approval_source
+       )
+       SELECT id, $2, $3, client_id, scopes, now() - interval '11 minutes',
+         now() - interval '1 minute', 'approved', account_id, $4, now() - interval '9 minutes',
+         auth_time, amr, 'typed'
+       FROM uts.third_party_grant_families WHERE id = $1`,
+      [
+        unredeemed,
+        randomBytes(32),
+        randomBytes(32),
+        await insertGatePass(owner, accountId, 'device_approve', browser),
+      ]
+    );
+
+    const deleted = await operation('revoke', accountId, 'account_deleted', 4);
+    if (deleted.outcome !== 'applied') throw new Error(`deletion answered ${deleted.outcome}`);
+    expect(deleted.feedEntries.filter(entry => entry.kind === 'third_party_family')).toEqual([
+      expect.objectContaining({ id: live }),
+    ]);
+    expect(deleted.feedEntries).toContainEqual(
+      expect.objectContaining({ kind: 'subject', id: accountId })
+    );
     expect(await accountRow(accountId)).toBeNull();
   });
 
@@ -2120,7 +2218,7 @@ function deviceExchange(code: string) {
     clientId: 'kilo-cli',
     firstParty: {
       clientClass: 'desktop',
-      proof: { jkt: randomBytes(32), jti: randomUUID() },
+      proof: proofOf(randomBytes(32)),
       grantId: randomUUID(),
       device,
     },
@@ -2160,7 +2258,7 @@ async function freshCode(accountId: string) {
       codeChallenge: challenge,
       binding: {
         kind: 'first_party',
-        proof: { jkt, jti: randomUUID() },
+        proof: proofOf(jkt),
         clientClass: 'desktop',
         device,
       },
@@ -2336,7 +2434,7 @@ describe('round-2 review fixes', () => {
             codeChallenge: challenge,
             binding: {
               kind: 'first_party',
-              proof: { jkt, jti: randomUUID() },
+              proof: proofOf(jkt),
               clientClass: 'desktop',
               device,
             },
@@ -2377,7 +2475,7 @@ describe('round-2 review fixes', () => {
         codeChallenge: racedChallenge,
         binding: {
           kind: 'first_party',
-          proof: { jkt: racedJkt, jti: randomUUID() },
+          proof: proofOf(racedJkt),
           clientClass: 'desktop',
           device,
         },

@@ -521,7 +521,11 @@ async function main() {
       tokenHash: sha256(grant),
       grantId,
       clientId: 'kilo-cli',
-      proof: { jkt: Buffer.from(device.jkt, 'base64url'), jti: randomUUID() },
+      proof: {
+        jkt: Buffer.from(device.jkt, 'base64url'),
+        jti: randomUUID(),
+        iat: Math.floor(Date.now() / 1000),
+      },
       scopes: ['kilo-api:profile.read'],
       resources: null,
     });

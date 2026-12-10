@@ -33,9 +33,15 @@ import { handleRequest } from '../../src/http';
 import { signerForGrant } from '../../src/keys/signer-choice';
 import type { AuthorizationHandoff, PendingAuthorization } from '../../src/oauth/authorize';
 import { type OAuthDeps, handleOAuthRequest } from '../../src/oauth/routes';
-import { REFUSAL_AUDIT_INTERVAL_MS, type TokenRefusal } from '../../src/oauth/refusals';
+import {
+  REFUSAL_AUDIT_INTERVAL_MS,
+  type TokenRefusal,
+  type TokenRefusals,
+} from '../../src/oauth/refusals';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { completeMint } from '../../src/oauth/token-endpoint';
+import { deviceCodeGrant } from '../../src/signin/device/grant';
+import type { DeviceExchangeResult } from '../../src/signin/store';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
 import {
   firstPartyRefreshToken,
@@ -43,6 +49,7 @@ import {
   grantIdOfCode,
   randomCredential,
 } from '../../src/token/credentials';
+import { signerAccess } from '../../src/token/mint';
 import { envSettings } from '../secrets-support';
 import { keySet } from './support';
 import {
@@ -60,6 +67,7 @@ import {
   storeFailure,
   testScopes,
 } from './oauth-support';
+import { deviceDeps, fakeSignIn } from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
 
 const THIRD_PARTY = 'https://client.example.com/oauth/metadata.json';
@@ -1220,6 +1228,17 @@ describe('authorization endpoint', () => {
       })
     );
     expect(redirectOf(blocked).searchParams.get('error')).toBe('access_denied');
+    const limited = await call(
+      authorizeUrl(base),
+      oauthDeps(fakeGrants({ issueCode: async () => ({ outcome: 'grant_limit' }) }).access, {
+        handoff: approve,
+      })
+    );
+    const limitedLocation = redirectOf(limited);
+    expect(limitedLocation.searchParams.get('error')).toBe('access_denied');
+    expect(limitedLocation.searchParams.get('error_description')).toBe(
+      'too many grants; disconnect an existing sign-in and retry'
+    );
 
     const unavailable = await call(
       authorizeUrl(base),
@@ -1733,6 +1752,63 @@ describe('authorization endpoint', () => {
   });
 });
 
+describe('anonymous token endpoint limits', () => {
+  it.each(['/revoke', '/introspect'])('limits %s before the identity store', async path => {
+    const grants = fakeGrants({
+      revoke: async () => ({ outcome: 'unknown', feedEntries: [] }),
+      introspect: async () => ({ outcome: 'inactive' }),
+    });
+    const deps = oauthDeps(grants.access);
+    const address = path === '/revoke' ? '192.0.2.20' : '192.0.2.21';
+    const submit = (clientId: string, clientIp = address) =>
+      call(
+        formRequest(
+          path,
+          { token: randomCredential(), client_id: clientId },
+          { 'CF-Connecting-IP': clientIp }
+        ),
+        deps
+      );
+    for (let request = 0; request < 60; request++) {
+      expect((await submit(THIRD_PARTY)).status).toBe(200);
+    }
+
+    const limited = await submit('https://another.example.com/metadata.json');
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(grants.calls).toHaveLength(60);
+    expect((await submit(THIRD_PARTY, '192.0.2.22')).status).toBe(200);
+    expect(grants.calls).toHaveLength(61);
+  });
+
+  it('uses the same introspection limit before checking a first-party DPoP proof', async () => {
+    const grants = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
+    const deps = oauthDeps(grants.access);
+    const address = '192.0.2.23';
+    const headers = { 'CF-Connecting-IP': address };
+    const body = {
+      token: firstPartyRefreshToken(crypto.randomUUID(), randomCredential()),
+      client_id: 'kilo-cli',
+    };
+    const proof = await dpopProof(await dpopKey(), INTROSPECT_URL);
+    const first = await call(formRequest('/introspect', body, { ...headers, DPoP: proof }), deps);
+    expect(first.status).toBe(200);
+    for (let request = 0; request < 59; request++) {
+      const form = formRequest(
+        '/introspect',
+        { token: randomCredential(), client_id: THIRD_PARTY },
+        headers
+      );
+      expect((await call(form, deps)).status).toBe(200);
+    }
+
+    const limited = await call(formRequest('/introspect', body, headers), deps);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(grants.calls).toHaveLength(60);
+  });
+});
+
 describe('revocation endpoint', () => {
   it('revokes a refresh token, publishes its feed entry, and answers 200 for unknown and malformed tokens', async () => {
     const entry = grantEntry();
@@ -2087,6 +2163,39 @@ describe('token endpoint: refused grants', () => {
   const parse = (errors: { mock: { calls: unknown[][] } }): Record<string, unknown>[] =>
     errors.mock.calls.map(([line]) => JSON.parse(String(line)));
 
+  const deviceCall = async (
+    result: DeviceExchangeResult,
+    recorder: { refusals: TokenRefusals }
+  ) => {
+    const store = fakeSignIn({ exchangeDeviceCode: async () => result });
+    const hook = deviceCodeGrant(
+      {
+        config,
+        sign: signerAccess(env, config),
+        scopes: testScopes,
+        publish: recordingPublisher().publish,
+        refusals: recorder.refusals,
+      },
+      store.deps.signIn
+    );
+    const key = await dpopKey();
+    return call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          device_code: randomCredential(),
+          client_id: 'kilo-cli',
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      oauthDeps(fakeGrants().access, {
+        device: { status: 'served', grant: hook, pages: deviceDeps(store.deps) },
+        refusals: recorder.refusals,
+      })
+    );
+  };
+
   it('logs one line and writes one denied row per kind per minute for a stored grant', async () => {
     const recorder = refusalRecorder();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -2145,6 +2254,40 @@ describe('token endpoint: refused grants', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it('audits a grant-limit refusal without changing the access-denied response', async () => {
+    const recorder = refusalRecorder();
+    const grants = fakeGrants({
+      exchangeCode: async () => ({ outcome: 'grant_limit', feedEntries: [] }),
+    });
+    const refused = await call(
+      formRequest('/token', {
+        grant_type: 'authorization_code',
+        code: randomCredential(),
+        redirect_uri: 'https://client.example.com/callback',
+        client_id: THIRD_PARTY,
+        code_verifier: VERIFIER,
+      }),
+      oauthDeps(grants.access, { refusals: recorder.refusals })
+    );
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({
+      error: 'access_denied',
+      error_description: 'too many grants; disconnect an existing sign-in and retry',
+    });
+    await recorder.settled();
+    expect(recorder.rows).toEqual([
+      {
+        environment: config.environment,
+        refusal: {
+          grantType: 'authorization_code',
+          clientKind: 'third_party',
+          reason: 'grant_limit',
+          clientId: THIRD_PARTY,
+        },
+      },
+    ]);
   });
 
   it('logs a malformed code refusal without a denied row or a statement', async () => {
@@ -2304,6 +2447,87 @@ describe('token endpoint: refused grants', () => {
       expect(await errorOf(refused)).toBe('invalid_grant');
       await recorder.settled();
       expect(parse(errors)).toHaveLength(1);
+      expect(recorder.rows).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('logs and audits a device grant-limit refusal', async () => {
+    const recorder = refusalRecorder();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const refused = await deviceCall({ outcome: 'grant_limit', feedEntries: [] }, recorder);
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toEqual({
+        error: 'access_denied',
+        error_description: 'too many grants; disconnect an existing sign-in and retry',
+      });
+      await recorder.settled();
+      expect(parse(errors)).toEqual([
+        {
+          event: 'uts.token.refused',
+          error: 'access_denied',
+          reason: 'grant_limit',
+          grantType: 'device_code',
+          clientKind: 'first_party',
+          client: 'kilo-cli',
+        },
+      ]);
+      expect(recorder.rows).toEqual([
+        {
+          environment: config.environment,
+          refusal: {
+            grantType: 'device_code',
+            clientKind: 'first_party',
+            reason: 'grant_limit',
+            clientId: 'kilo-cli',
+          },
+        },
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('logs a device refusal whose statement already audited it without a second row', async () => {
+    const recorder = refusalRecorder();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const refused = await deviceCall(
+        { outcome: 'invalid_grant', feedEntries: [], deniedAudited: true },
+        recorder
+      );
+      expect(refused.status).toBe(400);
+      expect(await errorOf(refused)).toBe('invalid_grant');
+      await recorder.settled();
+      expect(parse(errors)).toEqual([
+        {
+          event: 'uts.token.refused',
+          error: 'invalid_grant',
+          reason: 'invalid_grant',
+          grantType: 'device_code',
+          clientKind: 'first_party',
+          client: 'kilo-cli',
+        },
+      ]);
+      expect(recorder.rows).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('keeps device polling answers quiet', async () => {
+    const recorder = refusalRecorder();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      for (const outcome of ['authorization_pending', 'slow_down'] as const) {
+        const refused = await deviceCall({ outcome, feedEntries: [] }, recorder);
+        expect(refused.status).toBe(400);
+        expect(await errorOf(refused)).toBe(outcome);
+      }
+      await recorder.settled();
+      expect(parse(errors)).toEqual([]);
       expect(recorder.rows).toEqual([]);
     } finally {
       errors.mockRestore();

@@ -26,10 +26,6 @@ identity:
 secrets:
   - BENCHMARK_CASE_CAPABILITY_SECRET
   - OPENROUTER_API_KEY
-audiences:
-  - uts
-  - web
-  - ai-gateway
 scopes:
   - uts:bot-token.mint
   - web:auto-routing.pool-pins.write

@@ -11,7 +11,7 @@ import type {
   GrantStore,
 } from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
-import { TestDatabase, insertAccount } from './harness';
+import { TestDatabase, insertAccount, proofOf } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -51,7 +51,6 @@ afterAll(() => db.drop());
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const token = () => randomBytes(32).toString('base64url');
-const proofOf = (jkt: Buffer) => ({ jkt, jti: randomUUID() });
 const device: DeviceContext = {
   label: 'Kilo',
   platform: 'ios',

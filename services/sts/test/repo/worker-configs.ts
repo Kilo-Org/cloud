@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
 import externalWorkloads from './external-workloads.json';
+import { localWorkloads } from '../../../../dev/local/auth/local-workloads';
 
 /**
  * Every deployed name of the STS Worker and the STS environment it serves. A consumer's top-level
@@ -137,7 +138,6 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   // services/uts/wrangler.dev.jsonc is the `uts-local` config.
   ['uts', 'uts'],
   ['uts-staging', 'uts'],
-  ['uts-login-rotation', 'uts'],
   ['uts-local', 'uts-local'],
   ['uts-test', 'uts-test'],
 ]);
@@ -837,11 +837,6 @@ function serviceBindingCallerProblems(
   return problems;
 }
 
-function stsCallerFor(owner: string | undefined, bindingName: string): string | undefined {
-  if (owner === 'uts' && bindingName === 'STS_ROTATION') return 'uts-login-rotation';
-  return owner === 'uts-login-rotation' ? undefined : owner;
-}
-
 function stsBindingProblems(
   caller: string | undefined,
   block: Block,
@@ -853,7 +848,12 @@ function stsBindingProblems(
     return [`${where} binds ${binding.service}; a preview runs unreviewed code and binds no STS`];
   }
   const problems: string[] = [];
-  const expected = block.env === null ? 'sts' : `sts-${block.env}`;
+  // Cloud Agent's dev block runs against the local issuer and its separate policy.
+  const localCloudAgent =
+    caller === 'cloud-agent-next' &&
+    block.env === 'dev' &&
+    block.bindings.vars?.STS_ISSUER === LOCAL_STS_ISSUER;
+  const expected = localCloudAgent ? 'sts-local' : block.env === null ? 'sts' : `sts-${block.env}`;
   if (binding.entrypoint !== STS_ENTRYPOINT) {
     problems.push(
       `${where} binds ${binding.service} at entrypoint ${binding.entrypoint ?? '(default)'}; only ${STS_ENTRYPOINT} is public`
@@ -876,23 +876,22 @@ function stsBindingProblems(
     problems.push(`${block.where}: a config with no top-level name binds STS`);
     return problems;
   }
-  const expectedCaller = stsCallerFor(caller, binding.binding);
-  if (expectedCaller === undefined) {
-    problems.push(`${where}: ${caller} is a reserved STS caller, not a Worker name`);
-    return problems;
-  }
-  if (binding.props?.caller !== expectedCaller) {
+  if (binding.props?.caller !== caller) {
     problems.push(
-      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the ${expectedCaller === caller ? 'top-level name ' : 'dedicated caller '}${expectedCaller}`
+      `${where} sets props.caller ${JSON.stringify(binding.props?.caller)}; expected the top-level name ${caller}`
     );
   }
-  const policy = workerBindingPolicies.get(expectedCaller);
+  const policy = workerBindingPolicies.get(caller);
   const served = STS_DEPLOYMENTS.get(binding.service);
-  if (policy === undefined) {
-    problems.push(`${block.where}: caller ${expectedCaller} has no worker-binding policy`);
+  if (localCloudAgent) {
+    if (!localWorkloads['cloud-agent-next']?.scopes.includes('uts:sandbox-pats.lookup')) {
+      problems.push(`${where}: the local policy must allow sandbox PAT lookup`);
+    }
+  } else if (policy === undefined) {
+    problems.push(`${block.where}: caller ${caller} has no worker-binding policy`);
   } else if (served !== undefined && !policy.environments.includes(served)) {
     problems.push(
-      `${block.where}: policy ${expectedCaller} does not list ${served}, which ${binding.service} serves`
+      `${block.where}: policy ${caller} does not list ${served}, which ${binding.service} serves`
     );
   }
   return problems;
@@ -1332,7 +1331,7 @@ export function workerBindingPolicyProblems(
           (block.bindings.services ?? []).some(
             binding =>
               isStsName(binding.service) &&
-              stsCallerFor(worker.config.name, binding.binding) === workload &&
+              worker.config.name === workload &&
               binding.props?.caller === workload
           )
       )

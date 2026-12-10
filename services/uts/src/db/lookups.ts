@@ -31,13 +31,30 @@ const TokenHashSchema = z
   .instanceof(Uint8Array)
   .refine(value => value.byteLength === 32, 'expected a 32-byte SHA-256 hash');
 
-export type PatLookupTarget = { audience: string; scope: string };
+export type PatLookupTarget = {
+  audience: string;
+  /** The one scope the credential must carry, when the route names a single target. */
+  scope?: string;
+  /** The scopes a route accepts; the statement matches any one. At most one of these is set. */
+  scopes?: readonly string[];
+};
 
 export function lookupPat(store: IdentityStore, tokenHash: Uint8Array, target?: PatLookupTarget) {
   const hash = TokenHashSchema.parse(tokenHash);
   // The HTTPS wire record rounds expiry down to whole seconds.
+  if (target?.scopes !== undefined) {
+    return store.maybeOne(
+      {
+        text: `SELECT * FROM uts.lookup_pat($1)
+               WHERE audience = $2 AND scope = ANY($3::text[])
+                 AND expires_at >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
+        values: [hash, target.audience, [...target.scopes]],
+      },
+      PatLookupRowSchema
+    );
+  }
   return store.maybeOne(
-    target === undefined
+    target === undefined || target.scope === undefined
       ? { text: 'SELECT * FROM uts.lookup_pat($1)', values: [hash] }
       : {
           text: `SELECT * FROM uts.lookup_pat($1)

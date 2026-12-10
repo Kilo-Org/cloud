@@ -39,6 +39,7 @@ import {
   BrowserSessionTokenSchema,
   DeviceRevokeSchema,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
@@ -636,9 +637,8 @@ async function run(admin: pg.Client) {
   );
   const endAll = await sessionCall('end-all', stepped.session_handle);
   const endAllBody = BrowserSessionEndAllSchema.parse(endAll.body);
-  const endAllRepeat = BrowserSessionEndAllSchema.parse(
-    (await sessionCall('end-all', stepped.session_handle)).body
-  );
+  const repeatedEndAll = await sessionCall('end-all', stepped.session_handle);
+  const endAllRepeat = BrowserSessionEndAllSchema.parse(repeatedEndAll.body);
   const reads = [
     (await sessionCall('read', stepped.session_handle)).status,
     (await sessionCall('read', fourth.session_handle)).status,
@@ -653,7 +653,11 @@ async function run(admin: pg.Client) {
     [accountId]
   );
   check(endAllBody.ended === live.rows[0].count && endAllBody.ended >= 2, 'every browser session');
-  check(endAllRepeat.ended === 0, 'repeat ends nothing');
+  check(
+    endAllRepeat.ended === 0 &&
+      repeatedEndAll.headers.get(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER) === '1',
+    'repeat confirms the batch'
+  );
   check(
     reads.every(status => status === 401),
     'both handles dead'

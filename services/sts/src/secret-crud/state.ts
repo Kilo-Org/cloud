@@ -13,7 +13,7 @@ import {
  * `pending_approvals` -> `approved_awaiting_write` -> `executing` -> `executed`, with
  * `expired`, `rejected` and `failed` terminals. Pure transitions over one stored row;
  * `SecretCrudDO` persists them. One super-admin approval (never from the requester) gates
- * every production mutation and opens a single-use 15-minute blind-write slot bound to
+ * every production mutation and opens a single-use 8-hour blind-write slot bound to
  * the requester; only its SHA-256 hash is stored, and
  * claiming it (or claiming a delete) moves the row to `executing` atomically BEFORE any
  * Infisical call, so no second execution can start while one is in flight. A release back
@@ -70,25 +70,23 @@ function approversStillAllowed(row: SecretChangeRow, superAdmins: readonly strin
   );
 }
 
-/** An execution left in flight past its slot window plus this grace is interrupted, not live. */
+/** An execution left in flight past this grace from claim time is interrupted, not live. */
 export const EXECUTING_GRACE_MS = 15 * 60 * 1000;
 
 /**
  * Lazy but total expiry: a request still awaiting approval 72 hours after creation
  * expires, so a stale pending row can never hold its per-key lock or complete quorum on a
- * forgotten vote; awaiting rows at or past the slot window expire; stuck executions fail.
- * Each boundary is inclusive, the one predicate every expiry path (this transition and the
+ * forgotten vote; awaiting rows at or past the slot window expire; an execution still in
+ * flight `EXECUTING_GRACE_MS` after its claim fails. The claim is the row's last update:
+ * both claim transitions stamp `updatedAt`, and nothing rewrites an `executing` row. Each
+ * boundary is inclusive, the one predicate every expiry path (this transition and the
  * ledger's bulk list expiry) shares.
  */
 export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRow {
   if (row.status === 'pending_approvals' && now >= row.createdAt + PENDING_REQUEST_TTL_MS) {
     return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
   }
-  if (row.slotExpiresAt === null) return row;
-  if (row.status === 'approved_awaiting_write' && now >= row.slotExpiresAt) {
-    return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
-  }
-  if (row.status === 'executing' && now >= row.slotExpiresAt + EXECUTING_GRACE_MS) {
+  if (row.status === 'executing' && now >= row.updatedAt + EXECUTING_GRACE_MS) {
     return {
       ...row,
       status: 'failed',
@@ -96,6 +94,10 @@ export function expireIfStale(row: SecretChangeRow, now: number): SecretChangeRo
       failureCode: 'execution_interrupted',
       updatedAt: now,
     };
+  }
+  if (row.slotExpiresAt === null) return row;
+  if (row.status === 'approved_awaiting_write' && now >= row.slotExpiresAt) {
+    return { ...row, status: 'expired', claimAttemptId: null, slotTokenHash: null, updatedAt: now };
   }
   return row;
 }
@@ -129,9 +131,16 @@ export function applyApproval(
   };
 }
 
+/**
+ * A live super-admin other than the requester rejects a pending request, or revokes an
+ * approved one before its write is claimed: the slot is cancelled and the per-key lock
+ * released at once, instead of holding the key for the rest of the slot window.
+ */
 export function applyReject(input: SecretChangeRow, approverSub: string, now: number): Transition {
   const row = expireIfStale(input, now);
-  if (row.status !== 'pending_approvals') return refused('request_not_pending');
+  if (row.status !== 'pending_approvals' && row.status !== 'approved_awaiting_write') {
+    return refused('request_not_pending');
+  }
   if (approverSub === row.requesterSub) return refused('self_approval');
   return {
     ok: true,
@@ -140,6 +149,7 @@ export function applyReject(input: SecretChangeRow, approverSub: string, now: nu
       status: 'rejected',
       rejectedBySub: approverSub,
       slotTokenHash: null,
+      slotExpiresAt: null,
       updatedAt: now,
     },
   };
@@ -163,7 +173,7 @@ export function applyOpenSlot(
   // Still one consumption per approval: a slot whose token was already claimed can never
   // reopen. An unconsumed slot may be reopened, because a lost open-slot reply would
   // otherwise strand the approval; the newest hash replaces the old one atomically, so
-  // only the newest token ever works and the original 15-minute window is unchanged.
+  // only the newest token ever works and the original 8-hour window is unchanged.
   if (row.slotConsumedAt !== null) return refused('slot_consumed');
   if (row.status === 'expired') return refused('slot_expired');
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
@@ -182,14 +192,17 @@ export function applyOpenSlot(
 }
 
 /**
- * Atomically claims the blind-write slot for execution: exact hash, requester-bound,
- * unexpired, never reused. The row moves to `executing` in the same transition, before any
- * Infisical call, so no second slot can open while the write is in flight.
+ * Atomically claims the blind-write slot for execution: requester-bound, unexpired,
+ * never reused. When `slotTokenHash` is given (legacy slot clients) the exact hash is
+ * verified; when it is `undefined` (direct claim) the same requester/state/expiry and
+ * single-use checks apply without a token, exactly like `applyClaimDelete`. The row
+ * moves to `executing` in the same transition, before any Infisical call, so no second
+ * write can start while this one is in flight.
  */
 export function applyConsumeSlot(
   input: SecretChangeRow,
   sub: string,
-  slotTokenHash: string,
+  slotTokenHash: string | undefined,
   now: number,
   superAdmins: readonly string[]
 ): Transition {
@@ -200,7 +213,10 @@ export function applyConsumeSlot(
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
   if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
   if (sub !== row.requesterSub) return refused('not_requester');
-  if (row.slotTokenHash === null || row.slotTokenHash !== slotTokenHash) {
+  if (
+    slotTokenHash !== undefined &&
+    (row.slotTokenHash === null || row.slotTokenHash !== slotTokenHash)
+  ) {
     return refused('slot_invalid');
   }
   if (row.slotConsumedAt !== null) return refused('slot_consumed');
@@ -294,7 +310,10 @@ export function applyFailed(
   return { ...row, status: 'failed', slotTokenHash: null, failureCode, updatedAt: now };
 }
 
-export function toView(row: SecretChangeRow): SecretChangeRequestView {
+export function toView(
+  row: SecretChangeRow,
+  options?: { includeRejectedBy?: boolean }
+): SecretChangeRequestView {
   return {
     id: row.id,
     operation: row.operation,
@@ -306,6 +325,7 @@ export function toView(row: SecretChangeRow): SecretChangeRequestView {
     status: row.status,
     approver1Sub: row.approver1Sub,
     approver2Sub: row.approver2Sub,
+    ...(options?.includeRejectedBy === true ? { rejectedBySub: row.rejectedBySub } : {}),
     approvals: (row.approver1Sub === null ? 0 : 1) + (row.approver2Sub === null ? 0 : 1),
     slotExpiresAt: row.slotExpiresAt === null ? null : new Date(row.slotExpiresAt).toISOString(),
     infisicalVersion: row.infisicalVersion,

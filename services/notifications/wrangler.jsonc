@@ -37,9 +37,7 @@
     "INTERNAL_CREDENTIAL_ACCEPT": "sts-only",
     // The AI Gateway's low-balance push is its own STS-only contract on
     // `/internal/v1/dispatch`: the Gateway holds no shared secret for this
-    // route, its registered scope admits `kind: low_balance` only, and the
-    // contract is enabled only by this exact value.
-    "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "sts-only",
+    // route, and its registered scope admits `kind: low_balance` only.
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the

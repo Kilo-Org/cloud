@@ -483,7 +483,8 @@ async function readSnapshot(
   sessionID: string,
   readAsset?: NativeAssetReader,
   resolvedEntities: Map<string, unknown> = new Map(),
-  blobs: SnapshotBlobStore = localBlobStore()
+  blobs: SnapshotBlobStore = localBlobStore(),
+  options: NativeSnapshotReadOptions = {}
 ): Promise<NativeSnapshot> {
   const path = `/v1/sessions/${encodeURIComponent(sessionID)}`;
   const state = stateSchema.parse(await request<unknown>(path));
@@ -524,13 +525,22 @@ async function readSnapshot(
     }
   } while (cursor !== null);
 
+  // A frozen publication reads the current snapshot and then drops everything committed after its
+  // publication revision. Filtering here, before reconstruction, keeps every post-publication
+  // message, part, attachment and metadata update out regardless of the producer's own timestamps.
+  const maxRevision = options.maxRevision;
+  const included =
+    maxRevision === undefined
+      ? entities
+      : entities.filter(entity => entity.revision <= maxRevision);
+
   const resolved: ResolvedEntity[] = [];
   // Collect blob-backed entities in appearance order and read each distinct
   // body once, concurrently within the bounded window. Content-addressed
   // entries cached from a previous retry attempt are reused as-is.
   const pending: { entity: NativeEntity; hash: string }[] = [];
   const hashes = new Set<string>();
-  for (const entity of entities) {
+  for (const entity of included) {
     if ('value' in entity) {
       resolved.push({ entity, value: entity.value });
       continue;
@@ -570,7 +580,7 @@ async function readSnapshot(
     revision: state.revision,
     ...(session === undefined ? {} : { session }),
     messages: reconstructMessages(resolved, state.position),
-    entities,
+    entities: included,
   };
   const assetURLs = await resolveSnapshotAssets(snapshot, resolved, path, blobs, readAsset);
   if (Object.keys(assetURLs.assetURLs).length > 0) snapshot.assetURLs = assetURLs.assetURLs;
@@ -593,12 +603,23 @@ async function readSnapshot(
  * requires it; authorized bytes become content-bound data URLs without
  * modifying canonical messages or exposing credentials.
  */
+export type NativeSnapshotReadOptions = {
+  /**
+   * Exclude every entity committed after this revision, for a publication frozen at that
+   * revision. Assets are filtered with their entities, so a post-publication attachment is never
+   * fetched. The session entity is filtered like the rest: a post-publication rename advances it,
+   * so a caller that still needs session metadata must supply an authorized header of its own.
+   */
+  maxRevision?: number;
+};
+
 export async function fetchNativeSnapshot(
   request: Request,
   sessionID: string,
   signal?: AbortSignal,
   readAsset?: NativeAssetReader,
-  blobs?: NativeSnapshotBlobCache
+  blobs?: NativeSnapshotBlobCache,
+  options: NativeSnapshotReadOptions = {}
 ): Promise<NativeSnapshot> {
   sessionIDSchema.parse(sessionID);
   const controller = new AbortController();
@@ -679,7 +700,8 @@ export async function fetchNativeSnapshot(
           sessionID,
           cancellableAsset,
           resolvedEntities,
-          blobStore
+          blobStore,
+          options
         );
       } catch (error) {
         if (

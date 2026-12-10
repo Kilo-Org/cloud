@@ -1,3 +1,4 @@
+import { getModelVariants } from '@kilocode/app-shared/model-variants';
 import {
   type OrganizationModelAudience,
   organizationModelsPath,
@@ -75,6 +76,8 @@ type ModelResponse = {
     architecture?: { input_modalities?: string[] };
     opencode?: {
       variants?: Record<string, unknown>;
+      reasoning_options?: unknown[];
+      ai_sdk_provider?: string | null;
     };
     retires_on?: string;
   }[];
@@ -118,21 +121,24 @@ export function toModelOptions(data: ModelResponse | undefined, language: string
   }
 
   const projected = data.data.map(
-    (model): ModelOption & { isPreferred: boolean; preferredIndex?: number } => ({
-      id: model.id,
-      name: formatShortModelDisplayName(model.name),
-      variants: Object.keys(model.opencode?.variants ?? {}),
-      variantEfforts: catalogVariantEfforts(model.opencode?.variants ?? {}),
-      isPreferred: model.preferredIndex !== undefined,
-      isFree: model.isFree,
-      mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-      hasUserByokAvailable: model.hasUserByokAvailable,
-      pricing: model.pricing,
-      context_length: model.context_length ?? null,
-      supportsImages: model.architecture?.input_modalities?.includes('image') === true,
-      retires_on: retirementDay(model.retires_on),
-      ...(model.preferredIndex === undefined ? {} : { preferredIndex: model.preferredIndex }),
-    })
+    (model): ModelOption & { isPreferred: boolean; preferredIndex?: number } => {
+      const variants = getModelVariants(model.opencode) ?? {};
+      return {
+        id: model.id,
+        name: formatShortModelDisplayName(model.name),
+        variants: Object.keys(variants),
+        variantEfforts: catalogVariantEfforts(variants),
+        isPreferred: model.preferredIndex !== undefined,
+        isFree: model.isFree,
+        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
+        hasUserByokAvailable: model.hasUserByokAvailable,
+        pricing: model.pricing,
+        context_length: model.context_length ?? null,
+        supportsImages: model.architecture?.input_modalities?.includes('image') === true,
+        retires_on: retirementDay(model.retires_on),
+        ...(model.preferredIndex === undefined ? {} : { preferredIndex: model.preferredIndex }),
+      };
+    }
   );
 
   // `sortModelOptions` orders preferred rows first and the rest by `name`;
@@ -173,7 +179,21 @@ export const OpenRouterModelsResponseSchema = z.object({
           input_cache_write: z.string().optional(),
         })
         .optional(),
-      opencode: z.object({ variants: z.record(z.string(), z.unknown()).optional() }).optional(),
+      opencode: z
+        .object({
+          variants: z.record(z.string(), z.unknown()).optional(),
+          // Either field off the contract reads as absent instead of rejecting the catalog.
+          reasoning_options: z
+            .array(z.unknown())
+            .optional()
+            .or(z.unknown().transform(() => undefined)),
+          ai_sdk_provider: z
+            .string()
+            .nullable()
+            .optional()
+            .or(z.unknown().transform(() => undefined)),
+        })
+        .optional(),
       architecture: z.object({ input_modalities: z.array(z.string()).optional() }).optional(),
       // A value off the contract drops only the note, never the catalog body: any non-string reads
       // as absent here, and `toModelOptions` keeps only the date-only shape.

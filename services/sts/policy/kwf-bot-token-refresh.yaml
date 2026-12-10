@@ -1,0 +1,10 @@
+workload: kwf-bot-token-refresh
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-bot-token-refresh@kilocode.iam.gserviceaccount.com
+  subject: '110554538817887462695'
+secrets: []
+scopes:
+  - uts:bot-token.mint

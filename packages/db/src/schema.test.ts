@@ -483,6 +483,76 @@ it('migration 0436 freezes usage rows early and throttles their vacuum', async (
   expect(byName.get('microdollar_usage_metadata')).toEqual(expected);
 });
 
+it('migration 0463 drops the unused abuse classification index', async () => {
+  const result = await schemaTestDb.db.execute<{ index: string | null }>(sql`
+    SELECT to_regclass('public.idx_abuse_classification')::text AS index
+  `);
+  expect(result.rows).toEqual([{ index: null }]);
+});
+
+it('migration 0466 drops cache_discount from the usage table and view', async () => {
+  const result = await schemaTestDb.db.execute<{ table_name: string }>(sql`
+    SELECT table_name FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name IN ('microdollar_usage', 'microdollar_usage_view')
+      AND column_name = 'cache_discount'
+  `);
+  expect(result.rows).toEqual([]);
+});
+
+it('migration 0464 drops the abuse classification column and the index that carried it', async () => {
+  const result = await schemaTestDb.db.execute<{
+    agg_index: string | null;
+    usage_column: boolean;
+    view_column: boolean;
+    has_usage_default: string | null;
+    has_usage_not_null: boolean | null;
+  }>(sql`
+    SELECT
+      to_regclass('public.idx_kilo_user_id_abuse_agg1')::text AS agg_index,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'microdollar_usage'
+          AND column_name = 'abuse_classification'
+      ) AS usage_column,
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'microdollar_usage_view'
+          AND column_name = 'abuse_classification'
+      ) AS view_column,
+      (SELECT column_default FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'kilocode_users'
+          AND column_name = 'has_usage') AS has_usage_default,
+      (SELECT is_nullable = 'NO' FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'kilocode_users'
+          AND column_name = 'has_usage') AS has_usage_not_null
+  `);
+  expect(result.rows).toEqual([
+    {
+      agg_index: null,
+      usage_column: false,
+      view_column: false,
+      has_usage_default: 'false',
+      has_usage_not_null: true,
+    },
+  ]);
+});
+
+it('migration 0462 builds the production microdollar_usage organization index', async () => {
+  const result = await schemaTestDb.db.execute<{ indexdef: string; indisvalid: boolean }>(sql`
+    SELECT pg_get_indexdef(x.indexrelid) AS indexdef, x.indisvalid
+    FROM pg_index x
+    WHERE x.indexrelid = to_regclass('public.idx_microdollar_usage_org_created_at')
+  `);
+  expect(result.rows).toEqual([
+    {
+      indexdef:
+        'CREATE INDEX idx_microdollar_usage_org_created_at ON public.microdollar_usage USING btree (organization_id, created_at) WHERE (organization_id IS NOT NULL)',
+      indisvalid: true,
+    },
+  ]);
+});
+
 it('migration 0345 backfills old owners and folders to activity and copies built-in agent overrides', async () => {
   const migration = fs.readFileSync(
     path.join(__dirname, 'migrations/0345_cloud_agent_stacked_workspaces.sql'),

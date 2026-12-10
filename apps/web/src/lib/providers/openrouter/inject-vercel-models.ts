@@ -182,37 +182,53 @@ function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
 }
 
 /**
+ * Merges Vercel's endpoint data policy into an existing OpenRouter standard-variant listing so
+ * the snapshot reports the worst guarantee across both gateways. Non-standard variants (such as
+ * `:free`) keep their own policy, since Vercel serves the standard variant.
+ */
+function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: EndpointDataPolicy) {
+  const listed = model.endpoint;
+  if (!listed) return;
+  if (listed.variant && listed.variant !== 'standard') return;
+  listed.data_policy = {
+    training: listed.data_policy?.training === true || dataPolicy.training,
+    retainsPrompts: listed.data_policy?.retainsPrompts === true || dataPolicy.retainsPrompts,
+  };
+}
+
+/**
  * Lists `model` under a provider OpenRouter knows. When OpenRouter already lists it there, the
- * listing keeps OpenRouter's entry with the higher of both gateways' prices.
- * Snapshot models keep the provider's own data policy. A model only Vercel serves takes the worst
- * of the provider's policy and the Vercel endpoint's guarantees, so that every endpoint of the model
- * under the provider must offer a guarantee before it is reported. A model Kilo serves for free is
- * assumed to train on and retain prompts.
+ * listing keeps OpenRouter's entry with the higher of both gateways' prices and the worst data
+ * policy across both gateways. Models injected from Vercel take the worst of the provider's
+ * policy and every Vercel endpoint's guarantees, so that every endpoint of the model under the
+ * provider must offer a guarantee before it is reported. A model Kilo serves for free is assumed
+ * to train on and retain prompts.
  */
 function addToOpenRouterProvider(
   providerData: ProviderData,
   offering: VercelOffering,
   endpoint: Endpoint
 ) {
+  const providerPolicy = providerData.provider.dataPolicy;
+  const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
+  const isFree = offering.isVercelOnly && offering.isFree;
+  const mergedPolicy: EndpointDataPolicy = {
+    training: isFree || providerPolicy.training || endpointPolicy.training,
+    retainsPrompts: isFree || providerPolicy.retainsPrompts || endpointPolicy.retainsPrompts,
+  };
+
   if (!offering.isVercelOnly) {
     const listed = providerData.models.filter(m => m.slug === offering.model.slug);
     if (listed.length > 0) {
-      for (const model of listed) raiseToVercelPricing(model, endpoint);
+      for (const model of listed) {
+        raiseToVercelPricing(model, endpoint);
+        mergeVercelEndpointDataPolicy(model, mergedPolicy);
+      }
       return;
     }
-    providerData.models.push(
-      toVercelEndpointModel(offering.model, endpoint, providerData.provider.displayName)
-    );
-    return;
   }
 
-  const providerPolicy = providerData.provider.dataPolicy;
-  const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
-  addVercelEndpointModel(providerData, offering, endpoint, {
-    training: offering.isFree || providerPolicy.training || endpointPolicy.training,
-    retainsPrompts:
-      offering.isFree || providerPolicy.retainsPrompts || endpointPolicy.retainsPrompts,
-  });
+  addVercelEndpointModel(providerData, offering, endpoint, mergedPolicy);
 }
 
 /**

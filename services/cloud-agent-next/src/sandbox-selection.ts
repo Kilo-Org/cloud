@@ -271,7 +271,7 @@ async function awsConnectionReady(
   }
 }
 
-async function billingModeForOwner(
+export async function billingModeForOwner(
   env: Env,
   owner: SelectionOwner,
   service: string

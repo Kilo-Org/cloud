@@ -241,7 +241,7 @@ type LiveSource = {
   ssoOrganizationId: string | null;
 };
 
-type ChainEntry = { orgId: string | null; answer: OrgAuthorityAnswer | null };
+type ChainEntry = { accountId: string; orgId: string | null; answer: OrgAuthorityAnswer | null };
 
 /**
  * The authority chain a work source check walks, read on the request's connection before its
@@ -255,6 +255,7 @@ async function chainAuthorities(
   const chain = await store.drizzle(db => workSourceChain(db, grantId));
   return await Promise.all(
     chain.map(async binding => ({
+      accountId: binding.accountId,
       orgId: binding.orgId,
       answer: await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
     }))
@@ -367,10 +368,10 @@ export function workSources(
     async derive(input) {
       const { environment, grantId, actor, rule, target } = input;
       return withIdentityStore(connectionString, context, async store => {
-        const chain = await chainAuthorities(store, ports, grantId);
-        const authority = chain[0]?.answer ?? null;
-        const ancestor = chain[1]?.answer;
+        const [binding, parent] = await chainAuthorities(store, ports, grantId);
+        if (binding === undefined) return null;
         return store.transaction(async tx => {
+          await lockSubject(tx, binding.accountId);
           const g = grantRow;
           const [root] = await tx
             .select({
@@ -385,9 +386,18 @@ export function workSources(
             })
             .from(g)
             .innerJoin(sources, and(eq(sources.grantId, g.id), eq(sources.kind, 'root')))
-            .where(and(eq(g.id, grantId), eq(g.requestingWorkload, actor)))
+            .where(
+              and(
+                eq(g.id, grantId),
+                eq(g.requestingWorkload, actor),
+                eq(g.accountId, binding.accountId)
+              )
+            )
             .for('update', { of: g });
-          if (root === undefined || (await liveSource(tx, input, authority, ancestor)) === null)
+          if (
+            root === undefined ||
+            (await liveSource(tx, input, binding.answer, parent?.answer)) === null
+          )
             return null;
 
           const [existing] = await tx

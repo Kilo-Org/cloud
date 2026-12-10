@@ -1,8 +1,19 @@
 import { describe, expect, test } from '@jest/globals';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
-import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  BOUNCER_WATCH_BOT,
+  GATEWAY_CI_BOTS,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KWF_INTERNAL_BOT_GRANT,
+} from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
-import { decideGatewayUtsAccess, type GatewayChatContext } from './gateway-uts-access';
+import {
+  decideGatewayUtsAccess,
+  verifyGatewayUtsAccess,
+  type GatewayChatContext,
+} from './gateway-uts-access';
 import {
   UTS_FIXTURE_RESOURCE,
   createUtsFixture,
@@ -50,6 +61,121 @@ describe('the production Gateway UTS verifier configuration', () => {
 
     expect(result.ok).toBe(true);
   });
+});
+
+test('isolates verified Gateway bot grants by workload, subject, route and payer', async () => {
+  const fixture = await createUtsFixture([]);
+  const verifier = createVerifier({
+    audience: KILO_GATEWAY_AUDIENCE,
+    environment: 'development',
+    resourceMetadataUrl: `${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource`,
+    uts: {
+      ...fixture.transport({ list: emptyRevocationList(), available: true }),
+      scopeRegistry: (audience, scope) =>
+        audience === KILO_GATEWAY_AUDIENCE && scope === KILO_GATEWAY_INFERENCE_SCOPE
+          ? { requiresSession: false, patEligible: true }
+          : null,
+    },
+  });
+  const payer = KWF_INTERNAL_BOT_GRANT.organizationId;
+  const subject = 'bot-internal-kwf-factory-control';
+  const workload = KWF_INTERNAL_BOT_GRANT.workload;
+  const route = { allowInternalBot: true, requestedOrganizationId: null };
+  const verify = async (claims: Record<string, unknown>, context?: GatewayChatContext) =>
+    verifyGatewayUtsAccess(
+      `Bearer ${await fixture.token({
+        aud: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        sub: subject,
+        client_id: workload,
+        req: workload,
+        org: payer,
+        bot_user: true,
+        ...claims,
+      })}`,
+      verifier,
+      { waitUntil: promise => void promise.catch(() => {}) },
+      context
+    );
+
+  for (const sub of KWF_INTERNAL_BOT_GRANT.subjects) {
+    expect(await verify({ sub }, route)).toEqual({
+      kind: 'uts-internal-bot',
+      subject: sub,
+      organizationId: payer,
+    });
+  }
+  const ci = GATEWAY_CI_BOTS['ci-kilocode-docs-sync'];
+  for (const org of [
+    KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    KILO_CI_BOT_PAYER_ORGANIZATION_ID.toUpperCase(),
+  ]) {
+    expect(
+      await verify(
+        {
+          sub: ci.accountId,
+          client_id: 'ci-kilocode-docs-sync',
+          req: 'ci-kilocode-docs-sync',
+          org,
+        },
+        { allowCiBot: true, requestedOrganizationId: org }
+      )
+    ).toEqual({
+      kind: 'uts-ci-bot',
+      subject: ci.accountId,
+      organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    });
+  }
+  expect(await verify({ org: payer.toUpperCase() }, route)).toEqual({
+    kind: 'uts-internal-bot',
+    subject,
+    organizationId: payer,
+  });
+  expect(
+    await verify(
+      {
+        sub: BOUNCER_WATCH_BOT.userId,
+        client_id: BOUNCER_WATCH_BOT.workload,
+        req: BOUNCER_WATCH_BOT.workload,
+      },
+      { watch: true, requestedOrganizationId: payer }
+    )
+  ).toMatchObject({ kind: 'uts-watch' });
+  expect(
+    await verify(
+      {
+        sub: 'bot-internal-benchmark',
+        client_id: 'auto-routing-benchmark',
+        req: 'auto-routing-benchmark',
+      },
+      { allowBenchmarkBot: true, requestedOrganizationId: payer }
+    )
+  ).toMatchObject({ kind: 'uts-benchmark' });
+
+  expect(await verify({})).toMatchObject({ kind: 'refused', status: 403 });
+  const wrongTenant = '10000000-0000-4000-8000-000000000022';
+  expect(await verify({}, { ...route, requestedOrganizationId: wrongTenant })).toMatchObject({
+    kind: 'refused',
+    error: 'org_mismatch',
+  });
+  const iat = Math.floor(Date.now() / 1000);
+  for (const override of [
+    { org: wrongTenant },
+    { sub: 'bot-internal-kwf-unlisted' },
+    { sub: 'bot-internal-benchmark' },
+    { req: 'other-workload' },
+    { client_id: 'other-workload', req: 'other-workload' },
+    { act: { sub: 'web' } },
+    { sid: crypto.randomUUID() },
+    { auth_time: iat },
+    { amr: ['sso'] },
+    { iat, exp: iat + 3601 },
+  ]) {
+    expect(await verify(override, route)).toMatchObject({ kind: 'refused', status: 403 });
+  }
+  expect(
+    await verify({ aud: 'kilo-api', scope: 'kilo-api:usage-analytics.self.read' }, route)
+  ).toMatchObject({ kind: 'refused', status: 403, reason: 'audience' });
 });
 
 describe('the Gateway interactive token decision', () => {

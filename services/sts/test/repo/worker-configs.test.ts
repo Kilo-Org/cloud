@@ -868,19 +868,13 @@ describe('worker config rules', () => {
       entrypoint: 'SecretsBroker',
       props: { caller: 'uts' },
     });
-    const rotationBinding = (service: string) => ({
-      binding: 'STS_ROTATION',
-      service,
-      entrypoint: 'SecretsBroker',
-      props: { caller: 'uts-login-rotation' },
-    });
     const audit = (queue: string) => ({ producers: [{ binding: 'AUDIT_QUEUE', queue }] });
     const uts = (env: Record<string, unknown> = {}) =>
       parseWorkerConfig('services/uts/wrangler.jsonc', {
         name: 'uts',
         ...NO_TRACES,
         queues: audit('kilo-audit-uts'),
-        services: [utsBinding('sts'), rotationBinding('sts'), utsAdmission],
+        services: [utsBinding('sts'), utsAdmission],
         env: {
           staging: {
             name: 'uts-staging',
@@ -897,11 +891,6 @@ describe('worker config rules', () => {
     expect(workerConfigProblems([withLocal], shippedPolicies())).toEqual([
       'services/uts/wrangler.jsonc (env.local) deploys as uts-local, which only the uts-local config deploys',
     ]);
-    expect(
-      workerConfigProblems([consumer({ services: [rotationBinding('sts')] })], shippedPolicies())
-    ).toContain(
-      `${PATH} (top level): STS_ROTATION sets props.caller "uts-login-rotation"; expected the top-level name consumer`
-    );
   });
 
   it('refuses a producer on an audit queue outside its own producer and environment', () => {

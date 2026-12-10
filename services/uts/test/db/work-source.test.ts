@@ -1,7 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { TestDatabase, insertAccount, insertBrowserSession, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertBrowserSession,
+  sqlStateOf,
+  waitForLockWaiters,
+} from './harness';
 import { AuthorityFixture, type OrgRole } from './sso-stub';
 import {
   UTS_ENDPOINTS,
@@ -469,6 +475,48 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
   expect(rows).toEqual([{ lifetime: true }]);
   expect(await revoke(review.actor, review.target)).toEqual(first);
   expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant' });
+});
+
+it('takes the subject lock before deriving from a root grant', async () => {
+  const account = await insertAccount(owner);
+  const { hash } = await browserAuthority(account);
+  const root = await enrolled(hash, {
+    ...review,
+    kind: 'root',
+    target: `review-installation:${randomUUID()}`,
+  });
+  const holder = await db.connectAsOwner();
+  await holder.query('BEGIN');
+  const { rows } = await holder.query<{ pid: number }>(
+    `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0)),
+       pg_backend_pid() AS pid`,
+    [account]
+  );
+  const deriving = workSources(
+    db.url('uts_app_a'),
+    { waitUntil: () => undefined },
+    authorityFixture.ports
+  ).derive({
+    environment,
+    grantId: root,
+    actor: review.actor,
+    rule: ruleOf(review.actor, 'installation', review.scope),
+    target: `review-attempt:${randomUUID()}`,
+  });
+  const drained = Promise.allSettled([deriving]);
+
+  try {
+    await waitForLockWaiters(owner, rows[0].pid, 1);
+    await holder.query(`SELECT id FROM uts.accounts WHERE id = $1 FOR UPDATE`, [account]);
+    await holder.query(
+      `UPDATE uts.workflow_grants SET status = 'revoked', revoked_at = now() WHERE id = $1`,
+      [root]
+    );
+  } finally {
+    await holder.query('COMMIT');
+    await drained;
+  }
+  expect(await deriving).toBeNull();
 });
 
 it('derives an exact idempotent child from an active root, never from another child', async () => {

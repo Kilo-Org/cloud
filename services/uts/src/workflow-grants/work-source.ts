@@ -24,6 +24,7 @@ import {
 import type { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import type { ServiceTokenCheck, ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -115,6 +116,25 @@ function callerFailure(caller: Exclude<ServiceTokenCheck, { status: 'verified' }
   }
 }
 
+const MAX_WORK_GRANT_BODY_BYTES = 4096;
+
+async function readWorkGrantBody<Schema extends z.ZodType>(
+  request: Request,
+  schema: Schema,
+  description: string
+): Promise<z.output<Schema> | Response> {
+  let value: unknown;
+  try {
+    const text = await readBoundedText(request.body, MAX_WORK_GRANT_BODY_BYTES, request.signal);
+    if (text === null) return oauthError('invalid_request', 413, 'request body is too large');
+    value = JSON.parse(text);
+  } catch {
+    return oauthError('invalid_request', 400, description);
+  }
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : oauthError('invalid_request', 400, description);
+}
+
 export async function handleWorkSourceDerive(
   request: Request,
   deps: {
@@ -132,10 +152,13 @@ export async function handleWorkSourceDerive(
     UTS_WORK_GRANT_DERIVE_SCOPE
   );
   if (caller.status !== 'verified') return callerFailure(caller);
-  const body = WorkGrantDeriveSchema.safeParse(await request.json().catch(() => null));
-  if (!body.success)
-    return oauthError('invalid_request', 400, 'grant_id, target and scope are required');
-  const { scope, grant_id, target } = body.data;
+  const body = await readWorkGrantBody(
+    request,
+    WorkGrantDeriveSchema,
+    'grant_id, target and scope are required'
+  );
+  if (body instanceof Response) return body;
+  const { scope, grant_id, target } = body;
   const environment = deps.config.environment;
   const rule = UTS_EXCHANGE_POLICY[caller.workload]?.find(
     (rule): rule is WorkGrantExchangeRule =>
@@ -150,7 +173,7 @@ export async function handleWorkSourceDerive(
     const root = await deps.store.findRoot(lookup);
     if (root === null) return invalid();
     const link = WorkGrantLinkSchema.safeParse({
-      ...body.data,
+      ...body,
       root: root.target,
       org: root.org_id,
     });
@@ -290,16 +313,21 @@ export async function handleWorkSourceRevoke(
     UTS_WORK_GRANT_REVOKE_SCOPE
   );
   if (caller.status !== 'verified') return callerFailure(caller);
-  const body = WorkGrantRevokeSchema.safeParse(await request.json().catch(() => null));
-  if (!body.success) return oauthError('invalid_request', 400, 'grant_id and target are required');
+  const body = await readWorkGrantBody(
+    request,
+    WorkGrantRevokeSchema,
+    'grant_id and target are required'
+  );
+  if (body instanceof Response) return body;
+  const { grant_id, target } = body;
   try {
-    const forgeScope = forgeRetirementScope(body.data.target);
+    const forgeScope = forgeRetirementScope(target);
     if (forgeScope !== null && (caller.workload !== 'web' || !deps.revokeGitForgeGrant)) {
       return jsonResponse({ error: 'not_found' }, 404);
     }
-    const grantId = body.data.grant_id.toLowerCase();
+    const grantId = grant_id.toLowerCase();
     if (caller.workload === 'web') {
-      const revocation = WebWorkGrantRevokeSchema.safeParse(body.data);
+      const revocation = WebWorkGrantRevokeSchema.safeParse(body);
       if (!revocation.success) return jsonResponse({ error: 'not_found' }, 404);
       const verified = await deps.validateWebRevocation({
         ...revocation.data,
@@ -315,7 +343,7 @@ export async function handleWorkSourceRevoke(
             environment: deps.config.environment,
             actor: caller.workload,
             grantId,
-            target: body.data.target,
+            target,
           });
     if (result.outcome === 'not_found') return jsonResponse({ error: 'not_found' }, 404);
     if ((await deps.publish(result.feed_entries)) !== 'published') return temporarilyUnavailable();

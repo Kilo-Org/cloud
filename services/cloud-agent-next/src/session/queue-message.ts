@@ -122,6 +122,7 @@ export function pendingQueueFullAdmissionFailure(): Extract<
 
 export type QueueMessageInput = {
   cloudAgentSessionId: string;
+  unattendedMode?: 'pause' | 'fail';
 } & QueueExecutionTurnCommand;
 
 export type QueueMessageContext = {
@@ -342,7 +343,10 @@ async function queueControlPlaneMessage(
     }
     throw error;
   }
-  const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).send(payload);
+  const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).send({
+    ...payload,
+    ...(input.unattendedMode === undefined ? {} : { unattendedMode: input.unattendedMode }),
+  });
   if (result.type === 'session-not-found') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

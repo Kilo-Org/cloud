@@ -305,22 +305,24 @@ describe('upload lease bind decision', () => {
 
 describe('bounded lease binds for one sandbox hello', () => {
   it('finishes several stalled binds at one shared deadline and skips the rest', async () => {
-    const startedAt = Date.now();
+    let clock = 1_000;
     const started: number[] = [];
+    const budgets: number[] = [];
     const items = [1, 2, 3, 4, 5, 6, 7, 8];
     const result = await bindWithinDeadline({
       items,
-      deadlineAt: startedAt + 60,
+      deadlineAt: clock + 60,
       concurrency: 4,
-      // Each bind "stalls" for its whole remaining budget, as a slow Session Sync would.
+      now: () => clock,
+      // Each bind "stalls" until the shared deadline elapses, as a slow Session Sync would.
       bind: async (item, timeoutMs) => {
         started.push(item);
-        await new Promise(resolve => setTimeout(resolve, timeoutMs));
+        budgets.push(timeoutMs);
+        await Promise.resolve();
+        clock = 1_060;
       },
     });
-    const elapsed = Date.now() - startedAt;
-    // One deadline covers the hello, not one timeout per chat (8 x 60 ms serially).
-    expect(elapsed).toBeLessThan(200);
+    expect(budgets).toEqual([60, 60, 60, 60]);
     expect(result.started).toBe(4);
     expect(result.skipped).toBe(4);
     expect(started).toEqual([1, 2, 3, 4]);

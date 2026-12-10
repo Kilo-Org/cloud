@@ -317,10 +317,6 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ['export function productionStsRoute(', "'@kilocode/verify'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts': {
-    reason: sharedWeb,
-    signals: { primitive: 1 },
-  },
   'packages/web-shared/src/lib/ai-gateway/handlers/bot-catalog-auth.ts': {
     reason: `${sharedWeb}: admits the exact bots at their respective catalog scopes`,
     signals: { 'verify-library': 1 },

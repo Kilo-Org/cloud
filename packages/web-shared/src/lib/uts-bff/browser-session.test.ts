@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER } from '@kilocode/uts-contracts';
 import { jwtVerify } from 'jose';
 import {
   createFakeUts,
@@ -985,6 +986,44 @@ describe('readBrowserSession, touch and end', () => {
     expect(await endBrowserSession(setup, null)).toEqual({
       kind: 'ended',
       setCookies: [],
+      othersEnded: true,
+    });
+  });
+
+  test('confirms sign-out everywhere after a lost response only on a marked replay', async () => {
+    const { sessionCookie } = await signIn();
+    let attempts = 0;
+    const configured = browserSessionSetup(
+      { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
+      async (input, init) => {
+        const response = await uts.fetch(input, init);
+        if (input !== `${uts.issuer}/account/browser-sessions/end-all`) return response;
+        attempts += 1;
+        if (attempts === 1) return new Response(null, { status: 503 });
+        if (attempts === 2) return response;
+        return Response.json(
+          { status: 'ended', ended: 0 },
+          {
+            headers: {
+              'Cache-Control': 'no-store',
+              [UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER]: '1',
+            },
+          }
+        );
+      }
+    );
+    if (configured === null) throw new Error('expected a development setup');
+
+    expect(await endBrowserSession(configured, sessionCookie, true, 'all')).toMatchObject({
+      kind: 'retry',
+    });
+    expect([...uts.sessions.values()].every(session => session.ended)).toBe(true);
+    expect(await endBrowserSession(configured, sessionCookie, true, 'all')).toMatchObject({
+      kind: 'ended',
+      othersEnded: false,
+    });
+    expect(await endBrowserSession(configured, sessionCookie, true, 'all')).toMatchObject({
+      kind: 'ended',
       othersEnded: true,
     });
   });

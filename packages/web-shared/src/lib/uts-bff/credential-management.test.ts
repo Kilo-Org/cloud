@@ -16,6 +16,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
+  get SANDBOX_V1_ENABLED_IDS() {
+    return process.env.SANDBOX_V1_ENABLED_IDS ?? '';
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
   loadEffectiveMembershipRowsWithOrganization: mockOrgMembership,
@@ -305,4 +308,77 @@ it('keeps an organization key by id only under its scoped browser session and ho
     `${UTS}/account/orgs/${ORG}/bot-keys/${KEY}/keep`,
     expect.objectContaining({ method: 'POST' })
   );
+});
+
+const SANDBOX_USE = 'cloud-agent-next:sandboxes.v1.use';
+
+it('refuses a sandbox capability PAT before UTS when the rollout names nobody', async () => {
+  const refused = await manage(
+    request('POST', { name: 'Sandbox', scope: SANDBOX_USE }),
+    pat,
+    create
+  );
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toEqual({ error: 'credential_access_denied' });
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('mints a sandbox capability PAT only for a named user, and asserts the echoed scope', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = SUBJECT;
+  try {
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          { ...summary, audience: 'cloud-agent-next', scope: SANDBOX_USE, token: PAT },
+          { status: 201 }
+        )
+      );
+    const created = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE }),
+      pat,
+      create
+    );
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ token: PAT });
+    expect(fetch).toHaveBeenCalledWith(
+      `${UTS}/account/pats`,
+      expect.objectContaining({
+        body: JSON.stringify({ name: 'Sandbox', scope: SANDBOX_USE }),
+      })
+    );
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('does not forward a sandbox credential whose issuer answer names another scope', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = '*';
+  try {
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json({ ...summary, scope: INFERENCE, token: PAT }, { status: 201 })
+      );
+    const created = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE }),
+      pat,
+      create
+    );
+    expect(created.status).toBe(503);
+    expect(await created.json()).toEqual({ error: 'credentials_unavailable' });
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('keeps an organization bot key on inference whatever the body names', async () => {
+  mockMembershipRole.mockReturnValue('owner');
+  const refused = await manage(request('POST', { name: 'Bot', scope: SANDBOX_USE }), bot, create);
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toEqual({ error: 'credential_access_denied' });
+  expect(fetch).not.toHaveBeenCalled();
 });

@@ -190,7 +190,6 @@ beforeEach(() => {
     ...process.env,
     NEXTAUTH_SECRET: NEXTAUTH_TEST_SECRET,
     PAGES_DEV_UTS_AUTH: '',
-    PAGES_AUTH_ACCEPT: 'sts-only',
   });
   jest.clearAllMocks();
   acceptSts();
@@ -1117,17 +1116,5 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'invalid_code' });
-  });
-
-  test('an unknown acceptance mode refuses every request with 503 before reading the body', async () => {
-    process.env.PAGES_AUTH_ACCEPT = 'dual';
-
-    for (const body of ['not json', { code: await codeFor(), audience: PAGES_DEV, state: STATE }]) {
-      const response = await exchange(body, STS_BEARER);
-      expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
-    }
-    expect(webStsDeployment).not.toHaveBeenCalled();
-    expect(verifyServiceToken).not.toHaveBeenCalled();
   });
 });

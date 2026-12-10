@@ -266,6 +266,16 @@ function update(
   return readWorkspaceSpec(db);
 }
 
+export function patchWorkspaceLabel(db: WorkspaceSpecDatabase, label: string | null): boolean {
+  const record = readWorkspaceSpec(db);
+  if (!isSandboxV1Workspace(record) || record === null || record.desiredState === 'deleted') {
+    return false;
+  }
+  const updated = workspaceSpecPayloadSchema.parse({ ...record.spec, label });
+  update(db, { spec_json: JSON.stringify(updated) });
+  return true;
+}
+
 /** Starts one preparation attempt and returns its journal. */
 export function beginWorkspacePrepare(
   db: WorkspaceSpecDatabase,

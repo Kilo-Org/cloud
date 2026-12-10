@@ -77,7 +77,7 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
         },
       });
       expect(result.type).toBe(
-        outcome === 202
+        outcome === 202 || outcome === 409
           ? 'success'
           : outcome === 503 || outcome === 'exception'
             ? 'retry'
@@ -96,10 +96,35 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     }
   );
 
-  it('does not send an HTTP request with legacy credentials after an STS denial', async () => {
-    const fetch = vi.fn();
+  it('records an inactive attempt separately from an accepted delivery', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    const log = vi.spyOn(logger, 'withFields');
+    const prepared = CallbackTargetSchema.parse(JSON.parse(JSON.stringify(target)));
+    const deliver = async (status: number) =>
+      deliverCallbackJob(prepared, payload, 1, {
+        env: {
+          CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'binding',
+          SECURITY_AUTO_ANALYSIS: {
+            fetch: vi.fn(async (_request: Request) => new Response(null, { status })),
+          },
+        },
+      });
+
+    await expect(deliver(409)).resolves.toEqual({ type: 'success' });
+    await expect(deliver(202)).resolves.toEqual({ type: 'success' });
+
+    const fields = log.mock.calls.map(([logged]) => logged);
+    expect(fields).toContainEqual(
+      expect.objectContaining({ status: 409, outcome: 'inactive_attempt' })
+    );
+    expect(fields).toContainEqual(expect.objectContaining({ status: 202, outcome: 'accepted' }));
+    expect(fields).not.toContainEqual(expect.objectContaining({ resultType: 'failed' }));
+  });
+
+  it('drains a stored legacy target over HTTP without minting after the STS route was retired', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 202 }));
     vi.stubGlobal('fetch', fetch);
-    const mintTokens = vi.fn(async () => ({ status: 'identity_rejected' as const }));
+    const mintTokens = vi.fn();
     await expect(
       deliverCallbackJob(legacy, payload, 1, {
         env: {
@@ -107,9 +132,9 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
           STS: { mintTokens },
         },
       })
-    ).resolves.toEqual({ type: 'retry', delaySeconds: 60 });
-    expect(mintTokens).toHaveBeenCalledOnce();
-    expect(fetch).not.toHaveBeenCalled();
+    ).resolves.toEqual({ type: 'success' });
+    expect(mintTokens).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('does not send a typed target while the sender is dormant', async () => {

@@ -28,6 +28,7 @@ import {
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 
 const START_PATH = '/api/auth/uts/start';
 
@@ -361,5 +362,8 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       },
     });
   }
+  // The one admitted redirect to UTS (the recovery branch included, its location unchanged):
+  // register this request's JA4 for its transaction, fail-open, before the handoff or 303.
+  await registerSignupJa4(request, started.location, setup);
   return succeed(started.location, [started.setCookie, ...expiryCookies]);
 }

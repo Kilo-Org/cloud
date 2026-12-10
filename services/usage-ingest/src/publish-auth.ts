@@ -62,20 +62,11 @@ const PUBLISH_ROUTE_LABELS: Readonly<Record<PublishPath, string>> = {
   '/exa-usage': 'exa_usage_publish',
 };
 
-/**
- * The publish routes' legacy credential shares `Authorization` with their STS bearer, so
- * `authorizePublish` separates the two families before admission and the receiver's
- * mixed-credential guard names a header this Worker never reads. A request carrying it is
- * malformed and earns the receiver's 400, never an admission.
- */
-const NO_SEPARATE_LEGACY_HEADER = 'x-usage-ingest-legacy-credential';
-
 function publishRoute(path: PublishPath): InternalRouteContract {
   return {
     label: PUBLISH_ROUTE_LABELS[path],
     scope: STS_USAGE_PUBLISH.scope,
     workloads: [PUBLISH_WORKLOADS[path]],
-    legacyHeader: NO_SEPARATE_LEGACY_HEADER,
   };
 }
 

@@ -738,6 +738,9 @@ describe('handleMergeRequestCodeReview', () => {
         repoFullName: 'acme/widgets',
         platformProjectId: 123,
         providerRepositoryId: undefined,
+        // The review keeps the source branch; only the session checks out the
+        // merge-request ref.
+        headRef: 'feature/widgets',
         triggerSource: 'webhook',
       })
     );

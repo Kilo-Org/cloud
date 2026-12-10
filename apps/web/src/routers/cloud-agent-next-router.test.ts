@@ -461,8 +461,6 @@ describe('cloudAgentNextRouter.interruptSession', () => {
       },
     ],
   ])('keeps %s on its current server arm with browser issuance on', async (_, auth) => {
-    const before = process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-    process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = 'uts';
     const sessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
     const reply = { success: true, message: 'Interrupted', processesFound: false };
     mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce({
@@ -470,16 +468,10 @@ describe('cloudAgentNextRouter.interruptSession', () => {
     });
     mockInterruptSession.mockResolvedValueOnce(reply);
     const count = mockInterruptSession.mock.calls.length;
-    try {
-      const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User, ...auth });
-      await expect(caller.interruptSession({ sessionId })).resolves.toEqual(reply);
-      expect(mockInterruptSession).toHaveBeenCalledTimes(count + 1);
-      expect(mockInterruptSession).toHaveBeenLastCalledWith(sessionId);
-    } finally {
-      if (before === undefined)
-        delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-      else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = before;
-    }
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User, ...auth });
+    await expect(caller.interruptSession({ sessionId })).resolves.toEqual(reply);
+    expect(mockInterruptSession).toHaveBeenCalledTimes(count + 1);
+    expect(mockInterruptSession).toHaveBeenLastCalledWith(sessionId);
   });
 });
 

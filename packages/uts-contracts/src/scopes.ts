@@ -59,6 +59,12 @@ export type UtsScopeEntry = {
   stepUp: boolean;
   /** Whether a PAT or an org bot key can carry it. */
   patEligible: boolean;
+  /**
+   * Whether an org bot key cannot carry it even though a PAT can. Absent means it can. The
+   * `/v1` sandbox scopes are minted only for a person (`kilo-user.sandbox`): a bot key names an
+   * organization and no user, so it can never satisfy the sandbox ownership contract.
+   */
+  botKeyEligible?: false;
   /** Whether the mint raises a high-severity audit event. */
   privileged: boolean;
   /**
@@ -249,6 +255,8 @@ export const KILO_API_UTS_SCOPES = {
   byokWrite: `${KILO_API_AUDIENCE}:byok.write`,
   codeReviewsRead: `${KILO_API_AUDIENCE}:code-reviews.read`,
   codeReviewsWrite: `${KILO_API_AUDIENCE}:code-reviews.write`,
+  codeReviewsDispatch: `${KILO_API_AUDIENCE}:code-reviews.dispatch`,
+  usageAnalyticsSelfRead: `${KILO_API_AUDIENCE}:usage-analytics.self.read`,
   kiloChatUse: `${KILO_API_AUDIENCE}:kilo-chat.use`,
   /** The model catalog and the caller's preferences: `modelPreferences.get`, `models.*`. */
   modelsRead: `${KILO_API_AUDIENCE}:models.read`,
@@ -443,7 +451,7 @@ function firstPartyScope(
   };
 }
 
-function botCatalogScope(audience: string): UtsScopeEntry {
+function orgBotMintScope(audience: string): UtsScopeEntry {
   return {
     ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
     issuance: 'bot_mint',
@@ -497,14 +505,74 @@ const personalRuntimeControlScope = firstPartyScope('cloud-agent-next', [BFF], {
   lifetimeSeconds: PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
 });
 
+/**
+ * The three `/v1` Sandbox API capabilities. Each is a single scope a personal access token or an
+ * interactive access token can hold, so one credential covers a whole headless workflow without a
+ * multi-scope bundle. `read` observes metadata, `use` runs a sandbox end to end, and `config`
+ * manages environments and profiles; their exact routes live in the Worker's auditable map.
+ */
+export const SANDBOX_V1_SCOPES = {
+  /** Passive observer: metadata, status, changes, audit, chats, events, turns, interactions. */
+  read: 'cloud-agent-next:sandboxes.v1.read',
+  /** The headless workflow: create, files, exec, processes, previews, chats, lifecycle. */
+  use: 'cloud-agent-next:sandboxes.v1.use',
+  /** Environment and profile management, plus the caller's own `/v1/me`. */
+  config: 'cloud-agent-next:sandboxes.v1.config',
+} as const;
+export type SandboxV1Scope = (typeof SANDBOX_V1_SCOPES)[keyof typeof SANDBOX_V1_SCOPES];
+
+export function isSandboxV1Scope(scope: string): scope is SandboxV1Scope {
+  return Object.values<string>(SANDBOX_V1_SCOPES).includes(scope);
+}
+
+/** The parsed `SANDBOX_V1_ENABLED_IDS` list: every principal, or exact user and organization ids. */
+export type SandboxV1Allowlist = {
+  /** `*` admits every caller. */
+  any: boolean;
+  /** Kilo user ids and organization ids. */
+  ids: ReadonlySet<string>;
+};
+
+/** Splits `SANDBOX_V1_ENABLED_IDS`; an absent or empty value admits nobody. */
+export function readSandboxV1Allowlist(value: string | undefined): SandboxV1Allowlist {
+  const ids = (value ?? '')
+    .split(',')
+    .map(id => id.trim())
+    .filter(id => id.length > 0);
+  return { any: ids.includes('*'), ids: new Set(ids.filter(id => id !== '*')) };
+}
+
+/** Whether `userId`, acting personally or for `orgId`, is a named caller. */
+export function sandboxV1AllowlistAdmits(
+  allowlist: SandboxV1Allowlist,
+  userId: string,
+  orgId: string | null
+): boolean {
+  if (allowlist.any) return true;
+  if (allowlist.ids.has(userId)) return true;
+  return orgId !== null && allowlist.ids.has(orgId);
+}
+
+/**
+ * A `/v1` capability: a PAT carries it (so no session and no delegation), any user may hold it,
+ * and an org bot key never does. The two clients that mint a PAT are the CLI and the web BFF.
+ */
+function sandboxV1Scope(_scope: string): UtsScopeEntry {
+  return {
+    ...firstPartyScope('cloud-agent-next', [BFF, CLI], { requiresSession: false }),
+    patEligible: true,
+    botKeyEligible: false,
+  };
+}
+
 function kiloApiSessionScope(...clients: string[]): UtsScopeEntry {
   return firstPartyScope(KILO_API_AUDIENCE, clients, { requiresSession: true });
 }
 
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
-  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_GATEWAY_AUDIENCE),
-  [KILO_API_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
-  [KILO_API_WATCH_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
+  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: orgBotMintScope(KILO_GATEWAY_AUDIENCE),
+  [KILO_API_BENCHMARK_CATALOG_SCOPE]: orgBotMintScope(KILO_API_AUDIENCE),
+  [KILO_API_WATCH_CATALOG_SCOPE]: orgBotMintScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // Only the web BFF mints an organization bot key, and only for the organization its session
   // acts in. UTS no longer reads the organization membership mirror, so the BFF's own effective
@@ -593,6 +661,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.byokWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.codeReviewsRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.codeReviewsWrite]: kiloApiSessionScope(MOBILE),
+  [KILO_API_UTS_SCOPES.codeReviewsDispatch]: orgBotMintScope(KILO_API_AUDIENCE),
+  [KILO_API_UTS_SCOPES.usageAnalyticsSelfRead]: orgBotMintScope(KILO_API_AUDIENCE),
   [KILO_API_UTS_SCOPES.kiloChatUse]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.modelsRead]: kiloApiSessionScope(EXTENSION, MOBILE),
   [KILO_API_UTS_SCOPES.modelPreferencesRead]: kiloApiSessionScope(EXTENSION),
@@ -876,6 +946,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
+  // The `/v1` Sandbox API: one single-scope capability per audience of work, so one PAT or one
+  // interactive token covers a whole headless workflow. No session is named (`requiresSession:
+  // false`), which is what lets a PAT carry them; an org bot key never does (the credential has no
+  // user to own a sandbox). The routes are fixed in the Worker's `SANDBOX_V1_ROUTE_SCOPES`.
+  [SANDBOX_V1_SCOPES.read]: sandboxV1Scope(SANDBOX_V1_SCOPES.read),
+  [SANDBOX_V1_SCOPES.use]: sandboxV1Scope(SANDBOX_V1_SCOPES.use),
+  [SANDBOX_V1_SCOPES.config]: sandboxV1Scope(SANDBOX_V1_SCOPES.config),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

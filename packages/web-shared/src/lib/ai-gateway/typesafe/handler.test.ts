@@ -7,6 +7,8 @@ import { TypeSafeClient, choice, noul, score } from '@typesafe-ai/sdk';
 import type { User } from '@kilocode/db/schema';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { KWF_FACTORY_CONTROL_ACCOUNT_ID, KWF_INTERNAL_BOT_GRANT } from '@kilocode/uts-contracts';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { after, NextRequest, NextResponse } from 'next/server';
 import type * as NextServer from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -112,6 +114,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
+jest.mock('@kilocode/worker-utils/organization-membership', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-membership'),
+  hasEffectiveOrganizationAccess: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/domain-gates'),
   isUserBlacklistedByDomain: jest.fn(),
@@ -765,7 +771,7 @@ describe('handleSystemOneRequest', () => {
     expect(deferredUsageCallbacks()).toHaveLength(0);
   });
 
-  it('accepts both a verified UTS bearer and a legacy bearer', async () => {
+  it('accepts a legacy bearer, a verified user bearer and a payer-bound internal bot', async () => {
     const fixture = await createUtsFixture([]);
     jest.mocked(utsEnvironmentTransport).mockReturnValue({
       status: 'configured',
@@ -803,6 +809,39 @@ describe('handleSystemOneRequest', () => {
     );
     expect(uts.status).toBe(200);
     expect(await uts.json()).toEqual(billedBody);
+
+    const payer = KWF_INTERNAL_BOT_GRANT.organizationId;
+    const subject = KWF_FACTORY_CONTROL_ACCOUNT_ID;
+    const bot = await fixture.token({
+      sub: subject,
+      org: payer,
+      aud: KILO_GATEWAY_AUDIENCE,
+      scope: 'kilo-gateway:inference',
+      env: 'staging',
+      client_id: KWF_INTERNAL_BOT_GRANT.workload,
+      req: KWF_INTERNAL_BOT_GRANT.workload,
+      bot_user: true,
+    });
+    jest.mocked(findUserById).mockResolvedValue({ ...user, id: subject, is_bot: true });
+    jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);
+    const botRequest = makeRequest(requestBody, { Authorization: `Bearer ${bot}` });
+    const botResponse = await handleSystemOneRequest(botRequest);
+    expect(botResponse.status).toBe(200);
+    expect(jest.mocked(isGatewayAccountRateLimited).mock.lastCall?.[1]).toBe(subject);
+    const [billedOrg, billedUser, , source, useOrgPayer] =
+      jest.mocked(getBalanceAndOrgSettings).mock.lastCall ?? [];
+    expect(billedOrg).toBe(payer);
+    expect(billedUser?.id).toBe(subject);
+    expect(source).toBe('usage');
+    expect(useOrgPayer).toBe(false);
+
+    jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(false);
+    mockedFetch.mockClear();
+    expect(
+      (await handleSystemOneRequest(makeRequest(requestBody, { Authorization: `Bearer ${bot}` })))
+        .status
+    ).toBe(403);
+    expect(mockedFetch).not.toHaveBeenCalled();
   });
 
   it('answers a rejected credential with INVALID_TOKEN', async () => {
@@ -892,7 +931,7 @@ describe('handleSystemOneRequest', () => {
   });
 
   it.each([
-    { features: ['org-123'], status: 403 },
+    { features: ['org-123'], status: 404 },
     { features: [], status: 200 },
   ])(
     'rejects a request when the organization disabled OpenRouter, with feature organizations $features',
@@ -910,7 +949,7 @@ describe('handleSystemOneRequest', () => {
       const response = await handleSystemOneRequest(makeRequest());
 
       expect(response.status).toBe(status);
-      if (status === 403) {
+      if (status === 404) {
         await expect(response.json()).resolves.toMatchObject({
           error:
             'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -2209,7 +2248,7 @@ describe('handleSystemOneRequest', () => {
 
         const response = await handleSystemOneRequest(makeRequest());
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error:
             'No eligible provider can serve the selected model. Please enable provider: typesafe-ai, digitalocean',
@@ -2302,7 +2341,7 @@ describe('handleSystemOneRequest', () => {
 
       const response = await handleSystemOneRequest(makeRequest());
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(404);
       await expect(response.json()).resolves.toMatchObject({ error_type: 'provider_not_allowed' });
       expect(mockedFetch).not.toHaveBeenCalled();
       expect(deferredUsageCallbacks()).toHaveLength(0);

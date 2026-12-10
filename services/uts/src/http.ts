@@ -19,6 +19,7 @@ import {
   UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_PAT_LOOKUP_PATH,
+  UTS_SANDBOX_PAT_LOOKUP_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PREVIEW_SESSION_PATH,
   UTS_PREVIEW_SESSION_VERIFY_PATH,
@@ -47,6 +48,7 @@ import {
   UTS_INTROSPECT_PATH,
   UTS_REVOKE_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
+  UTS_SIGNUP_JA4_PATH,
   UTS_TICKETS_PATH,
   UTS_TOKEN_PATH,
   resourceOriginOf,
@@ -81,7 +83,7 @@ import { authorizationServerMetadata } from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import { type HandoffChoice, handleOAuthRequest, oauthService } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
-import { handleBotKeyLookup, handlePatLookup } from './pat/http';
+import { handleBotKeyLookup, handlePatLookup, handleSandboxPatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
@@ -160,6 +162,8 @@ import { prefersHtml } from './http-negotiation';
 import { appOriginOf, escapeHtml, page } from './signin/pages';
 import { signInScript } from './signin/script';
 import { SIGNIN_STYLE_PATH, signInStyle } from './signin/style';
+import { signupJa4Access } from './signin/signup/ja4';
+import { handleSignupJa4Registration } from './signin/signup/ja4-route';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -253,7 +257,14 @@ function botTokenDeps(
         ? {
             status: 'on',
             policies: policies.policies,
-            store: binding.kind === 'ready' ? botTokenAccess(binding.connectionString, ctx) : null,
+            store:
+              binding.kind === 'ready'
+                ? botTokenAccess(
+                    binding.connectionString,
+                    ctx,
+                    mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)
+                  )
+                : null,
           }
         : policies,
     nowSeconds: () => Math.floor(Date.now() / 1000),
@@ -278,7 +289,7 @@ function sandboxRouteDeps(
     sign: mint.signer ?? signerAccess(env, config),
     grants:
       binding.kind === 'ready' && ports !== null
-        ? sandboxGrantAccess(binding.connectionString, ctx, ports)
+        ? sandboxGrantAccess(binding.connectionString, ctx, ports, config.environment)
         : null,
     publish: feedPublisher(env, config, ctx),
     now: () => Date.now(),
@@ -515,6 +526,24 @@ export async function handleRequest(
       touch: patLastUsedTouch(env, ctx),
     });
   }
+  if (pathname === UTS_SANDBOX_PAT_LOOKUP_PATH) {
+    return await handleSandboxPatLookup(request, {
+      environment: config.environment,
+      callers: deployedStsCallers(config, ctx).sandboxPatLookupCallers,
+      lookup: async (hash, target) => {
+        const binding = patStoreBinding(env);
+        if (binding.kind === 'unprovisioned') {
+          return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
+        }
+        return await lookupPatHash(
+          hash,
+          identityStorePatLookup(binding.connectionString, ctx, target),
+          patLookupsInFlight(env)
+        );
+      },
+      touch: patLastUsedTouch(env, ctx),
+    });
+  }
   if (pathname === UTS_BOT_KEY_LOOKUP_PATH) {
     return await handleBotKeyLookup(request, {
       environment: config.environment,
@@ -538,6 +567,15 @@ export async function handleRequest(
     scopes: utsScopeEntry,
     ...deployedStsCallers(config, ctx),
   };
+  if (pathname === UTS_SIGNUP_JA4_PATH) {
+    const binding = identityStoreBinding(env);
+    return await handleSignupJa4Registration(
+      request,
+      config,
+      mint.serviceTokens,
+      binding.kind === 'ready' ? signupJa4Access(binding.connectionString, ctx).register : null
+    );
+  }
   if (pathname === MANAGER_JWKS_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });

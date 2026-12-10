@@ -6,6 +6,7 @@ import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
+import { localWorkloads } from './local-workloads';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
   localGitAssertionJwks,
@@ -15,7 +16,6 @@ import {
   localWebJwk,
   privateFile,
 } from './state';
-import type workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
 const varsSchema = z.record(z.string(), z.unknown());
@@ -34,7 +34,7 @@ const configSchema = z.looseObject({
 });
 
 type LocalWorker = {
-  caller?: keyof typeof workloads;
+  caller?: string;
   profile?: 'dev' | 'local';
   feed?: boolean;
   useDevVars?: true;
@@ -157,7 +157,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'user-data-export': {
     caller: 'user-data-export',
     feed: true,
-    vars: { INTERNAL_CREDENTIAL_ACCEPT: 'sts-only', WEB_INTERNAL_AUTH: 'sts' },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
 };
 
@@ -204,6 +204,8 @@ export function renderLocalWorker(
 ) {
   const local = localWorkers[service];
   if (!local) throw new Error(`No strict local configuration for ${service}`);
+  if (local.caller !== undefined && !Object.hasOwn(localWorkloads, local.caller))
+    throw new Error(`No local workload policy for ${local.caller}`);
   const source =
     service === 'fake-llm'
       ? 'test/e2e/wrangler.fake-llm.jsonc'
@@ -269,6 +271,8 @@ export function renderLocalWorker(
     vars.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL = origin;
   }
   if (service === 'uts') {
+    // Local QA mints `/v1` sandbox PATs through the web BFF; production keeps this unset.
+    vars.SANDBOX_V1_ENABLED_IDS = '*';
     const { d: _private, ...publicKey } = localWebJwk();
     vars.KILO_WEB_CLIENT_JWKS = JSON.stringify({ keys: [publicKey] });
     // The local proof extension's callback. Set after the hosted-URL rewrite, which drops any

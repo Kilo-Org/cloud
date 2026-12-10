@@ -317,7 +317,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       }) as never
     );
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({
       error:
         'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -337,7 +337,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
     const response = await transcribe();
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({
       error: expect.stringContaining('region'),
       error_type: ProxyErrorType.provider_not_allowed,
@@ -491,7 +491,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
         const response = await transcribe();
 
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(404);
         expect(mockedFetch).not.toHaveBeenCalled();
       }
     );

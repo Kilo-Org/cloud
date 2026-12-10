@@ -324,14 +324,13 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     );
   });
 
-  it('withholds and does not seal signing when the allowlist disables the user', async () => {
+  it('withholds and does not seal signing the authorization decision did not grant', async () => {
     const key = Buffer.alloc(32, 7).toString('base64');
     const service = new GitTokenRPCEntrypoint(
       {} as ExecutionContext,
       {
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
-        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
         STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
       } as unknown as CloudflareEnv
     );
@@ -340,14 +339,6 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       token: 'user-token',
       credentialSource: 'github_app',
       gitAuthor: { name: 'octocat', email: '42+octocat@users.noreply.github.com' },
-      gitSigning: {
-        authorizationId: '11111111-1111-4111-8111-111111111111',
-        githubUserId: '42',
-        connectionGeneration: '22222222-2222-4222-8222-222222222222',
-        signingKeyVersion: 3,
-        publicKey: 'ssh-ed25519 AAAA',
-        email: '42+octocat@users.noreply.github.com',
-      },
     });
     const issued = await service.issueGitHubSessionCapability({
       githubRepo: 'acme/repo',

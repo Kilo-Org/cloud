@@ -337,8 +337,7 @@ function validatedBody(path: SecretCrudPath, body: unknown): unknown {
   return parsed.success ? parsed.data : null;
 }
 
-/** Whether this call already durably recorded its dev write/delete attempt. */
-type ServeAuditContext = { devAttempted: boolean };
+type ServeAuditContext = { devAttempted: boolean; ledger: SecretCrudLedger };
 
 /**
  * The Worker-side half of the tamper-evident stream: every dev operation and metadata
@@ -420,7 +419,7 @@ async function auditServeOutcome(
     }
     base.refusalReason = result.status === 'refused' ? result.reason : result.status;
     if (base.requestId !== undefined && base.folder === undefined) {
-      const target = await deps.ledger.target({
+      const target = await auditCtx.ledger.target({
         requestId: base.requestId,
         staffSub: staff.sub,
         now: (deps.now ?? Date.now)(),
@@ -439,7 +438,7 @@ async function auditServeOutcome(
   } else if (result.status !== 'ok') {
     base.refusalReason = result.status;
   }
-  return deps.ledger.recordAudit(base, true);
+  return auditCtx.ledger.recordAudit(base, true);
 }
 
 export async function serveSecretCrud(
@@ -448,7 +447,7 @@ export async function serveSecretCrud(
   staff: StaffIdentity,
   deps: SecretCrudDeps
 ): Promise<SecretCrudResult> {
-  const auditCtx: ServeAuditContext = { devAttempted: false };
+  const auditCtx: ServeAuditContext = { devAttempted: false, ledger: deps.ledger };
   const result = await serveSecretCrudRoutes(path, body, staff, deps, auditCtx);
   const auditRefusal = await auditServeOutcome(path, body, staff, deps, result, auditCtx);
   if (auditRefusal === undefined) return result;
@@ -721,8 +720,9 @@ async function serveSecretCrudRoutes(
         };
       } catch {
         // Every post-claim error settles the row: uncertain outcomes fail, never hang.
+        auditCtx.ledger = deps.freshLedger?.() ?? deps.ledger;
         return settleFailed(
-          { ...settlement, ledger: deps.freshLedger?.() ?? deps.ledger },
+          { ...settlement, ledger: auditCtx.ledger },
           UNAVAILABLE,
           'execution_error'
         );
@@ -757,9 +757,10 @@ async function serveSecretCrudRoutes(
         // it best-effort (bounded) so the approved request is not stranded. Only this
         // attempt can release it, and no Infisical DELETE was ever sent.
         try {
-          await withDeadline(
+          auditCtx.ledger = deps.freshLedger?.() ?? deps.ledger;
+          const released = await withDeadline(
             Promise.resolve(
-              deps.ledger.releaseDeleteClaim({
+              auditCtx.ledger.releaseDeleteClaim({
                 requestId: parsed.data.requestId,
                 requesterSub: staff.sub,
                 attemptId,
@@ -769,6 +770,9 @@ async function serveSecretCrudRoutes(
             now() + 5_000,
             now
           );
+          if (released?.reason === 'not_staff' || released?.reason === 'not_configured') {
+            return refused(released.reason);
+          }
         } catch {
           // Best effort: a stuck claim still expires via the slot window.
         }
@@ -940,8 +944,9 @@ async function serveSecretCrudRoutes(
         if (settled.kind === 'unavailable') return UNAVAILABLE;
         return { status: 'ok', request: settled.request };
       } catch {
+        auditCtx.ledger = deps.freshLedger?.() ?? deps.ledger;
         return settleFailed(
-          { ...settlement, ledger: deps.freshLedger?.() ?? deps.ledger },
+          { ...settlement, ledger: auditCtx.ledger },
           UNAVAILABLE,
           'execution_error'
         );

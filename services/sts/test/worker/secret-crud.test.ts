@@ -1253,6 +1253,8 @@ describe('secret-crud serve flow', () => {
         params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]
       ) => Promise<unknown>;
       markFailed?: SecretCrudDO['markFailed'];
+      releaseDeleteClaim?: SecretCrudDO['releaseDeleteClaim'];
+      target?: SecretCrudDO['target'];
       releaseExecution?: SecretCrudDO['releaseExecution'];
       recordAudit?: SecretCrudDO['recordAudit'];
     }
@@ -2957,6 +2959,66 @@ describe('secret-crud serve flow', () => {
     ).resolves.toMatchObject({ status: 'failed', failureCode: 'execution_error' });
   });
 
+  it.each(['markFailed', 'releaseDeleteClaim'] as const)(
+    'settlement finalization: a frozen ledger refusal from %s is audited',
+    async method => {
+      const d = deps([]);
+      const stub = getSecretCrudStub(env, config);
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+      if (method === 'markFailed') {
+        if (d.client === null) throw new Error('missing CRUD client');
+        d.client.scanForDelete = async () => ({
+          status: 'unreachable',
+          detail: 'scan unavailable',
+        });
+        const poisoned = async () => {
+          throw new Error('poisoned stub');
+        };
+        d.ledger = ledgerWith(stub, {
+          markFailed: poisoned,
+          target: poisoned,
+          recordAudit: poisoned,
+        });
+        d.freshLedger = () =>
+          ledgerWith(stub, {
+            markFailed: params =>
+              runInDurableObject(stub, (_instance, state) =>
+                new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).markFailed(params)
+              ),
+          });
+      } else {
+        let calls = 0;
+        const currentNow = Date.now();
+        d.now = () => (++calls <= 2 ? currentNow : currentNow + 29_000);
+        d.ledger = ledgerWith(stub, {
+          releaseDeleteClaim: params =>
+            runInDurableObject(stub, (_instance, state) =>
+              new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).releaseDeleteClaim(
+                params
+              )
+            ),
+        });
+      }
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'not_configured' });
+      const last = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+          .one()
+      );
+      expect(JSON.parse(last.event)).toMatchObject({
+        type: 'ai.kilo.sts.secret_crud.denied',
+        data: { outcome: 'denied', attributes: { requestId, refusalReason: 'not_configured' } },
+      });
+    }
+  );
+
   it.each([
     { name: 'staff removal', override: { SECRET_CRUD_STAFF: '' } },
     { name: 'CRUD freeze', override: { CRUD_MANAGER_IDENTITY_ID: '' } },
@@ -3344,7 +3406,7 @@ describe('secret-crud serve flow', () => {
         };
         await Reflect.apply(ledger.releaseDeleteClaim, ledger, [params]);
         if (refusal !== null) {
-          for (const method of ['markFailed', 'releaseExecution'] as const) {
+          for (const method of ['markExecuted', 'markFailed', 'releaseExecution'] as const) {
             await expect(Reflect.apply(ledger[method], ledger, [params])).resolves.toEqual({
               ok: false,
               reason: refusal,

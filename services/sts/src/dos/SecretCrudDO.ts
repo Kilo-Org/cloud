@@ -1002,10 +1002,15 @@ export class SecretCrudDO extends DurableObject<Env> {
     now: number;
   }): Promise<CrudDoResult> {
     // The manager already applied the mutation; access changes must not erase its audit.
+    if (params.requesterSub === undefined && this.#crudDisabled()) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const row = this.#get(params.requestId);
     if (row === null) return { ok: false, reason: 'not_found' };
     if (params.requesterSub === undefined) {
       if (row.settlementAuthRequired) return { ok: false, reason: 'not_staff' };
+      const reason = this.#staffRefusal(row.requesterSub);
+      if (reason !== null) return { ok: false, reason };
     } else if (params.requesterSub !== row.requesterSub) {
       return { ok: false, reason: 'not_requester' };
     }

@@ -191,9 +191,51 @@ describe('the deferred sandbox delete', () => {
     vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(pendingJournal());
 
     await expect(deleteSandbox(env, auth, deleting)).resolves.toBeUndefined();
+    expect(deleteWorkspaceSandbox).toHaveBeenCalledExactlyOnceWith({
+      workspaceId,
+      kiloUserId: 'user-1',
+    });
     expect(deleteWorkspaceSandbox.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(deleteWorktreeResources).mock.invocationCallOrder[0] ?? 0
     );
+  });
+
+  it('reads durable intent from the reloaded row, not the loaded handle', async () => {
+    // A first delete: the handle predates the journal, which records the intent during the call.
+    const first = deletingHandle(null);
+    vi.mocked(loadWorkspaceForOwner).mockResolvedValueOnce(intentRow('2026-12-10T00:00:00.000Z'));
+    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(pendingJournal());
+    await expect(deleteSandbox(env, auth, first.handle)).resolves.toBeUndefined();
+
+    // A resumed delete whose stale handle says deleting, but whose reloaded row does not.
+    const resumed = deletingHandle('2026-12-10T00:00:00.000Z');
+    vi.mocked(loadWorkspaceForOwner).mockResolvedValueOnce(intentRow(null));
+    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(pendingJournal());
+    await expect(deleteSandbox(env, auth, resumed.handle)).rejects.toMatchObject({
+      status: 503,
+      code: 'sandbox_deletion_pending',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+  });
+
+  it('answers a retryable refusal when the intent re-read fails', async () => {
+    const { handle: deleting } = deletingHandle('2026-12-10T00:00:00.000Z');
+    vi.mocked(loadWorkspaceForOwner).mockRejectedValueOnce(new Error('Postgres unavailable'));
+    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(pendingJournal());
+
+    await expect(deleteSandbox(env, auth, deleting)).rejects.toMatchObject({
+      status: 503,
+      code: 'sandbox_deletion_pending',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+  });
+
+  it('propagates a journal tenant refusal unchanged', async () => {
+    const { handle: deleting } = deletingHandle(null);
+    const forbidden = new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+    vi.mocked(deleteWorktreeResources).mockRejectedValueOnce(forbidden);
+
+    await expect(deleteSandbox(env, auth, deleting)).rejects.toBe(forbidden);
   });
 
   it('answers a retryable refusal when the pending acceptance is unconfirmed', async () => {

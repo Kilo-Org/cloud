@@ -94,6 +94,9 @@ function memoryStore(): EnkryptVerdictCacheStore {
       values.set(key, typeof value === 'string' ? value : JSON.stringify(value));
       return 'OK';
     },
+    async refresh() {
+      return 0;
+    },
   };
 }
 

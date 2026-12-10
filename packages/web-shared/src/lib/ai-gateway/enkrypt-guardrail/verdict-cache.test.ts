@@ -26,6 +26,7 @@ import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.he
 import {
   ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS,
   ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+  refreshRequestVerdicts,
   rememberRequestVerdict,
   scanRequestWithVerdictCache,
   verdictCacheKey,
@@ -141,6 +142,22 @@ function memoryStore(entries: string[] = []) {
         return 'OK';
       }
     ),
+    refresh: jest.fn(async (keys: string[], options: { ex: number; minRemainingMs: number }) => {
+      let refreshed = 0;
+      for (const key of new Set(keys)) {
+        const entry = values.get(key);
+        if (
+          get(key) !== 'allow' ||
+          !entry ||
+          entry.expiresAt - Date.now() <= options.minRemainingMs
+        ) {
+          continue;
+        }
+        entry.expiresAt = Date.now() + options.ex * 1_000;
+        refreshed += 1;
+      }
+      return refreshed;
+    }),
   } satisfies EnkryptVerdictCacheStore;
 }
 
@@ -864,12 +881,19 @@ describe('scanRequestWithVerdictCache', () => {
     );
   });
 
-  it.each(['allow', 'block'] as const)(
-    'expires a cached %s after seven days without renewing it on hits',
-    async action => {
-      const startedAt = Date.now();
-      const expiresAt = startedAt + 7 * 24 * 60 * 60 * 1_000;
-      const now = jest.spyOn(Date, 'now').mockReturnValue(startedAt);
+  describe('cached verdict lifetime', () => {
+    const day = 24 * 60 * 60 * 1_000;
+    let at: number;
+    let now: jest.SpyInstance<number, []>;
+
+    beforeEach(() => {
+      at = Date.now();
+      now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    });
+
+    afterEach(() => now.mockRestore());
+
+    async function cached(action: 'allow' | 'block') {
       const store = memoryStore();
       await remember(
         await scanRequestWithVerdictCache(
@@ -878,24 +902,152 @@ describe('scanRequestWithVerdictCache', () => {
         ),
         store
       );
-      now.mockReturnValue(expiresAt - 1);
-      const hitDependencies = deps(store);
-
-      const hit = await scanConversation(makeRequest(single), hitDependencies);
-
-      expect(hit.verdict.action).toBe(action);
-      expect(hit.cacheEntries).toEqual([]);
-      expect(hitDependencies.fetch).not.toHaveBeenCalled();
-      expect(store.set).toHaveBeenCalledTimes(1);
-      now.mockReturnValue(expiresAt);
-      const expiredDependencies = deps(store);
-
-      const expired = await scanConversation(makeRequest(single), expiredDependencies);
-
-      expect(scannedTexts(expiredDependencies)).toEqual([render(single)]);
-      expect(expired.report?.verdict_cache).toBe('miss');
+      return store;
     }
-  );
+
+    /** Scans `single` at `time`, renewing the cached verdicts it finds as the gateway does. */
+    async function scanAt(store: ReturnType<typeof memoryStore>, time: number) {
+      at = time;
+      const refreshes: Promise<void>[] = [];
+      const dependencies = deps(store);
+      const result = await scanConversation(makeRequest(single), {
+        ...dependencies,
+        onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
+      });
+      await Promise.all(refreshes);
+      return { dependencies, result };
+    }
+
+    it('keeps a cached allow for 24 hours after its last use', async () => {
+      const store = await cached('allow');
+
+      // Each hit shortly before expiry renews the allow, well past seven days in total. A hit in
+      // the last ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS would not renew it.
+      let lastUse = at;
+      for (let hits = 0; hits < 8; hits += 1) {
+        const { dependencies, result } = await scanAt(store, lastUse + day - 10 * 60 * 1_000);
+        expect(result.verdict.action).toBe('allow');
+        expect(result.cacheEntries).toEqual([]);
+        expect(dependencies.fetch).not.toHaveBeenCalled();
+        lastUse = at;
+      }
+      expect(store.set).toHaveBeenCalledTimes(1);
+
+      const { dependencies, result } = await scanAt(store, lastUse + day);
+
+      expect(scannedTexts(dependencies)).toEqual([render(single)]);
+      expect(result.report?.verdict_cache).toBe('miss');
+    });
+
+    it('expires a cached block 24 hours after its scan, however often it is hit', async () => {
+      const scannedAt = at;
+      const store = await cached('block');
+
+      for (const time of [scannedAt + 1_000, scannedAt + day / 2, scannedAt + day - 1]) {
+        const { dependencies, result } = await scanAt(store, time);
+        expect(result.verdict.action).toBe('block');
+        expect(dependencies.fetch).not.toHaveBeenCalled();
+      }
+      expect(store.refresh).not.toHaveBeenCalled();
+
+      const { dependencies, result } = await scanAt(store, scannedAt + day);
+
+      expect(scannedTexts(dependencies)).toEqual([render(single)]);
+      expect(result.report?.verdict_cache).toBe('miss');
+    });
+  });
+
+  it('does not renew the short-lived allow of a failed scan on hits', async () => {
+    let at = Date.now();
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => at);
+    const store = memoryStore();
+    await remember(
+      [
+        await scanConversation(
+          makeRequest(single),
+          deps(store, () => new Response('unavailable', { status: 503 }))
+        ),
+      ],
+      store
+    );
+    at += 1_000;
+    const hit = deps(store);
+
+    await scanConversation(makeRequest(single), {
+      ...hit,
+      onCacheHits: keys => void refreshRequestVerdicts(keys, store),
+    });
+    await Promise.resolve();
+
+    expect(hit.fetch).not.toHaveBeenCalled();
+    expect(store.refresh).toHaveBeenCalledWith(keysFor(single), {
+      ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+      minRemainingMs: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS * 1_000,
+    });
+    at += ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS * 1_000;
+    const rescan = deps(store);
+
+    await scanConversation(makeRequest(single), rescan);
+
+    expect(scannedTexts(rescan)).toEqual([render(single)]);
+    now.mockRestore();
+  });
+
+  it('reports every cached allow the lookups found once, before any call', async () => {
+    const singleSystem = system.slice(0, 1);
+    const cachedKeys = [
+      toolKey(tools[0]!),
+      ...keysFor(singleSystem, {}, 'system'),
+      keysFor(conversation)[0]!,
+    ];
+    const store = memoryStore(cachedKeys);
+    const dependencies = deps(store);
+    const reported: string[][] = [];
+    jest.mocked(dependencies.fetch).mockImplementation(async () => {
+      expect(reported).toHaveLength(1);
+      return enkryptResponse({ injection_attack: 0 });
+    });
+
+    await scanRequestWithVerdictCache(
+      makeRequest([...conversation, conversation[0]!], {}, { tools, system: singleSystem }),
+      { ...dependencies, onCacheHits: keys => reported.push(keys) }
+    );
+
+    expect(dependencies.fetch).toHaveBeenCalled();
+    expect(reported).toHaveLength(1);
+    expect(sorted(reported[0]!)).toEqual(sorted(cachedKeys));
+  });
+
+  it('does not report a cached block for renewal', async () => {
+    const [allowKey, blockKey] = keysFor(conversation.slice(0, 2));
+    const store = memoryStore([allowKey!]);
+    await rememberRequestVerdict(
+      {
+        key: blockKey!,
+        verdict: { action: 'block', detectors: ['injection_attack'] },
+        ttlSeconds: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+      },
+      store
+    );
+    const onCacheHits = jest.fn();
+
+    const result = await scanConversation(makeRequest(conversation.slice(0, 2)), {
+      ...deps(store),
+      onCacheHits,
+    });
+
+    expect(result.verdict.action).toBe('block');
+    expect(onCacheHits).toHaveBeenCalledWith([allowKey]);
+  });
+
+  it('reports no cached verdicts when the lookups found none or there is no store', async () => {
+    const onCacheHits = jest.fn();
+
+    await scanConversation(makeRequest(single), { ...deps(memoryStore()), onCacheHits });
+    await scanConversation(makeRequest(single), { ...deps(null), onCacheHits });
+
+    expect(onCacheHits).not.toHaveBeenCalled();
+  });
 
   it.each<[string, Partial<EnkryptGuardrailRequest>]>([
     ['another organization', { organizationId: '00000000-0000-4000-8000-000000000003' }],
@@ -993,7 +1145,7 @@ describe('scanRequestWithVerdictCache', () => {
     const clean = await scanConversation(makeRequest(single), deps(memoryStore()));
 
     expect(failed.cacheEntries.map(entry => entry.ttlSeconds)).toEqual([300]);
-    expect(clean.cacheEntries.map(entry => entry.ttlSeconds)).toEqual([604_800]);
+    expect(clean.cacheEntries.map(entry => entry.ttlSeconds)).toEqual([86_400]);
   });
 
   describe('log-only scans', () => {
@@ -3616,13 +3768,13 @@ describe('rememberRequestVerdict', () => {
     });
   });
 
-  it('stores the allow of a genuine scan for 7 days only if absent', async () => {
+  it('stores the allow of a genuine scan for 24 hours only if absent', async () => {
     const store = memoryStore();
     const clean = await scanConversation(makeRequest(single), deps(store));
 
     for (const entry of clean.cacheEntries) {
       await expect(rememberRequestVerdict(entry, store)).resolves.toBe('written');
-      expect(store.set).toHaveBeenLastCalledWith(entry.key, 'allow', { ex: 604_800, nx: true });
+      expect(store.set).toHaveBeenLastCalledWith(entry.key, 'allow', { ex: 86_400, nx: true });
     }
     expect(clean.cacheEntries).toHaveLength(1);
   });
@@ -3724,6 +3876,37 @@ describe('rememberRequestVerdict', () => {
     expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
       '[enkrypt-guardrail] verdict cache write failed',
       { error: 'unreachable' }
+    );
+  });
+});
+
+describe('refreshRequestVerdicts', () => {
+  it('renews only allows with more than a failed scan allow left', async () => {
+    const store = memoryStore();
+    await rememberRequestVerdict(allowed(['genuine'])[0]!, store);
+    await rememberRequestVerdict(allowedBriefly(['failed'])[0]!, store);
+    await rememberRequestVerdict(
+      {
+        key: 'blocked',
+        verdict: { action: 'block', detectors: ['injection_attack'] },
+        ttlSeconds: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+      },
+      store
+    );
+
+    await refreshRequestVerdicts(['genuine', 'failed', 'blocked', 'missing'], store);
+
+    await expect(store.refresh.mock.results[0]?.value).resolves.toBe(1);
+  });
+
+  it('logs and swallows a refresh failure', async () => {
+    const store = memoryStore();
+    store.refresh.mockRejectedValue(new Error('unreachable'));
+
+    await expect(refreshRequestVerdicts(['a', 'b'], store)).resolves.toBeUndefined();
+    expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+      '[enkrypt-guardrail] verdict cache refresh failed',
+      { keys: 2, error: 'unreachable' }
     );
   });
 });

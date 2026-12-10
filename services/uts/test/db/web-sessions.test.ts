@@ -1547,6 +1547,7 @@ describe('end, end-all and device revoke', () => {
       feedEntries: [expect.objectContaining({ kind: 'session', id: sessionId })],
     });
     expect(await sessions.end(handleInput(token()))).toEqual({ outcome: 'invalid_session' });
+    expect(await sessions.endAll(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
     expect((await sessionRow(other)).status).toBe('active');
     const subject = await owner.query(
       `SELECT count(*)::int AS count FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1`,

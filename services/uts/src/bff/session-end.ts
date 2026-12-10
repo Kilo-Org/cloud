@@ -28,6 +28,9 @@ const endedAt = {
 
 type RevokeReason = NonNullable<typeof browserSessions.$inferSelect.revokeReason>;
 
+// The stored reason distinguishes an end-all retry from a single-session sign-out.
+const endAllReason = 'session_ended';
+
 async function auditEnd(
   tx: UtsDb,
   environment: string,
@@ -91,11 +94,12 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
   if (sessionLive && accountActive) {
     const rows = await tx
       .update(browserSessions)
-      .set(endedAt)
+      .set({ ...endedAt, revokeReason: endAllReason })
       .where(
         and(eq(browserSessions.accountId, named.accountId), eq(browserSessions.status, 'active'))
       )
       .returning({ id: browserSessions.id });
+    if (rows.length === 0) return { outcome: 'invalid_session' };
     await auditEnd(tx, input.environment, named, 'all_browser_sessions', rows.length, true);
     return {
       outcome: 'ended',
@@ -108,16 +112,23 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
     };
   }
   if (sessionLive && accountHeld) return { outcome: 'temporarily_unavailable' };
-  if (named.status !== 'revoked') return { outcome: 'invalid_session' };
+  if (named.revokeReason !== endAllReason || named.revokedAt === null)
+    return { outcome: 'invalid_session' };
   const rows = await tx
     .select({ id: browserSessions.id })
     .from(revocations)
-    .innerJoin(browserSessions, sql`${browserSessions.id} = ${revocations.subjectId}::uuid`)
+    .innerJoin(
+      browserSessions,
+      sql`${browserSessions.id} = CASE
+        WHEN ${revocations.kind} = 'session' AND ${revocations.subjectId} ~ ${UUID_TEXT}
+        THEN ${revocations.subjectId}::uuid END`
+    )
     .where(
       and(
         eq(revocations.kind, 'session'),
-        sql`${revocations.revokedAt} = ${named.revokedAt}::timestamptz`,
-        eq(browserSessions.accountId, named.accountId)
+        eq(revocations.revokedAt, named.revokedAt),
+        eq(browserSessions.accountId, named.accountId),
+        eq(browserSessions.revokeReason, endAllReason)
       )
     );
   return {

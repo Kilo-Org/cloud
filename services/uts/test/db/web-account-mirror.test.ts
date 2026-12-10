@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { WebMirrorImportRequestSchema, type WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
+import { openBrowserSession } from '../../src/signin/identity-settlement';
 import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { registerPasskey } from '../../src/signin/passkey/store';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
@@ -502,7 +503,7 @@ it('unblocks and removes the last passkey in one snapshot, landing in credential
   ).toBe(0);
 });
 
-it('applies a blocked status and a changed mailbox from the same snapshot', async () => {
+it('settles a mailbox move through the subject operation before mirroring the new snapshot', async () => {
   const first = account();
   const subject = first.app_user_id;
   const primary_email = `moved-${first.primary_email}`;
@@ -522,6 +523,36 @@ it('applies a blocked status and a changed mailbox from the same snapshot', asyn
   };
 
   expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  const session = await openBrowserSession(
+    createUtsDb(owner),
+    {
+      environment: caller.environment,
+      network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+      sessionTokenHash: randomBytes(32),
+    },
+    subject,
+    'email_code',
+    {}
+  );
+  const key = await insertBotKey(owner, subject, session.id);
+  expect(await write(changed)).toEqual({ outcome: 'unavailable' });
+  const before = await owner.query('SELECT status, primary_email FROM uts.accounts WHERE id = $1', [
+    subject,
+  ]);
+  expect(before.rows).toEqual([{ status: 'active', primary_email: first.primary_email }]);
+  expect(
+    await authority.syncPrimaryEmail({
+      ...caller,
+      subject,
+      primaryEmail: primary_email,
+      sourceVersion: changed.source_version,
+      operationId: randomUUID(),
+      actor: 'system:web',
+    })
+  ).toMatchObject({ outcome: 'applied' });
+  expect(
+    (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key])).rows
+  ).toEqual([{ status: 'flagged' }]);
   expect(await write(changed)).toMatchObject({ outcome: 'imported' });
   const { rows } = await owner.query('select status, primary_email from uts.accounts where id=$1', [
     subject,

@@ -36,7 +36,6 @@ import {
   type UnmirroredWorkos,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
-import { syncPrimaryEmail } from './mailbox-sync';
 import { rejectAuthorityEffect } from './held-effects';
 import { readWebInvalidationFloor } from './web-invalidation-floor';
 import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
@@ -502,6 +501,8 @@ export async function reconcileWebAccount(
     (account?.emailVersion === version && account.primaryEmail !== email)
   )
     return conflict;
+  // Only the mailbox subject operation can revoke credentials derived from the old mailbox.
+  if (account && account.primaryEmail !== email) return { outcome: 'unavailable' };
   // A block applies at once. An unblock is deferred until after the credential removals
   // below: when a removal lands the account in credential recovery, no unblocked_account
   // row is ever written beside the recovery block in the same transaction (both would
@@ -617,43 +618,6 @@ export async function reconcileWebAccount(
       sql`, `
     )}
   `);
-  const auditImport = (recoveryRequired: boolean) =>
-    writeAuditEvent(tx, {
-      environment,
-      accountId: subject,
-      type: 'ai.kilo.uts.account.imported',
-      actor: { kind: 'workload', id: 'web' },
-      classUid: 3001,
-      activityId: 1,
-      outcome: 'success',
-      attributes: {
-        status: recoveryRequired ? 'blocked' : request.status,
-        identities: identities.length,
-        passkeys: passkeys.length,
-        sourceVersion,
-        ...(recoveryRequired ? { recoveryRequired } : {}),
-      },
-    });
-  if (account && account.primaryEmail !== email) {
-    // The hold drain delivers its own mailbox operation. A conflicting snapshot retries until then.
-    const result = await syncPrimaryEmail(
-      tx,
-      {
-        ...operation,
-        operationId: randomUUID(),
-        primaryEmail: email,
-        source: 'mirror',
-      },
-      ssoRequired,
-      authority.unmirrored
-    );
-    if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
-    if (result.outcome === 'refused') {
-      await auditImport(true);
-      await mark(result.feedEntries);
-      return { ...refuse('credential_recovery_required'), feedEntries: result.feedEntries };
-    }
-  }
   if (account) {
     await tx
       .update(a)
@@ -714,7 +678,22 @@ export async function reconcileWebAccount(
     if (result.outcome === 'retry_later') rejectAuthorityEffect('40001');
     if (result.outcome === 'refused') return conflict;
   }
-  await auditImport(recovery);
+  await writeAuditEvent(tx, {
+    environment,
+    accountId: subject,
+    type: 'ai.kilo.uts.account.imported',
+    actor: { kind: 'workload', id: 'web' },
+    classUid: 3001,
+    activityId: 1,
+    outcome: 'success',
+    attributes: {
+      status: recovery ? 'blocked' : request.status,
+      identities: identities.length,
+      passkeys: passkeys.length,
+      sourceVersion,
+      ...(recovery ? { recoveryRequired: true } : {}),
+    },
+  });
   if (recovery) {
     const feedEntries = await feedEntriesOfTransaction(tx);
     await mark(feedEntries);

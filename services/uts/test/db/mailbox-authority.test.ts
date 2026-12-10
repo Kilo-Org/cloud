@@ -489,6 +489,18 @@ it.each([true, false])(
           )
         ).rows
       ).toEqual([{ status: 'blocked', credential_recovery_required: true }]);
+      expect(
+        (
+          await owner.query(
+            `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
+             WHERE account_id = $1 AND event_type = 'ai.kilo.uts.primary_email.sessions_revoked'
+               AND event #>> '{data,attributes,operationId}' = $2`,
+            [subject, protectedMove.operationId]
+          )
+        ).rows
+      ).toEqual([
+        { attributes: { operationId: protectedMove.operationId, recoveryRequired: true } },
+      ]);
     }
   }
 );

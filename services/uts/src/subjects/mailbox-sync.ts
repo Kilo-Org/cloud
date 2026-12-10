@@ -54,16 +54,8 @@ const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'scim_mailbox_move'` };
 
 type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
-type MailboxSyncInput = EmailSyncInput & { source: 'subject-operation' | 'mirror' };
 
-const noDerivedRevocations = {
-  revokedEmailPats: 0,
-  flaggedEmailBotKeys: 0,
-  endedWorkflowGrants: 0,
-};
-
-async function revokeMailboxAccess(tx: UtsDb, input: MailboxSyncInput) {
-  const { subject, environment } = input;
+async function revokeMailboxAccess(tx: UtsDb, subject: string, environment: string) {
   const b = browserSessions;
   const browser = await tx
     .update(b)
@@ -115,18 +107,13 @@ async function revokeMailboxAccess(tx: UtsDb, input: MailboxSyncInput) {
   const auth = await tx
     .delete(ac)
     .where(and(eq(ac.accountId, subject), eq(ac.status, 'issued'), sql`${ac.amr} && ${emailAmr}`));
-  // The mirror importer cannot read gate-pass provenance or update workflow grants.
-  const derived =
-    input.source === 'subject-operation'
-      ? await revokeDerivedEmailAccess(tx, subject, environment)
-      : noDerivedRevocations;
   return {
     endedEmailSessions: browser.rowCount,
     endedEmailDeviceGrants,
     endedEmailThirdPartyFamilies,
     deniedEmailDeviceCodes: codes.rowCount,
     removedEmailAuthorizationCodes: auth.rowCount,
-    ...derived,
+    ...(await revokeDerivedEmailAccess(tx, subject, environment)),
   };
 }
 
@@ -191,7 +178,7 @@ function auditEmail(
 
 async function settleEmailRemoval(
   tx: UtsDb,
-  input: MailboxSyncInput,
+  input: EmailSyncInput,
   ssoRequired: boolean,
   unmirrored: UnmirroredWorkos
 ) {
@@ -199,25 +186,14 @@ async function settleEmailRemoval(
   const recoveryRequired = !(
     await remainingMethods(tx, subject, primaryEmail, ssoRequired, unmirrored)
   ).usable;
-  let counts = {
-    endedEmailSessions: 0 as number | null,
-    endedEmailDeviceGrants: 0,
-    endedEmailThirdPartyFamilies: 0,
-    deniedEmailDeviceCodes: 0 as number | null,
-    removedEmailAuthorizationCodes: 0 as number | null,
-    ...noDerivedRevocations,
-  };
-  if (recoveryRequired)
+  let counts;
+  if (recoveryRequired) {
     await containCredentialRecovery(tx, subject, 'scim_mailbox_move', input.environment);
-  else counts = await revokeMailboxAccess(tx, input);
+  } else {
+    counts = await revokeMailboxAccess(tx, subject, input.environment);
+  }
   const feedEntries = await feedEntriesOfTransaction(tx);
-  await auditEmail(
-    tx,
-    input,
-    'primary_email.sessions_revoked',
-    { ...counts, recoveryRequired },
-    true
-  );
+  await auditEmail(tx, input, 'primary_email.sessions_revoked', { ...counts, recoveryRequired }, true);
   return { feedEntries, recoveryRequired };
 }
 
@@ -246,7 +222,7 @@ function settledMailbox(
 
 export async function syncPrimaryEmail(
   tx: UtsDb,
-  request: MailboxSyncInput,
+  request: EmailSyncInput,
   ssoRequired = false,
   unmirrored: UnmirroredWorkos = new Map()
 ): Promise<SyncRow> {
@@ -366,7 +342,7 @@ export async function syncPrimaryEmail(
 
 async function syncMailboxRows(
   tx: UtsDb,
-  input: MailboxSyncInput,
+  input: EmailSyncInput,
   unconfirmed: boolean,
   ssoRequired: boolean,
   unmirrored: UnmirroredWorkos

@@ -221,7 +221,7 @@ export const BrowserSessionEndSchema = z.strictObject({
   session_id: LowercaseUuid.optional(),
 });
 
-/** `end-all` (200): how many browser sessions this call ended; 0 for a repeat or a dead handle. */
+/** `end-all` (200): how many browser sessions this call ended; 0 only for a repeat. */
 export const BrowserSessionEndAllSchema = z.strictObject({
   status: z.literal('ended'),
   ended: z.number().int().nonnegative(),

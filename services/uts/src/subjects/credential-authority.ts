@@ -212,7 +212,7 @@ export async function containCredentialRecovery(
   environment: string,
   feedMode: FeedMode = 'credential'
 ) {
-  await revokeEverything(tx, subject, reason, 70, { environment }, feedMode);
+  await revokeEverything(tx, subject, reason, 70, { environment, auditPats: true }, feedMode);
   await tx
     .update(accounts)
     .set({

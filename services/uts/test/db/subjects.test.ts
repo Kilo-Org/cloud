@@ -28,8 +28,10 @@ import { identityStoreThirdParty } from '../../src/third-party/store';
 import {
   TestDatabase,
   insertAccount,
+  insertBotKey,
   insertBrowserSession,
   insertGatePass,
+  proofOf,
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
@@ -1243,7 +1245,7 @@ describe('credential removal authority', () => {
           grantId,
           clientId: 'kilo-cli',
           tokenHash,
-          proof: { jkt, jti: randomUUID() },
+          proof: proofOf(jkt),
           scopes: null,
           resources: null,
         });
@@ -1377,6 +1379,41 @@ describe('credential removal authority', () => {
       ).rows
     ).toEqual([]);
   });
+
+  it.each([true, false])(
+    'flags bot keys when credential removal retains another OAuth method: %s',
+    async keepMethod => {
+      const method = identity('google');
+      const request = importRequest({
+        verified_identities: [
+          imported(method),
+          ...(keepMethod ? [imported(identity('github'))] : []),
+        ],
+      });
+      const subject = request.app_user_id;
+      expect(await importAccount(request)).toMatchObject({ outcome: 'imported' });
+      const key = await insertBotKey(owner, subject);
+
+      expect(await removal(subject, method, 1)).toMatchObject(
+        keepMethod
+          ? { outcome: 'applied' }
+          : { outcome: 'refused', error: 'credential_recovery_required' }
+      );
+      expect(
+        (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key])).rows
+      ).toEqual([{ status: 'flagged' }]);
+      expect(
+        (
+          await owner.query(
+            `SELECT event #>> '{data,attributes,reason}' AS reason FROM uts.audit_events
+             WHERE account_id = $1 AND event_type = 'ai.kilo.uts.bot_key.flagged'
+               AND event #>> '{data,attributes,botKeyId}' = $2`,
+            [subject, key]
+          )
+        ).rows
+      ).toEqual([{ reason: 'credential_change' }]);
+    }
+  );
 });
 
 describe('uts.import_account', () => {
@@ -1752,6 +1789,22 @@ describe('uts.apply_subject_operation', () => {
     await expect(
       operation('end-device-sessions', accountId, 'staff_signout', 5)
     ).rejects.toMatchObject({ sqlState: '22023' });
+  });
+
+  it('ends an approved first-party device code even when there are no grants to end', async () => {
+    const subject = await insertAccount(owner);
+    const approved = await approvedDeviceCode(subject);
+    const bystander = await approvedDeviceCode(await insertAccount(owner));
+
+    expect(await operation('end-device-sessions', subject, 'apple_consent_revoked', 1)).toEqual({
+      outcome: 'applied',
+      feedEntries: [],
+    });
+    expect((await deviceExchange(approved)).outcome).toBe('access_denied');
+    expect((await deviceExchange(bystander)).outcome).toBe('issued');
+    expect(
+      (await operation('end-device-sessions', subject, 'apple_consent_revoked', 2)).outcome
+    ).toBe('already_applied');
   });
 
   it("ends a user's browser sessions for their own sign out everywhere, and no other reason", async () => {
@@ -2165,7 +2218,7 @@ function deviceExchange(code: string) {
     clientId: 'kilo-cli',
     firstParty: {
       clientClass: 'desktop',
-      proof: { jkt: randomBytes(32), jti: randomUUID() },
+      proof: proofOf(randomBytes(32)),
       grantId: randomUUID(),
       device,
     },
@@ -2205,7 +2258,7 @@ async function freshCode(accountId: string) {
       codeChallenge: challenge,
       binding: {
         kind: 'first_party',
-        proof: { jkt, jti: randomUUID() },
+        proof: proofOf(jkt),
         clientClass: 'desktop',
         device,
       },
@@ -2381,7 +2434,7 @@ describe('round-2 review fixes', () => {
             codeChallenge: challenge,
             binding: {
               kind: 'first_party',
-              proof: { jkt, jti: randomUUID() },
+              proof: proofOf(jkt),
               clientClass: 'desktop',
               device,
             },
@@ -2422,7 +2475,7 @@ describe('round-2 review fixes', () => {
         codeChallenge: racedChallenge,
         binding: {
           kind: 'first_party',
-          proof: { jkt: racedJkt, jti: randomUUID() },
+          proof: proofOf(racedJkt),
           clientClass: 'desktop',
           device,
         },

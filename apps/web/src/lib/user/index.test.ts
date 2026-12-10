@@ -2370,6 +2370,39 @@ describe('User', () => {
       });
     });
 
+    it('links an SSO sign-in whose email differs from the stored address only in case', async () => {
+      const existingUser = await insertTestUser({ google_user_email: 'sso-case@example.com' });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: existingUser.id,
+        provider: 'workos',
+        provider_account_id: 'directory_user_sso_case',
+        email: existingUser.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: 'SSO-Case@Example.com',
+          google_user_name: 'SSO Case',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'prof_sso_case',
+        },
+        undefined,
+        true
+      );
+
+      expect(result).toMatchObject({ success: true, isNew: false, user: { id: existingUser.id } });
+      const providers = await db.query.user_auth_provider.findMany({
+        where: eq(user_auth_provider.kilo_user_id, existingUser.id),
+      });
+      expect(providers).toEqual([
+        expect.objectContaining({ provider: 'workos', provider_account_id: 'prof_sso_case' }),
+      ]);
+    });
+
     it('names the sign-in methods an SSO link replaced', async () => {
       const existingUser = await insertTestUser({ google_user_email: 'sso-replace@example.com' });
       const providerRow = (provider: AuthProviderId, providerAccountId: string) => ({

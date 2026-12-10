@@ -19,6 +19,10 @@ import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-
 import { createCloudAgentNextClient, type CreateWorktreeChatOutput } from './cloud-agent-client';
 import { readCloudAgentErrorCode } from './cloud-agent-error';
 import { mintWorkspaceBrowserAdmission } from './workspace-browser-admission';
+import {
+  findManifestWorkspaceForCloudAgentSession,
+  findManifestWorkspaceForSession,
+} from '@/lib/cloud-agent/worktree-session-manifest';
 
 /** The current browser session a UTS-scoped create mints its exact admission from. */
 type WorktreeChatBrowser = Pick<
@@ -122,34 +126,68 @@ export async function createWorktreeChat({
       )
     : isNull(cli_sessions_v2.organization_id);
 
-  const [source] = await db
-    .select({
-      kiloSessionId: cli_sessions_v2.session_id,
-      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-    })
-    .from(cli_sessions_v2)
-    .leftJoin(
-      organization_memberships,
-      organizationMembershipJoinCondition({
-        kiloUserId: user.id,
-        organizationIdColumn: cli_sessions_v2.organization_id,
+  // The workspace manifest names the source chat and its workspace without the retired row. A
+  // chat that is not in any manifest of this scope falls back to the legacy row below.
+  const scope = { userId: user.id, organizationId: organizationId ?? null };
+  let source:
+    | { kiloSessionId: string; cloudAgentSessionId: string | null; worktreeId: string | null }
+    | undefined;
+
+  if (sourceKiloSessionId !== undefined) {
+    const placement = await findManifestWorkspaceForSession(db, scope, sourceKiloSessionId);
+    if (placement !== null) {
+      source = {
+        kiloSessionId: sourceKiloSessionId,
+        cloudAgentSessionId: placement.cloudAgentSessionId,
+        worktreeId: placement.worktreeId,
+      };
+    }
+  } else if (cloudAgentSessionId !== undefined) {
+    const placement = await findManifestWorkspaceForCloudAgentSession(
+      db,
+      scope,
+      cloudAgentSessionId
+    );
+    if (placement !== null) {
+      source = {
+        kiloSessionId: placement.sessionId,
+        cloudAgentSessionId,
+        worktreeId: placement.worktreeId,
+      };
+    }
+  }
+
+  if (source === undefined) {
+    const [row] = await db
+      .select({
+        kiloSessionId: cli_sessions_v2.session_id,
+        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+        worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
       })
-    )
-    .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
-    .where(
-      and(
-        sourceKiloSessionId === undefined
-          ? undefined
-          : eq(cli_sessions_v2.session_id, sourceKiloSessionId),
-        cloudAgentSessionId === undefined
-          ? undefined
-          : eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
-        eq(cli_sessions_v2.kilo_user_id, user.id),
-        organizationCondition
+      .from(cli_sessions_v2)
+      .leftJoin(
+        organization_memberships,
+        organizationMembershipJoinCondition({
+          kiloUserId: user.id,
+          organizationIdColumn: cli_sessions_v2.organization_id,
+        })
       )
-    )
-    .limit(1);
+      .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
+      .where(
+        and(
+          sourceKiloSessionId === undefined
+            ? undefined
+            : eq(cli_sessions_v2.session_id, sourceKiloSessionId),
+          cloudAgentSessionId === undefined
+            ? undefined
+            : eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
+          eq(cli_sessions_v2.kilo_user_id, user.id),
+          organizationCondition
+        )
+      )
+      .limit(1);
+    source = row;
+  }
 
   if (!source) {
     throw new TRPCError({

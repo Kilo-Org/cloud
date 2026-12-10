@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { S3ServiceException } from '@aws-sdk/client-s3';
 import type * as WebhookEventObjects from '@/lib/r2/webhook-events';
 import type * as UtilsServer from '@kilocode/web-shared/lib/utils.server';
 
@@ -9,6 +10,7 @@ const mockAfter = jest.fn((callback: () => unknown) => {
 const mockCaptureException = jest.fn();
 const mockWebhookEventsBucketName = jest.fn((): string | undefined => undefined);
 const mockPutWebhookEventObject = jest.fn(async (_key: string, _body: string) => {});
+const mockLog = jest.fn();
 const mockWarn = jest.fn();
 const mockError = jest.fn();
 
@@ -21,6 +23,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual<typeof UtilsServer>('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: (...args: unknown[]) => mockLog(...args),
   warnExceptInTest: (...args: unknown[]) => mockWarn(...args),
   errorExceptInTest: (...args: unknown[]) => mockError(...args),
 }));
@@ -61,6 +64,7 @@ beforeEach(() => {
   mockAfterCallbacks.length = 0;
   mockAfter.mockClear();
   mockCaptureException.mockClear();
+  mockLog.mockClear();
   mockWarn.mockClear();
   mockError.mockClear();
   mockWebhookEventsBucketName.mockReset().mockReturnValue('webhook-events-test');
@@ -74,6 +78,10 @@ async function findEventBySignature(signature: string) {
     .where(eq(webhook_events_v2.event_signature, signature));
   if (!event) throw new Error(`webhook_events_v2 row ${signature} not found`);
   return event;
+}
+
+function loggedLines(mock: jest.Mock) {
+  return mock.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
 }
 
 function eventInput(userId: string, eventSignature: string) {
@@ -127,6 +135,27 @@ describe('logWebhookEvent R2 storage', () => {
       `${result.event.createdAt.slice(0, 10).replaceAll('-', '/')}/${result.event.id}.json`
     );
     expect(JSON.parse(body ?? '')).toEqual({ payload, headers });
+    expect(loggedLines(mockLog)).toEqual([
+      {
+        event: 'webhook_event_object_stored',
+        eventId: result.event.id,
+        platform: 'github',
+        bytes: Buffer.byteLength(body ?? ''),
+        durationMs: expect.any(Number),
+      },
+    ]);
+    expect(JSON.stringify(mockLog.mock.calls)).not.toContain('hello');
+    expect(mockWarn).not.toHaveBeenCalled();
+    expect(mockError).not.toHaveBeenCalled();
+  });
+
+  test('does not log a stored object when the upload fails', async () => {
+    mockPutWebhookEventObject.mockRejectedValueOnce(new Error('R2 unavailable'));
+
+    await logWebhookEvent(eventInput(user.id, `r2-${crypto.randomUUID()}`));
+    await runAfterCallbacks();
+
+    expect(mockLog).not.toHaveBeenCalled();
   });
 
   test('uploads nothing for a duplicate delivery', async () => {
@@ -162,11 +191,16 @@ describe('logWebhookEvent R2 storage', () => {
     expect(stored.id).toBe(result.event?.id);
     expect(stored.payload).toEqual({ action: 'opened', comment: { body: 'helloworld' } });
     expect(stored.headers).toEqual(headers);
-    expect(mockWarn).toHaveBeenCalledWith(
-      expect.stringContaining('access key is not configured'),
-      result.event?.id,
-      'not configured'
-    );
+    expect(loggedLines(mockWarn)).toEqual([
+      {
+        event: 'webhook_event_body_stored_in_table',
+        reason: 'credentials_not_configured',
+        eventId: result.event?.id,
+        platform: 'github',
+      },
+    ]);
+    expect(mockLog).not.toHaveBeenCalled();
+    expect(mockError).not.toHaveBeenCalled();
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
@@ -208,6 +242,87 @@ describe('logWebhookEvent R2 storage', () => {
       expect.any(Error),
       expect.objectContaining({ tags: { source: 'webhook_event_object', stage: 'upload' } })
     );
+    expect(loggedLines(mockError)).toEqual([
+      {
+        event: 'webhook_event_object_failed',
+        stage: 'upload',
+        eventId: result.event?.id,
+        platform: 'github',
+        errorType: 'Error',
+      },
+    ]);
+    expect(mockLog).not.toHaveBeenCalled();
+  });
+
+  test('logs the S3 status, request id and attempts of a failed upload', async () => {
+    const s3Error = new S3ServiceException({
+      name: 'SlowDown',
+      $fault: 'server',
+      $metadata: { httpStatusCode: 503, requestId: 'req-123', attempts: 3 },
+      message: 'Please reduce your request rate.',
+    });
+    mockPutWebhookEventObject.mockRejectedValueOnce(s3Error);
+
+    const result = await logWebhookEvent(eventInput(user.id, `r2-${crypto.randomUUID()}`));
+    await runAfterCallbacks();
+
+    expect(loggedLines(mockError)).toEqual([
+      {
+        event: 'webhook_event_object_failed',
+        stage: 'upload',
+        eventId: result.event?.id,
+        platform: 'github',
+        errorType: 'SlowDown',
+        httpStatusCode: 503,
+        requestId: 'req-123',
+        attempts: 3,
+      },
+    ]);
+    expect(JSON.stringify(mockError.mock.calls)).not.toContain('reduce your request rate');
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'SlowDown' }),
+      expect.objectContaining({ tags: { source: 'webhook_event_object', stage: 'upload' } })
+    );
+  });
+
+  test('logs the SQLSTATE when the table fallback fails', async () => {
+    mockPutWebhookEventObject.mockRejectedValueOnce(
+      new WebhookEventsCredentialsNotConfiguredError('not configured')
+    );
+    const secretPayload = 'fallback-payload-text';
+    const queryError = Object.assign(
+      new Error(`Failed query: update "webhook_events_v2"\nparams: ${secretPayload}`),
+      {
+        name: 'DrizzleQueryError',
+        query: 'update "webhook_events_v2" set "payload" = $1',
+        params: [secretPayload],
+        cause: Object.assign(new Error('canceling statement'), { code: '57014' }),
+      }
+    );
+    const result = await logWebhookEvent(eventInput(user.id, `r2-${crypto.randomUUID()}`));
+    const updateSpy = jest.spyOn(db, 'update').mockImplementationOnce(() => {
+      throw queryError;
+    });
+
+    await runAfterCallbacks();
+    updateSpy.mockRestore();
+
+    expect(loggedLines(mockError)).toEqual([
+      {
+        event: 'webhook_event_object_failed',
+        stage: 'table_fallback',
+        eventId: result.event?.id,
+        platform: 'github',
+        errorType: 'DrizzleQueryError',
+        sqlState: '57014',
+      },
+    ]);
+    expect(JSON.stringify(mockError.mock.calls)).not.toContain(secretPayload);
+    expect(mockWarn).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({ tags: { source: 'webhook_event_object', stage: 'table_fallback' } })
+    );
   });
 
   test('keeps bound query parameters out of failure logs and Sentry', async () => {
@@ -225,7 +340,10 @@ describe('logWebhookEvent R2 storage', () => {
 
     expect(mockError).toHaveBeenCalledTimes(1);
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
-    const logged = [...mockError.mock.calls[0], mockCaptureException.mock.calls[0]?.[0]];
+    const logged = [
+      ...[mockLog, mockWarn, mockError].flatMap(mock => mock.mock.calls.flat()),
+      mockCaptureException.mock.calls[0]?.[0],
+    ];
     for (const value of logged) {
       const text =
         value instanceof Error ? `${value.message} ${String(value.stack)}` : String(value);
@@ -284,10 +402,14 @@ describe('logWebhookEvent without a webhook events bucket', () => {
     const stored = await findEventBySignature(eventSignature);
     expect(stored.payload).toEqual({ action: 'opened' });
     expect(stored.headers).toEqual({ 'x-github-event': 'pull_request' });
-    expect(mockWarn).toHaveBeenCalledWith(
-      expect.stringContaining('R2_WEBHOOK_EVENTS_BUCKET_NAME is not set'),
-      result.event?.id
-    );
+    expect(loggedLines(mockWarn)).toEqual([
+      {
+        event: 'webhook_event_body_stored_in_table',
+        reason: 'bucket_unset',
+        eventId: result.event?.id,
+        platform: 'github',
+      },
+    ]);
     expect(mockAfter).not.toHaveBeenCalled();
     expect(mockPutWebhookEventObject).not.toHaveBeenCalled();
   });

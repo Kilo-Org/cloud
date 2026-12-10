@@ -6,6 +6,7 @@ import {
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from '@kilocode/web-shared/lib/drizzle';
@@ -47,6 +48,19 @@ export async function removeUserFromOrganization(
           and(
             eq(cli_sessions_v2.kilo_user_id, userId),
             eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        );
+
+      // Public links are also recorded in the share table, so removal revokes them in the same
+      // transaction. A later rejoin must not restore a link the removed member had published.
+      await tx
+        .update(shared_cloud_agent_sessions)
+        .set({ revoked_at: sql`now()` })
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+            eq(shared_cloud_agent_sessions.organization_id, organizationId),
+            isNull(shared_cloud_agent_sessions.revoked_at)
           )
         );
 

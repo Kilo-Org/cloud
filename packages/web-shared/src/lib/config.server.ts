@@ -191,6 +191,13 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
   'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS'
 );
 
+// Comma-separated Kilo organization ids whose members may store a personal GitHub commit
+// signing key. There is no wildcard, and an entry that is not a UUID is ignored. Keep the list
+// out of the repository.
+export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = getEnvVariable(
+  'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS'
+);
+
 // Slack
 export const SLACK_CLIENT_ID = getEnvVariable('SLACK_CLIENT_ID');
 // Linear (bot integration)

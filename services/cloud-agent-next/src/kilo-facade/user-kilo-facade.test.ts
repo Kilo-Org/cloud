@@ -116,6 +116,41 @@ function mockPendingOwnershipRows(results: PendingOwnershipFixture[][]) {
   return { select, from, leftJoin, where, limit };
 }
 
+/**
+ * The facade reads root sessions from Session Sync. The fixture records the tenant and page
+ * arguments and keeps its single fake root source by translating the call to the ingest stub it
+ * already configures. `unavailable` models a failed Session Sync read.
+ */
+const rootSessionList = vi.hoisted(() => ({
+  params: [] as unknown[],
+  unavailable: false,
+}));
+
+vi.mock('../session-sync-root-sessions.js', () => ({
+  listHostedRootSessions: async (
+    env: Env,
+    _ctx: unknown,
+    params: {
+      userId: string;
+      organizationId: string | null | undefined;
+      limit?: number;
+      cursor?: string;
+      workspaceId?: `worktree_${string}`;
+      start?: number;
+    }
+  ) => {
+    rootSessionList.params.push(params);
+    if (rootSessionList.unavailable) return null;
+    return env.SESSION_INGEST.listCloudAgentRootSessions({
+      kiloUserId: params.userId,
+      ...(params.limit === undefined ? {} : { limit: params.limit }),
+      ...(params.cursor === undefined ? {} : { cursor: params.cursor }),
+      ...(params.workspaceId === undefined ? {} : { workspaceId: params.workspaceId }),
+      ...(params.start === undefined ? {} : { start: params.start }),
+    });
+  },
+}));
+
 function envStub(stop?: SandboxSessionV2['stop']): Env {
   return {
     SESSION_INGEST: {
@@ -508,6 +543,8 @@ describe('handleKiloFacadeRequest', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     preflightExistingPromptModelMock.mockResolvedValue(undefined);
+    rootSessionList.params = [];
+    rootSessionList.unavailable = false;
   });
 
   it('returns 501 for intentionally unsupported Kilo route families', async () => {
@@ -572,11 +609,46 @@ describe('handleKiloFacadeRequest', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual([listedSdkSessionInfo(kiloSessionId)]);
-    expect(listCloudAgentRootSessions).toHaveBeenCalledWith({
-      kiloUserId: 'usr_1',
-      limit: 15,
-      start: 1234,
+    expect(rootSessionList.params).toEqual([
+      { userId: 'usr_1', organizationId: null, limit: 15, start: 1234 },
+    ]);
+  });
+
+  it('reads the root list in the bound tenant, never the personal index', async () => {
+    const env = envStub();
+    vi.mocked(env.SESSION_INGEST.listCloudAgentRootSessions).mockResolvedValue({
+      items: [],
+      nextCursor: null,
     });
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request('http://worker.test/kilo/session'),
+      env,
+      userId: 'usr_1',
+      tenant: { organizationId: groupedOrganizationId },
+    });
+
+    expect(response.status).toBe(200);
+    expect(rootSessionList.params).toEqual([
+      { userId: 'usr_1', organizationId: groupedOrganizationId },
+    ]);
+  });
+
+  it('answers unavailable and never reads the retired root list when Session Sync fails', async () => {
+    const env = envStub();
+    rootSessionList.unavailable = true;
+
+    const response = await handleKiloFacadeRequest({
+      request: new Request('http://worker.test/kilo/session'),
+      env,
+      userId: 'usr_1',
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Session Sync summaries are unavailable',
+    });
+    expect(env.SESSION_INGEST.listCloudAgentRootSessions).not.toHaveBeenCalled();
   });
 
   it('rejects repeated session list selectors before listing roots', async () => {

@@ -22,6 +22,7 @@ import {
   type BrowserRecoveryBinding,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -111,6 +112,11 @@ export type KiloWebOutcome<T> =
       error: string | null;
       httpStatus: number | null;
     };
+
+type ResponseParser<T> = (
+  body: unknown,
+  headers: Headers
+) => { success: true; data: T } | { success: false };
 
 export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
@@ -264,11 +270,10 @@ export type KiloWebClient = {
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
   createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
   /**
-   * Ends every browser session of this session's subject, this one included. `ended` is how many
-   * this call ended: 0 when the handle's own session had already ended, which proves nothing about
-   * the others.
+   * Ends every browser session of this session's subject. An older issuer can return an
+   * unmarked `ended: 0`, which does not confirm that the others ended.
    */
-  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number }>>;
+  endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number; replayed?: boolean }>>;
 };
 
 const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
@@ -365,7 +370,7 @@ export function createKiloWebClient(config: {
   async function call<T>(
     path: string,
     fields: Record<string, string> | URLSearchParams,
-    schema: z.ZodType<T>,
+    parser: z.ZodType<T> | ResponseParser<T>,
     recovery?: BrowserRecoveryBinding,
     outerSignal?: AbortSignal
   ): Promise<KiloWebOutcome<T>> {
@@ -479,7 +484,8 @@ export function createKiloWebClient(config: {
         .toLowerCase()
         .split(',')
         .some(directive => directive.trim() === 'no-store');
-      const parsed = schema.safeParse(json);
+      const parsed =
+        typeof parser === 'function' ? parser(json, response.headers) : parser.safeParse(json);
       if (contentType.toLowerCase() !== 'application/json' || !noStore || !parsed.success) {
         return { kind: 'failed', reason: 'malformed_response', error: null, httpStatus: 200 };
       }
@@ -710,13 +716,13 @@ export function createKiloWebClient(config: {
       }),
 
     endAllSessions: handle =>
-      onHandle(handle, async () => {
-        const answer = await call(
-          UTS_BROWSER_SESSION_END_ALL_PATH,
-          { session_handle: handle },
-          BrowserSessionEndAllSchema
-        );
-        return answer.kind === 'ok' ? { kind: 'ok', value: { ended: answer.value.ended } } : answer;
-      }),
+      onHandle(handle, () =>
+        call(UTS_BROWSER_SESSION_END_ALL_PATH, { session_handle: handle }, (body, headers) => {
+          const parsed = BrowserSessionEndAllSchema.safeParse(body);
+          if (!parsed.success) return parsed;
+          const replayed = headers.get(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER) === '1';
+          return { success: true, data: { ended: parsed.data.ended, replayed } };
+        })
+      ),
   };
 }

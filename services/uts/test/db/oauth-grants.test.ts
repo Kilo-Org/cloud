@@ -22,7 +22,6 @@ import {
   type FirstPartyRefreshInput,
   type GrantStore,
   type IssueCodeInput,
-  type ProofBinding,
   identityStoreGrants,
 } from '../../src/grants/store';
 import { tokenRefusalAccess } from '../../src/oauth/refusals';
@@ -33,6 +32,7 @@ import {
   TestDatabase,
   insertAccount,
   insertGatePass,
+  proofOf,
   sqlStateOf,
   waitForLockWaiters,
 } from './harness';
@@ -68,8 +68,6 @@ const reference = (value: string) => sha256(value).toString('base64url').slice(0
 const feedEntry = (kind: 'grant' | 'third_party_family', id: string) =>
   expect.objectContaining({ kind, id, revokedBefore: null });
 const token = () => randomBytes(32).toString('base64url');
-/** A verified DPoP proof of the key `jkt`, with a fresh `jti`. */
-const proofOf = (jkt: Buffer): ProofBinding => ({ jkt, jti: randomUUID() });
 const device: DeviceContext = {
   label: 'Kilo CLI',
   platform: 'linux',
@@ -1381,21 +1379,23 @@ describe('first-party refresh', () => {
   it('records the proof jti under the proof key and refuses it a second time', async () => {
     const accountId = await insertAccount(owner);
     const grant = await firstPartyGrant(accountId);
-    const proof = proofOf(grant.jkt);
+    const time = await owner.query<{ iat: number }>(
+      'SELECT floor(extract(epoch FROM now()))::int + 45 AS iat'
+    );
+    const proof = { ...proofOf(grant.jkt), iat: time.rows[0].iat };
     expect((await refresh(grant, { proof })).outcome).toBe('issued');
     const before = (await auditRows(accountId)).length;
     expect(await refresh(grant, { proof })).toEqual({ outcome: 'dpop_replay' });
     expect(await auditRows(accountId)).toHaveLength(before);
-    const stored = await owner.query<{ kept: number }>(
-      `SELECT extract(epoch FROM expires_at - now()) AS kept FROM uts.dpop_proofs
+    const stored = await owner.query<{ expiry: number }>(
+      `SELECT extract(epoch FROM expires_at)::int AS expiry FROM uts.dpop_proofs
        WHERE jkt = $1 AND jti = $2`,
       [grant.jkt, proof.jti]
     );
-    expect(Number(stored.rows[0].kept)).toBeGreaterThan(119);
-    expect(Number(stored.rows[0].kept)).toBeLessThanOrEqual(121);
+    expect(stored.rows).toEqual([{ expiry: proof.iat + 121 }]);
     // The same jti under another key is another proof.
     const other = await firstPartyGrant(accountId);
-    const sameJti = await refresh(other, { proof: { jkt: other.jkt, jti: proof.jti } });
+    const sameJti = await refresh(other, { proof: { ...proof, jkt: other.jkt } });
     expect(sameJti.outcome).toBe('issued');
   });
 

@@ -81,13 +81,25 @@ const SUMMARIES_ROUTE: InternalRouteContract = {
 };
 
 /**
+ * The single-session lookup the session-ingest Worker uses to capture a frozen share's title and
+ * to show a live share's current title. It is the only summaries-scope route it may call: the
+ * tenant list stays closed to it, so it names no tenant on the wire.
+ */
+const LOOKUP_ROUTE: InternalRouteContract = {
+  label: 'session_sync_lookup',
+  scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
+  workloads: ['web', 'cloud-agent-next', 'session-ingest'],
+  legacyHeader: 'X-Internal-Secret',
+};
+
+/**
  * The internal routes are their own protected resource, `<origin>/internal`: the origin root's
  * metadata names the UTS user resource (src/auth.ts).
  */
 export const internalReceiver = createInternalServiceReceiver({
   receiver: 'session-sync',
   audience: STS_SESSION_SYNC_INTERNAL_CALL.audience,
-  routes: [USER_ERASE_ROUTE, HOSTED_LIFECYCLE_ROUTE, SUMMARIES_ROUTE],
+  routes: [USER_ERASE_ROUTE, HOSTED_LIFECYCLE_ROUTE, SUMMARIES_ROUTE, LOOKUP_ROUTE],
   resourcePath: '/internal',
 });
 
@@ -434,7 +446,7 @@ export function createInternalRoutes(
   });
 
   routes.post('/users/:userID/sessions/lookup', async c => {
-    const refusal = await admit(c, SUMMARIES_ROUTE);
+    const refusal = await admit(c, LOOKUP_ROUTE);
     if (refusal !== null) return refusal;
     const userID = userParam(c.req.param('userID'));
     if (!userID.ok) return refuse('lookup', userID.error);

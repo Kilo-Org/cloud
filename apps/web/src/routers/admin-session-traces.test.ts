@@ -36,6 +36,7 @@ import {
   cliSessions,
   cli_sessions_v2,
   cloud_agent_sessions,
+  cloud_agent_worktrees,
   cloud_billing_sku,
   container_usage_interval,
 } from '@kilocode/db/schema';
@@ -144,6 +145,62 @@ describe('admin.sessionTraces authorization', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mockGetBlobContent).not.toHaveBeenCalled();
     expect(mockFetchSessionSnapshot).not.toHaveBeenCalled();
+  });
+
+  test('prefers the workspace manifest over a divergent legacy row', async () => {
+    const manifestOwner = await insertTestUser();
+    const legacyOwner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: `worktree_${crypto.randomUUID()}`,
+      kilo_user_id: manifestOwner.id,
+      session_manifest: [
+        {
+          sessionId,
+          cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    await db
+      .insert(cli_sessions_v2)
+      .values({ session_id: sessionId, kilo_user_id: legacyOwner.id });
+    mockFetchSessionSnapshot.mockResolvedValue({
+      messages: [{ info: { id: 'msg_manifest' }, parts: [] }],
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toMatchObject({ format: 'v2' });
+    expect(mockFetchSessionSnapshot).toHaveBeenCalledWith(sessionId, manifestOwner.id);
+  });
+
+  test('a session viewer reads a hosted session that exists only in the workspace manifest', async () => {
+    const owner = await insertTestUser();
+    const viewer = await insertAdmin({ can_view_sessions: true });
+    const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: `worktree_${crypto.randomUUID()}`,
+      kilo_user_id: owner.id,
+      session_manifest: [
+        {
+          sessionId,
+          cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    mockFetchSessionSnapshot.mockResolvedValue({
+      messages: [{ info: { id: 'msg_manifest' }, parts: [] }],
+    });
+
+    const caller = await createSessionCallerForUser(viewer.id);
+    await expect(
+      caller.admin.sessionTraces.getMessages({ session_id: sessionId })
+    ).resolves.toMatchObject({ format: 'v2' });
+    expect(mockFetchSessionSnapshot).toHaveBeenCalledWith(sessionId, owner.id);
   });
 
   test('a session viewer can resolve and read v1 metadata and blob-backed content', async () => {

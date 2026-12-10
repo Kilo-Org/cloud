@@ -385,6 +385,46 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
     await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({ completed: true });
     await expect(beginWorktreeDeletion(env, scoped)).rejects.toThrow(WORKTREE_MEMBERSHIP_CHANGED);
   });
+
+  it('deletes a workspace whose only chat exists in the manifest', async () => {
+    const manifestOnlyId = 'ses_44444444444444444444444444';
+    const manifestOnlyCloud = 'workspace_44444444-4444-4444-8444-444444444444';
+    await client.db.execute(sql`DELETE FROM pg_temp.cli_sessions_v2`);
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET session_manifest = ${JSON.stringify([
+        {
+          sessionId: manifestOnlyId,
+          cloudAgentSessionId: manifestOnlyCloud,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ])}::jsonb
+      WHERE worktree_id = ${worktreeId}
+    `);
+
+    await expect(beginWorktreeDeletion(env, params)).resolves.toMatchObject({
+      completed: false,
+      manifest: {
+        version: 1,
+        sessions: [{ sessionId: manifestOnlyId, cloudAgentSessionId: manifestOnlyCloud }],
+      },
+    });
+    await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [manifestOnlyId],
+    });
+
+    const completed = await client.db.execute(sql`
+      SELECT deletion_completed_at, session_manifest
+      FROM pg_temp.cloud_agent_worktrees WHERE worktree_id = ${worktreeId}
+    `);
+    const [row] = completed.rows as {
+      deletion_completed_at: string | null;
+      session_manifest: unknown;
+    }[];
+    expect(row.deletion_completed_at).not.toBeNull();
+    expect(row.session_manifest).toEqual([]);
+  });
 });
 
 function sessionSyncWrapper() {

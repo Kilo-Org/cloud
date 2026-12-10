@@ -8813,12 +8813,13 @@
         "offset": {
           "default": 0,
           "type": "number",
-          "minimum": 0
+          "minimum": 0,
+          "maximum": 4000
         },
         "cursor": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 9007199254740991
+          "maximum": 4000
         },
         "orderBy": {
           "default": "updated_at",

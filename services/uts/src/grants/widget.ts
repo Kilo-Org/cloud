@@ -91,7 +91,7 @@ export async function exchangeWidget(
   // blocked, or a blocked account without a prepared hold, stays terminal.
   if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!parent.accountActive) return { outcome: 'invalid_grant' };
-  if (!(await consumeProof(tx, parent.jkt, input.proof.jti))) return { outcome: 'dpop_replay' };
+  if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   if (
     !storedOrgAuthority(authority, {
       connection: parent.selectedSsoConnection,

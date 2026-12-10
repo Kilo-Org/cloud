@@ -1,12 +1,26 @@
 import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { browserSessions, refreshGrants, revocations, workflowGrants } from '../db/schema';
+import {
+  auditEvents,
+  browserSessions,
+  deviceCodes,
+  refreshGrants,
+  revocations,
+  workflowGrants,
+} from '../db/schema';
 import { type FeedMode, endGrant } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import { handleAccountId } from '../sso-authority/prefetch';
+import { lockSubject } from '../subjects/authority-locks';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter, liveWebSession } from './session-queries';
+import {
+  acceptClientAssertion,
+  byteaParameter,
+  liveWebSession,
+  webSessionState,
+} from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
 const endedAt = {
@@ -16,6 +30,9 @@ const endedAt = {
 } satisfies Partial<Omit<typeof browserSessions.$inferInsert, 'revokedAt'>> & { revokedAt: SQL };
 
 type RevokeReason = NonNullable<typeof browserSessions.$inferSelect.revokeReason>;
+
+// The stored reason distinguishes an end-all retry from a single-session sign-out.
+const endAllReason = 'session_ended';
 
 async function auditEnd(
   tx: UtsDb,
@@ -71,19 +88,30 @@ export async function endWebSession(tx: UtsDb, input: HandleInput): Promise<EndR
 }
 
 export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<EndAllResult> {
-  const { jkt, jti, expiresAt } = input.assertion;
+  const { handleHash, assertion } = input;
+  const accountId = await handleAccountId(tx, handleHash);
+  // Order end-all calls on different handles before any session row lock.
+  if (accountId !== null) await lockSubject(tx, accountId);
+  const state = accountId === null ? undefined : await webSessionState(tx, handleHash, 'update');
+  if (state && state.session.accountId === accountId && state.sessionLive && state.accountHeld)
+    return { outcome: 'temporarily_unavailable' };
+  const { jkt, jti, expiresAt } = assertion;
   if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
     return { outcome: 'assertion_replay' };
-  const live = await liveWebSession(tx, input.handleHash);
-  if (live) {
+  if (!state || state.session.accountId !== accountId) return { outcome: 'invalid_session' };
+  const { session: named, sessionLive, accountActive } = state;
+  if (sessionLive && accountActive) {
     const rows = await tx
       .update(browserSessions)
-      .set(endedAt)
+      .set({ ...endedAt, revokeReason: endAllReason })
       .where(
-        and(eq(browserSessions.accountId, live.accountId), eq(browserSessions.status, 'active'))
+        and(eq(browserSessions.accountId, named.accountId), eq(browserSessions.status, 'active'))
       )
       .returning({ id: browserSessions.id });
-    await auditEnd(tx, input.environment, live, 'all_browser_sessions', rows.length, true);
+    if (!rows.some(row => row.id === named.id)) {
+      throw new Error('End-all did not revoke the initiating session');
+    }
+    await auditEnd(tx, input.environment, named, 'all_browser_sessions', rows.length, true);
     return {
       outcome: 'ended',
       ended: rows.length,
@@ -94,30 +122,45 @@ export async function endAllWebSessions(tx: UtsDb, input: HandleInput): Promise<
       ),
     };
   }
-  const [named] = await tx
-    .select({ accountId: browserSessions.accountId, revokedAt: browserSessions.revokedAt })
-    .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.handleHash, byteaParameter(input.handleHash)),
-        eq(browserSessions.status, 'revoked')
+  const { revokeReason, revokedAt } = named;
+  if (revokedAt === null) return { outcome: 'invalid_session' };
+  if (revokeReason !== endAllReason) {
+    if (revokeReason !== endedAt.revokeReason) return { outcome: 'invalid_session' };
+    const [historicalBatch] = await tx
+      .select({ id: auditEvents.id })
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.createdAt, revokedAt),
+          eq(auditEvents.accountId, named.accountId),
+          eq(auditEvents.eventType, 'ai.kilo.uts.session.revoked'),
+          sql`${auditEvents.event} #>> '{data,attributes,extent}' = 'all_browser_sessions'`
+        )
       )
-    );
-  if (!named) return { outcome: 'ended', ended: 0, feedEntries: [] };
+      .limit(1);
+    if (!historicalBatch) return { outcome: 'invalid_session' };
+  }
   const rows = await tx
     .select({ id: browserSessions.id })
     .from(revocations)
-    .innerJoin(browserSessions, sql`${browserSessions.id} = ${revocations.subjectId}::uuid`)
+    .innerJoin(
+      browserSessions,
+      sql`${browserSessions.id} = CASE
+        WHEN ${revocations.kind} = 'session' AND ${revocations.subjectId} ~ ${UUID_TEXT}
+        THEN ${revocations.subjectId}::uuid END`
+    )
     .where(
       and(
         eq(revocations.kind, 'session'),
-        sql`${revocations.revokedAt} = ${named.revokedAt}::timestamptz`,
-        eq(browserSessions.accountId, named.accountId)
+        eq(revocations.revokedAt, revokedAt),
+        eq(browserSessions.accountId, named.accountId),
+        eq(browserSessions.revokeReason, revokeReason)
       )
     );
   return {
     outcome: 'ended',
     ended: 0,
+    replayed: true,
     feedEntries: await liveFeedEntries(
       tx,
       'session',
@@ -299,9 +342,31 @@ export async function endDeviceGrantsOf(
   tx: UtsDb,
   subject: string,
   reason: RevokeReason,
-  feedMode: FeedMode
+  feedMode: FeedMode,
+  codeScope: 'first_party' | 'all' = 'first_party'
 ) {
-  return endSubjectSessionGrants(tx, subject, reason, false, feedMode);
+  const deviceGrants = await endSubjectSessionGrants(tx, subject, reason, false, feedMode);
+  const { rowCount } = await tx
+    .update(deviceCodes)
+    .set({
+      status: 'denied',
+      deniedAt: sql`now()`,
+      approvedAt: null,
+      gatePassId: null,
+      authTime: null,
+      amr: null,
+      selectedSsoConnection: null,
+      selectedSsoOrganization: null,
+      selectedSsoActivation: null,
+    })
+    .where(
+      and(
+        eq(deviceCodes.accountId, subject),
+        eq(deviceCodes.status, 'approved'),
+        codeScope === 'first_party' ? sql`${deviceCodes.clientId} NOT LIKE 'https://%'` : undefined
+      )
+    );
+  return { deviceGrants, deviceCodes: rowCount ?? 0 };
 }
 
 async function endSubjectSessionGrants(

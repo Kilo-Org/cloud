@@ -109,9 +109,14 @@ beforeEach(() => {
           };
         }
         if (table === cloud_agent_worktrees) {
+          const rows = [{ worktreeId: WORKTREE_ID }];
           const query = {
             leftJoin: () => query,
-            where: async () => [{ worktreeId: WORKTREE_ID }],
+            // The manifest-first access read chains `.limit(1)`; other reads await the rows.
+            where: () => ({
+              limit: async () => rows,
+              then: (resolve: (value: unknown) => unknown) => resolve(rows),
+            }),
           };
           return query;
         }

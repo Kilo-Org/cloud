@@ -96,7 +96,7 @@ const signal = new AbortController().signal;
 
 const detectors = {
   injection_attack: { enabled: true, need_explanation: false },
-  pii: { enabled: true, entities: ['secrets'] },
+  pii: { enabled: true, entities: ['api_key'] },
 } satisfies EnkryptDetectRequestDetectors;
 
 const config = {

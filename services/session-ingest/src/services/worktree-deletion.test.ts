@@ -8,6 +8,7 @@ import {
   cloud_agent_worktrees,
   organization_memberships,
   operation_ledgers,
+  shared_cloud_agent_sessions,
   type CloudAgentWorktree,
   type CloudAgentPrWatch,
 } from '@kilocode/db/schema';
@@ -430,6 +431,16 @@ function database(rootCount = 1, descendantCount = 0) {
               return finished;
             },
           }),
+        }),
+      };
+    }
+    if (table === shared_cloud_agent_sessions) {
+      return {
+        set: () => ({
+          where: () => {
+            events.push('revokeShares');
+            return Promise.resolve(undefined);
+          },
         }),
       };
     }

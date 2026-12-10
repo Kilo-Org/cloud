@@ -1,11 +1,12 @@
 import { type IntrospectionResponse, UTS_INTROSPECT_PATH } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
-import type { GrantsAccess, ProofBinding } from '../grants/store';
+import type { GrantsAccess } from '../grants/store';
 import { jsonResponse } from '../responses';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { requestClient } from './clients';
+import type { DpopProof } from './dpop';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
@@ -61,7 +62,7 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
     });
   }
 
-  let proof: ProofBinding | null = null;
+  let proof: DpopProof | null = null;
   const clientId = firstParty ? identity.client.clientId : identity.clientId;
   if (firstParty) {
     const verified = await firstPartyProof(

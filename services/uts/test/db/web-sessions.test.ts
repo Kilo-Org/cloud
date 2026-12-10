@@ -1,18 +1,21 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { PERSONAL_RUNTIME_CONTROL_SCOPES, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { JtiUse } from '../../src/bff/client-auth';
 import { browserRecoveryCodeChallenge } from '../../src/bff/client-auth';
+import { endAllWebSessions, endWebSession } from '../../src/bff/session-end';
+import { writeSessionAudit } from '../../src/bff/session-audit';
 import {
   type MintResult,
   type WebCodeInput,
   type WebSessionStore,
   identityStoreWebSessions,
 } from '../../src/bff/store';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, createUtsDb } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
@@ -24,6 +27,7 @@ import {
   insertBrowserSession,
   insertGatePass,
   sqlStateOf,
+  waitForLockWaiters,
 } from './harness';
 import { AuthorityFixture, type OrgRole } from './sso-stub';
 
@@ -1547,6 +1551,7 @@ describe('end, end-all and device revoke', () => {
       feedEntries: [expect.objectContaining({ kind: 'session', id: sessionId })],
     });
     expect(await sessions.end(handleInput(token()))).toEqual({ outcome: 'invalid_session' });
+    expect(await sessions.endAll(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
     expect((await sessionRow(other)).status).toBe('active');
     const subject = await owner.query(
       `SELECT count(*)::int AS count FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1`,
@@ -1586,14 +1591,131 @@ describe('end, end-all and device revoke', () => {
 
     // A repeat with the dead handle ends nothing and hands back the batch's entries.
     const repeat = await sessions.endAll(handleInput(handle));
-    expect(repeat).toMatchObject({ outcome: 'ended', ended: 0 });
+    expect(repeat).toMatchObject({ outcome: 'ended', ended: 0, replayed: true });
     if (repeat.outcome !== 'ended') return;
     expect(repeat.feedEntries.map(entry => entry.id).sort()).toEqual([sessionId, second].sort());
-    expect(await sessions.endAll(handleInput(token()))).toEqual({
-      outcome: 'ended',
-      ended: 0,
-      feedEntries: [],
+    expect(await sessions.endAll(handleInput(token()))).toEqual({ outcome: 'invalid_session' });
+  });
+
+  it.each([
+    ['end', 'end-all'],
+    ['end-all', 'end'],
+    ['end-all', 'end-all'],
+  ] as const)(
+    'serializes a %s before replaying or refusing a competing %s on the same handle',
+    async (first, second) => {
+      const { accountId, sessionId, handle } = await webSession();
+      const other = await insertBrowserSession(owner, accountId);
+      const holder = await db.connect('uts_app_b');
+      const tx = createUtsDb(holder);
+      await holder.query('BEGIN');
+      let drained: Promise<unknown> | undefined;
+      try {
+        const { rows } = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        const input = handleInput(handle);
+        const ended =
+          first === 'end' ? await endWebSession(tx, input) : await endAllWebSessions(tx, input);
+        if (ended.outcome !== 'ended') throw new Error('Expected the first sign-out to succeed');
+        const nextInput = handleInput(handle);
+        const competing = second === 'end' ? sessions.end(nextInput) : sessions.endAll(nextInput);
+        drained = Promise.allSettled([competing]);
+        await waitForLockWaiters(owner, rows[0].pid, 1);
+        await holder.query('COMMIT');
+
+        const result = await competing;
+        const replay = await sessions.endAll(handleInput(handle));
+
+        if (first === 'end') {
+          expect(result).toEqual({ outcome: 'invalid_session' });
+          expect(replay).toEqual({ outcome: 'invalid_session' });
+          expect((await sessionRow(other)).status).toBe('active');
+        } else {
+          const ids = ended.feedEntries.map(entry => entry.id);
+          expect(ids.sort()).toEqual([sessionId, other].sort());
+          const expected = {
+            outcome: 'ended',
+            ended: 0,
+            replayed: true,
+            feedEntries: ended.feedEntries,
+          };
+          expect(replay).toEqual(expected);
+          if (second === 'end-all') expect(result).toEqual(expected);
+          else expect(result).toMatchObject({ outcome: 'already_ended' });
+        }
+      } finally {
+        await holder.query('ROLLBACK');
+        await drained;
+      }
+    }
+  );
+
+  it.each([null, 'current_session', 'all_browser_sessions'] as const)(
+    'classifies a historical sign_out with audit extent %s',
+    async extent => {
+      const { accountId, sessionId, handle } = await webSession();
+      const other = await insertBrowserSession(owner, accountId);
+      const otherHandle = token();
+      expect(await exchange(await issueWebCode(accountId, other), otherHandle)).toMatchObject({
+        outcome: 'issued',
+      });
+      const wasEndAll = extent === 'all_browser_sessions';
+      const ids = wasEndAll ? [sessionId, other] : [sessionId];
+      await new IdentityStore(owner).transaction(async tx => {
+        await tx.execute(sql`
+          UPDATE uts.browser_sessions
+          SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+          WHERE id = ANY(${sql.param(ids)}::uuid[])
+        `);
+        if (extent !== null) {
+          await writeSessionAudit(tx, {
+            environment,
+            type: 'ai.kilo.uts.session.revoked',
+            classUid: 3002,
+            activity: 2,
+            accountId,
+            attributes: {
+              clientId: 'kilo-web',
+              sessionId,
+              sessionKind: 'browser',
+              reason: 'sign_out',
+              extent,
+              ended: ids.length,
+            },
+          });
+        }
+      });
+
+      const replay = await sessions.endAll(handleInput(handle));
+      if (wasEndAll) {
+        expect(replay).toMatchObject({ outcome: 'ended', ended: 0, replayed: true });
+        if (replay.outcome !== 'ended') throw new Error('Expected the historical end-all batch');
+        expect(replay.feedEntries.map(entry => entry.id).sort()).toEqual(ids.sort());
+        expect(await sessions.endAll(handleInput(otherHandle))).toEqual(replay);
+      } else {
+        expect(replay).toEqual({ outcome: 'invalid_session' });
+        expect((await sessionRow(other)).status).toBe('active');
+      }
+    }
+  );
+
+  it('refuses a prepared hold and an expired handle instead of claiming to end other sessions', async () => {
+    const { accountId, sessionId, handle } = await webSession();
+    const other = await insertBrowserSession(owner, accountId);
+    const held = await prepareCredentialRemoval(accountId);
+    const input = handleInput(handle);
+
+    expect(await sessions.endAll(input)).toEqual({
+      outcome: 'temporarily_unavailable',
     });
+    expect((await sessionRow(other)).status).toBe('active');
+
+    await abortCredentialRemoval(accountId, held);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1`,
+      [sessionId]
+    );
+    expect(await sessions.endAll(input)).toEqual({ outcome: 'invalid_session' });
+    expect((await sessionRow(other)).status).toBe('active');
   });
 
   it('revokes one device grant by grant id or device session id, and nothing of another subject', async () => {

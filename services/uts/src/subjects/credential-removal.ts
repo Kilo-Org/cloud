@@ -208,7 +208,14 @@ export async function syncCredentialRemoval(
   if (quarantine)
     await containCredentialRecovery(tx, subject, 'credential_change', environment, feedMode);
   else if (removed)
-    await revokeEverything(tx, subject, 'credential_change', 70, { environment }, feedMode);
+    await revokeEverything(
+      tx,
+      subject,
+      'credential_change',
+      70,
+      { environment, auditPats: true },
+      feedMode
+    );
   if (!deleted && (removed || quarantine || !account)) {
     const eventId = await writeAuditEvent(tx, {
       environment,

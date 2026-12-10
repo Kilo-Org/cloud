@@ -95,6 +95,15 @@ beforeAll(async () => {
       erase_after timestamptz,
       PRIMARY KEY (kilo_user_id, session_id)
     );
+    CREATE TABLE shared_cloud_agent_sessions (
+      public_id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+      kilo_user_id text NOT NULL,
+      organization_id uuid,
+      session_id text NOT NULL,
+      cloud_agent_session_id text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      revoked_at timestamptz
+    );
     CREATE TABLE operation_ledgers (
       id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
       kilo_user_id text NOT NULL,
@@ -125,7 +134,7 @@ beforeEach(async () => {
   vi.mocked(clearSessionLocalState).mockReset().mockResolvedValue(undefined);
   notifySessionEvent.mockClear();
   await client.db.execute(sql`
-    TRUNCATE cli_sessions_v2, cli_session_retirements, operation_ledgers, cloud_agent_worktrees
+    TRUNCATE cli_sessions_v2, cli_session_retirements, operation_ledgers, cloud_agent_worktrees, shared_cloud_agent_sessions
   `);
   await client.db.execute(sql`
     INSERT INTO cli_sessions_v2 (

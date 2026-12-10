@@ -12,6 +12,7 @@ import {
   type SessionDeleteTransaction,
 } from './session-delete-serialization';
 import { removeWorkspaceSessionTabs } from './hosted-workspace-session';
+import { revokeSessionShareGenerations } from './session-share-token';
 import { lockSessionRetirement } from './session-row';
 import {
   lockWorktreeManifests,
@@ -356,6 +357,8 @@ export function commitPersonalSessionErase(
       // background reconciliation can still finish a hosted transcript the commit did not reach.
     }
     if (tree.kind === 'not_found') return { kind: 'deleted', ids: [], rows: [], bindings: [] };
+    // A public link must stop resolving as soon as its session's deletion commits.
+    await revokeSessionShareGenerations(tx, { kiloUserId, sessionIds: tree.ids });
     const owned = and(
       eq(cli_sessions_v2.kilo_user_id, kiloUserId),
       sql`${cli_sessions_v2.session_id} = ANY(${sql.param(tree.ids)}::text[])`

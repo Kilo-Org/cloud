@@ -19,16 +19,20 @@ function withTempRepo(devVars: string): string {
   return root;
 }
 
-test('buildLogPipeCommand cds to the repo so a deleted tmux-server cwd cannot kill tsx', () => {
+test('buildLogPipeCommand cds to the repo and runs awk so a deleted tmux-server cwd cannot kill the filter', () => {
   const command = buildLogPipeCommand('/tmp/service.log');
   assert.match(command, /^cd '/);
-  assert.match(command, /log-filter\.ts/);
+  // One awk process per pane replaces the tsx CLI and its Node child.
+  assert.match(command, /LC_ALL=C awk -f /);
+  assert.match(command, /log-filter\.awk/);
   assert.match(command, /\/tmp\/service\.log/);
+  assert.equal(command.includes('tsx'), false);
 });
 
-test('buildFollowLogPipeCommand groups cd+tsx so tee does not steal the &&', () => {
+test('buildFollowLogPipeCommand groups the filter so tee does not steal the &&', () => {
   const command = buildFollowLogPipeCommand('/tmp/service.log', '/tmp/follow.log');
   assert.match(command, /tee -a '\/tmp\/follow\.log' \| \( cd '/);
+  assert.match(command, /awk -f/);
 });
 
 test('snapshotCloudAgentPublicTunnelEnv reads the four public-tunnel keys', () => {

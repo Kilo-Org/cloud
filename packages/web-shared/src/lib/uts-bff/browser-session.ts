@@ -1206,7 +1206,13 @@ export async function endBrowserSession(
       };
     }
     invalidateSessionRead(sessionReadKey(setup, handle));
-    if (ended.kind === 'ok' && ended.value !== null && ended.value.ended > 0) othersEnded = true;
+    if (
+      ended.kind === 'ok' &&
+      ended.value !== null &&
+      (ended.value.ended > 0 || ended.value.replayed === true)
+    ) {
+      othersEnded = true;
+    }
   }
   return {
     kind: 'ended',

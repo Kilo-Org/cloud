@@ -1889,9 +1889,11 @@ Rules the loader enforces (`src/policy/schema.ts`):
     permits granting `kilocode_app` even when `postgres` has `admin_option = false` (requiring
     `USAGE` for `REASSIGN OWNED`); on PG 16+, setup fails closed unless `postgres` holds `ADMIN` on
     `migration_role`.
-  - On **`uts`** (`sql/setup-lease-issuer-uts.sql`, PG 17): `kilo_lease_issuer` holds `CREATEROLE`
-    and `GRANT uts_owner TO kilo_lease_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`, with no
-    temporary issuer grant (UTS migrations issue `SET LOCAL ROLE uts_owner` explicitly).
+  - On **`uts`** (`sql/setup-lease-issuer-uts.sql`, PG 17): `kilo_lease_issuer` has
+    `NOCREATEROLE`, no `uts_owner` membership, and no `TEMP` privilege. A postgres-owned
+    `SECURITY DEFINER` function creates and tracks each lease, granting the lease login `SET`
+    on `uts_owner` and direct ledger access. UTS migrations explicitly run
+    `SET LOCAL ROLE uts_owner`.
 - **`app` target (`sql/setup-lease-issuer-app.sql -v migration_role=kilocode_app`):** uses the
   existing `NOLOGIN` owner role (`kilocode_app` on staging and production) without changing the
   ownership or privileges of any existing app object. Setup fails closed unless `migration_role`
@@ -2087,6 +2089,10 @@ on argv.
          -f services/sts/sql/setup-lease-issuer-app.sql
      ```
    - UTS DB (production `ngggrkxdmuyzmfcuopql` and staging `oqjbuiwoyfjesqqvumif`, PG 17):
+     Before upgrading the invoker-rights issuer, pause new UTS leases and let STS drop the
+     outstanding leases. The new issuer has `NOCREATEROLE` and no `uts_owner` membership.
+     Only the postgres-owned helpers can create, block, or drop tracked migration leases.
+     Review existing cluster roles and owner grants for any roles outside the STS lease registry.
      ```sh
      pgpass=$(mktemp); chmod 0600 "$pgpass"
      trap 'rm -f "$pgpass"' EXIT
@@ -2098,7 +2104,7 @@ on argv.
        PGUSER=postgres \
        PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
        PGPASSFILE="$pgpass" \
-       psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
+       psql -X -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
      ```
      Run the same file against `db.oqjbuiwoyfjesqqvumif.supabase.co` with the staging identity
      store's `postgres` password, keeping that run's `KILO_LEASE_ISSUER_PASSWORD`: the staging STS

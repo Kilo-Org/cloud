@@ -11,6 +11,7 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { readGitTokenServiceSecret } from './secrets';
+import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   claimRefreshLease,
@@ -45,6 +46,8 @@ export type GitHubUserAuthorizationEnv = CloudflareEnv & {
   GITHUB_API_BASE_URL?: string;
   /** Comma-separated Kilo user ids allowed to use personal commit signing; `*` is every user. */
   GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string;
+  /** Comma-separated Kilo organization ids whose members may use personal commit signing. */
+  GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
 };
 type CredentialKind = 'access' | 'refresh' | 'signing_key';
 type RevokeResult = 'revoked' | 'token_invalid';
@@ -84,6 +87,17 @@ export class GitHubAppCredentialLifecycle {
       throw new EncryptionConfigurationError('GitHub authorization database is not configured');
     }
     return getWorkerDb(this.env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
+  }
+
+  /**
+   * The rollout allowlist, including organization membership. Pass the caller's
+   * open connection so one request never opens a second one.
+   */
+  protected personalCommitSigningEnabledFor(
+    kiloUserId: string,
+    db?: Pick<WorkerDb, 'select'>
+  ): Promise<boolean> {
+    return isPersonalCommitSigningEnabledForUser(this.env, kiloUserId, db);
   }
 
   protected getGitHubOAuthBaseUrl(): string {

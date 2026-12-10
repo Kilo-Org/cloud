@@ -29,6 +29,7 @@ import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import { orgScopeRefusal } from '../../scopes/policy';
+import { lockSubjectShared } from '../../subjects/authority-locks';
 import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
@@ -52,18 +53,6 @@ const DeviceAuthoritySchema = z.object({
   authTime: z.string(),
   amr: z.array(z.string()).min(1),
 });
-
-/**
- * The shared half of the subject advisory lock a reset takes exclusively, keyed exactly as
- * `grants/codes.ts` keys it (the private helper there is not exported). Taking it before the
- * device-code row keeps the two statements in one lock order: a reset that wins never waits on
- * this statement's row, and this statement never reads a code the reset has committed past.
- */
-function lockSubjectShared(tx: UtsDb, subject: string) {
-  return tx.execute(
-    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
-  );
-}
 
 async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
   const { rows } = await tx.execute<{ locked: boolean }>(
@@ -175,8 +164,7 @@ export async function exchangeDeviceCode(
       // replayed proof cannot advance the interval or the last-poll time. A third-party poll
       // carries no DPoP proof, and an unknown or refused code spends nothing.
       if (firstParty !== undefined) {
-        const jkt = bytes(firstParty.proof.jkt);
-        if (!(await consumeProof(tx, jkt, firstParty.proof.jti)))
+        if (!(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }
       await tx
@@ -234,7 +222,7 @@ export async function exchangeDeviceCode(
     };
   }
 
-  if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
+  if (!(await consumeProof(tx, proof))) return { outcome: 'dpop_replay', feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses
   // the exchange even where the reset's sweep of approved codes is not visible on this row.

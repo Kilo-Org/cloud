@@ -85,8 +85,8 @@ async function endUtsBrowserSessionsFor(
  * could sign in, and the second request would then discard that newer session's cookie. The
  * `x-kilo-session-cleared` header tells a current caller the cookie is already gone.
  */
-function revokedBrowserSessionResponse(cookieHeader: string | null): NextResponse {
-  const response = NextResponse.json(successResult({ revoked: true }));
+function revokedBrowserSessionResponse(cookieHeader: string | null, revoked = true): NextResponse {
+  const response = NextResponse.json(successResult({ revoked }));
   for (const setCookie of retiredNextAuthSessionCookies(cookieHeader)) {
     response.headers.append('set-cookie', setCookie);
   }
@@ -138,11 +138,17 @@ export async function POST(request: Request) {
             DANGEROUS_allowBlockedUsers: true,
             requestHeaders: request.headers,
           });
-          if (
-            !auth.user ||
-            auth.browserSessionFamily === 'uts' ||
-            auth.webSessionPepper === undefined
-          ) {
+          if (auth.sessionCheckUnavailable || auth.browserSessionFamily === 'uts') {
+            return refused();
+          }
+          if (!auth.user) {
+            if (localOnly) {
+              attempt.failureReason = 'no_session';
+              return revokedBrowserSessionResponse(cookie, false);
+            }
+            return refused();
+          }
+          if (auth.webSessionPepper === undefined) {
             return refused();
           }
           if (expectedUserId !== undefined && auth.user.id !== expectedUserId) {
@@ -241,14 +247,14 @@ export async function POST(request: Request) {
         return revokedBrowserSessionResponse(cookie);
       }
       // No live session existed to revoke; answer `revoked: false` so callers distinguish an empty
-      // revocation from a confirmed global sign-out. For a bound local-only retry, also mark the
-      // session cleared without expiring cookies (a mismatching live user already got 409 above)
-      // so the client finishes cleanly without falling through to an unbound NextAuth sign-out.
+      // revocation from a confirmed global sign-out. For a bound local-only retry, also retire any
+      // dead NextAuth cookies and mark the session cleared (a mismatching live user already got
+      // 409 above) so the client finishes cleanly without falling through to unbound NextAuth.
       attempt.failureReason = 'no_session';
-      return NextResponse.json(
-        successResult({ revoked: false }),
-        localOnly ? { headers: { 'x-kilo-session-cleared': '1' } } : undefined
-      );
+      if (localOnly) {
+        return revokedBrowserSessionResponse(cookie, false);
+      }
+      return NextResponse.json(successResult({ revoked: false }));
     }
   );
 }

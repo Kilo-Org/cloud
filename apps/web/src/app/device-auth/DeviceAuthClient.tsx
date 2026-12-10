@@ -327,12 +327,8 @@ export function DeviceAuthClient({
             <CardTitle>Authorization Failed</CardTitle>
             <CardDescription>{errorMessage}</CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
-            {errorKind === 'terminal' ? (
-              <p className="text-muted-foreground text-sm">
-                This sign-in code is invalid or expired — start again on your device.
-              </p>
-            ) : (
+          {errorKind !== 'terminal' ? (
+            <CardContent className="space-y-3">
               <Button
                 className="w-full pointer-coarse:min-h-11"
                 onClick={() => {
@@ -342,8 +338,8 @@ export function DeviceAuthClient({
               >
                 Try again
               </Button>
-            )}
-          </CardContent>
+            </CardContent>
+          ) : null}
           {isAppMode ? <DeviceAuthAppReturn /> : null}
         </Card>
       </div>

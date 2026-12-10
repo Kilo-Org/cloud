@@ -281,7 +281,10 @@ export function StepUpCeremonyContent({
           {needsSignIn ? (
             <StepUpSignInAgainButton
               size="default"
-              revokeAllBrowsers={current.code === 'SESSION_UNBOUND'}
+              revokeAllBrowsers={
+                current.code === 'SESSION_UNBOUND' ||
+                (statusKnown && statusQuery.data?.sessionBound === false)
+              }
             />
           ) : (
             <Button

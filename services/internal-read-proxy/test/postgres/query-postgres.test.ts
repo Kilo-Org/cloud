@@ -17,8 +17,11 @@ describe('sql-sanitize', () => {
     expect(preview).not.toContain('secret');
     expect(preview).toContain('$1');
     expect(preview.length).toBeLessThanOrEqual(512);
+    const scrubbed = redactSqlPreview(
+      'SELECT kilo_irp_db_leak, postgres://user:pass@host/db, postgresql://host/db FROM t'
+    );
+    expect(scrubbed).not.toMatch(/kilo_irp_|postgresql?:\/\//i);
   });
-
   it('rejects multiple statements and strips one trailing semicolon', () => {
     expect(normalizeSingleStatementSql('SELECT 1;')).toEqual({ ok: true, sql: 'SELECT 1' });
     expect(normalizeSingleStatementSql('SELECT 1; SELECT 2').ok).toBe(false);

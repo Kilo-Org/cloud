@@ -82,8 +82,7 @@
   "hyperdrive": [
     {
       "binding": "DB_REPLICA",
-      // Replaced with the provisioned caching-disabled production Hyperdrive ID before PR 2 opens.
-      "id": "00000000000000000000000000000000",
+      "id": "001d353b5f8241fa888b66056e674db1",
     },
   ],
   "env": {
@@ -131,7 +130,7 @@
       "hyperdrive": [
         {
           "binding": "DB_REPLICA",
-          "id": "00000000000000000000000000000000",
+          "id": "001d353b5f8241fa888b66056e674db1",
           "localConnectionString": "postgresql://postgres:postgres@127.0.0.1:5432/postgres",
         },
       ],

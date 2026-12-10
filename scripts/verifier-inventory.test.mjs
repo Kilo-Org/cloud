@@ -174,6 +174,11 @@ const SURFACES = [
     evidence: [['services/user-data-export/src/index.ts', 'helper-call']],
   },
   {
+    entry: 'services/internal-read-proxy',
+    dir: 'services/internal-read-proxy',
+    evidence: [['services/internal-read-proxy/src/auth.ts', 'primitive']],
+  },
+  {
     entry: 'services/usage-ingest',
     dir: 'services/usage-ingest',
     evidence: [['services/usage-ingest/src/publish-auth.ts', 'primitive']],

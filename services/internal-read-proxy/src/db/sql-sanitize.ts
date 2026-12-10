@@ -228,7 +228,10 @@ export function redactSqlPreview(sql: string): string {
     i += 1;
   }
 
-  const collapsed = out.replace(/\s+/g, ' ').trim();
+  const collapsed = out
+    .replace(/kilo_irp_|postgresql:\/\/|postgres:\/\//gi, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (collapsed.length <= INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS) return collapsed;
   return `${collapsed.slice(0, INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS - 3)}...`;
 }

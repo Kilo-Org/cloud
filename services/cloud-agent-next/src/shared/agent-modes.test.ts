@@ -34,7 +34,7 @@ describe('needsRegisteredAgents', () => {
     ['build', false],
     ['custom', false],
     ['code', false],
-  ])('is %s for %s', (mode, expected) => {
+  ])('needs the catalog for %s: %s', (mode, expected) => {
     expect(needsRegisteredAgents(mode)).toBe(expected);
   });
 });
@@ -48,6 +48,10 @@ describe('resolveRuntimeAgent', () => {
 
   it('falls back to plan when the runtime registers no architect agent', () => {
     expect(resolveRuntimeAgent('architect', new Set(['code', 'plan']))).toBe('plan');
+  });
+
+  it('preserves architect when the catalog could not be read', () => {
+    expect(resolveRuntimeAgent('architect', undefined)).toBe('architect');
   });
 
   it.each([

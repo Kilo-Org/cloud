@@ -59,46 +59,33 @@ export function createKilo2Harness(options: {
   // A harness lives for one runtime. After a location's catalog matched or its
   // retries ran out, its plugins have started; later turns skip the lookup.
   const startedModelLocations = new Set<string>();
-  // The registered agents of a location, read once per runtime. `architect` is
-  // the only accepted mode whose dispatch depends on this catalog.
-  const registeredAgentsByDirectory = new Map<string, Promise<ReadonlySet<string>>>();
+  // The registered agents of a location, read fresh for every selection that
+  // depends on them. `architect` is the only accepted mode whose dispatch does.
   async function readRegisteredAgents(
     directory: string,
     signal?: AbortSignal
-  ): Promise<ReadonlySet<string>> {
-    for (let attempt = 0; ; attempt++) {
-      signal?.throwIfAborted();
-      const agents = agentCatalogSchema.parse(
-        await api.data(`/api/agent?${locationQuery(directory)}`, { signal })
+  ): Promise<ReadonlySet<string> | undefined> {
+    try {
+      for (let attempt = 0; ; attempt++) {
+        signal?.throwIfAborted();
+        const agents = agentCatalogSchema.parse(
+          await api.data(`/api/agent?${locationQuery(directory)}`, { signal })
+        );
+        const ids = new Set(agents.map(agent => agent.id));
+        // The catalog fills in after a location's plugins start; `code` is the
+        // readiness signal. Without it the read proves nothing about absence.
+        if (ids.has('code')) return ids;
+        if (attempt >= AGENT_CATALOG_READY_ATTEMPTS - 1) return undefined;
+        await wait(AGENT_CATALOG_READY_DELAY_MS, signal);
+      }
+    } catch (error) {
+      options.log?.(
+        `kilo2 agent_catalog_unavailable directory_read_failed error=${
+          error instanceof Error ? error.message : String(error)
+        }`
       );
-      const ids = new Set(agents.map(agent => agent.id));
-      if (ids.has('code') || attempt >= AGENT_CATALOG_READY_ATTEMPTS - 1) return ids;
-      await wait(AGENT_CATALOG_READY_DELAY_MS, signal);
+      return undefined;
     }
-  }
-  function registeredAgents(directory: string, signal?: AbortSignal) {
-    let pending = registeredAgentsByDirectory.get(directory);
-    if (!pending) {
-      pending = readRegisteredAgents(directory, signal)
-        .then(ids => {
-          // A catalog without the built-in default is not authoritative yet;
-          // a later turn retries instead of caching a partial list.
-          if (!ids.has('code')) registeredAgentsByDirectory.delete(directory);
-          return ids;
-        })
-        .catch(error => {
-          // A later turn can retry; until then the alias fallback still dispatches.
-          registeredAgentsByDirectory.delete(directory);
-          options.log?.(
-            `kilo2 agent_catalog_unavailable directory_read_failed error=${
-              error instanceof Error ? error.message : String(error)
-            }`
-          );
-          return new Set<string>();
-        });
-      registeredAgentsByDirectory.set(directory, pending);
-    }
-    return pending;
   }
   // The catalog can be incomplete while location plugins start. Retry the
   // lookup, not the native call, which Kilo accepts before reporting a missing model.
@@ -128,15 +115,20 @@ export function createKilo2Harness(options: {
   ) {
     await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
     if (input.agent) {
-      // A repository or profile agent keeps its own id; only an accepted mode
-      // the runtime does not register falls back to the agent it stands for.
+      // A repository or profile agent keeps its own id; only a catalog that is
+      // ready and confirms the runtime registers no such agent permits the
+      // alias fallback. An unreadable or incomplete catalog preserves the mode.
       const registered = needsRegisteredAgents(input.agent)
-        ? await registeredAgents(input.directory, input.signal)
+        ? await readRegisteredAgents(input.directory, input.signal)
         : undefined;
-      const runtimeAgent = resolveRuntimeAgent(input.agent, registered ?? new Set<string>());
+      const runtimeAgent = resolveRuntimeAgent(input.agent, registered);
       if (runtimeAgent !== input.agent)
         options.log?.(
           `kilo2 agent_alias sessionId=${input.sessionId} mode=${input.agent} runtimeAgent=${runtimeAgent}`
+        );
+      else if (needsRegisteredAgents(input.agent) && registered === undefined)
+        options.log?.(
+          `kilo2 agent_catalog_unconfirmed sessionId=${input.sessionId} mode=${input.agent}`
         );
       await post(
         `${kilo2SessionPath(input.sessionId)}/agent`,

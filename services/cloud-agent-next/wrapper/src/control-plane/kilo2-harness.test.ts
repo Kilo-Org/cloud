@@ -1131,4 +1131,110 @@ describe('Kilo v2 agent selection', () => {
       agent: 'plan',
     });
   });
+
+  it('reads a fresh catalog for every architect turn', async () => {
+    let reads = 0;
+    const stub = startStub((_request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        const ids = reads === 1 ? ['code', 'plan'] : ['code', 'plan', 'architect'];
+        return Response.json({ data: ids.map(id => ({ id })) });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(_request, url, requests);
+    });
+    const harness = createHarness(stub.url);
+    await harness.submit({ ...input, agent: 'architect' });
+    await harness.submit({
+      ...input,
+      messageId: `msg_${'f'.repeat(26)}`,
+      agent: 'architect',
+    });
+    expect(
+      stub.requests
+        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+        .map(request => request.body)
+    ).toEqual([{ agent: 'plan' }, { agent: 'architect' }]);
+    expect(reads).toBe(2);
+  });
+
+  it('preserves architect when the catalog read fails', async () => {
+    const logs: string[] = [];
+    const stub = startStub((request, url, requests) =>
+      url.pathname === '/api/agent'
+        ? new Response('unavailable', { status: 500 })
+        : withModelCatalog(() => new Response(null, { status: 204 }))(request, url, requests)
+    );
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      log: message => logs.push(message),
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'architect',
+    });
+    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unconfirmed'));
+  });
+
+  it('preserves architect when the catalog never becomes ready', async () => {
+    let reads = 0;
+    const waits: number[] = [];
+    const stub = startStub((request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        return Response.json({ data: [] });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(request, url, requests);
+    });
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      wait: async ms => {
+        waits.push(ms);
+      },
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(reads).toBe(4);
+    expect(waits).toEqual([250, 250, 250]);
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'architect',
+    });
+  });
+
+  it('resolves the compaction agent with the same rule', async () => {
+    const stub = startStub((request, url, requests) => {
+      if (url.pathname === '/api/agent')
+        return Response.json({ data: [{ id: 'code' }, { id: 'plan' }] });
+      if (url.pathname.includes('/message/'))
+        return Response.json({
+          data: { id: input.messageId, type: 'compaction', status: 'completed' },
+        });
+      return withModelCatalog(() => new Response(null, { status: 204 }))(request, url, requests);
+    });
+    const outcome = await createHarness(stub.url).compact({
+      sessionId: input.sessionId,
+      directory: input.directory,
+      messageId: input.messageId,
+      model: input.model,
+      agent: 'architect',
+    });
+    expect(outcome).toBe('executed');
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'plan',
+    });
+  });
 });

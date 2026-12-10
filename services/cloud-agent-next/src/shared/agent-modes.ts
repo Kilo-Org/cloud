@@ -69,13 +69,16 @@ export function needsRegisteredAgents(mode: string): boolean {
 /**
  * The runtime agent id to select for an accepted mode.
  *
- * `architect` selects the registered agent of that name when the runtime has one
- * (a repository or profile agent) and falls back to `plan` only when it does
- * not. Every other mode follows `normalizeAgentMode`.
+ * `architect` keeps a registered agent of that name. It falls back to `plan`
+ * only when the caller supplies a ready catalog that confirms the runtime
+ * registers no such agent; `undefined` means the catalog could not be read, so
+ * the requested agent is preserved and the runtime reports its own refusal.
+ * Every other mode follows `normalizeAgentMode`.
  */
-export function resolveRuntimeAgent(mode: string, registered: ReadonlySet<string>): string {
+export function resolveRuntimeAgent(mode: string, registered?: ReadonlySet<string>): string {
   const normalized = normalizeAgentMode(mode);
-  if (normalized === 'architect') return registered.has('architect') ? 'architect' : 'plan';
+  if (normalized === 'architect')
+    return registered?.has('architect') === false ? 'plan' : 'architect';
   return normalized;
 }
 

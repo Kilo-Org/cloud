@@ -510,7 +510,7 @@ describe('audit-relay direct hot path', () => {
   }, 120_000);
 
   it('accepts valid internal-read-proxy batches on its dedicated queue and quarantines refused ones with metadata only', async () => {
-    const stream = 'internal-read-proxy:production:query:0';
+    const stream = 'internal-read-proxy:development:query:0';
     const validBatch: AuditBatch = {
       schemaVersion: 1,
       stream,
@@ -520,7 +520,7 @@ describe('audit-relay direct hot path', () => {
         {
           specversion: '1.0',
           id: '11111111-1111-4111-8111-111111111111',
-          source: 'kilo:internal-read-proxy:production',
+          source: 'kilo:internal-read-proxy:development',
           type: 'ai.kilo.internal_read_proxy.query.executed',
           time: '2026-12-10T00:00:00.000Z',
           datacontenttype: 'application/json',
@@ -547,9 +547,9 @@ describe('audit-relay direct hot path', () => {
     const sink = axiomSink(post => receipt(post.ids.length));
     vi.stubGlobal('fetch', sink.impl);
     const counters = emptyCounters();
-    const target: Env = { ...instrumentR2(env, counters), AUDIT_ENVIRONMENT: 'production' };
+    const target = instrumentR2(env, counters);
     const { result } = await runDelivery(
-      'kilo-audit-internal-read-proxy',
+      'kilo-audit-internal-read-proxy-local',
       [{ body: await encodeAuditBatch(validBatch), attempts: 1 }],
       target
     );
@@ -574,18 +574,32 @@ describe('audit-relay direct hot path', () => {
       ],
     };
     const bad = await runDelivery(
-      'kilo-audit-internal-read-proxy',
+      'kilo-audit-internal-read-proxy-local',
       [{ body: await encodeAuditBatch(forbiddenBatch), attempts: 1, id: 'bad-irp-1' }],
       target
     );
     expect(bad.result.explicitAcks).toHaveLength(1);
     const quarantined = await listObjectKeys('dead-letter/unknown/');
     expect(quarantined.length).toBeGreaterThan(0);
-    for (const key of quarantined) {
-      const stored = await target.AUDIT_ARCHIVE.get(key);
-      const text = await stored?.text();
-      expect(text).not.toContain('kilo_irp_db_secret_never_persist');
-      expect(text).toContain('refused_invalid_internal_read_proxy_event');
-    }
+    const badKeys = quarantined.filter(key => key.includes('bad-irp-1'));
+    expect(badKeys).toHaveLength(1);
+    const badText = await (await target.AUDIT_ARCHIVE.get(badKeys[0]))?.text();
+    expect(badText).not.toContain('kilo_irp_db_secret_never_persist');
+    expect(badText).toContain('refused_invalid_internal_read_proxy_event');
+
+    // Sending the production queue into the local deployment is refused with metadata only.
+    const wrongEnv = await runDelivery(
+      'kilo-audit-internal-read-proxy',
+      [{ body: await encodeAuditBatch(validBatch), attempts: 1, id: 'wrong-env-irp-1' }],
+      target
+    );
+    expect(wrongEnv.result.explicitAcks).toHaveLength(1);
+    const wrongEnvKeys = (await listObjectKeys('dead-letter/unknown/')).filter(key =>
+      key.includes('wrong-env-irp-1')
+    );
+    expect(wrongEnvKeys).toHaveLength(1);
+    expect(await (await target.AUDIT_ARCHIVE.get(wrongEnvKeys[0]))?.text()).toContain(
+      'refused_environment_mismatch'
+    );
   });
 });

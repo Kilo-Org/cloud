@@ -131,6 +131,21 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     }
   );
 
+  test.each(['/s/abc', '/s', '/auth/verify-magic-link'])(
+    'preserves no-referrer and SAMEORIGIN on %s',
+    async pathname => {
+      const response = await run(pathname);
+      expect(response?.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+      expect(response?.headers.get('referrer-policy')).toBe('no-referrer');
+    }
+  );
+
+  test('preserves DENY framing on /app-shell/handoff/continue', async () => {
+    const response = await run('/app-shell/handoff/continue');
+    expect(response?.headers.get('x-frame-options')).toBe('DENY');
+    expect(response?.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+  });
+
   test.each([
     '/api/auth/uts/session',
     '/api/auth/session',

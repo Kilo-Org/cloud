@@ -62,8 +62,14 @@ function baseProxy(request: NextRequestWithAuth) {
   const isUtsSelfContained = Boolean(UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath]);
   const isCallbackPath = /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath);
   if (!isUtsSelfContained && !isCallbackPath) {
-    response.headers.set('X-Frame-Options', 'SAMEORIGIN');
-    response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const isDenyFrame = normalizedPath === '/app-shell/handoff/continue';
+    const isNoReferrer =
+      normalizedPath === '/auth/verify-magic-link' || /^\/s(?:\/|$)/.test(normalizedPath);
+    response.headers.set('X-Frame-Options', isDenyFrame ? 'DENY' : 'SAMEORIGIN');
+    response.headers.set(
+      'Referrer-Policy',
+      isNoReferrer ? 'no-referrer' : 'strict-origin-when-cross-origin'
+    );
   }
   const skipGenericCsp =
     isUtsSelfContained ||

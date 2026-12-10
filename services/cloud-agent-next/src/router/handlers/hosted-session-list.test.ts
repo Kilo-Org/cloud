@@ -1,5 +1,6 @@
 import { encodeCloudAgentRootSessionsCursor } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import type { HostedTenant } from '../../hosted-tenant.js';
 import type { Env, TRPCContext } from '../../types.js';
 import { router } from '../auth.js';
 import { listHostedSessions } from './hosted-session-list.js';
@@ -12,9 +13,9 @@ const cursor = encodeCloudAgentRootSessionsCursor({
 });
 
 /**
- * The handler reads Session Sync, so this fixture records the tenant it asks for: a caller with
- * no hosted tenant must read its personal index, and a legacy token bound to an organization must
- * read that organization directly rather than filter an unscoped page.
+ * The handler reads Session Sync, so this fixture records the tenant it asks for. An unbound
+ * credential asks for no tenant (personal plus accessible organizations), a bound one asks for its
+ * exact tenant: the personal index or one organization.
  */
 const hostedRoots = vi.hoisted(() => ({
   params: [] as Array<Record<string, unknown>>,
@@ -28,7 +29,9 @@ vi.mock('../../session-sync-root-sessions.js', () => ({
   },
 }));
 
-function fixture(legacyTokenOrganizationId?: string) {
+function fixture(
+  options: { legacyTokenOrganizationId?: string; hostedTenant?: HostedTenant } = {}
+) {
   hostedRoots.params = [];
   hostedRoots.page = {
     items: [
@@ -64,7 +67,10 @@ function fixture(legacyTokenOrganizationId?: string) {
     userId,
     authToken: 'authenticated-user-token',
     request: new Request('https://worker.test/trpc/listHostedSessions'),
-    ...(legacyTokenOrganizationId === undefined ? {} : { legacyTokenOrganizationId }),
+    ...(options.legacyTokenOrganizationId === undefined
+      ? {}
+      : { legacyTokenOrganizationId: options.legacyTokenOrganizationId }),
+    ...(options.hostedTenant === undefined ? {} : { hostedTenant: options.hostedTenant }),
   } satisfies TRPCContext;
   return {
     caller: router({ listHostedSessions }).createCaller(ctx),
@@ -86,7 +92,39 @@ describe('listHostedSessions', () => {
       ],
       nextCursor: cursor,
     });
+    // An unbound credential keeps the base rule: personal roots plus accessible organizations.
+    expect(hostedRoots.params).toEqual([{ userId, organizationId: undefined, limit: 25, cursor }]);
+    expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  it('reads the personal index for a personal-bound hosted token', async () => {
+    const test = fixture({ hostedTenant: { organizationId: null } });
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toMatchObject({
+      nextCursor: cursor,
+    });
     expect(hostedRoots.params).toEqual([{ userId, organizationId: null, limit: 25, cursor }]);
+  });
+
+  it('reads exactly the organization of an organization-bound hosted token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture({ hostedTenant: { organizationId } });
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toMatchObject({
+      nextCursor: cursor,
+    });
+    expect(hostedRoots.params).toEqual([{ userId, organizationId, limit: 25, cursor }]);
+    expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  it('reads exactly the organization of an organization-bound legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture({ legacyTokenOrganizationId: organizationId });
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toMatchObject({
+      nextCursor: cursor,
+    });
+    expect(hostedRoots.params).toEqual([{ userId, organizationId, limit: 25, cursor }]);
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
 
@@ -97,17 +135,6 @@ describe('listHostedSessions', () => {
       test.caller.listHostedSessions({ limit: 25, cursor: 'not-a-cursor', userId } as never)
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(hostedRoots.params).toEqual([]);
-    expect(test.durableObjectAccess).not.toHaveBeenCalled();
-  });
-
-  it('reads the organization roots of a legacy token tenant directly instead of the personal index', async () => {
-    const organizationId = '11111111-1111-4111-8111-111111111111';
-    const test = fixture(organizationId);
-
-    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).resolves.toMatchObject({
-      nextCursor: cursor,
-    });
-    expect(hostedRoots.params).toEqual([{ userId, organizationId, limit: 25, cursor }]);
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
 });

@@ -48,13 +48,13 @@ export const listHostedSessions = protectedProcedure
   .input(listHostedSessionsInput)
   .output(listHostedSessionsOutput)
   .query(async ({ input, ctx }) => {
-    // An organization-bound credential lists only that organization's roots. A caller with no
-    // hosted tenant, or a personal one, stays in its personal index: this endpoint has no
-    // organization selector, so the narrower tenant is the correct one.
+    // A bound credential lists exactly its tenant: an organization, or the personal index for a
+    // personal-bound token. An unbound credential keeps the previous rule and lists the caller's
+    // personal roots plus the organizations it can still reach.
     const tenant = effectiveHostedTenant(ctx);
     const page = await listHostedRootSessions(ctx.env, undefined, {
       userId: ctx.userId,
-      organizationId: tenant?.organizationId ?? null,
+      organizationId: tenant === undefined ? undefined : tenant.organizationId,
       limit: input.limit,
       cursor: input.cursor,
     });

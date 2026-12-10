@@ -755,7 +755,7 @@ describe('offering the card from a finished sign-in', () => {
             headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
             body: params,
           })
-        : new Request(`${callback}?${params}`, { headers: { Cookie: cookie } });
+        : new Request(`${callback}?${params.toString()}`, { headers: { Cookie: cookie } });
     const prove = identity('person@example.test');
     const response = await finishFlow(request, methods, provider, state, async () => {
       expect(read).not.toHaveBeenCalled();

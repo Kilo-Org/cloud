@@ -2541,13 +2541,12 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   it('grants Web sign-up JA4 only in custom staging and production, not in previews', () => {
     const { audience, scope } = STS_UTS_SIGNUP_JA4_WRITE;
     expect(STS_SCOPE_REGISTRY[audience].scopes).toContain(scope);
-    for (const [environment, target] of [
-      ['staging', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b'],
-      ['production', 'production'],
-    ] as const) {
-      expect(policyIndex.get(environment, 'web', target)?.scopes).toContain(scope);
-      expect(policyIndex.get(environment, 'web', 'preview')?.scopes ?? []).not.toContain(scope);
-    }
+    expect(
+      policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b')?.scopes
+    ).toContain(scope);
+    expect(policyIndex.get('production', 'web')?.scopes).toContain(scope);
+    expect(policyIndex.get('staging', 'web', 'preview')?.scopes ?? []).not.toContain(scope);
+    expect(policyIndex.get('production', 'web', 'preview')?.scopes ?? []).not.toContain(scope);
   });
 });
 

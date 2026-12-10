@@ -500,7 +500,7 @@ async function signupSignal() {
     state: randomCredential(),
     code_challenge: randomCredential(),
     code_challenge_method: 'S256',
-  })}`;
+  }).toString()}`;
   const hash = signupJa4HashOfReturn(ROUTE_CONFIG, returnTo);
   if (hash === null) throw new Error('test URL did not identify a Web sign-up');
   const txHash = await hash;

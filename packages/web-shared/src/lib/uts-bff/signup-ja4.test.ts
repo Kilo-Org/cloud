@@ -72,10 +72,11 @@ function sentBody(fetchImpl: jest.Mock<Promise<Response>, Parameters<typeof fetc
   body: UtsSignupJa4Request;
 } {
   const [input, init] = fetchImpl.mock.calls[0] ?? [];
+  if (typeof init?.body !== 'string') throw new Error('expected JSON string body');
   return {
     url: typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
     init: init ?? {},
-    body: JSON.parse(String(init?.body)) as UtsSignupJa4Request,
+    body: JSON.parse(init.body) as UtsSignupJa4Request,
   };
 }
 

@@ -367,7 +367,9 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe(
       'Bearer sts-sso-ja4-token'
     );
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+    const sentBody = calls[0]?.init?.body;
+    expect(typeof sentBody).toBe('string');
+    expect(JSON.parse(typeof sentBody === 'string' ? sentBody : '')).toEqual({
       state: location.searchParams.get('state'),
       code_challenge: location.searchParams.get('code_challenge'),
       ja4: CANONICAL_JA4,

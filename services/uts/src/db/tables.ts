@@ -1837,12 +1837,12 @@ export const signInPendingSignups = uts.table(
     imageUrl: text('image_url'),
     returnTo: text('return_to').notNull(),
     cookieHash: sha256('cookie_hash').notNull(),
-    vercelJa4: text('vercel_ja4'),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .notNull()
       .defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
+    vercelJa4: text('vercel_ja4'),
   },
   table => [
     unique('sign_in_pending_signups_admission_key').on(table.admissionId),

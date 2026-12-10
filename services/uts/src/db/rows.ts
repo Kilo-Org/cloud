@@ -441,10 +441,10 @@ export const SignInPendingSignUpRowSchema = z.strictObject({
   image_url: z.string().nullable(),
   return_to: z.string(),
   cookie_hash: sha256,
-  vercel_ja4: signupJa4Digest.nullable(),
   created_at: timestamp,
   expires_at: timestamp,
   consumed_at: timestamp.nullable(),
+  vercel_ja4: signupJa4Digest.nullable(),
 });
 
 export const AccountUserCodeFailureRowSchema = z.strictObject({

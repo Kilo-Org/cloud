@@ -2076,7 +2076,9 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(`${new URL(uts.issuer).origin}/internal/signup-ja4`);
     expect(new Headers(calls[0]?.init?.headers).get('authorization')).toBe('Bearer sts-ja4-token');
-    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+    const sentBody = calls[0]?.init?.body;
+    expect(typeof sentBody).toBe('string');
+    expect(JSON.parse(typeof sentBody === 'string' ? sentBody : '')).toEqual({
       state: location.searchParams.get('state'),
       code_challenge: location.searchParams.get('code_challenge'),
       ja4: CANONICAL_JA4,
@@ -2109,7 +2111,7 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     const speculative = await start(
       navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4, purpose: 'prefetch' })
     );
-    expect(speculative.status).toBe(200);
+    expect(speculative.status).toBe(204);
     expect(calls).toHaveLength(0);
 
     const failedOpen = await start(

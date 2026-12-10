@@ -34,7 +34,7 @@ function returnPath(overrides: Record<string, string> = {}) {
     state: body.state,
     code_challenge: body.code_challenge,
     ...overrides,
-  })}`;
+  }).toString()}`;
 }
 
 async function hashOf(returnTo: string) {

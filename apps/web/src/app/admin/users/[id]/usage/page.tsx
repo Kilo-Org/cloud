@@ -1,5 +1,5 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { UserAdminHeuristicAbuse } from '@/app/admin/components/UserAdmin/UserAdminHeuristicAbuse';
+import { UserAdminUsage } from '@/app/admin/components/UserAdmin/UserAdminUsage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import AdminPage from '@/app/admin/components/AdminPage';
 import {
@@ -10,11 +10,7 @@ import {
 } from '@/components/ui/breadcrumb';
 import { requireAdminPage, AdminStepUpGate } from '@/lib/admin/require-admin-page';
 
-export default async function UserHeuristicAbusePage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function UserUsagePage({ params }: { params: Promise<{ id: string }> }) {
   const adminAccess = await requireAdminPage();
   if (!adminAccess.user) {
     return <AdminStepUpGate requirement={adminAccess.stepUp} />;
@@ -54,7 +50,7 @@ export default async function UserHeuristicAbusePage({
       </BreadcrumbItem>
       <BreadcrumbSeparator />
       <BreadcrumbItem>
-        <BreadcrumbPage>Heuristic Abuse</BreadcrumbPage>
+        <BreadcrumbPage>Usage</BreadcrumbPage>
       </BreadcrumbItem>
     </>
   );
@@ -62,7 +58,7 @@ export default async function UserHeuristicAbusePage({
   return (
     <AdminPage breadcrumbs={breadcrumbs}>
       <div className="flex w-full flex-col gap-y-8">
-        <UserAdminHeuristicAbuse id={user.id} />
+        <UserAdminUsage id={user.id} />
       </div>
     </AdminPage>
   );

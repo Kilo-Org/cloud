@@ -75,9 +75,7 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
             <ResetAPIKeyButton userId={user.id} />
             {!user.is_sso_protected_domain && <ResetToMagicLinkLoginButton userId={user.id} />}
             <Button variant="outline" size="sm" asChild>
-              <Link href={`/admin/users/${encodeURIComponent(user.id)}/heuristic-abuse`}>
-                View usage + abuse
-              </Link>
+              <Link href={`/admin/users/${encodeURIComponent(user.id)}/usage`}>View usage</Link>
             </Button>
             <Button variant="outline" size="sm" asChild>
               <Link href={`/admin/users/${encodeURIComponent(user.id)}/webhooks`}>

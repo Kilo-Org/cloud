@@ -12,6 +12,8 @@ import {
   WORKTREE_UNREGISTERED_CHILD_SESSIONS,
   WORKTREE_CHILD_LINEAGE_CONFLICT,
   WORKTREE_MEMBERSHIP_CHANGED,
+  type BeginCloudAgentWorktreeDeletionParams,
+  type CloudAgentWorktreeDeletionState,
   type CloudAgentWorktreeDeletionParams,
   type CloudAgentWorktreeId,
   type RecordCloudAgentWorktreeCleanupParams,
@@ -29,6 +31,7 @@ import {
   type WorktreeDeleteResult,
 } from '../../shared/sandbox-control-protocol';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics';
+import { sessionRuntimeLocator } from '../../sandbox-control/worktree-ownership';
 import type { Env, TRPCContext } from '../../types';
 import { cloudAgentSoleWorktreeDeleteProcedure } from '../auth';
 
@@ -97,6 +100,45 @@ function isHardDeletionError(error: unknown): boolean {
     error.message.includes('worktree_access_denied') ||
     error.message.includes('Worktree identity conflict')
   );
+}
+
+function needsRuntimeInspection(state: CloudAgentWorktreeDeletionState): boolean {
+  return (
+    !state.completed &&
+    state.runtimeLocations.length === 0 &&
+    state.manifest.sessions.some(
+      ({ cloudAgentSessionId }) =>
+        cloudAgentSessionId !== null && !isControlSession(cloudAgentSessionId)
+    )
+  );
+}
+
+async function inspectRuntimeLocations(
+  env: Env,
+  params: BeginCloudAgentWorktreeDeletionParams,
+  state: CloudAgentWorktreeDeletionState
+) {
+  const located = await mapDeletionRoots(state.manifest.sessions, async session => {
+    const { cloudAgentSessionId, sessionId } = session;
+    if (cloudAgentSessionId === null || !isControlSession(cloudAgentSessionId)) return null;
+    const metadata = await getSandboxSessionStub(
+      env,
+      params.kiloUserId,
+      cloudAgentSessionId
+    ).getMetadata();
+    const locator = metadata === null ? null : sessionRuntimeLocator(metadata);
+    if (locator === null) return null;
+    if (
+      locator.kiloUserId !== params.kiloUserId ||
+      locator.organizationId !== (params.organizationId ?? null) ||
+      locator.worktreeId !== params.worktreeId ||
+      locator.cloudAgentSessionId !== cloudAgentSessionId ||
+      locator.sessionId !== sessionId
+    )
+      throw new Error('Worktree identity conflict');
+    return { sessionId, cloudAgentSessionId, location: locator.location };
+  });
+  return located.filter(entry => entry !== null);
 }
 
 export const DeleteWorktreeInput = z
@@ -194,16 +236,37 @@ async function deleteWorktreeResourcesForOwner(
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
     }
+    const beginParams: BeginCloudAgentWorktreeDeletionParams = {
+      ...params,
+      ...(options.onlyIfSoleSessionId ? { onlyIfSoleSessionId: options.onlyIfSoleSessionId } : {}),
+      ...(options.requireSoleRootProof ? { requireSoleRootProof: true } : {}),
+    };
     setStage('begin_deletion');
-    let state = cloudAgentWorktreeDeletionStateSchema.parse(
-      await env.SESSION_INGEST.beginCloudAgentWorktreeDeletion({
-        ...params,
-        ...(options.onlyIfSoleSessionId
-          ? { onlyIfSoleSessionId: options.onlyIfSoleSessionId }
-          : {}),
-        ...(options.requireSoleRootProof ? { requireSoleRootProof: true } : {}),
-      })
-    );
+    let state: CloudAgentWorktreeDeletionState;
+    try {
+      state = cloudAgentWorktreeDeletionStateSchema.parse(
+        await env.SESSION_INGEST.beginCloudAgentWorktreeDeletion(beginParams)
+      );
+    } catch (error) {
+      if (!(error instanceof Error && error.message.includes(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE)))
+        throw error;
+      setStage('inspect_runtime_history');
+      const inspected = cloudAgentWorktreeDeletionStateSchema.parse(
+        await env.SESSION_INGEST.inspectCloudAgentWorktreeDeletion(beginParams)
+      );
+      const inspectedRuntimeLocations = needsRuntimeInspection(inspected)
+        ? await inspectRuntimeLocations(env, beginParams, inspected)
+        : undefined;
+      if (inspectedRuntimeLocations?.length === 0) throw error;
+      setStage('begin_deletion');
+      state = cloudAgentWorktreeDeletionStateSchema.parse(
+        await env.SESSION_INGEST.beginCloudAgentWorktreeDeletion({
+          ...beginParams,
+          ...(inspectedRuntimeLocations && { inspectedRuntimeLocations }),
+        })
+      );
+    }
+    if (needsRuntimeInspection(state)) throw new Error(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE);
     sessionCount = state.manifest.sessions.length;
     locationCount = state.runtimeLocations.length;
     // Deletion is now the workspace's committed intent: end its Cloud Agent
@@ -220,15 +283,6 @@ async function deleteWorktreeResourcesForOwner(
         deletedSessionIds: state.manifest.sessions.map(session => session.sessionId),
         cleanup: 'complete',
       };
-    }
-    if (
-      locationCount === 0 &&
-      state.manifest.sessions.some(
-        ({ cloudAgentSessionId }) =>
-          cloudAgentSessionId !== null && !isControlSession(cloudAgentSessionId)
-      )
-    ) {
-      throw new Error(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE);
     }
     const runtimeLocations = [...state.runtimeLocations];
     const childSessions: NonNullable<RecordCloudAgentWorktreeCleanupParams['childSessions']> = [];
@@ -508,7 +562,7 @@ async function deleteWorktreeResourcesForOwner(
         cause: { error: errorCode, retryable: false },
       });
     }
-    if (error instanceof Error && error.message === WORKTREE_RUNTIME_HISTORY_UNAVAILABLE) {
+    if (error instanceof Error && error.message.includes(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE)) {
       outcome = 'rejected';
       errorCode = WORKTREE_RUNTIME_HISTORY_UNAVAILABLE;
       retryable = false;

@@ -5,6 +5,7 @@ import type { SQL } from 'drizzle-orm';
 import {
   WORKTREE_MEMBERSHIP_CHANGED,
   WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
+  type BeginCloudAgentWorktreeDeletionParams,
   type CloudAgentWorktreeDeletionState,
   type CloudAgentWorktreeDeletionParams,
   type CloudAgentChildSessionLineage,
@@ -65,12 +66,14 @@ function fixture(rootCount = 1, childCount = 0) {
   const beginSession = vi.fn(async (sessionId: string) =>
     finished.has(sessionId) ? null : location
   );
+  const readRuntime = vi.fn(async () => null as object | null);
   const finishSession = vi.fn(async (sessionId: string) => {
     finished.add(sessionId);
   });
   mocks.getSession.mockImplementation((_env, ownerId: string, id: string) => {
     expect(ownerId).toBe(userId);
     return {
+      getMetadata: readRuntime,
       beginWorktreeDeletion: async () => ({
         location: await beginSession(id),
         children: await readChildren(),
@@ -83,7 +86,13 @@ function fixture(rootCount = 1, childCount = 0) {
     sessionIds: input.sessionIds,
   }));
   mocks.getControl.mockReturnValue({ deleteWorktreeResources: cleanup });
-  const begin = vi.fn(async (_params: CloudAgentWorktreeDeletionParams) => structuredClone(state));
+  const begin = vi.fn(async (params: BeginCloudAgentWorktreeDeletionParams) => {
+    if (params.inspectedRuntimeLocations) {
+      state.runtimeLocations = params.inspectedRuntimeLocations.map(entry => entry.location);
+    }
+    return structuredClone(state);
+  });
+  const inspect = vi.fn(async () => structuredClone(state));
   const record = vi.fn(async (input: RecordCloudAgentWorktreeCleanupParams) => {
     state.runtimeLocations = input.runtimeLocations ?? state.runtimeLocations;
     if (
@@ -145,6 +154,7 @@ function fixture(rootCount = 1, childCount = 0) {
     env: {
       SESSION_INGEST: {
         beginCloudAgentWorktreeDeletion: begin,
+        inspectCloudAgentWorktreeDeletion: inspect,
         recordCloudAgentWorktreeCleanup: record,
         deleteCloudAgentWorktreeContent: deleteContent,
         completeCloudAgentWorktreeDeletion: complete,
@@ -155,11 +165,13 @@ function fixture(rootCount = 1, childCount = 0) {
     caller: router({ deleteWorktree }).createCaller(ctx),
     ctx,
     begin,
+    inspect,
     record,
     deleteContent,
     complete,
     cleanup,
     beginSession,
+    readRuntime,
     readChildren,
     finishSession,
     membership,
@@ -219,19 +231,61 @@ describe('deleteWorktree authorization and completion', () => {
     }
   );
 
-  it('preserves legacy content and ownership when runtime history cannot be resolved', async () => {
-    const f = fixture(0);
+  it.each([0, 1])(
+    'refuses unresolved legacy runtime history before fencing (%i live roots)',
+    async rootCount => {
+      const f = fixture(rootCount);
+      f.getState().manifest.sessions.push({
+        sessionId: kiloId(rootCount),
+        cloudAgentSessionId: 'agent_legacy_session',
+      });
+      const rpcError = new Error(`remote exception: ${WORKTREE_RUNTIME_HISTORY_UNAVAILABLE}`);
+      f.begin.mockRejectedValueOnce(rpcError);
+      if (rootCount === 0) f.inspect.mockRejectedValueOnce(rpcError);
+
+      await expect(f.caller.deleteWorktree({ worktreeId })).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        cause: { error: WORKTREE_RUNTIME_HISTORY_UNAVAILABLE, retryable: false },
+      });
+      expect(f.begin).toHaveBeenCalledOnce();
+      expect(f.readRuntime).toHaveBeenCalledTimes(rootCount);
+      expect(mocks.markWorkspaceDeleted).not.toHaveBeenCalled();
+      expect(f.deleteContent).not.toHaveBeenCalled();
+    }
+  );
+
+  it('uses read-only discovery from a current root before beginning mixed worktree deletion', async () => {
+    const f = fixture(1);
     f.getState().manifest.sessions.push({
-      sessionId: kiloId(0),
+      sessionId: kiloId(1),
       cloudAgentSessionId: 'agent_legacy_session',
     });
-
-    await expect(f.caller.deleteWorktree({ worktreeId })).rejects.toMatchObject({
-      code: 'PRECONDITION_FAILED',
-      cause: { error: WORKTREE_RUNTIME_HISTORY_UNAVAILABLE, retryable: false },
+    f.begin.mockRejectedValueOnce(
+      new Error(`remote exception: ${WORKTREE_RUNTIME_HISTORY_UNAVAILABLE}`)
+    );
+    f.readRuntime.mockImplementation(async () => {
+      expect(mocks.markWorkspaceDeleted).not.toHaveBeenCalled();
+      expect(f.beginSession).not.toHaveBeenCalled();
+      return {
+        identity: { sessionId: workspaceId(0), userId },
+        auth: { kiloSessionId: kiloId(0) },
+        workspace: { worktreeId, sandboxId: location.sandboxId },
+      };
     });
-    expect(f.deleteContent).not.toHaveBeenCalled();
-    expect(f.complete).not.toHaveBeenCalled();
+
+    await expect(f.caller.deleteWorktree({ worktreeId })).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [kiloId(0), kiloId(1)],
+      cleanup: 'complete',
+    });
+    expect(f.begin).toHaveBeenLastCalledWith({
+      worktreeId,
+      kiloUserId: userId,
+      inspectedRuntimeLocations: [
+        { sessionId: kiloId(0), cloudAgentSessionId: workspaceId(0), location },
+      ],
+    });
+    expect(mocks.markWorkspaceDeleted).toHaveBeenCalledOnce();
   });
 
   it('keeps deletion retryable when the workspace authority cannot be ended', async () => {

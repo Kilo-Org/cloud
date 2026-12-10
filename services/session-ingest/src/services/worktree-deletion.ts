@@ -12,6 +12,7 @@ import {
   cloudAgentWorktreeDeletionManifestSchema,
   cloudAgentWorktreeLocationSchema,
   cloudAgentWorktreeIdSchema,
+  isControlPlaneSessionId,
   WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
   WORKTREE_UNREGISTERED_CHILD_SESSIONS,
   WORKTREE_CHILD_LINEAGE_CONFLICT,
@@ -497,16 +498,12 @@ function assertSoleRootSession(
   }
 }
 
-/**
- * The whole deletion-journal body, run on a caller-owned transaction so a
- * caller can hold the same worktree row lock (`lockWorktree`) across its own
- * check and this write. `beginWorktreeDeletion` acquires the transaction; a
- * retirement caller passes its open transaction.
- */
-async function beginWorktreeDeletionOn(
+// Every snapshot is re-read under the worktree lock when the deletion journal starts.
+async function prepareWorktreeDeletion(
   tx: WorktreeDb,
-  params: BeginCloudAgentWorktreeDeletionParams
-): Promise<CloudAgentWorktreeDeletionState> {
+  params: BeginCloudAgentWorktreeDeletionParams,
+  inspect: boolean
+) {
   const row = await lockWorktreeForJournalStep(tx, params);
   if (row.deletion_completed_at !== null) {
     // Only the server-derived scoped replay must prove this tombstone was the
@@ -520,7 +517,7 @@ async function beginWorktreeDeletionOn(
         throw new Error(WORKTREE_MEMBERSHIP_CHANGED);
       }
     }
-    return deletionState(row);
+    return { row, state: deletionState(row) };
   }
   await lockRoots(tx, params);
   let manifest: CloudAgentWorktreeDeletionState['manifest'];
@@ -544,11 +541,64 @@ async function beginWorktreeDeletionOn(
     params,
     manifest.sessions.map(session => session.sessionId)
   );
+  const runtimeLocations = locations(row);
+  if (
+    runtimeLocations.length === 0 &&
+    manifest.sessions.some(
+      ({ cloudAgentSessionId }) =>
+        cloudAgentSessionId !== null && !isControlPlaneSessionId(cloudAgentSessionId)
+    )
+  ) {
+    const controlRoots = new Map<string, string>();
+    for (const session of manifest.sessions) {
+      if (
+        session.cloudAgentSessionId !== null &&
+        isControlPlaneSessionId(session.cloudAgentSessionId)
+      ) {
+        controlRoots.set(session.sessionId, session.cloudAgentSessionId);
+      }
+    }
+    if (controlRoots.size === 0) throw new Error(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE);
+    if (!inspect) {
+      for (const entry of params.inspectedRuntimeLocations ?? []) {
+        if (controlRoots.get(entry.sessionId) !== entry.cloudAgentSessionId) continue;
+        if (
+          !runtimeLocations.some(
+            location =>
+              location.sandboxId === entry.location.sandboxId &&
+              location.provider === entry.location.provider
+          )
+        )
+          runtimeLocations.push(entry.location);
+      }
+      if (runtimeLocations.length === 0) throw new Error(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE);
+    }
+  }
+  return { row, state: { completed: false, manifest, runtimeLocations } };
+}
+
+export async function inspectWorktreeDeletion(
+  env: Env,
+  params: BeginCloudAgentWorktreeDeletionParams
+) {
+  return getWorkerDb(env.HYPERDRIVE.connectionString).transaction(
+    async tx => (await prepareWorktreeDeletion(tx, params, true)).state
+  );
+}
+
+async function beginWorktreeDeletionOn(
+  tx: WorktreeDb,
+  params: BeginCloudAgentWorktreeDeletionParams
+): Promise<CloudAgentWorktreeDeletionState> {
+  const { row, state } = await prepareWorktreeDeletion(tx, params, false);
+  if (state.completed) return state;
+  const { manifest, runtimeLocations } = state;
   const [updated] = await tx
     .update(cloud_agent_worktrees)
     .set({
       deletion_started_at: row.deletion_started_at ?? new Date().toISOString(),
       deletion_manifest: manifest,
+      ...(params.inspectedRuntimeLocations?.length && { runtime_locations: runtimeLocations }),
       ...(params.onlyIfSoleSessionId !== undefined
         ? { deletion_sole_root_session_id: params.onlyIfSoleSessionId }
         : {}),

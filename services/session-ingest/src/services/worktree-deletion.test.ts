@@ -16,11 +16,13 @@ import {
   cloudAgentWorktreeDeletionManifestSchema,
   cloudAgentWorktreeDeletionSchema,
   WORKTREE_MEMBERSHIP_CHANGED,
+  WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
   type CloudAgentWorktreeDeletionParams,
   type CanDestroyCloudAgentWorktreeSandboxParams,
 } from '@kilocode/session-ingest-contracts';
 import {
   beginWorktreeDeletion,
+  inspectWorktreeDeletion,
   recordWorktreeCleanup,
   completeWorktreeDeletion,
   deleteWorktreeContent,
@@ -158,6 +160,48 @@ describe('watch settlement at the deletion fence', () => {
       await beginWorktreeDeletion(env, input);
       expect(f.watchActivity).toHaveLength(2);
       expect(f.watches[0].generation).toBe(5);
+    }
+  );
+
+  it.each([1, 2])(
+    'keeps the journal and PR watch unchanged without runtime history (%i roots)',
+    async rootCount => {
+      const f = database(rootCount);
+      f.members[0].cloudAgentSessionId = 'agent_legacy_session';
+      f.worktrees[0].runtime_locations = [];
+      f.watches.push({
+        id: 'watch',
+        worktree_id: worktreeId,
+        kilo_user_id: userId,
+        organization_id: null,
+        status: 'watching',
+        generation: 1,
+        lifecycle_reason: null,
+        projection: { pending: [{ key: 'failure' }], needsAttention: true },
+      });
+      const before = structuredClone({ worktrees: f.worktrees, watches: f.watches });
+      await expect(beginWorktreeDeletion(env, params)).rejects.toThrow(
+        WORKTREE_RUNTIME_HISTORY_UNAVAILABLE
+      );
+      if (rootCount === 1) {
+        await expect(inspectWorktreeDeletion(env, params)).rejects.toThrow(
+          WORKTREE_RUNTIME_HISTORY_UNAVAILABLE
+        );
+      } else {
+        await expect(inspectWorktreeDeletion(env, params)).resolves.toMatchObject({
+          runtimeLocations: [],
+        });
+        await expect(
+          beginWorktreeDeletion(env, {
+            ...params,
+            inspectedRuntimeLocations: [
+              { sessionId: kiloId(0), cloudAgentSessionId: cloudId(1), location },
+            ],
+          })
+        ).rejects.toThrow(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE);
+      }
+      expect({ worktrees: f.worktrees, watches: f.watches }).toEqual(before);
+      expect(f.watchActivity).toEqual([]);
     }
   );
 

@@ -229,6 +229,16 @@ export const beginCloudAgentWorktreeDeletionSchema = cloudAgentWorktreeDeletionS
     // Set only by the server-derived scoped delete. A completed tombstone must
     // prove it belongs to this sole root before replaying success.
     requireSoleRootProof: z.boolean().optional(),
+    // Controller-supplied locations must still match a current member under the journal lock.
+    inspectedRuntimeLocations: z
+      .array(
+        z.object({
+          sessionId: sessionIdSchema,
+          cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
+          location: cloudAgentWorktreeLocationSchema,
+        })
+      )
+      .optional(),
   })
   .strict();
 export type BeginCloudAgentWorktreeDeletionParams = z.infer<
@@ -1676,6 +1686,9 @@ export type SessionIngestRpcMethods = {
     params: RecordCloudAgentSessionHarnessParams
   ) => Promise<boolean>;
   beginCloudAgentWorktreeDeletion: (
+    params: BeginCloudAgentWorktreeDeletionParams
+  ) => Promise<CloudAgentWorktreeDeletionState>;
+  inspectCloudAgentWorktreeDeletion: (
     params: BeginCloudAgentWorktreeDeletionParams
   ) => Promise<CloudAgentWorktreeDeletionState>;
   retireCloudAgentWorktreeIfSoleMember: (

@@ -613,8 +613,7 @@ export function describeStep(
     case 'managed-routes-only':
       return {
         title: 'Auto-routing benchmark',
-        detail:
-          "Benchmark calls use only Kilo's own route, so every model is measured the same way. BYOK keys, ChatGPT and Claude subscriptions, and direct providers were not used.",
+        detail: 'BYOK and partner providers are not allowed for auto-routing benchmarks.',
         tone: 'info',
       };
     case 'chatgpt':

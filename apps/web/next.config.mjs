@@ -206,8 +206,10 @@ const nextConfig = {
         ],
       },
       {
-        source:
-          '/((?!api/auth/uts/(?:start|callback|sso/initiate)/?$|pages-auth/?$|api/auth/callback(?:/.*)?$).*)',
+        // `/api/auth/*` (including dynamic `[...nextauth]` percent-encoded aliases) and `/pages-auth`
+        // are classified on the decoded pathname in `src/proxy.ts` so every auth HTML document owns
+        // its exact `X-Frame-Options` and `Referrer-Policy` without raw-path drift.
+        source: '/((?!api/auth(?:/.*)?$|pages-auth/?$).*)',
         headers: [
           {
             key: 'X-Frame-Options',

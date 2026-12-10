@@ -83,13 +83,15 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/callback/google/',
     '/api/auth/callback',
     '/api/auth/%63allback/google',
-  ])('skips the generic CSP on %s', async pathname => {
+  ])('skips generic CSP, X-Frame-Options and Referrer-Policy on %s', async pathname => {
     const response = await run(pathname);
     expect(response?.headers.get('content-security-policy')).toBeNull();
     expect(response?.headers.get('content-security-policy-report-only')).toBeNull();
+    expect(response?.headers.get('x-frame-options')).toBeNull();
+    expect(response?.headers.get('referrer-policy')).toBeNull();
   });
 
-  test('skips the generic CSP on a browser POST callback (Apple form_post)', async () => {
+  test('skips generic CSP, X-Frame-Options and Referrer-Policy on a browser POST callback (Apple form_post)', async () => {
     const response = await run('/api/auth/callback/apple', 'POST', {
       'sec-fetch-mode': 'navigate',
       'sec-fetch-dest': 'document',
@@ -97,6 +99,8 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     });
     expect(response?.headers.get('content-security-policy')).toBeNull();
     expect(response?.headers.get('content-security-policy-report-only')).toBeNull();
+    expect(response?.headers.get('x-frame-options')).toBeNull();
+    expect(response?.headers.get('referrer-policy')).toBeNull();
   });
 
   test('keeps the generic CSP on a credential fetch POST callback', async () => {
@@ -106,6 +110,20 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     });
     expect(response?.headers.get('content-security-policy')).toBeTruthy();
   });
+
+  test.each([
+    '/api/auth/uts/session',
+    '/api/auth/session',
+    '/api/auth/csrf',
+    '/api/auth/providers',
+  ])(
+    'applies generic X-Frame-Options and Referrer-Policy on non-HTML auth route %s',
+    async pathname => {
+      const response = await run(pathname);
+      expect(response?.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+      expect(response?.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+    }
+  );
 
   test.each([
     '/api/auth/uts/session',

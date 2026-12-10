@@ -59,10 +59,17 @@ function baseProxy(request: NextRequestWithAuth) {
     // Keep the raw pathname when percent-encoding is malformed.
   }
   const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
+  const isUtsSelfContained = Boolean(UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath]);
+  const isCallbackPath = /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath);
+  const isAuthOwnedScope =
+    /^\/api\/auth(?:\/|$)/.test(normalizedPath) || normalizedPath === '/pages-auth';
+  if (isAuthOwnedScope && !isUtsSelfContained && !isCallbackPath) {
+    response.headers.set('X-Frame-Options', 'SAMEORIGIN');
+    response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  }
   const skipGenericCsp =
-    UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath] ||
-    ((request.method === 'GET' || isBrowserDocumentPost(request)) &&
-      /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath));
+    isUtsSelfContained ||
+    (isCallbackPath && (request.method === 'GET' || isBrowserDocumentPost(request)));
   const cspHeaderName = skipGenericCsp
     ? null
     : getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());

@@ -283,9 +283,11 @@ test('pnpm reset keeps every deletion inside the checkout', t => {
 // on another runner use setup-node's pnpm cache instead. Listed jobs install
 // cold on purpose.
 const UNCACHED_INSTALL_JOBS = new Set([
-  // The pin job runs Wrangler with an STS token. Fetch its lockfile-pinned tools
-  // without trusting dependency caches another workflow can write.
+  // OIDC deploys fetch lockfile-pinned tools without trusting a store another job can write.
   'deploy-workers.yml:deploy-pinned-version',
+  'deploy-sts.yml:deploy',
+  'deploy-uts.yml:deploy',
+  'deploy-uts-feed.yml:deploy',
   // The UTS migration launcher runs these trees with the identity store's admin
   // login, so no shared cache another workflow can write feeds them.
   'uts-production-migrations.yml:build',

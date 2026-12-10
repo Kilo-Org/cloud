@@ -40,9 +40,72 @@ permissions:
   contents: read
   actions: read
 
+env:
+  WORKER: services/uts-feed
+  BUNDLE_ARCHIVE: uts-feed-worker-bundle.tar.gz
+  WRANGLER_SEND_METRICS: 'false'
+
 jobs:
+  build:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.pinned_version_id == ''
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      bundle_sha256: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        working-directory: ${{ env.WORKER }}
+        run: |
+          for attempt in 1 2 3; do
+            pnpm install --frozen-lockfile --filter '{.}...' --filter kilocode-monorepo && exit 0
+            echo "::warning::pnpm install failed (attempt $attempt of 3)"
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
+          done
+          exit 1
+
+      - name: Build and archive the Worker bundle
+        id: bundle
+        working-directory: ${{ env.WORKER }}
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/build-worker-bundle.sh"
+
+      - name: Upload the Worker bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.BUNDLE_ARCHIVE }}
+          path: ${{ runner.temp }}/${{ env.BUNDLE_ARCHIVE }}
+          archive: false
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
+
   deploy:
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    needs: build
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'success' ||
+       (inputs.pinned_version_id != '' && needs.build.result == 'skipped'))
     name: Deploy services/uts-feed
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 25
@@ -52,7 +115,6 @@ jobs:
       actions: read
       id-token: write
     env:
-      WORKER: services/uts-feed
       PINNED_VERSION_ID: ${{ inputs.pinned_version_id }}
       PINNED_REASON: ${{ inputs.pinned_reason }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
@@ -93,25 +155,37 @@ jobs:
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
-          cache: 'pnpm'
+          package-manager-cache: false
 
       - name: Install dependencies
         working-directory: ${{ env.WORKER }}
-        # Only the Worker's dependency closure plus the root project; a recursive workspace install
-        # links every unrelated package as well.
         run: |
-          filters=(--filter '{.}...' --filter kilocode-monorepo)
-          if [ -f wrapper/package.json ]; then
-            filters+=(--filter '@kilocode/cloud-agent-wrapper...')
-          fi
-          # A registry download that fails on the runner leaves a lifecycle script (such as the
-          # workerd postinstall) failed; a plain rerun repeats it.
           for attempt in 1 2 3; do
-            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
+            pnpm install --frozen-lockfile --ignore-scripts --filter '{.}...' --filter kilocode-monorepo && exit 0
             echo "::warning::pnpm install failed (attempt $attempt of 3)"
             [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
           done
           exit 1
+
+      - name: Download the Worker bundle
+        if: inputs.pinned_version_id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.BUNDLE_ARCHIVE }}
+          path: ${{ runner.temp }}/worker-artifact
+          skip-decompress: true
+
+      - name: Verify and extract the Worker bundle
+        id: verify-bundle
+        if: inputs.pinned_version_id == ''
+        shell: bash
+        env:
+          BUNDLE_SHA256: ${{ needs.build.outputs.bundle_sha256 }}
+        run: |
+          [[ "$BUNDLE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          archive="$RUNNER_TEMP/worker-artifact/$BUNDLE_ARCHIVE"
+          printf '%s  %s\n' "$BUNDLE_SHA256" "$archive" | sha256sum --check --strict
+          python3 scripts/ci/extract-worker-bundle.py "$archive" "$RUNNER_TEMP/worker-bundle"
 
       - name: Validate pinned deployment inputs
         if: inputs.pinned_version_id != ''
@@ -189,6 +263,7 @@ jobs:
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
             --args "$args" \
+            --bundle-dir "$RUNNER_TEMP/worker-bundle" \
             --manual "$DEPLOY_MANUAL"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
@@ -209,23 +284,21 @@ jobs:
         if: inputs.pinned_version_id == '' && steps.bundle.outputs.deploy != 'false'
         # One bounded retry for Cloudflare's flaky upload validation.
         continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ steps.sts.outputs.token }}
-          workingDirectory: ${{ env.WORKER }}
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+        working-directory: ${{ env.WORKER }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+          BUNDLE_TAG: ${{ steps.bundle.outputs.hash }}
+        run: node "$GITHUB_WORKSPACE/scripts/ci/deploy-prebuilt-worker.mjs"
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
-        with:
-          apiToken: ${{ steps.sts.outputs.token }}
-          workingDirectory: ${{ env.WORKER }}
-          preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
-          command: deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
+        working-directory: ${{ env.WORKER }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+          BUNDLE_TAG: ${{ steps.bundle.outputs.hash }}
+        run: node "$GITHUB_WORKSPACE/scripts/ci/deploy-prebuilt-worker.mjs"
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token.
       - name: Revoke the deploy token

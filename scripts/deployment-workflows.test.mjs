@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -1727,13 +1728,11 @@ test('every Worker deploy job retries a failed dependency install at most three 
       );
     }
     for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed']) {
-      installRuns.push(
-        ...workflow(file).jobs.deploy.steps.filter(step =>
-          (step.run ?? '').includes('pnpm install')
-        )
-      );
+      for (const { steps } of Object.values(workflow(file).jobs)) {
+        installRuns.push(...steps.filter(step => (step.run ?? '').includes('pnpm install')));
+      }
     }
-    assert.equal(installRuns.length, 8);
+    assert.equal(installRuns.length, 11);
 
     for (const { run } of installRuns) {
       for (const [failures, status, calls, sleeps] of [
@@ -1797,16 +1796,14 @@ test('every Worker deploy job installs only the Worker closure and the root proj
     ['deploy-uts', 'services/uts'],
     ['deploy-uts-feed', 'services/uts-feed'],
   ]) {
-    const steps = workflow(file).jobs.deploy.steps;
-    const installs = steps.filter(step => (step.run ?? '').includes('pnpm install'));
-    assert.equal(installs.length, 1, `${file} installs once`);
-    assert.equal(installs[0]['working-directory'], '${{ env.WORKER }}');
-    assert.equal(workflow(file).jobs.deploy.env.WORKER, directory);
-    const run = installs[0].run;
-    assert.ok(run.includes("filters=(--filter '{.}...' --filter kilocode-monorepo)"), file);
-    assert.ok(run.includes('if [ -f wrapper/package.json ]; then'), file);
-    assert.ok(run.includes("filters+=(--filter '@kilocode/cloud-agent-wrapper...')"), file);
-    assert.ok(run.includes('pnpm install --frozen-lockfile "${filters[@]}"'), file);
+    const document = workflow(file);
+    assert.equal(document.env.WORKER, directory);
+    for (const [job, { steps }] of Object.entries(document.jobs)) {
+      const installs = steps.filter(step => (step.run ?? '').includes('pnpm install'));
+      assert.equal(installs.length, 1, `${file}/${job} installs once`);
+      assert.equal(installs[0]['working-directory'], '${{ env.WORKER }}');
+      assert.match(installs[0].run, /--filter '\{\.\}\.\.\.' --filter kilocode-monorepo/, file);
+    }
   }
 
   // The change-detection job installs the root project alone: it only runs the
@@ -2325,8 +2322,9 @@ test('every Worker deployment path retries a deploy once', () => {
     const retry = steps[first + 1];
     assert.equal(retry.name, 'Deploy to Cloudflare Workers (retry)');
     assert.equal(retry.if, "steps.deploy.outcome == 'failure'");
-    assert.equal(retry.with.command, steps[first].with.command);
-    assert.equal(retry.with.workingDirectory, steps[first].with.workingDirectory);
+    assert.equal(retry.run, steps[first].run);
+    assert.deepEqual(retry.env, steps[first].env);
+    assert.equal(retry['working-directory'], steps[first]['working-directory']);
   }
 });
 
@@ -2565,17 +2563,9 @@ test('uts and uts-feed deploy from their own workflows, uts first when both chan
     assert.equal(mintStep.run, 'bash scripts/ci/sts-deploy-token.sh mint');
     assert.equal(mintStep.env.STS_DEPLOY_SCRIPT, scriptName);
     assert.equal(mintStep.env.STS_ENVIRONMENT, '${{ inputs.target_environment }}');
-    const deploys = deploy.steps.filter(step =>
-      step.uses?.startsWith('cloudflare/wrangler-action@')
-    );
-    assert.equal(deploys.length, 2);
-    for (const step of deploys) {
-      assert.equal(step.with.workingDirectory, '${{ env.WORKER }}');
-      assert.equal(
-        step.with.command,
-        "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
-      );
-    }
+    const upload = deploy.steps.find(step => step.id === 'deploy');
+    assert.equal(upload['working-directory'], '${{ env.WORKER }}');
+    assert.equal(upload.env.BUNDLE_TAG, '${{ steps.bundle.outputs.hash }}');
     assert.equal(
       deploy.steps.find(step => step.name === 'Checkout code').with.ref,
       '${{ inputs.source_sha || github.sha }}'
@@ -2676,18 +2666,10 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
   const deploySource = deploy.steps.find(step => step.id === 'source');
   assert.equal(deploySource.run, 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"');
   assert.equal(deploySource['working-directory'], '${{ env.WORKER }}');
-  const dedicatedDeploys = deploy.steps.filter(step =>
-    step.uses?.startsWith('cloudflare/wrangler-action@')
-  );
-  assert.equal(dedicatedDeploys.length, 2);
-  for (const step of dedicatedDeploys) {
-    assert.equal(step.with.workingDirectory, '${{ env.WORKER }}');
-    assert.equal(
-      step.with.command,
-      "deploy ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} --var STS_BUILD_GIT_SHA:${{ steps.source.outputs.sha }}"
-    );
-    assert.doesNotMatch(step.with.command, /github[.]sha/);
-  }
+  const upload = deploy.steps.find(step => step.id === 'deploy');
+  assert.equal(upload['working-directory'], '${{ env.WORKER }}');
+  assert.equal(upload.env.BUNDLE_TAG, '${{ steps.bundle.outputs.hash }}');
+  assert.equal(upload.env.SOURCE_SHA, '${{ steps.source.outputs.sha }}');
   // The watch reads the pinned deployment id from this receipt, not from deploy logs.
   assert.equal(
     deploy.steps.find(step => step.id === 'pin').name,
@@ -5144,6 +5126,126 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
   );
 });
 
+test('dedicated deploys isolate OIDC from dependency scripts and builds', () => {
+  for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed']) {
+    const {
+      jobs: { build, deploy },
+      permissions,
+    } = workflow(file);
+    assert.equal(permissions['id-token'], undefined, `${file}: no workflow OIDC`);
+    assert.deepEqual(build.permissions, { contents: 'read' }, `${file}: no build OIDC`);
+    assert.equal(build.environment, undefined, `${file}: no deploy environment secrets in builds`);
+    assert.equal(deploy.permissions['id-token'], 'write', `${file}: deploy can mint`);
+    assert.equal(deploy.needs, 'build');
+    const install = deploy.steps.find(step => step.name === 'Install dependencies');
+    assert.match(install.run, /pnpm install --frozen-lockfile --ignore-scripts\b/, file);
+    const setupNode = deploy.steps.find(step => step.uses?.startsWith('actions/setup-node@'));
+    assert.equal(setupNode.with['package-manager-cache'], false, `${file}: no shared pnpm cache`);
+    for (const step of deploy.steps) {
+      assert.doesNotMatch(
+        step.run ?? '',
+        /\b(?:npm|pnpm)\s+(?:run|exec)\b|build-worker-bundle\.sh/,
+        file
+      );
+      assert.ok(
+        !step.uses?.startsWith('cloudflare/wrangler-action@'),
+        `${file}: no implicit install`
+      );
+      assert.ok(!step.uses?.includes('/pnpm-store'), `${file}: no shared pnpm store`);
+    }
+
+    const context = {
+      github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
+      inputs: { pinned_version_id: '' },
+      needs: { build: { result: 'success' } },
+      cancelled: false,
+    };
+    assert.equal(evaluateExpression(build.if, context), true);
+    assert.equal(evaluateExpression(deploy.if, context), true);
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      assert.equal(
+        evaluateExpression(deploy.if, { ...context, needs: { build: { result } } }),
+        false
+      );
+    }
+    const pinned = {
+      ...context,
+      inputs: { pinned_version_id: 'fixture' },
+      needs: { build: { result: 'skipped' } },
+    };
+    assert.equal(evaluateExpression(build.if, pinned), false);
+    assert.equal(evaluateExpression(deploy.if, pinned), true);
+    assert.equal(evaluateExpression(deploy.if, { ...pinned, cancelled: true }), false);
+    assert.equal(
+      evaluateExpression(deploy.if, {
+        ...pinned,
+        github: { ...pinned.github, ref: 'refs/heads/other' },
+      }),
+      false
+    );
+  }
+});
+
+test('dedicated deploys verify the archive before minting and extract only Worker modules', () => {
+  const cwd = fileURLToPath(new URL('../', import.meta.url));
+  const fixture = mkdtempSync(join(tmpdir(), 'worker-archive-'));
+  try {
+    writeFileSync(join(fixture, 'index.js'), 'export default {};');
+    writeFileSync(join(fixture, 'policy.yaml'), 'fixture: true\n');
+    symlinkSync('policy.yaml', join(fixture, 'linked.yaml'));
+    const tar = (...files) => execFileSync('tar', ['-czf', '-', '-C', fixture, ...files]);
+    const bundle = tar('index.js', 'policy.yaml');
+    const linked = tar('index.js', 'linked.yaml');
+    const digest = contents => createHash('sha256').update(contents).digest('hex');
+
+    for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed']) {
+      const document = workflow(file);
+      const { build, deploy } = document.jobs;
+      assert.equal(build.outputs.bundle_sha256, '${{ steps.bundle.outputs.sha256 }}');
+      const upload = build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+      const download = deploy.steps.find(step =>
+        step.uses?.startsWith('actions/download-artifact@')
+      );
+      assert.equal(upload.with.name, download.with.name);
+      assert.equal(upload.with.archive, false);
+      assert.equal(download.with['skip-decompress'], true);
+      const verifyIndex = deploy.steps.findIndex(step => step.id === 'verify-bundle');
+      const verify = deploy.steps[verifyIndex];
+      assert.equal(verify.env.BUNDLE_SHA256, '${{ needs.build.outputs.bundle_sha256 }}');
+      assert.ok(deploy.steps.indexOf(download) < verifyIndex);
+      assert.ok(verifyIndex < deploy.steps.findIndex(step => step.id === 'sts'));
+      assert.equal(download.if, "inputs.pinned_version_id == ''");
+      assert.equal(verify.if, download.if);
+
+      const name = document.env.BUNDLE_ARCHIVE;
+      const check = (contents, expected) => {
+        const temp = mkdtempSync(join(fixture, 'runner-'));
+        const artifactDir = join(temp, 'worker-artifact');
+        mkdirSync(artifactDir);
+        writeFileSync(join(artifactDir, name), contents);
+        const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', verify.run], {
+          cwd,
+          encoding: 'utf8',
+          env: { ...process.env, RUNNER_TEMP: temp, BUNDLE_ARCHIVE: name, BUNDLE_SHA256: expected },
+        });
+        return { result, extracted: join(temp, 'worker-bundle') };
+      };
+      const valid = check(bundle, digest(bundle));
+      assert.equal(valid.result.status, 0, valid.result.stderr);
+      assert.equal(readFileSync(join(valid.extracted, 'index.js'), 'utf8'), 'export default {};');
+      assert.equal(readFileSync(join(valid.extracted, 'policy.yaml'), 'utf8'), 'fixture: true\n');
+      const mismatch = check(bundle, digest(linked));
+      assert.equal(mismatch.result.status, 1, `${file}: mismatched archive fails`);
+      assert.equal(existsSync(mismatch.extracted), false, `${file}: no extraction on mismatch`);
+      const rejected = check(linked, digest(linked));
+      assert.equal(rejected.result.status, 1, `${file}: even a verified symlink fails`);
+      assert.match(rejected.result.stderr, /unexpected module path or type/);
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 test('the dedicated workflows gate the upload on the built bundle unless a pin is selected', () => {
   for (const file of ['deploy-sts', 'deploy-uts', 'deploy-uts-feed']) {
     const steps = workflow(file).jobs.deploy.steps;
@@ -5153,6 +5255,7 @@ test('the dedicated workflows gate the upload on the built bundle unless a pin i
     assert.equal(gate['continue-on-error'], true, `${file} never fails on the gate`);
     assert.equal(gate.env.DEPLOY_MANUAL, '${{ inputs.manual }}');
     assert.match(gate.run, /--manual "\$DEPLOY_MANUAL"/, file);
+    assert.match(gate.run, /--bundle-dir "\$RUNNER_TEMP\/worker-bundle"/, file);
     const upload = steps.find(step => step.name === 'Deploy to Cloudflare Workers');
     assert.equal(
       upload.if,
@@ -5185,12 +5288,6 @@ test('the dedicated workflows gate the upload on the built bundle unless a pin i
     stsPin.run.indexOf('2026-12-09T20:07:00') < stsPin.run.indexOf('versions deploy'),
     'the rollback floor is checked before the pinned deploy'
   );
-  // A rollback pin installs with --ignore-scripts: no install hook runs on the recovery path.
-  const stsInstall = workflow('deploy-sts').jobs.deploy.steps.find(
-    step => step.name === 'Install dependencies'
-  );
-  assert.match(stsInstall.run, /PINNED_VERSION_ID/);
-  assert.match(stsInstall.run, /--ignore-scripts/);
   const filter = stsPin.run.match(/jq -ers '([^']+)' <<<"\$version_json"/)?.[1];
   assert.ok(
     filter,

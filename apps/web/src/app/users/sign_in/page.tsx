@@ -52,8 +52,8 @@ function signUpRetryPath(params: NextAppSearchParams): string {
  * `/api/auth/uts/start` for a PKCE authorization flow; otherwise the NextAuth form stays. A browser
  * bound to the UTS family renders the UTS entry, and a live session redirects into the app (no
  * cookie is changed by this GET; the next sign-in rotates the dead handle and retires it on
- * publication). An arrival from another site gets an app-origin Continue action. A UTS error is
- * shown with a retry.
+ * publication). Every other arrival redirects straight to the start route, which owns the single
+ * Continue page an untrusted cross-site arrival needs. A UTS error is shown with a retry.
  * `?signup=true` hands a fresh request to the account-creation entry, so an explicit sign-up
  * reaches the same UTS create flow as `/users/sign_up` and keeps the NextAuth create form as the
  * fallback. An error bounce keeps the specific error guidance and offers the sign-up again.
@@ -221,46 +221,6 @@ export default async function SignInPage({
               </div>
             </>
           )}
-        </div>
-      </AuthPageLayout>
-    );
-  }
-
-  // The start route admits only app-origin, direct and same-origin submissions. A cross-site
-  // navigation keeps its `Sec-Fetch-Site` through the redirect to the start route, so an arrival
-  // from another site starts from this page's own Continue link instead.
-  const fetchSite = headersList.get('sec-fetch-site');
-  if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none') {
-    return (
-      <AuthPageLayout>
-        <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
-          {localSignOut && <LocalSignOutNotice />}
-          <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
-            Sign in to Kilo.
-          </h1>
-          <p className="text-muted-foreground mb-6 text-sm">Finish signing in from this page.</p>
-          <Button asChild>
-            <Link href={startPath}>Continue to Kilo</Link>
-          </Button>
-        </div>
-      </AuthPageLayout>
-    );
-  }
-
-  // A browser-local sign-out has no session to redirect: it shows what was not confirmed, then
-  // starts the fresh sign-in from this page's own Continue action.
-  if (localSignOut) {
-    return (
-      <AuthPageLayout>
-        <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
-          <LocalSignOutNotice />
-          <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
-            Sign in to Kilo.
-          </h1>
-          <p className="text-muted-foreground mb-6 text-sm">Continue to sign in again.</p>
-          <Button asChild>
-            <Link href={startPath}>Continue to Kilo</Link>
-          </Button>
         </div>
       </AuthPageLayout>
     );

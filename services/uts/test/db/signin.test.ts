@@ -551,12 +551,24 @@ describe('passkey registration', () => {
     expect(await signIn.registerPasskey(input)).toMatchObject({ outcome: 'registered' });
   });
 
-  it('needs a session, and a tier A pass of that session that it consumes', async () => {
+  it('needs a session, and refuses a challenge without its tier A pass so no credential is orphaned', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
     expect((await challenge('registration', randomBytes(32))).result).toEqual({
       outcome: 'no_session',
     });
+    // No open passkey_add pass for this session: no challenge is issued at all, so the browser
+    // can never create a credential the register statement would refuse.
+    expect((await challenge('registration', session.hash)).result).toEqual({
+      outcome: 'gate_required',
+    });
+    // A pass of another session of the account does not count.
+    await insertGatePass(owner, accountId, 'passkey_add');
+    expect((await challenge('registration', session.hash)).result).toEqual({
+      outcome: 'gate_required',
+    });
+
+    const passId = await insertGatePass(owner, accountId, 'passkey_add', session.id);
     const { hash, result } = await challenge('registration', session.hash);
     if (result.outcome !== 'created' || result.registration === null) {
       throw new Error('expected a registration challenge');
@@ -579,15 +591,6 @@ describe('passkey registration', () => {
         backedUp: true,
         name: 'Work laptop',
       });
-    expect(await register(hash)).toEqual({ outcome: 'gate_required' });
-    expect(await register(hash)).toEqual({ outcome: 'gate_required' });
-    expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.gate.refused']);
-
-    // A pass of another session of the account does not count.
-    await insertGatePass(owner, accountId, 'passkey_add');
-    expect(await register(hash)).toEqual({ outcome: 'gate_required' });
-
-    const passId = await insertGatePass(owner, accountId, 'passkey_add', session.id);
     const registered = await register(hash);
     expect(registered.outcome).toBe('registered');
     if (registered.outcome !== 'registered') throw new Error('expected a passkey');
@@ -617,17 +620,17 @@ describe('passkey registration', () => {
       },
     ]);
     const rows = await auditRows(accountId);
-    expect(rows.map(row => row.type)).toEqual([
-      'ai.kilo.uts.gate.refused',
-      'ai.kilo.uts.passkey.registered',
-    ]);
-    expect(rows[1].event.data.attributes).toMatchObject({
+    // The challenge-time gate refusals write no audit row; only the registration does.
+    expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.passkey.registered']);
+    expect(rows[0].event.data.attributes).toMatchObject({
       passkeyId: registered.passkeyId,
       gatePassId: passId,
       rpId: RP_ID,
     });
 
-    // The next registration reuses the account's user handle and excludes the passkey.
+    // The next registration reuses the account's user handle and excludes the passkey. Its
+    // challenge needs a fresh pass of this session, consumed by the first registration.
+    await insertGatePass(owner, accountId, 'passkey_add', session.id);
     const next = await challenge('registration', session.hash);
     if (next.result.outcome !== 'created' || next.result.registration === null) {
       throw new Error('expected a registration challenge');
@@ -640,7 +643,6 @@ describe('passkey registration', () => {
     expect(
       next.result.passkeys.map(item => Buffer.from(item.credentialId).equals(credentialId))
     ).toEqual([true]);
-    await insertGatePass(owner, accountId, 'passkey_add', session.id);
     expect(await register(next.hash)).toEqual({ outcome: 'already_registered' });
   });
 
@@ -1129,19 +1131,20 @@ describe('device grant', () => {
     const stale = await browserSession(accountId, 30);
     const passkey = await storedPasskey(accountId);
     expect(await signIn.readDeviceEntrySession(randomBytes(32), RP_ID)).toBeNull();
-    // A recent session, and a non-SSO one, read no passkey and no step-up at all.
+    // Every live session now reads its approval state: a passkey for this relying party exists
+    // (stored above), and no fresh gate step-up was completed for either session.
     expect(await signIn.readDeviceEntrySession(fresh.hash, RP_ID)).toEqual({
       accountId,
       sessionId: fresh.id,
       accountEmail: account.primary_email,
       recent: true,
       sso: false,
-      approval: null,
+      approval: { hasPasskey: true, hasFreshStepUp: false },
     });
     expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toMatchObject({
       recent: false,
       sso: false,
-      approval: null,
+      approval: { hasPasskey: true, hasFreshStepUp: false },
     });
     // The SSO shape requires the session's amr to name SSO with its connection.
     await owner.query(

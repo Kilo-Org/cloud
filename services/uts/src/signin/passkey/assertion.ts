@@ -247,7 +247,14 @@ export async function signInWithPasskeyAssertion(
 
 export type PasskeySignInOptions =
   | { outcome: 'options'; options: PublicKeyCredentialRequestOptionsJSON }
-  | { outcome: 'no_passkey' | 'limit_reached' | 'account_managed_by_web' | 'no_session' };
+  | {
+      outcome:
+        | 'no_passkey'
+        | 'limit_reached'
+        | 'account_managed_by_web'
+        | 'no_session'
+        | 'gate_required';
+    };
 
 /**
  * The sign-in page's passkey options, for a caller that has no browser page: the server-side

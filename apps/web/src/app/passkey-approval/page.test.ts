@@ -88,6 +88,9 @@ describe('passkey approval page', () => {
     // The switch-account link carries no target address at all.
     expect(html).not.toContain('email=');
     expect(html).toContain('Sign in with another account');
+    // The action signs out of this browser first: a plain sign-in link would
+    // bounce the still-signed-in browser straight back to this state.
+    expect(html).not.toContain('/users/sign_in?sso=true');
   });
 
   it('never claims approval from the redirect flag alone', async () => {
@@ -260,8 +263,47 @@ describe('passkey approval page', () => {
     const html = await renderPage({ request: requestId });
     const callback = encodeURIComponent(`/passkey-approval?request=${requestId}`);
 
-    const href = `/api/auth/uts/start?callbackPath=${callback}&amp;reauth=uts-session-ref`;
+    const href = `/api/auth/uts/start?callbackPath=${callback}&amp;reauth=uts-session-ref&amp;sso=true`;
     expect(html).toContain('Sign in again to approve');
     expect(html).toContain(href);
+  });
+
+  it('links an SSO-required UTS browser session to the reauth start route with sso=true', async () => {
+    const owner = await insertTestUser();
+    const requestId = await startRequest(owner.id);
+    mockSession.mockResolvedValue({
+      user: { id: owner.id, google_user_email: owner.google_user_email } as never,
+      authFailedResponse: null,
+      authenticatedAt: Math.floor(Date.now() / 1000),
+    } as never);
+    mockCardReference.mockResolvedValue('uts-session-ref');
+
+    const html = await renderPage({ request: requestId });
+    const callback = encodeURIComponent(`/passkey-approval?request=${requestId}`);
+
+    expect(html).toContain('Approve through your organization SSO');
+    expect(html).toContain(
+      `/api/auth/uts/start?callbackPath=${callback}&amp;reauth=uts-session-ref&amp;sso=true`
+    );
+    expect(mockCardReference).toHaveBeenCalledWith(owner.id);
+  });
+
+  it('signs out of this browser for an SSO-required NextAuth session with no reauth reference', async () => {
+    const owner = await insertTestUser();
+    const requestId = await startRequest(owner.id);
+    mockSession.mockResolvedValue({
+      user: { id: owner.id, google_user_email: owner.google_user_email } as never,
+      authFailedResponse: null,
+      authenticatedAt: Math.floor(Date.now() / 1000),
+    } as never);
+    mockCardReference.mockResolvedValue(null);
+
+    const html = await renderPage({ request: requestId });
+
+    expect(html).toContain('Approve through your organization SSO');
+    expect(html).toContain('Sign in with SSO');
+    // No reauth credential is echoed: the local sign-out button is the action.
+    expect(html).not.toContain('/api/auth/uts/start?');
+    expect(html).not.toContain(owner.google_user_email);
   });
 });

@@ -594,6 +594,44 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
+  it('verifies state and binder on a cancelled provider callback and links back to the stored return', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const readFlow = vi.fn(async () => ({
+      intent: 'sign_in' as const,
+      returnTo: '/signin/done',
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+    }));
+    const { methods } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+      readFlow,
+    });
+    const start = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/start?return_to=%2Fsignin%2Fdone`),
+      '/signin/oauth/google/start',
+      methods
+    );
+    const state = new URL(start?.headers.get('Location') ?? '').searchParams.get('state') ?? '';
+    const [startCookie] = setCookies(start ?? new Response());
+    const cookie = cookiePair(startCookie ?? '');
+    const response = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/callback?error=access_denied&state=${state}`, {
+        headers: { Cookie: cookie },
+      }),
+      '/signin/oauth/google/callback',
+      methods
+    );
+    expect(response?.status).toBe(400);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('<a href="/signin/done" class="back-link">Back</a>');
+    expect(setCookies(response ?? new Response()).join()).toContain(
+      `${flowCookieName(await sha256(state))}=; Path=/; Max-Age=0`
+    );
+    expect(readFlow).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('refuses a LinkedIn callback without the binder cookie of its state', async () => {
     // LinkedIn has neither PKCE nor an ID-token nonce (src/signin/providers/specs.ts): the binder
     // cookie of the flow's state is what ties its callback to the browser that started it.
@@ -720,14 +758,15 @@ describe('provider routes', () => {
       expect(response.status).toBe(409);
       const html = await response.text();
       expect(html).toContain('an email link to m…@example.test');
-      expect(html).not.toContain(email);
-      // The recovery form: the email route, with the address typed again.
+      // The recovery form pre-fills the email the provider already proved to this browser.
       const recovery =
         /<form method="post" action="\/signin\/email\/start" id="email-recovery-form">[\s\S]*?<\/form>/.exec(
           html
         )?.[0] ?? '';
       expect(recovery).toContain('<input type="hidden" name="route" value="email">');
-      expect(recovery).toContain('<input id="recovery-email" name="email" type="email"');
+      expect(recovery).toContain(
+        `<input id="recovery-email" name="email" type="email" autocomplete="email" maxlength="320" required value="${email}">`
+      );
       expect(calls).toEqual([]);
       if (provider === 'workos')
         expect(resolve).toHaveBeenCalledExactlyOnceWith({
@@ -3126,7 +3165,7 @@ describe('email routes', () => {
     expect(await expired?.text()).not.toContain(token);
   });
 
-  it('signs in end to end from the fragment link: landing, review, then one confirm', async () => {
+  it('signs in end to end from the fragment link: landing, then review completes in the same browser', async () => {
     // One email row, as the identity store keeps it: hashes only, consumed by the first confirm.
     let row: { linkHash: Uint8Array; binderHash: Uint8Array; consumed: boolean } | null = null;
     const same = (left: Uint8Array, right: Uint8Array) =>
@@ -3205,24 +3244,20 @@ describe('email routes', () => {
       '/signin/email/link',
       methods
     );
-    const reviewHtml = (await review?.text()) ?? '';
-    expect(review?.status).toBe(200);
-    expect(reviewHtml).toContain('Sign in as p…@example.com?');
-    expect(reviewHtml).not.toContain('another browser');
-    expect(calls.map(call => call.method)).toEqual(['startEmail', 'readEmailLink']);
-
-    const confirmed = await handleEmailRequest(
-      linkPost({ step: 'confirm', token }),
-      '/signin/email/link',
-      methods
-    );
-    expect(confirmed?.status).toBe(303);
-    expect(confirmed?.headers.get('Location')).toBe('/signin/done');
-    const cookies = setCookies(confirmed ?? new Response());
+    // The binder cookie ties this browser to the email, so the review completes the sign-in
+    // outright: no second confirmation click, and the link is consumed by this one post.
+    expect(review?.status).toBe(303);
+    expect(review?.headers.get('Location')).toBe('/signin/done');
+    const cookies = setCookies(review ?? new Response());
     expect(cookies[0]).toMatch(/^__Host-uts_session=/);
     expect(cookies).toContain(
       `${binder.split('=')[0]}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
     );
+    expect(calls.map(call => call.method)).toEqual([
+      'startEmail',
+      'readEmailLink',
+      'completeEmailLink',
+    ]);
 
     const reused = await handleEmailRequest(
       linkPost({ step: 'confirm', token }),
@@ -3236,6 +3271,32 @@ describe('email routes', () => {
       'completeEmailLink',
       'completeEmailLink',
     ]);
+  });
+
+  it('re-renders the confirmation page inline when the link was requested in another browser', async () => {
+    const token = 'T'.repeat(43);
+    const { methods } = methodsWith({
+      readEmailLink: async () => ({
+        email: 'person@example.com',
+        binderHash: new Uint8Array(32),
+        returnTo: '/signin/done',
+      }),
+      completeEmailLink: async () => ({
+        outcome: 'confirm_other_browser',
+        returnTo: '/signin/done',
+      }),
+    });
+    const response = await handleEmailRequest(
+      post('/signin/email/link', `step=confirm&token=${token}`),
+      '/signin/email/link',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('requested in another browser');
+    expect(html).toContain('name="step" value="confirm"');
+    expect(html).toContain('name="other_browser" value="confirmed"');
+    expect(html).not.toContain('Open the link from the email again to confirm.');
   });
 
   const signedIn = () => ({
@@ -3759,6 +3820,36 @@ describe('email routes', () => {
       methods
     );
     expect(foreign?.status).toBe(403);
+  });
+
+  it('re-renders the code entry inline for a malformed code, and strips spaces and hyphens', async () => {
+    const seen: string[] = [];
+    const { methods } = methodsWith({
+      verifyEmailCode: async input => {
+        seen.push(Buffer.from(input.codeHash).toString('hex'));
+        return { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done' };
+      },
+    });
+    const malformed = await handleEmailRequest(
+      post('/signin/email/code', 'email=a%40example.com&code=12-34'),
+      '/signin/email/code',
+      methods
+    );
+    expect(malformed?.status).toBe(400);
+    const malformedHtml = (await malformed?.text()) ?? '';
+    expect(malformedHtml).toContain('id="email-code-form"');
+    expect(malformedHtml).toContain('Enter the six-digit code from the email.');
+    expect(malformedHtml).toContain('maxlength="12"');
+    expect(seen).toEqual([]);
+
+    const pasted = await handleEmailRequest(
+      post('/signin/email/code', 'email=a%40example.com&code=12+34-56'),
+      '/signin/email/code',
+      methods
+    );
+    expect(pasted?.status).toBe(400);
+    expect(await pasted?.text()).toContain('2 tries left');
+    expect(seen).toHaveLength(1);
   });
 
   it.each([

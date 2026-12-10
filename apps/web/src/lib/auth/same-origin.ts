@@ -1,3 +1,5 @@
+import { LANDING_URL } from '@kilocode/web-shared/lib/constants';
+
 /**
  * Origin checks for request admission.
  *
@@ -72,4 +74,41 @@ export function isSameOriginNavigation(request: Request): boolean {
   if (originMatches === undefined) return fetchMetadataAdmits;
 
   return originMatches && (fetchSite === null || fetchMetadataAdmits);
+}
+
+/** The marketing origin a first-party page may navigate from. */
+function landingOrigin(): string | null {
+  try {
+    return new URL(LANDING_URL).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a user-activated top-level document navigation arrived from a trusted
+ * first-party Kilo origin on a sibling subdomain. This admits only a deliberate
+ * click (Fetch Metadata `navigate`/`document`/`?1`) from `same-site` whose
+ * `Referer` origin is the landing origin, `https://kilo.ai`, or an
+ * `https://*.kilo.ai` origin. A missing or untrusted `Referer`, a cross-site
+ * arrival, or a navigation without user activation never passes, so callers
+ * keep their Continue interstitial for those arrivals. Callers must keep
+ * strictly same-origin admission for credential-bearing requests such as reauth.
+ */
+export function isTrustedFirstPartyDocumentNavigation(request: Request): boolean {
+  if (request.headers.get('sec-fetch-site') !== 'same-site') return false;
+  if (request.headers.get('sec-fetch-mode') !== 'navigate') return false;
+  if (request.headers.get('sec-fetch-dest') !== 'document') return false;
+  if (request.headers.get('sec-fetch-user') !== '?1') return false;
+  const referer = request.headers.get('referer');
+  if (!referer) return false;
+  let refererUrl: URL;
+  try {
+    refererUrl = new URL(referer);
+  } catch {
+    return false;
+  }
+  if (refererUrl.origin === landingOrigin()) return true;
+  if (refererUrl.protocol !== 'https:') return false;
+  return refererUrl.hostname === 'kilo.ai' || refererUrl.hostname.endsWith('.kilo.ai');
 }

@@ -2,7 +2,13 @@ import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from '@jest/globals';
 
-import { DeviceAuthClient, DeviceAuthAppReturn, refusalMessage } from './DeviceAuthClient';
+import {
+  DeviceAuthClient,
+  DeviceAuthAppReturn,
+  refusalMessage,
+  isTerminalDeviceAuthRefusal,
+  DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE,
+} from './DeviceAuthClient';
 import {
   buildDeviceAuthVerificationUrl,
   closeDeviceAuthWindowIfAppMode,
@@ -225,17 +231,18 @@ describe('DeviceAuthClient pending link', () => {
   const authorizeButton = (html: string): string =>
     html.slice(html.lastIndexOf('<button'), html.indexOf('</button>', html.lastIndexOf('<button')));
 
-  test('names the pending identity and offers both choices with none preselected', () => {
+  test('names the pending identity and offers two explicit authorize actions', () => {
     const html = renderWithPendingLink();
 
     expect(html).toContain('This app also asks to add GitHub (octocat) to your account');
-    expect(html).toContain('Approve and add it');
-    expect(html).toContain('Approve without adding it');
-    expect(html).toContain('id="pending-link-add"');
-    expect(html).toContain('id="pending-link-skip"');
-    expect(html).not.toContain('checked=""');
-    expect(authorizeButton(html)).toContain('disabled=""');
-    expect(html).toContain('Choose whether to add the sign-in method above to authorize.');
+    expect(html).toContain('Authorize and add GitHub');
+    expect(html).toContain('Authorize without adding');
+    // No undefaulted radio stands between the reader and the choice: each
+    // button posts its own add_pending_link answer.
+    expect(html).not.toContain('pending-link-add');
+    expect(html).not.toContain('pending-link-skip');
+    expect(html).not.toContain('type="radio"');
+    expect(authorizeButton(html)).not.toContain('disabled=""');
   });
 
   test('says that adding a link to the existing account needs the emailed code', () => {
@@ -262,6 +269,26 @@ describe('refusalMessage', () => {
 
   test('falls back when the refusal carries nothing', () => {
     expect(refusalMessage({}, 'Failed to deny device')).toBe('Failed to deny device');
+  });
+});
+
+describe('device-auth error recovery classification', () => {
+  test.each(['REQUEST_EXPIRED', 'REQUEST_NOT_FOUND', 'REQUEST_NOT_PENDING'])(
+    'treats %s as terminal: retrying the same code cannot succeed',
+    code => {
+      expect(isTerminalDeviceAuthRefusal(code)).toBe(true);
+    }
+  );
+
+  test.each([undefined, '', 'RATE_LIMITED', 'REQUEST_PENDING', 'constructor', '__proto__'])(
+    'treats %j as retryable',
+    code => {
+      expect(isTerminalDeviceAuthRefusal(code)).toBe(false);
+    }
+  );
+
+  test('names the transport failure with a retry instruction', () => {
+    expect(DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE).toContain('try again');
   });
 });
 

@@ -483,8 +483,10 @@ export function lazyImportRefusal(
     const message =
       'You already have a Kilo account with this email. Sign in with your existing method or with an email link' +
       (address ? ` to ${maskedAddress(address)}.` : '.');
+    // The provider proved this address, so the recovery form opens filled in (still editable);
+    // `mailbox_unverified` never does, because that sign-in did not prove the address.
     return emailRecovery
-      ? emailRecoveryPage(message, back)
+      ? emailRecoveryPage(message, back, address)
       : messagePage('Sign in to Kilo', message, 409, back);
   }
   if (outcome !== 'missing') return refusalPage('link_required', back);

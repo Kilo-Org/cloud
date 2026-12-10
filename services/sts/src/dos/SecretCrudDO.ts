@@ -657,6 +657,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     }
     const row = await this.#load(params.requestId, params.now);
     if (row === null) return { ok: false, reason: 'not_found' };
+    // A requester can never approve or reject their own request (matching `applyApproval`
+    // and `applyReject`), so refuse before issuing a passkey challenge that is doomed
+    // to fail at decision time.
+    if (row.requesterSub === params.approverSub) return { ok: false, reason: 'self_approval' };
     // A pending request takes either decision. An approved request awaiting its write can
     // still be rejected, which revokes the approval and releases the per-key lock.
     if (

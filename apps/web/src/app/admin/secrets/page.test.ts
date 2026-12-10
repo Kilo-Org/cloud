@@ -31,6 +31,9 @@ let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' | 'stepup'
 let mockRequests: MockRequest[] = [];
 let mockRequestsLoading = false;
 let mockRequestsError: string | null = null;
+let mockDevListError: string | null = null;
+let mockProdListError: string | null = null;
+const mockMutationErrors: Record<string, string> = {};
 let mockExecuteDeleteError = 'recent_reads_in_axiom';
 let mockDeferredWriteError: Error | null = null;
 let mockPendingWriteOnError: ((error: Error, variables: unknown) => void) | null = null;
@@ -102,10 +105,20 @@ jest.mock('@tanstack/react-query', () => ({
       return { ...base, isError: true, error: new Error('network unavailable') };
     }
     if (kind === 'prodList') {
-      return { data: { secrets: mockProdSecrets }, isLoading: false, isError: false, error: null };
+      return {
+        data: { secrets: mockProdSecrets },
+        isLoading: false,
+        isError: mockProdListError !== null,
+        error: mockProdListError === null ? null : new Error(mockProdListError),
+      };
     }
     if (kind === 'devList') {
-      return { data: { secrets: mockDevSecrets }, isLoading: false, isError: false, error: null };
+      return {
+        data: { secrets: mockDevSecrets },
+        isLoading: false,
+        isError: mockDevListError !== null,
+        error: mockDevListError === null ? null : new Error(mockDevListError),
+      };
     }
     if (kind === 'listRequests') {
       return {
@@ -147,6 +160,16 @@ jest.mock('@tanstack/react-query', () => ({
           (options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined) ?? null;
         mockPendingWriteVariables = variables;
         mockDeferredWriteError = null;
+      } else if (
+        options.__mockKind !== undefined &&
+        options.__mockKind !== 'executeDelete' &&
+        mockMutationErrors[options.__mockKind] !== undefined
+      ) {
+        const onError = options.onError as ((error: Error, variables: unknown) => void) | undefined;
+        onError?.(
+          new Error(mockMutationErrors[options.__mockKind] ?? 'mutation failed'),
+          variables
+        );
       }
     },
   }),
@@ -197,11 +220,19 @@ jest.mock('@/components/ui/checkbox', () => ({
     }),
 }));
 
-jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => ({
-  StepUpSignInAgainButton: () => null,
-  reauthRequiredFromSearch: () => false,
-  scrubbedReauthUrl: (pathname: string) => pathname,
-}));
+jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => {
+  const react = jest.requireActual<typeof React>('react');
+  return {
+    StepUpSignInAgainButton: (props: { revokeAllBrowsers?: boolean; callbackPath?: string }) =>
+      react.createElement('div', {
+        'data-testid': 'step-up-reauth-button',
+        'data-revoke-all-browsers': String(props.revokeAllBrowsers ?? 'default'),
+        'data-callback-path': props.callbackPath ?? '',
+      }),
+    reauthRequiredFromSearch: () => false,
+    scrubbedReauthUrl: (pathname: string) => pathname,
+  };
+});
 
 jest.mock('sonner', () => ({
   toast: { success: jest.fn(), error: mockToastError, message: jest.fn() },
@@ -251,6 +282,9 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequests = [];
     mockRequestsLoading = false;
     mockRequestsError = null;
+    mockDevListError = null;
+    mockProdListError = null;
+    for (const kind of Object.keys(mockMutationErrors)) delete mockMutationErrors[kind];
     mockActors = {};
     mockViewerSub = 'sub-requester';
     mockDevSecrets = [];
@@ -1022,8 +1056,12 @@ describe('AdminSecretsPage production creation guidance', () => {
         id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
         key: 'PENDING_KEY',
         status: 'pending_approvals',
+        requesterSub: 'sub-other',
       }),
-      approvedRequest('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'AWAITING_KEY'),
+      {
+        ...approvedRequest('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'AWAITING_KEY'),
+        requesterSub: 'sub-other',
+      },
     ];
     renderPage();
     goProduction();
@@ -1052,8 +1090,11 @@ describe('AdminSecretsPage production creation guidance', () => {
     fillCreateTarget('SOME_KEY');
     await flushDebounce();
 
-    expect(container.textContent).toContain('re-authenticate with UTS');
-    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(container.textContent).toContain('fresh Kilo sign-in');
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).toContain('cannot reach the secrets service');
+    expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
+    expect(container.textContent).not.toContain('sign in again with your passkey');
     expect(
       Array.from(container.querySelectorAll('button')).some(
         button => button.textContent?.trim() === 'Retry policy check'
@@ -1160,7 +1201,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     goProduction();
     act(() => buttonByText('Execute delete').click());
 
-    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
   });
 
   it('keeps the replacement draft when an old executeWrite refusal arrives late', () => {
@@ -1333,7 +1375,8 @@ describe('AdminSecretsPage production creation guidance', () => {
 
     act(() => mockPendingWriteOnError?.(new Error('uts_step_up_required'), variables));
 
-    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
     expect(textareaByLabel('Secret value').value).toBe('step-up draft');
     expect(container.textContent).toContain('Blind write — value is sent once');
     expect(mockToastError).not.toHaveBeenCalledWith(
@@ -1379,5 +1422,197 @@ describe('AdminSecretsPage production creation guidance', () => {
       expect.stringContaining('request state refreshed; do not retry blindly')
     );
     expect(container.textContent).not.toContain('Blind write — value is sent once');
+  });
+
+  it('keeps the three attestations checked while the folder or key is edited', () => {
+    renderPage();
+    goProduction();
+    fillCreateTarget('NEW_SECRET_KEY');
+    checkAttestation(0);
+    checkAttestation(1);
+    checkAttestation(2);
+    expect(submitButton().disabled).toBe(false);
+
+    typeInto(inputByLabel('Folder'), '/workloads/other');
+    typeInto(inputByLabel('Key'), 'RENAMED_KEY');
+
+    for (const index of [0, 1, 2]) {
+      const box = container.querySelector<HTMLInputElement>(`#secret-attestation-${index}`);
+      expect(box?.checked).toBe(true);
+    }
+    expect(submitButton().disabled).toBe(false);
+  });
+
+  it('hides approve, reject and revoke on the viewer own requests and awaits another super-admin', () => {
+    mockPermissions.isSuperadmin = true;
+    mockViewerSub = 'admin-self';
+    mockRequests = [
+      pendingRequest({
+        id: '61616161-6161-4616-8616-616161616161',
+        key: 'OWN_KEY',
+        requesterSub: 'admin-self',
+      }),
+      pendingRequest({
+        id: '62626262-6262-4626-8626-626262626262',
+        key: 'THEIRS_KEY',
+        requesterSub: 'sub-requester',
+      }),
+      pendingRequest({
+        id: '63636363-6363-4636-8636-636363636363',
+        key: 'OWN_APPROVED_KEY',
+        status: 'approved_awaiting_write',
+        approvals: 1,
+        requesterSub: 'admin-self',
+      }),
+    ];
+    renderPage();
+    goProduction();
+
+    const section = sectionByHeading('Pending approvals');
+    expect(section.textContent).toContain('Awaiting another super-admin');
+    const buttons = Array.from(section.querySelectorAll('button'), button =>
+      button.textContent?.trim()
+    );
+    // Only the other staff member request can be approved by this viewer.
+    expect(buttons.filter(text => text === 'Approve (super-admin)')).toHaveLength(1);
+    expect(buttons.filter(text => text === 'Reject')).toHaveLength(1);
+    expect(buttons).not.toContain('Revoke approval');
+  });
+
+  it('prefills update and delete from production inventory rows and lists existing folders', () => {
+    mockProdSecrets = [
+      { folder: '/shared', key: 'SHARED_KEY', version: 2, updatedAt: '2026-01-01T00:00:00Z' },
+    ];
+    renderPage();
+    goProduction();
+
+    const datalist = container.querySelector('#secret-folders-prod');
+    if (!datalist) throw new Error('Production folder datalist missing');
+    expect(
+      Array.from(datalist.querySelectorAll('option'), option => option.getAttribute('value'))
+    ).toContain('/shared');
+
+    act(() => buttonByText('Request update').click());
+    expect(inputByLabel('Folder').value).toBe('/shared');
+    expect(inputByLabel('Key').value).toBe('SHARED_KEY');
+    expect(
+      container.querySelector<HTMLSelectElement>('select[aria-label="Operation"]')?.value
+    ).toBe('update');
+
+    act(() => buttonByText('Request delete').click());
+    expect(
+      container.querySelector<HTMLSelectElement>('select[aria-label="Operation"]')?.value
+    ).toBe('delete');
+  });
+
+  it('prefills the dev form from Edit and lists existing dev folders', () => {
+    mockDevSecrets = [{ folder: '/workloads/api', key: 'DEV_KEY', version: 1, updatedAt: null }];
+    renderPage();
+
+    const datalist = container.querySelector('#secret-folders-dev');
+    if (!datalist) throw new Error('Dev folder datalist missing');
+    expect(
+      Array.from(datalist.querySelectorAll('option'), option => option.getAttribute('value'))
+    ).toContain('/workloads/api');
+
+    act(() => buttonByText('Edit').click());
+    expect(inputByLabel('Folder').value).toBe('/workloads/api');
+    expect(inputByLabel('Key').value).toBe('DEV_KEY');
+  });
+
+  it('shows the unified re-auth banner on a dev list step-up error with a local sign-out', () => {
+    mockDevListError = 'uts_step_up_required';
+    renderPage();
+
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).toContain('cannot reach the secrets service');
+    const control = container.querySelector('[data-testid="step-up-reauth-button"]');
+    expect(control?.getAttribute('data-callback-path')).toBe('/admin/secrets');
+    expect(control?.getAttribute('data-revoke-all-browsers')).toBe('false');
+  });
+
+  it('shows the unified re-auth banner on a production requests step-up error', () => {
+    mockRequestsError = 'uts_step_up_required';
+    renderPage();
+    goProduction();
+
+    expect(container.textContent).toContain('Sign in again to continue');
+    const control = container.querySelector('[data-testid="step-up-reauth-button"]');
+    expect(control?.getAttribute('data-callback-path')).toBe('/admin/secrets?tab=production');
+    expect(control?.getAttribute('data-revoke-all-browsers')).toBe('false');
+  });
+
+  it('shows the unified re-auth banner on a dev write step-up error', () => {
+    mockMutationErrors.devWrite = 'uts_step_up_required';
+    renderPage();
+    typeInto(inputByLabel('Key'), 'DEV_STEPUP_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), 'secret-value');
+    submitFormContaining('Create / update');
+
+    expect(container.textContent).toContain('Sign in again to continue');
+    expect(container.textContent).not.toContain('Re-authenticate with UTS Passkey');
+  });
+
+  it('opens on production when the URL names the production tab', () => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '?tab=production', pathname: '/admin/secrets' },
+    });
+    renderPage();
+
+    expect(container.textContent).toContain('Request a production change');
+    expect(container.textContent).toContain('Production inventory (metadata only — no reveal)');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Create / update'
+      )
+    ).toBe(false);
+  });
+
+  it('routes an approval challenge refusal through plain-English guidance', () => {
+    mockPermissions.isSuperadmin = true;
+    mockMutationErrors.approvalChallenge = 'self_approval';
+    mockRequests = [
+      pendingRequest({
+        id: '64646464-6464-4646-8646-646464646464',
+        key: 'CHALLENGE_KEY',
+        requesterSub: 'sub-other',
+      }),
+    ];
+    renderPage();
+    goProduction();
+    act(() => buttonByText('Approve (super-admin)').click());
+
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('cannot approve their own production change')
+    );
+    expect(mockToastError).not.toHaveBeenCalledWith('self_approval');
+  });
+
+  it('routes a returned approval refusal through plain-English guidance', () => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        hash: '#confirm_code=code123&request_id=req-1&decision=approve',
+        search: '',
+        pathname: '/admin/secrets',
+      },
+    });
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: { replaceState: jest.fn() },
+    });
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: {
+        getItem: (name: string) => (name === 'secret-crud-nonce:req-1' ? 'nonce-value' : null),
+        removeItem: () => undefined,
+      },
+    });
+    mockMutationErrors.approve = 'request_not_pending';
+    renderPage();
+
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('no longer pending'));
+    expect(mockToastError).not.toHaveBeenCalledWith('request_not_pending');
   });
 });

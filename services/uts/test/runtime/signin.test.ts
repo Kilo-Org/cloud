@@ -1351,17 +1351,211 @@ describe('device verification page', () => {
     }
   });
 
-  it('starts SSO from the entry page and ends the tab’s continuation', async () => {
+  it('starts SSO from the entry page keeping the tab’s continuation as the return', async () => {
     const { location, pair, flow } = await followQueryLink('BCDF-GHJK');
+    const starts: StartFlowInput[] = [];
     const store = fakeSignIn({
       readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
     });
     const response = await handleDevicePage(
       pageNavigation(location, 'none', `__Host-uts_session=${COOKIE}; ${pair}`),
-      { ...deviceDeps(store.deps), methods: ssoStartMethods(async () => true) }
+      {
+        ...deviceDeps(store.deps),
+        methods: ssoStartMethods(
+          async () => true,
+          async input => {
+            starts.push(input);
+            return { outcome: 'started', workosConnectionId: 'conn_1' };
+          }
+        ),
+      }
     );
     expect(await response.text()).toContain('data-page="continue"');
-    expect(response.headers.get('Set-Cookie')).toContain(ended(flow));
+    // The continuation is not ended: the SSO return path names its flow (never the code), so
+    // the entry page hands the code over again after the fresh sign-in.
+    expect(response.headers.get('Set-Cookie') ?? '').not.toContain(ended(flow));
+    expect(starts[0]?.returnTo).toContain(`flow=${flow}`);
+    expect(starts[0]?.returnTo).not.toContain('BCDFGHJK');
+  });
+
+  it('sends a stale non-SSO session with no passkey to sign in before any code entry', async () => {
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: false,
+          sso: false,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+    });
+    const html = await (
+      await handleDevicePage(
+        pageNavigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    expect(html).toContain('data-page="sign-in"');
+    expect(html).toContain('Sign in again, then enter the code from your device.');
+    expect(html).not.toContain('data-page="device-entry"');
+  });
+
+  it('drops a handed-over link code a no-passkey fresh session cannot approve', async () => {
+    const { location, pair } = await followQueryLink('BCDF-GHJK');
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: false,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+    });
+    const html = await (
+      await handleDevicePage(
+        withCookies(location, `__Host-uts_session=${COOKIE}; ${pair}`),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    expect(html).toContain('data-page="device-retry"');
+    expect(html).toContain('Type the code shown on your device instead.');
+    expect(html).not.toContain('device-code-handoff');
+    expect(html).not.toContain('data-code="BCDF-GHJK"');
+    expect(html).toContain('name="user_code" value=""');
+  });
+
+  it('keeps a typed code typed across the stale-SSO detour and lands on its review', async () => {
+    const starts: StartFlowInput[] = [];
+    const methods = ssoStartMethods(
+      async () => true,
+      async input => {
+        starts.push(input);
+        return { outcome: 'started', workosConnectionId: 'conn_1' };
+      }
+    );
+    // The user types the code on a stale SSO session with no passkey: the look-up routes to SSO.
+    const lookupStore = fakeSignIn({ readDeviceCode: async () => staleSso });
+    const posted = await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+      { ...deviceDeps(lookupStore.deps), methods }
+    );
+    expect(posted.status).toBe(200);
+    const cookieHeader = posted.headers.get('Set-Cookie') ?? '';
+    expect(cookieHeader).toContain('typed:BCDFGHJK');
+    const flow = /flow=([0-9a-f]{32})/.exec(starts.at(-1)?.returnTo ?? '')?.[1];
+    expect(flow).toBeDefined();
+    const pair = /__Host-uts_device_[0-9a-f]{32}=typed:BCDFGHJK/.exec(cookieHeader)?.[0] ?? '';
+    expect(pair).not.toBe('');
+
+    // The SSO callback returns to the continuation with a fresh session and no passkey: the
+    // typed code renders its review directly, source intact, Approve enabled.
+    const returning = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: true,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => ({
+        ...pendingDevice,
+        recent: true,
+        sso: true,
+        hasPasskey: false,
+      }),
+    });
+    const response = await handleDevicePage(
+      withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(returning.deps)
+    );
+    const html = await response.text();
+    expect(html).toContain('data-page="device-approval"');
+    expect(html).toContain('data-code-source="typed"');
+    expect(html).toContain('<button type="button" id="device-approve">Approve</button>');
+    expect(html).toContain(
+      'id="device-no-passkey-notice" role="alert" data-account-email="issuer-account@example.test" hidden'
+    );
+    expect(response.headers.get('Set-Cookie') ?? '').toContain('Max-Age=0');
+  });
+
+  it('keeps a typed code typed across the organization SSO detour, and never via a forged binding', async () => {
+    const orgRead = {
+      ...pendingDevice,
+      organization: {
+        id: ORGANIZATION,
+        name: 'Acme',
+        member: true,
+        roleDenied: false,
+        ssoRequired: true,
+        eligible: false,
+        canStartSso: true,
+      },
+    } satisfies DeviceCodeRead;
+    const shown = await approvalHtml(
+      orgRead,
+      ssoMethods(async () => true)
+    );
+    expect(shown).toContain('name="code_source" value="typed"');
+    const field = (name: string) =>
+      new RegExp(`name="${name}" value="([^"]*)"`).exec(shown)?.[1] ?? '';
+    const approvalSessionValue = field('approval_session');
+    const approvalBinding = field('approval_binding');
+    expect(approvalBinding).not.toBe('');
+
+    const starts: StartFlowInput[] = [];
+    const methods = ssoStartMethods(
+      async () => true,
+      async input => {
+        starts.push(input);
+        return { outcome: 'started', workosConnectionId: 'conn_1' };
+      }
+    );
+    const postOrgSso = (binding: string) =>
+      handleDevicePage(
+        pageForm(
+          '/device',
+          {
+            user_code: 'BCDF-GHJK',
+            sso_org: '1',
+            approval_session: approvalSessionValue,
+            code_source: 'typed',
+            approval_binding: binding,
+          },
+          { cookie: COOKIE }
+        ),
+        {
+          ...deviceDeps(fakeSignIn({ readDeviceCode: async () => orgRead }).deps),
+          methods,
+        }
+      );
+    const started = await postOrgSso(approvalBinding);
+    expect(started.status).toBe(200);
+    const cookieHeader = started.headers.get('Set-Cookie') ?? '';
+    expect(cookieHeader).toContain('typed:BCDFGHJK');
+    const flow = /flow=([0-9a-f]{32})/.exec(starts.map(start => start.returnTo).join(' '))?.[1];
+    expect(flow).toBeDefined();
+    const pair = /__Host-uts_device_[0-9a-f]{32}=typed:BCDFGHJK/.exec(cookieHeader)?.[0] ?? '';
+
+    // A forged binding proves nothing: the same form falls back to the stricter link source.
+    const forged = await postOrgSso('b'.repeat(43));
+    const forgedCookie = forged.headers.get('Set-Cookie') ?? '';
+    expect(forgedCookie).toContain('=BCDFGHJK;');
+    expect(forgedCookie).not.toContain('typed:');
+
+    const returning = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: false,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => ({ ...pendingDevice, hasPasskey: false }),
+    });
+    const html = await (
+      await handleDevicePage(
+        withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+        deviceDeps(returning.deps)
+      )
+    ).text();
+    expect(html).toContain('data-page="device-approval"');
+    expect(html).toContain('data-code-source="typed"');
+    expect(html).toContain('<button type="button" id="device-approve">Approve</button>');
   });
 
   it('looks a posted code up with one statement and shows what asks and from where, escaped', async () => {
@@ -1452,6 +1646,8 @@ describe('device verification page', () => {
       binding: { accountId: pendingDevice.accountId, sessionId: pendingDevice.sessionId },
     });
     expect(plainReturnPath(returnTo)).toBe('/device');
+    expect(returnTo).toContain('flow=');
+    expect(returnTo).not.toContain('BCDFGHJK');
     // The page explains nothing: the user never sees the code field first.
     expect(html).not.toContain('device-no-passkey-notice');
   });

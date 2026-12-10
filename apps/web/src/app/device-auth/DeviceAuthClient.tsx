@@ -87,6 +87,21 @@ export function refusalMessage(refusal: ApiRefusal, fallback: string): string {
   return refusal.message ?? refusal.code ?? fallback;
 }
 
+/** Refusals after which this code can never be approved: retrying cannot help. */
+const TERMINAL_DEVICE_AUTH_REFUSAL_CODES: Record<string, true> = {
+  REQUEST_EXPIRED: true,
+  REQUEST_NOT_FOUND: true,
+  REQUEST_NOT_PENDING: true,
+};
+
+export function isTerminalDeviceAuthRefusal(code: string | undefined): boolean {
+  return code !== undefined && TERMINAL_DEVICE_AUTH_REFUSAL_CODES[code] === true;
+}
+
+/** Shown when a fetch never completes, so the card never stays in loading. */
+export const DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE =
+  "We couldn't reach the sign-in service. Check your connection and try again.";
+
 function getUserInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length >= 2) {
@@ -125,13 +140,14 @@ export function DeviceAuthClient({
 }: DeviceAuthClientProps) {
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'denied' | 'error'>('idle');
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [errorKind, setErrorKind] = useState<'retryable' | 'terminal'>('retryable');
   const [isSigningOut, setIsSigningOut] = useState(false);
   // The approver confirms the client the request names before it is approved;
   // a request that names none needs no confirmation (unchanged flow).
   const [clientConfirmed, setClientConfirmed] = useState(false);
   const needsClientConfirmation = requestingClient !== null;
-  // No preselected attach: the approver chooses whether the pending link is
-  // added, and Authorize stays disabled until they do.
+  // The approver picks one of two explicit pending-link actions; the choice is
+  // made per click, so nothing is preselected.
   const [addPendingLink, setAddPendingLink] = useState<boolean | null>(null);
   const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
   const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
@@ -145,7 +161,7 @@ export function DeviceAuthClient({
   const handleSignOut = () =>
     signOutBrowser({
       callbackUrl: getDeviceAuthSignInUrl(code, { app: isAppMode }),
-      revokeAllBrowsers: true,
+      revokeAllBrowsers: false,
       ...(user.id === undefined ? {} : { expectedUserId: user.id }),
       onStart: () => setIsSigningOut(true),
       onUnfinished: () => setIsSigningOut(false),
@@ -155,10 +171,10 @@ export function DeviceAuthClient({
     window.location.assign(getDeviceAuthSignInUrl(code, { app: isAppMode }));
   };
 
-  const postApproval = async (emailedCode?: {
-    code: string;
-    challengeId: string;
-  }): Promise<ApprovalResult> => {
+  const postApproval = async (
+    emailedCode?: { code: string; challengeId: string },
+    addLink: boolean | null = addPendingLink
+  ): Promise<ApprovalResult> => {
     const response = await fetch('/api/device-auth/tokens', {
       method: 'POST',
       headers: {
@@ -167,7 +183,7 @@ export function DeviceAuthClient({
       body: JSON.stringify({
         code,
         ...(requestingClient ? { confirmed_client_id: requestingClient.clientId } : {}),
-        ...(pendingLink ? { add_pending_link: addPendingLink === true } : {}),
+        ...(pendingLink ? { add_pending_link: addLink === true } : {}),
         ...(emailedCode
           ? {
               pending_link_code: emailedCode.code,
@@ -191,15 +207,28 @@ export function DeviceAuthClient({
       return;
     }
     setStatus('error');
+    setErrorKind(isTerminalDeviceAuthRefusal(result.refusal.code) ? 'terminal' : 'retryable');
     setErrorMessage(refusalMessage(result.refusal, 'Failed to authorize device'));
+  };
+
+  const showTransportError = () => {
+    setStatus('error');
+    setErrorKind('retryable');
+    setErrorMessage(DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE);
   };
 
   // Adding a pending link to an existing account is a sign-in method link, so
   // the approval carries the code emailed for it, like Connected accounts.
-  const needsEmailedCode = pendingLink?.needsEmailedCode === true && addPendingLink === true;
 
   const approveWithEmailedCode = async (emailedCode: string, challengeId: string) => {
-    const result = await postApproval({ code: emailedCode, challengeId });
+    let result: ApprovalResult;
+    try {
+      result = await postApproval({ code: emailedCode, challengeId }, true);
+    } catch {
+      setIsCodeDialogOpen(false);
+      showTransportError();
+      return;
+    }
     // A code refusal goes back to the dialog, which shows it there.
     const refusalCode = result.ok ? undefined : result.refusal.code;
     if (refusalCode && isSignInMethodChangeRefusalCode(refusalCode)) {
@@ -208,37 +237,47 @@ export function DeviceAuthClient({
     showApproval(result);
   };
 
-  const handleAuthorize = async (approved: boolean) => {
-    if (approved && needsEmailedCode) {
+  const handleAuthorize = async (approved: boolean, pendingLinkChoice?: boolean) => {
+    const wantsAdd = pendingLinkChoice ?? addPendingLink;
+    if (approved && wantsAdd === true && pendingLink?.needsEmailedCode === true) {
+      setAddPendingLink(true);
       setIsCodeDialogOpen(true);
       return;
     }
     setStatus('loading');
     setErrorMessage('');
 
-    if (approved) {
-      showApproval(await postApproval());
-      return;
-    }
-    // Deny: DELETE to /api/device-auth/codes/:code
-    const response = await fetch(`/api/device-auth/codes/${code}`, {
-      method: 'DELETE',
-      headers: {
-        'x-device-auth-viewer-token': viewerToken,
-      },
-    });
-
-    if (!response.ok) {
-      if (response.status === 401) {
-        redirectToSignIn();
+    try {
+      if (approved) {
+        showApproval(await postApproval(undefined, wantsAdd));
         return;
       }
-      setStatus('error');
-      setErrorMessage(refusalMessage(await readApiRefusal(response), 'Failed to deny device'));
-      return;
+      // Deny: DELETE to /api/device-auth/codes/:code
+      const response = await fetch(`/api/device-auth/codes/${code}`, {
+        method: 'DELETE',
+        headers: {
+          'x-device-auth-viewer-token': viewerToken,
+        },
+      });
+
+      if (!response.ok) {
+        if (response.status === 401) {
+          redirectToSignIn();
+          return;
+        }
+        const refusal = await readApiRefusal(response);
+        setStatus('error');
+        setErrorKind(isTerminalDeviceAuthRefusal(refusal.code) ? 'terminal' : 'retryable');
+        setErrorMessage(refusalMessage(refusal, 'Failed to deny device'));
+        return;
+      }
+      setStatus('denied');
+      closeDeviceAuthWindowIfAppMode(isAppMode);
+    } catch {
+      // A transport failure must release loading instead of leaving the card
+      // spinning forever; the error card offers the preserved review again.
+      showTransportError();
     }
-    setStatus('denied');
-    closeDeviceAuthWindowIfAppMode(isAppMode);
   };
 
   if (status === 'success') {
@@ -290,7 +329,23 @@ export function DeviceAuthClient({
             <CardTitle>Authorization Failed</CardTitle>
             <CardDescription>{errorMessage}</CardDescription>
           </CardHeader>
-          {isAppMode ? <DeviceAuthAppReturn /> : null}
+          <CardContent className="space-y-3">
+            {errorKind === 'terminal' ? (
+              <p className="text-muted-foreground text-sm">
+                This sign-in code is invalid or expired — start again on your device.
+              </p>
+            ) : (
+              <Button
+                className="w-full pointer-coarse:min-h-11"
+                onClick={() => {
+                  setStatus('idle');
+                  setErrorMessage('');
+                }}
+              >
+                Try again
+              </Button>
+            )}
+          </CardContent>
         </Card>
       </div>
     );
@@ -412,42 +467,9 @@ export function DeviceAuthClient({
                   To add it, enter the code we email to {user.email}.
                 </p>
               ) : null}
-              <div className="space-y-2">
-                <div className="flex items-start gap-2 pointer-coarse:min-h-11">
-                  <input
-                    type="radio"
-                    id="pending-link-add"
-                    name="pending-link-choice"
-                    className="mt-1"
-                    checked={addPendingLink === true}
-                    onChange={() => setAddPendingLink(true)}
-                    disabled={status === 'loading'}
-                  />
-                  <label
-                    htmlFor="pending-link-add"
-                    className="text-sm leading-5 pointer-coarse:py-2"
-                  >
-                    Approve and add it
-                  </label>
-                </div>
-                <div className="flex items-start gap-2 pointer-coarse:min-h-11">
-                  <input
-                    type="radio"
-                    id="pending-link-skip"
-                    name="pending-link-choice"
-                    className="mt-1"
-                    checked={addPendingLink === false}
-                    onChange={() => setAddPendingLink(false)}
-                    disabled={status === 'loading'}
-                  />
-                  <label
-                    htmlFor="pending-link-skip"
-                    className="text-sm leading-5 pointer-coarse:py-2"
-                  >
-                    Approve without adding it
-                  </label>
-                </div>
-              </div>
+              <p className="text-muted-foreground text-xs">
+                Choose below whether this authorization also adds it.
+              </p>
             </div>
           ) : null}
 
@@ -465,12 +487,6 @@ export function DeviceAuthClient({
               Confirm the requesting app above to authorize it.
             </p>
           ) : null}
-          {pendingLink && addPendingLink === null ? (
-            <p className="text-muted-foreground text-xs">
-              Choose whether to add the sign-in method above to authorize.
-            </p>
-          ) : null}
-
           <div className="flex gap-3 max-[22rem]:flex-col">
             <Button
               variant="outline"
@@ -480,24 +496,54 @@ export function DeviceAuthClient({
             >
               Deny
             </Button>
-            <Button
-              className="flex-1 max-[22rem]:w-full max-[22rem]:px-2 pointer-coarse:min-h-11"
-              onClick={() => handleAuthorize(true)}
-              disabled={
-                status === 'loading' ||
-                (needsClientConfirmation && !clientConfirmed) ||
-                (pendingLink !== null && addPendingLink === null)
-              }
-            >
-              {status === 'loading' ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Authorizing...
-                </>
-              ) : (
-                'Authorize'
-              )}
-            </Button>
+            {pendingLink ? (
+              <>
+                <Button
+                  variant="outline"
+                  className="flex-1 max-[22rem]:w-full max-[22rem]:px-2 pointer-coarse:min-h-11"
+                  onClick={() => handleAuthorize(true, false)}
+                  disabled={status === 'loading' || (needsClientConfirmation && !clientConfirmed)}
+                >
+                  {status === 'loading' ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Authorizing...
+                    </>
+                  ) : (
+                    'Authorize without adding'
+                  )}
+                </Button>
+                <Button
+                  className="flex-1 max-[22rem]:w-full max-[22rem]:px-2 pointer-coarse:min-h-11"
+                  onClick={() => handleAuthorize(true, true)}
+                  disabled={status === 'loading' || (needsClientConfirmation && !clientConfirmed)}
+                >
+                  {status === 'loading' ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Authorizing...
+                    </>
+                  ) : (
+                    `Authorize and add ${getProviderById(pendingLink.provider).name}`
+                  )}
+                </Button>
+              </>
+            ) : (
+              <Button
+                className="flex-1 max-[22rem]:w-full max-[22rem]:px-2 pointer-coarse:min-h-11"
+                onClick={() => handleAuthorize(true)}
+                disabled={status === 'loading' || (needsClientConfirmation && !clientConfirmed)}
+              >
+                {status === 'loading' ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Authorizing...
+                  </>
+                ) : (
+                  'Authorize'
+                )}
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>

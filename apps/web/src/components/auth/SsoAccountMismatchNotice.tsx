@@ -58,7 +58,7 @@ export function SsoAccountMismatchNotice({
       const renderedUserId = pinnedUserId.current;
       await signOutBrowser(mode, {
         callbackUrl: buildSsoAccountSwitchHref(searchParams, mismatch.expectedEmail),
-        revokeAllBrowsers: true,
+        revokeAllBrowsers: mode === 'nextauth',
         ...(renderedUserId === undefined ? {} : { expectedUserId: renderedUserId }),
       });
     } catch {

@@ -95,6 +95,19 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
   const reconnect = hasNextAuthSessionCookie(headersList.get('cookie'));
   const hint = signInRoutingHintFromSearch(params);
 
+  // A direct or same-origin arrival with no NextAuth session to reconnect starts the UTS
+  // sign-in immediately, exactly as the button below navigates. A reconnect, or any other
+  // arrival, keeps showing the button.
+  const fetchSite = headersList.get('sec-fetch-site');
+  if (!reconnect && (fetchSite === 'none' || fetchSite === 'same-origin')) {
+    const startParams = new URLSearchParams({
+      callbackPath: getSignInCallbackUrl({ ...params, callbackPath, signup: undefined }),
+    });
+    if (hint?.sso ?? true) startParams.set('sso', 'true');
+    if (hint?.domain) startParams.set('domain', hint.domain);
+    redirect(`/api/auth/uts/start?${startParams.toString()}`);
+  }
+
   return (
     <div className="flex flex-col items-center gap-4 text-center">
       <h1 className="text-2xl font-semibold">

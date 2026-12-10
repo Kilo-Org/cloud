@@ -128,7 +128,10 @@ function firstPartyOrganizationFor(
 /**
  * Starts the selected organization's SSO flow for the approval page's refusal. The pending code
  * names the organization; the live session and the page's approval binding decide whether this
- * request may start it. The callback returns to `/device`, where the tab still holds the code.
+ * request may start it. The code rides a continuation (source included) to the return, so a
+ * typed code lands straight on its review after the SSO callback. The claimed source is honored
+ * only when the page's approval binding proves this server rendered it for that source; anything
+ * else falls back to `link`, the stricter tier, so a form edit can never downgrade a link code.
  */
 async function startOrganizationSso(
   request: Request,
@@ -167,6 +170,22 @@ async function startOrganizationSso(
       return deviceCodeEntryPage(UNKNOWN_CODE, null);
     }
     const organization = read.organization;
+    const claimed = params.one('code_source');
+    const claimedSource: UserCodeSource =
+      claimed.status === 'present' && claimed.value === 'typed' ? 'typed' : 'link';
+    const binding = params.one('approval_binding');
+    const source: UserCodeSource =
+      binding.status === 'present' &&
+      binding.value ===
+        (await firstPartyApprovalBinding(key, {
+          cookie,
+          code: normalized,
+          source: claimedSource,
+          deviceCodeId: read.deviceCodeId,
+        }))
+        ? claimedSource
+        : 'link';
+    const continuation = newContinuation(normalized, source);
     const start = await beginConnectionFlow(
       request,
       deps.methods,
@@ -176,10 +195,13 @@ async function startOrganizationSso(
         sessionId: read.sessionId,
         activation: localSsoActivation(read.sessionId, organization.id),
       },
-      UTS_DEVICE_VERIFICATION_PATH,
+      continuation.location,
       'page'
     );
-    if (start.kind === 'started') return start.response;
+    if (start.kind === 'started') {
+      start.response.headers.append('Set-Cookie', continuation.cookie);
+      return start.response;
+    }
     return start.kind === 'changed'
       ? deviceMessagePage('Your sign-in changed. Start again.', 409)
       : unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
@@ -293,7 +315,8 @@ async function startStaleSso(
   accountId: string,
   sessionId: string,
   cookie: string,
-  failureReturnTo: string | null
+  failureReturnTo: string | null,
+  returnTo: string = UTS_DEVICE_VERIFICATION_PATH
 ): Promise<Response> {
   return await startSso(
     request,
@@ -301,11 +324,44 @@ async function startStaleSso(
     sso,
     new URLSearchParams(),
     accountEmail,
-    UTS_DEVICE_VERIFICATION_PATH,
+    returnTo,
     await approvalSession(cookie),
     { accountId, sessionId },
     failureReturnTo
   );
+}
+
+/**
+ * The stale-SSO start that keeps a code the user already entered: a fresh continuation carries
+ * it (in this browser's cookie, never a URL) to the entry page the SSO callback returns to, so
+ * the code is filled in there instead of typed again. Its cookie rides only on the page that
+ * leaves for WorkOS; a refused or failed start keeps no new continuation.
+ */
+async function startStaleSsoPreservingCode(
+  request: Request,
+  deps: DeviceDeps,
+  sso: Extract<SsoConfig, { status: 'on' }>,
+  accountEmail: string,
+  accountId: string,
+  sessionId: string,
+  cookie: string,
+  normalized: string,
+  source: UserCodeSource
+): Promise<Response> {
+  const continuation = newContinuation(normalized, source);
+  const started = await startStaleSso(
+    request,
+    deps,
+    sso,
+    accountEmail,
+    accountId,
+    sessionId,
+    cookie,
+    continuation.location,
+    continuation.location
+  );
+  if (started.status === 200) started.headers.append('Set-Cookie', continuation.cookie);
+  return started;
 }
 
 /**
@@ -353,11 +409,12 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     return response;
   };
   // A provider, SSO or email sign-in returns to this device page; the tab keeps the code.
-  const signIn = () =>
+  const signIn = (notice?: string) =>
     ended(
       signInPage({
         ...signInChoices(deps.methods, request, UTS_DEVICE_VERIFICATION_PATH),
         device: { handoff },
+        ...(notice === undefined ? {} : { notice }),
       })
     );
   if (cookie === null) return signIn();
@@ -369,9 +426,10 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     if (session === null) return signIn();
     const sso = deps.methods.settings.sso;
     const ssoStartAvailable = deps.methods.ssoStartAvailable;
-    // `approval` is read only for a stale SSO session, the one the entry page can start SSO for.
-    // Such a session with no passkey cannot approve, so sign it in through its organization
-    // first: the callback returns here with a recent session, and the user types the code once.
+    // The entry page reads the session's approval state whenever a session is present. A stale
+    // SSO session with no passkey cannot approve, so sign it in through its organization first:
+    // the callback returns here with a recent session. The continuation's code rides along as
+    // the flow's return path, so it is filled in on return instead of typed again.
     const approval = session.approval;
     if (
       approval !== null &&
@@ -398,12 +456,59 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
           session.accountId,
           session.sessionId,
           cookie,
-          continuation?.location ?? null
+          continuation?.location ?? null,
+          continuation?.location ?? UTS_DEVICE_VERIFICATION_PATH
         );
-        // Only the page that leaves for WorkOS ends the continuation: a refused or failed start
-        // keeps its cookie and its `?flow=` back link, so the retry still hands the code over.
-        return started.status === 200 ? ended(started) : started;
+        // The continuation stays alive for the return: ending it here would lose the code.
+        return started;
       }
+    }
+    // A stale non-SSO session with neither a passkey nor a fresh step-up cannot approve any
+    // code, so sign in again before the user types one, instead of after.
+    if (
+      approval !== null &&
+      !session.recent &&
+      !session.sso &&
+      !approval.hasPasskey &&
+      !approval.hasFreshStepUp
+    ) {
+      return signIn(
+        'Your sign-in is more than 10 minutes old and this account has no passkey. Sign in again, then enter the code from your device.'
+      );
+    }
+    // A typed continuation returning from SSO goes straight to its review: the cookie proves
+    // this server minted it from the user's own typed POST, so the source stays `typed` and a
+    // no-passkey user on the fresh sign-in gets an enabled Approve instead of retyping. The
+    // look-up rechecks expiry, organization and freshness; its cookie ends here, not on a
+    // retryable failure whose way back still names this continuation.
+    if (continuation !== null && continuation.code !== null && continuation.source === 'typed') {
+      const normalized = normalizeUserCode(continuation.code);
+      if (normalized !== null) {
+        const response = await renderDeviceLookup(request, deps, cookie, normalized, 'typed');
+        if (response.status !== 503) {
+          response.headers.append('Set-Cookie', continuation.endCookie);
+        }
+        return response;
+      }
+    }
+    // A code handed over from a link needs a passkey (or a fresh step-up) to approve: on a
+    // fresh session without either, drop the handed-over code and land on empty manual entry,
+    // where the same code typed passes on the recent sign-in. The retry page ends the tab's
+    // kept code (src/signin/script.ts), so nothing refills the field.
+    if (
+      approval !== null &&
+      handoff !== null &&
+      continuation?.source !== 'typed' &&
+      session.recent &&
+      !approval.hasPasskey &&
+      !approval.hasFreshStepUp
+    ) {
+      return ended(
+        deviceCodeEntryPage(
+          'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.',
+          null
+        )
+      );
     }
     return ended(deviceCodeEntryPage(null, handoff));
   } catch (error) {
@@ -439,6 +544,23 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
     linkedParam.status === 'present' && normalizeUserCode(linkedParam.value) === normalized
       ? 'link'
       : 'typed';
+  return await renderDeviceLookup(request, deps, cookie, normalized, source);
+}
+
+/**
+ * One look-up of a pending code, shared by the entry page's POST and by a typed continuation's
+ * return from SSO: expiry, organization eligibility and session freshness all come from this
+ * read, and the rendered page binds the source it shows. A stale SSO session that cannot
+ * approve goes through SSO first, keeping the code and its source in a fresh continuation.
+ */
+async function renderDeviceLookup(
+  request: Request,
+  deps: DeviceDeps,
+  cookie: string,
+  normalized: string,
+  source: UserCodeSource
+): Promise<Response> {
+  const entryPage = new URL(UTS_DEVICE_VERIFICATION_PATH, request.url).toString();
   try {
     const key = await importUserCodeKey(deps.userCodeSecret);
     const entry = {
@@ -460,7 +582,9 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         const ssoAvailable = await ssoAvailableFor(deps, source, read, noEligibleOrganization);
         const sso = deps.methods.settings.sso;
         // The page would only say the session cannot approve: sign in through the organization
-        // first, and the callback returns here with a recent session.
+        // first. The entered code rides a continuation carrying its source to the return, where
+        // a typed code goes straight to this review again; expiry, organization eligibility and
+        // session freshness are rechecked by that look-up.
         if (
           ssoAvailable &&
           deviceNoPasskeyBlocked(source, read, noEligibleOrganization) &&
@@ -468,7 +592,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read.sso &&
           sso.status === 'on'
         ) {
-          return await startStaleSso(
+          return await startStaleSsoPreservingCode(
             request,
             deps,
             sso,
@@ -476,7 +600,8 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
             read.accountId,
             read.sessionId,
             cookie,
-            null
+            normalized,
+            source
           );
         }
         return deviceApprovalPage(
@@ -525,8 +650,8 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         const noEligibleOrganization = !picker.allowPersonal && picker.organizations.length === 0;
         const ssoAvailable = await ssoAvailableFor(deps, source, read, noEligibleOrganization);
         const sso = deps.methods.settings.sso;
-        // A stale SSO session with no passkey cannot approve this request either: sign in through
-        // the organization first, and the callback returns here with a recent session.
+        // A stale SSO session with no passkey cannot approve this request either: sign in
+        // through the organization first, keeping the entered code the same way as above.
         if (
           ssoAvailable &&
           deviceNoPasskeyBlocked(source, read, noEligibleOrganization) &&
@@ -534,7 +659,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           read.sso &&
           sso.status === 'on'
         ) {
-          return await startStaleSso(
+          return await startStaleSsoPreservingCode(
             request,
             deps,
             sso,
@@ -542,7 +667,8 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
             read.accountId,
             read.sessionId,
             cookie,
-            null
+            normalized,
+            source
           );
         }
         // A choice proof authenticates the displayed set, so the browser only has to echo the

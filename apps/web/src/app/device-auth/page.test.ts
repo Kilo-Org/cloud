@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { redirect } from 'next/navigation';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import DeviceAuthPage from './page';
 
@@ -138,14 +139,36 @@ describe('DeviceAuthPage requesting client', () => {
     });
   });
 
-  test('hands no client for a request that can no longer be approved', async () => {
+  test('renders the terminal card for a request that can no longer be approved', async () => {
     getDeviceAuthRequest.mockResolvedValue(requestedClient);
     isDeviceAuthRequestExpired.mockReturnValue(true);
 
-    const element = (await DeviceAuthPage({
+    const element = await DeviceAuthPage({
       searchParams: Promise.resolve({ code: 'ABCD-1234' }),
-    })) as { props: { requestingClient: unknown } };
+    });
+    const html = renderToStaticMarkup(element);
 
-    expect(element.props.requestingClient).toBeNull();
+    expect(html).toContain('This sign-in code is invalid or expired');
+    expect(html).toContain('start again on your device');
+    // The row is read once: the page never resolves sign-in for a dead code.
+    expect(getDeviceAuthRequest).toHaveBeenCalledTimes(1);
+    expect(mockedGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['an unknown code', null, false],
+    ['a non-pending request', { ...requestedClient, status: 'approved' }, false],
+  ])('renders the terminal card for %s', async (_label, row, expired) => {
+    getDeviceAuthRequest.mockResolvedValue(row);
+    isDeviceAuthRequestExpired.mockReturnValue(expired);
+
+    const element = await DeviceAuthPage({
+      searchParams: Promise.resolve({ code: 'ABCD-1234' }),
+    });
+    const html = renderToStaticMarkup(element);
+
+    expect(html).toContain('This sign-in code is invalid or expired');
+    expect(getDeviceAuthRequest).toHaveBeenCalledTimes(1);
+    expect(mockedGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
   });
 });

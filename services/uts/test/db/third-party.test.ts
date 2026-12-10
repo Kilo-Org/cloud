@@ -1329,6 +1329,9 @@ describe('consent', () => {
        RETURNING id`,
       [accountId, browserSessionId, passkeyId]
     );
+    expect(await thirdParty.hasPasskey(accountId, 'app.kilo.ai')).toBe(true);
+    expect(await thirdParty.hasPasskey(accountId, 'other.example')).toBe(false);
+    expect(await thirdParty.hasPasskey(randomUUID(), 'app.kilo.ai')).toBe(false);
     expect(await thirdParty.hasFreshGateStepUp(accountId, browserSessionId)).toBe(true);
     expect(await thirdParty.hasFreshGateStepUp(accountId, randomUUID())).toBe(false);
     // A completion older than 10 minutes no longer passes the gate.

@@ -28,14 +28,21 @@ const deviceAuthSearchParamsSchema = z.object({
 });
 
 /**
- * The OAuth client this request asks to connect, or null when the request
- * names none (or is no longer actionable). The approver sees it and confirms
- * it before the request is approved.
+ * The terminal answer for a code that can no longer be approved: unknown,
+ * expired, or no longer pending. It renders before any sign-in round trip, so
+ * a dead code never bounces an approver through sign-in only to fail.
  */
-async function loadRequestingClient(code: string): Promise<RequestingClient | null> {
-  const request = await getDeviceAuthRequest(code);
-  if (!request || isDeviceAuthRequestExpired(request)) return null;
-  return requestingClientOfRow(request);
+function InvalidDeviceAuthCodeCard() {
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-background p-6">
+      <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 text-foreground shadow-sm">
+        <h1 className="mb-2 text-lg font-semibold">This sign-in code can&apos;t be approved</h1>
+        <p className="text-sm text-muted-foreground">
+          This sign-in code is invalid or expired — start again on your device.
+        </p>
+      </div>
+    </main>
+  );
 }
 
 export default async function DeviceAuthPage({ searchParams }: PageProps) {
@@ -48,6 +55,13 @@ export default async function DeviceAuthPage({ searchParams }: PageProps) {
 
   const isAppMode = isDeviceAuthAppMode(params.app);
 
+  // Read the request row once and settle a dead code here, before sign-in or
+  // the approval UI: unknown, expired, and non-pending requests are terminal.
+  const request = await getDeviceAuthRequest(code);
+  if (!request || isDeviceAuthRequestExpired(request) || request.status !== 'pending') {
+    return <InvalidDeviceAuthCodeCard />;
+  }
+
   // Redirect to login if not authenticated, with callback to return here
   const callbackPath = buildDeviceAuthPath(code, { app: isAppMode });
   const user = await getUserFromAuthOrRedirect(
@@ -55,7 +69,7 @@ export default async function DeviceAuthPage({ searchParams }: PageProps) {
   );
 
   const viewerToken = await createDeviceAuthViewerToken(code, user.id);
-  const requestingClient = await loadRequestingClient(code);
+  const requestingClient: RequestingClient | null = requestingClientOfRow(request);
   const pendingLink = await getDeviceAuthPendingLink(code);
 
   return (

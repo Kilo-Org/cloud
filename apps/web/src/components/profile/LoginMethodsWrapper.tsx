@@ -25,12 +25,15 @@ type LoginMethodsWrapperProps = {
    */
   callbackPath?: string;
   shell?: boolean;
+  /** The UTS browser session reference for passkey enrollment re-authentication. */
+  sessionRef?: string | null;
 };
 
 export function LoginMethodsWrapper({
   primaryEmail,
   callbackPath,
   shell = false,
+  sessionRef = null,
 }: LoginMethodsWrapperProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -216,7 +219,9 @@ export function LoginMethodsWrapper({
         {/* Passkeys are managed by the app's own Passkeys screen. Enrolling one
             needs the web session's step-up route, which the shell cookie cannot
             present, and the app already lists, adds, renames and deletes them. */}
-        {shell ? null : <PasskeysCard />}
+        {shell ? null : (
+          <PasskeysCard sessionRef={sessionRef} pathname={callbackPath ?? '/connected-accounts'} />
+        )}
       </div>
 
       <DiscordGuildStatus hasDiscordLinked={hasDiscordLinked} shell={shell} />

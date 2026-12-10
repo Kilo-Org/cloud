@@ -27,10 +27,11 @@ import { RANDOM_CREDENTIAL } from '../token/credentials';
  * page's `passkey-unavailable` notice before any challenge is asked for. A missing key means "not
  * known", and older browsers lack the method; such a browser finds out at the ceremony: when rp.id
  * is not the page's host, `SecurityError` means that the browser has no related-origin support or
- * the related-origin check failed (sections 5.1.3.1 and 5.1.4.3), and the page then shows the same
- * notice. `NotAllowedError` stays an ordinary failure the user can retry, because the
- * specification also uses it for a cancelled ceremony. So a passkey sign-in or registration on
- * such a browser never fails without saying why.
+ * the related-origin check failed (sections 5.1.3.1 and 5.1.4.3), and the page then shows the
+ * same notice. A cancelled ceremony (`NotAllowedError` or `AbortError`) is quiet: the user
+ * changed their mind, so the page says nothing and re-enables its controls. Every other
+ * refusal shows the friendly line for its reason (`PASSKEY_ERRORS`). So a passkey sign-in or
+ * registration on such a browser never fails without saying why.
  */
 const SCRIPT = `'use strict';
 (() => {
@@ -266,6 +267,32 @@ const SCRIPT = `'use strict';
     return verified.data;
   };
 
+  // The friendly line for each passkey refusal reason; an unlisted reason keeps its own text.
+  // A user who cancels the browser prompt (NotAllowedError) or whose request was aborted
+  // (AbortError) changed nothing and gets no error line at all.
+  const PASSKEY_ERRORS = {
+    unknown_passkey: 'That passkey is not recognized for this account. Use another sign-in method.',
+    passkey_refused: 'That passkey was refused. Try again, or use another sign-in method.',
+    account_managed_by_web:
+      'This account is managed in your Kilo account settings, so a passkey cannot be added here.',
+    gate_required: 'This needs a passkey check first. Sign in again, then try again.',
+    no_passkey: 'This account has no passkey. Sign in another way.',
+    no_session: 'Your sign-in ended. Start again.',
+    unknown_challenge: 'That passkey check expired. Try again.',
+    challenge_used: 'That passkey check was already used. Try again.',
+    limit_reached: 'This account already has the most passkeys it can hold.',
+    already_registered: 'That passkey is already on this account.',
+    account_inactive: 'This account cannot sign in right now.',
+    session_mismatch: 'Your sign-in changed. Reload this page and try again.',
+    temporarily_unavailable: 'Passkeys are not available right now. Try again in a moment.',
+  };
+  const passkeyCancelled = error =>
+    error !== null &&
+    typeof error === 'object' &&
+    (error.name === 'NotAllowedError' || error.name === 'AbortError');
+  const passkeyMessage = error =>
+    (error instanceof Error && PASSKEY_ERRORS[error.message]) || 'That did not work. Try again.';
+
   // A refused decision, with whether the code is still pending: only then can the user try again.
   const DECISION_ERRORS = {
     no_session: 'Your sign-in ended. Enter the code again.',
@@ -343,12 +370,16 @@ const SCRIPT = `'use strict';
       try {
         await handler();
       } catch (error) {
+        element.disabled = false;
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();
           return;
         }
-        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
-        element.disabled = false;
+        if (passkeyCancelled(error)) {
+          status('');
+          return;
+        }
+        status('That did not work: ' + passkeyMessage(error));
         if (typeof element.focus === 'function') element.focus();
       }
     });
@@ -487,7 +518,7 @@ const SCRIPT = `'use strict';
         if (error.message === 'sso_required') showSsoNotice(error.email);
         else {
           hideSsoNotice();
-          status('That did not work: ' + error.message);
+          status('That did not work: ' + passkeyMessage(error));
         }
       }
     } finally {
@@ -528,22 +559,49 @@ const SCRIPT = `'use strict';
           showSsoNotice(error.email);
           return;
         }
-        const previousSignIn = document.getElementById('previous-sign-in');
-        if (previousSignIn && error instanceof Error && error.message === 'unknown_passkey') {
-          status('Use your previous sign-in method once to move your account.');
+        if (passkeyCancelled(error)) {
+          status('');
           return;
         }
-        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+        status('That did not work: ' + passkeyMessage(error));
         if (typeof passkeyTile.focus === 'function') passkeyTile.focus();
       }
     });
   }
-  on('passkey-register', async () => {
-    const name = document.getElementById('passkey-name').value;
-    status('Waiting for your passkey.');
-    await register(name);
-    status('Passkey added.');
-  });
+  // The add-a-passkey form: submitting it (not a bare click) validates the name first, so an
+  // empty name never reaches a registration challenge or the authenticator.
+  const passkeyRegisterForm = document.getElementById('passkey-register-form');
+  if (passkeyRegisterForm) {
+    const registerButton = document.getElementById('passkey-register');
+    passkeyRegisterForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      const nameField = document.getElementById('passkey-name');
+      const name = nameField && typeof nameField.value === 'string' ? nameField.value.trim() : '';
+      if (name === '') {
+        status('Enter a name for this passkey.');
+        if (nameField && typeof nameField.focus === 'function') nameField.focus();
+        return;
+      }
+      if (registerButton) registerButton.disabled = true;
+      try {
+        status('Waiting for your passkey.');
+        await register(name);
+        status('Passkey added.');
+      } catch (error) {
+        if (registerButton) registerButton.disabled = false;
+        if (error instanceof Error && error.message === UNAVAILABLE) {
+          showUnavailable();
+          return;
+        }
+        if (passkeyCancelled(error)) {
+          status('Passkey adding cancelled. Try again when you are ready.');
+          return;
+        }
+        status('That did not work: ' + passkeyMessage(error));
+        if (registerButton && typeof registerButton.focus === 'function') registerButton.focus();
+      }
+    });
+  }
   // The approval page's decision: Approve, Deny and sign out are one guarded state. All three
   // are disabled while a decision or a sign-out is in flight, stay disabled once a decision
   // settled, and come back only after a failure the user can retry or a restored page.
@@ -1317,6 +1375,7 @@ const SCRIPT = `'use strict';
     // which only knows a form's own buttons, never runs beside them.
     if (
       form === consentForm ||
+      form === passkeyRegisterForm ||
       form === signOutForm ||
       form === deviceNoPasskeySsoForm ||
       form === deviceNoPasskeySignInForm ||
@@ -1451,7 +1510,7 @@ const SCRIPT = `'use strict';
           noPasskey = true;
           release();
           status(
-            'This account has no passkey. Sign in again in a private window, then allow this app.'
+            'This account has no passkey. Sign in again to allow this app.'
           );
           const deny = document.getElementById('consent-deny');
           if (deny && typeof deny.focus === 'function') deny.focus();

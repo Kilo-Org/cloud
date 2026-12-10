@@ -130,7 +130,7 @@ export function codeEntryPage(
 <input type="hidden" name="email" value="${escapeHtml(email)}">
 <div class="field">
 <label for="email-code">Code</label>
-<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
+<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\\s-]{6,12}" maxlength="12" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
 </div>
 <button type="submit">Sign in</button>
 </form>`
@@ -142,7 +142,7 @@ export function codeEntryPage(
   const next =
     nextHref === null
       ? ''
-      : `\n<p><a href="${escapeHtml(nextHref)}" class="back-link">Start sign-in again</a></p>`;
+      : `\n<p><a href="${escapeHtml(nextHref)}" class="back-link">Use another email or sign-in method</a></p>`;
   return page(
     'Check your email',
     'email-code',
@@ -371,7 +371,9 @@ export async function handleEmailRequest(
       email,
       stored.withCode,
       clientReturnOrigin(returnTo, environment),
-      null
+      null,
+      200,
+      plainReturnPath(returnTo)
     );
     // Ties the email to this browser: its link signs in here without the other-browser warning.
     response.headers.append(
@@ -385,10 +387,22 @@ export async function handleEmailRequest(
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     const email = mailAddress(form.get('email'));
-    const code = form.get('code')?.trim() ?? '';
-    if (email === null || !CODE_FORMAT.test(code)) {
+    // Pasted codes arrive with the spaces or hyphens people copy them with; strip both.
+    const code = form.get('code')?.replace(/[\s-]+/g, '') ?? '';
+    if (email === null) {
       return messagePage(
         'Sign in to Kilo',
+        'Enter the six-digit code from the email.',
+        400,
+        appSignInHref(environment)
+      );
+    }
+    if (!CODE_FORMAT.test(code)) {
+      // A malformed code keeps the user on this screen to fix it, not back at a fresh sign-in.
+      return codeEntryPage(
+        email,
+        true,
+        null,
         'Enter the six-digit code from the email.',
         400,
         appSignInHref(environment)
@@ -504,12 +518,17 @@ export async function handleEmailRequest(
     }
     if (read === null) return refusalPage('invalid_link', null, null, appSignInHref(environment));
     const sameBrowser = binder !== null && sameBytes(await sha256(binder), read.binderHash);
-    return linkConfirmPage(
-      token,
-      read.email,
-      sameBrowser,
-      clientReturnOrigin(plainReturnPath(read.returnTo), environment)
-    );
+    // The browser that asked for this email already proved it holds the binder cookie (and the
+    // POST above proved same-origin): complete the sign-in now instead of asking for a second,
+    // identical confirmation click. Only another browser gets the confirmation page.
+    if (!sameBrowser) {
+      return linkConfirmPage(
+        token,
+        read.email,
+        false,
+        clientReturnOrigin(plainReturnPath(read.returnTo), environment)
+      );
+    }
   }
   const sessionToken = randomCredential();
   const sessionTokenHash = await sha256(sessionToken);
@@ -566,11 +585,33 @@ export async function handleEmailRequest(
   }
   await logSignInOutcome(request, 'email_link', null, result.outcome, methods.clientGeoHashKey);
   if (result.outcome === 'confirm_other_browser') {
-    return messagePage(
-      'Sign in to Kilo',
-      'This sign-in link was requested in another browser. Open the link from the email again to confirm.',
-      409,
-      appSignInHref(environment)
+    // Re-render the confirmation page here, where the user already is, instead of sending
+    // them back to reopen the email. The stored row still names the address; without it
+    // (expired between the two reads) the old message is the only honest answer.
+    let read;
+    try {
+      read = await methods.store(store => store.readEmailLink(linkHash));
+    } catch (error) {
+      return unavailablePage(
+        classifyFailure(error, 'email_link') === 'retryable',
+        null,
+        null,
+        appSignInHref(environment)
+      );
+    }
+    if (read === null) {
+      return messagePage(
+        'Sign in to Kilo',
+        'This sign-in link was requested in another browser. Open the link from the email again to confirm.',
+        409,
+        appSignInHref(environment)
+      );
+    }
+    return linkConfirmPage(
+      token,
+      read.email,
+      false,
+      clientReturnOrigin(plainReturnPath(result.returnTo), environment)
     );
   }
   return refusalPage(

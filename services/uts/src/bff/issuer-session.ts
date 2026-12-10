@@ -57,6 +57,7 @@ export async function readIssuerBrowserSession(
     .select({
       sessionId: browserSessions.id,
       accountId: browserSessions.accountId,
+      primaryEmail: accounts.primaryEmail,
       authTime: browserSessions.authTime,
       amr: browserSessions.amr,
       ssoConnectionId: browserSessions.ssoConnectionId,
@@ -102,6 +103,7 @@ export async function readIssuerBrowserSession(
   return {
     sessionId: live.sessionId,
     accountId: live.accountId,
+    primaryEmail: live.primaryEmail,
     authTime,
     amr: live.amr,
     hasHandle: live.hasHandle,

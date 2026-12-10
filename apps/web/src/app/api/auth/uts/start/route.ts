@@ -17,7 +17,10 @@ import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { isSameOriginNavigation } from '@/lib/auth/same-origin';
+import {
+  isSameOriginNavigation,
+  isTrustedFirstPartyDocumentNavigation,
+} from '@/lib/auth/same-origin';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   browserReservationIsLive,
@@ -146,7 +149,11 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (reauth.length > 0) {
       return startFromAppRefused(setup.appOrigin);
     }
-    return continuePage(setup, request.nextUrl.searchParams);
+    // A user-activated top-level document navigation from a trusted first-party
+    // Kilo origin starts directly; every other arrival keeps the Continue page.
+    if (!isTrustedFirstPartyDocumentNavigation(request)) {
+      return continuePage(setup, request.nextUrl.searchParams);
+    }
   }
   return startSignIn(request, setup);
 }

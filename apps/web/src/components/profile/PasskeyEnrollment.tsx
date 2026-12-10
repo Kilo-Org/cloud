@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { StepUpSignInAgainButton } from '@/components/admin/step-up/StepUpSignInAgainButton';
+import { credentialSignInPath } from '@/components/auth/AccountCredentialsCard';
 import { PASSKEY_ENROLLMENT_CODE_LENGTH } from '@/lib/auth/passkey-enrollment-codes';
 
 /** The one route that emails the code, mints registration options and verifies the attestation. */
@@ -48,7 +49,12 @@ export type EnrollmentRefusal =
 export type PasskeyEnrollmentPhase =
   | { step: 'idle' }
   | { step: 'sending'; previous: SentEmailCode | null }
-  | { step: 'enter_code'; sent: SentEmailCode; problem: EnrollmentRefusal | null }
+  | {
+      step: 'enter_code';
+      sent: SentEmailCode;
+      problem: EnrollmentRefusal | null;
+      cancelled?: boolean;
+    }
   | { step: 'registering'; sent: SentEmailCode }
   | { step: 'refused'; refusal: EnrollmentRefusal };
 
@@ -301,8 +307,10 @@ export function usePasskeyEnrollment(onEnrolled: () => Promise<unknown> | void):
           void onEnrolledRef.current();
           return;
         case 'cancelled':
-          setCode('');
-          setPhase({ step: 'idle' });
+          // The browser prompt was dismissed: the emailed code is still live
+          // server-side, so keep it (and the typed digits) intact and return to
+          // code entry, where Try again re-runs the ceremony with the same code.
+          setPhase({ step: 'enter_code', sent, problem: null, cancelled: true });
           return;
         case 'refused':
           if (endsEnrollment(result.refusal)) {
@@ -352,8 +360,7 @@ function waitMinutesText(retryAt: number, now: number): string {
   return minutes === 1 ? '1 minute' : `${minutes} minutes`;
 }
 
-export const PASSKEY_ENROLLMENT_REAUTH_MESSAGE =
-  'Sign in again before adding a passkey. Signing out signs you out of every browser.';
+export const PASSKEY_ENROLLMENT_REAUTH_MESSAGE = 'Sign in again before adding a passkey.';
 
 function refusalMessage(refusal: EnrollmentRefusal, now: number): string {
   switch (refusal.kind) {
@@ -400,9 +407,14 @@ function waitingUntil(refusal: EnrollmentRefusal | null): number | null {
 export function PasskeyEnrollmentSteps({
   enrollment,
   Description,
+  sessionRef = null,
+  pathname = '/profile',
 }: {
   enrollment: PasskeyEnrollment;
   Description: React.ComponentType<{ children: React.ReactNode }>;
+  /** The UTS browser session reference, or null on the NextAuth surface. */
+  sessionRef?: string | null;
+  pathname?: string;
 }) {
   const { phase, code, setCode, sendNewCode, submitCode, cancel } = enrollment;
   const problem =
@@ -444,7 +456,13 @@ export function PasskeyEnrollmentSteps({
             Cancel
           </Button>
           {refusal.kind === 'reauth_required' ? (
-            <StepUpSignInAgainButton size="default" />
+            sessionRef !== null ? (
+              <Button asChild>
+                <a href={credentialSignInPath(true, sessionRef, pathname)}>Sign in again</a>
+              </Button>
+            ) : (
+              <StepUpSignInAgainButton size="default" />
+            )
           ) : refusal.kind === 'locked' || refusal.kind === 'cooldown' ? (
             <Button onClick={sendNewCode} disabled={waiting}>
               Send a new code
@@ -493,6 +511,11 @@ export function PasskeyEnrollmentSteps({
           <p id={CODE_ERROR_ID} role="alert" className="text-destructive text-sm">
             {refusalMessage(problem, now)}
           </p>
+        ) : phase.step === 'enter_code' && phase.cancelled ? (
+          <p id={CODE_ERROR_ID} role="alert" className="text-destructive text-sm">
+            The passkey prompt was cancelled. Your code is still valid. Try again to create the
+            passkey.
+          </p>
         ) : (
           <p id={CODE_HINT_ID} className="text-muted-foreground text-sm">
             {registering
@@ -522,6 +545,8 @@ export function PasskeyEnrollmentSteps({
               <Loader2 className="mr-2 size-4 animate-spin" />
               Waiting for your passkey…
             </>
+          ) : phase.step === 'enter_code' && phase.cancelled ? (
+            'Try again'
           ) : (
             'Add passkey'
           )}

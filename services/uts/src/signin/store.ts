@@ -64,6 +64,8 @@ export type AuthMethod = (typeof AUTH_METHODS)[number];
 export type BrowserSession = {
   sessionId: string;
   accountId: string;
+  /** The account's primary email, joined from `accounts` by the issuer session read. */
+  primaryEmail?: string;
   authTime: Date;
   amr: AuthMethod[];
   /** Whether the session carries a BFF handle (only handle-backed sessions can redeem codes). */
@@ -116,7 +118,7 @@ export type ChallengeResult =
   // so a device page can offer the sign-in that would; `email` stays in the Worker (the 409 never
   // carries it) and only lets the options route check whether that domain can start SSO.
   | { outcome: 'no_passkey'; recent: boolean; sso: boolean; email: string | null }
-  | { outcome: 'no_session' | 'limit_reached' | 'account_managed_by_web' };
+  | { outcome: 'no_session' | 'limit_reached' | 'account_managed_by_web' | 'gate_required' };
 
 export type AssertionInput = {
   ceremony: 'sign_in' | 'step_up';
@@ -273,9 +275,9 @@ export type DeviceEntrySession = {
   /** Whether the session signed in through an SSO connection. */
   sso: boolean;
   /**
-   * The approval state of a stale SSO session: read only for one, which is the only session the
-   * entry page can start SSO for, so an ordinary entry page reads no passkey and no step-up.
-   * Null for every other session.
+   * The approval state of the session: its passkey for the relying party and its fresh gate
+   * step-up. Read whenever a session is present, so the entry page can route a session that
+   * cannot approve before the user types a code.
    */
   approval: { hasPasskey: boolean; hasFreshStepUp: boolean } | null;
 };

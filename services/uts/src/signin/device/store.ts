@@ -126,8 +126,8 @@ async function approvalContext(
 
 /**
  * The live session of `/device`'s entry page, with what a sign-in start from it needs before a
- * code is entered: the address whose domain SSO signs in, and, for a stale SSO session only, the
- * passkey and step-up state. An ordinary entry page costs the session read alone.
+ * code is entered: the address whose domain SSO signs in, and its approval state (passkey and
+ * fresh step-up), so a session that cannot approve is routed to sign-in before any code is typed.
  */
 export async function readDeviceEntrySession(
   tx: UtsDb,
@@ -149,10 +149,7 @@ export async function readDeviceEntrySession(
       })
       .where(and(eq(b.id, live.id), lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)));
   }
-  // Only a stale SSO session can start SSO from the entry page, so only it reads the approval
-  // state: an ordinary page costs the session read alone.
-  const approval =
-    !live.recent && live.ssoConnectionId !== null ? await approvalContext(tx, live, rpId) : null;
+  const approval = await approvalContext(tx, live, rpId);
   return {
     accountId: live.accountId,
     sessionId: live.id,

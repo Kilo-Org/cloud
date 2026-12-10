@@ -139,16 +139,16 @@ describe('SignUpPage', () => {
     expect(html).not.toContain('/api/auth/uts/start');
   });
 
-  it('offers an app-origin Continue action to a cross-site arrival', async () => {
+  it('redirects a cross-site arrival straight to the start route, which owns the Continue page', async () => {
     mockHeaders.mockResolvedValue(new Headers({ 'sec-fetch-site': 'cross-site' }));
-    const html = renderToStaticMarkup(
-      await SignUpPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
+    await expect(
+      SignUpPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
+    ).rejects.toThrow(
+      'redirect:/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile%26signup%3Dtrue&mode=signup'
     );
-    expect(html).toContain('Create your Kilo account.');
-    expect(html).toContain(
-      'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile%26signup%3Dtrue&amp;mode=signup"'
+    expect(mockRedirect).toHaveBeenCalledWith(
+      '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile%26signup%3Dtrue&mode=signup'
     );
-    expect(mockRedirect).not.toHaveBeenCalled();
   });
 
   it('redirects a live session into the app with signup in the callback', async () => {

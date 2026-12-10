@@ -60,6 +60,7 @@ const CONSENT_ID = '7d0a4c2e-5b6f-4e1a-9c3d-2f8e1b7a6c50';
 const session: BrowserSession = {
   sessionId: '0b8e6f2a-3c4d-4e5f-8a9b-1c2d3e4f5a6b',
   accountId: 'third-party/runtime-user',
+  primaryEmail: 'person@example.test',
   authTime: new Date(Date.now() - 60_000),
   amr: ['passkey'],
 };
@@ -98,6 +99,9 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
       implementation.exactConsentedOrganizations
     ),
     hasFreshGateStepUp: recorded('hasFreshGateStepUp', calls, implementation.hasFreshGateStepUp),
+    // A stale page reads whether a step-up can run at all; default to a passkey existing, as
+    // the pre-existing stale tests assume, and let the no-passkey test override it.
+    hasPasskey: recorded('hasPasskey', calls, implementation.hasPasskey ?? (async () => true)),
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
     withdrawConsent: recorded('withdrawConsent', calls, implementation.withdrawConsent),
@@ -1041,10 +1045,34 @@ describe('the consent screen', () => {
     );
     // The step-up is pre-armed, but the user still ticks the box before the one click.
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_READ_SCOPE}" required`);
-    expect(store.calls.at(-1)).toEqual({
+    expect(store.calls.slice(-2).map(call => call.method)).toEqual([
+      'hasFreshGateStepUp',
+      'hasPasskey',
+    ]);
+    expect(store.calls.at(-2)).toEqual({
       method: 'hasFreshGateStepUp',
       input: [session.accountId, session.sessionId],
     });
+  });
+
+  it('offers a same-tab fresh sign-in instead of Allow with passkey when the account has none', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      hasPasskey: async () => false,
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, stale);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await result.response.text();
+    expect(html).toContain('Signed in as <strong>person@example.test</strong>');
+    expect(html).toContain('id="consent-sign-in-again"');
+    expect(html).toContain('>Sign in again to allow</a>');
+    expect(html).toContain('choose_method=1');
+    expect(html).not.toContain('id="consent-allow"');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).not.toContain('private window');
+    expect(store.calls.map(call => call.method)).toContain('hasPasskey');
   });
 
   it('leaves a stale sign-in alone when its session already passed a gate step-up', async () => {
@@ -1170,6 +1198,7 @@ describe('the consent screen', () => {
       'findConsent',
       'consentOrganizations',
       'hasFreshGateStepUp',
+      'hasPasskey',
       'exactConsentedOrganizations',
     ]);
     expect(store.calls.at(-1)).toEqual({

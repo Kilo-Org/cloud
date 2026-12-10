@@ -1,10 +1,16 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { webhook_event_signatures, webhook_events, webhook_events_v2 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
+import { S3ServiceException } from '@aws-sdk/client-s3';
 import { after } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  errorExceptInTest,
+  logExceptInTest,
+  warnExceptInTest,
+} from '@kilocode/web-shared/lib/utils.server';
 import type { Owner } from '@/lib/integrations/core/types';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { withWebhookEventPartitions } from '@/lib/integrations/db/webhook-event-partitions';
 import {
@@ -110,6 +116,19 @@ async function storeWebhookEventBodyInTable(
 }
 
 /**
+ * One JSON line per outcome, so Axiom can count and filter on `event`. Fields are limited to
+ * identifiers, sizes, durations and error codes: never payload or header values, credentials, or
+ * error messages, because a DrizzleQueryError message embeds the payload.
+ */
+function logWebhookEventOutcome(
+  log: typeof logExceptInTest,
+  event: string,
+  fields: Record<string, string | number | undefined>
+) {
+  log(JSON.stringify({ event, ...fields }));
+}
+
+/**
  * Uploads the payload and headers to R2 after the response, so the upload
  * adds no latency or failure to the webhook. When the bucket's access key is
  * not configured yet, the row stores them instead. Other failures are
@@ -117,12 +136,28 @@ async function storeWebhookEventBodyInTable(
  * lifecycle rule expires them, including those of released events and
  * deleted users.
  */
-function scheduleWebhookEventObjectUpload(event: WebhookEventRef, body: WebhookEventBody) {
+function scheduleWebhookEventObjectUpload(
+  event: WebhookEventRef,
+  platform: string,
+  body: WebhookEventBody
+) {
   const report = (stage: 'schedule' | 'upload' | 'table_fallback', error: unknown) => {
+    logWebhookEventOutcome(errorExceptInTest, 'webhook_event_object_failed', {
+      stage,
+      eventId: event.id,
+      platform,
+      errorType: error instanceof Error ? error.name : 'unknown',
+      ...(error instanceof S3ServiceException
+        ? {
+            httpStatusCode: error.$metadata.httpStatusCode,
+            requestId: error.$metadata.requestId,
+            attempts: error.$metadata.attempts,
+          }
+        : {}),
+      sqlState: getPostgresErrorCode(error) ?? undefined,
+    });
     // A failed fallback UPDATE's DrizzleQueryError embeds the payload and headers.
-    const safeError = sanitizeErrorForTelemetry(error);
-    errorExceptInTest(`Failed to ${stage} webhook event object:`, event.id, safeError);
-    captureException(safeError, {
+    captureException(sanitizeErrorForTelemetry(error), {
       tags: { source: 'webhook_event_object', stage },
       extra: { eventId: event.id, createdAt: event.createdAt },
     });
@@ -132,7 +167,14 @@ function scheduleWebhookEventObjectUpload(event: WebhookEventRef, body: WebhookE
     const serialized = JSON.stringify(body);
     after(async () => {
       try {
+        const startedAt = performance.now();
         await putWebhookEventObject(webhookEventObjectKey(event), serialized);
+        logWebhookEventOutcome(logExceptInTest, 'webhook_event_object_stored', {
+          eventId: event.id,
+          platform,
+          bytes: Buffer.byteLength(serialized),
+          durationMs: Math.round(performance.now() - startedAt),
+        });
       } catch (error) {
         if (!(error instanceof WebhookEventsCredentialsNotConfiguredError)) {
           report('upload', error);
@@ -140,11 +182,11 @@ function scheduleWebhookEventObjectUpload(event: WebhookEventRef, body: WebhookE
         }
         try {
           if (await storeWebhookEventBodyInTable(event, body)) {
-            warnExceptInTest(
-              'Webhook events R2 access key is not configured; stored the payload and headers in webhook_events_v2:',
-              event.id,
-              error.message
-            );
+            logWebhookEventOutcome(warnExceptInTest, 'webhook_event_body_stored_in_table', {
+              reason: 'credentials_not_configured',
+              eventId: event.id,
+              platform,
+            });
           }
         } catch (fallbackError) {
           report('table_fallback', fallbackError);
@@ -173,12 +215,6 @@ export async function logWebhookEvent(data: {
 }): Promise<{ event?: WebhookEventRef; isDuplicate: boolean }> {
   const event = newWebhookEventRef();
   const storeInR2 = webhookEventsBucketName() !== undefined;
-  if (!storeInR2) {
-    warnExceptInTest(
-      'R2_WEBHOOK_EVENTS_BUCKET_NAME is not set; storing the webhook payload and headers in webhook_events_v2:',
-      event.id
-    );
-  }
 
   const result = await withWebhookEventPartitions(db, () =>
     db.transaction(async tx => {
@@ -208,11 +244,19 @@ export async function logWebhookEvent(data: {
     })
   );
 
-  if (storeInR2 && result.event) {
-    scheduleWebhookEventObjectUpload(result.event, {
-      payload: data.payload,
-      headers: data.headers,
-    });
+  if (result.event) {
+    if (storeInR2) {
+      scheduleWebhookEventObjectUpload(result.event, data.platform, {
+        payload: data.payload,
+        headers: data.headers,
+      });
+    } else {
+      logWebhookEventOutcome(warnExceptInTest, 'webhook_event_body_stored_in_table', {
+        reason: 'bucket_unset',
+        eventId: result.event.id,
+        platform: data.platform,
+      });
+    }
   }
   return result;
 }

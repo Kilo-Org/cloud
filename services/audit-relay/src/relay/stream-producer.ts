@@ -194,7 +194,13 @@ export function streamRefusal(
   }
   const source = `kilo:${producer.kind}:${producer.environment}`;
   if (
-    !batch.events.every(event => event.source === source && event.type !== CREDENTIAL_ISSUANCE_TYPE)
+    !batch.events.every(
+      event =>
+        event.source === source &&
+        event.type !== CREDENTIAL_ISSUANCE_TYPE &&
+        (producer.kind === 'internal-read-proxy' ||
+          !event.type.startsWith(INTERNAL_READ_PROXY_TYPE_PREFIX))
+    )
   ) {
     return 'source_mismatch';
   }

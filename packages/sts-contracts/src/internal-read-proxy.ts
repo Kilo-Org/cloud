@@ -205,28 +205,42 @@ export const InternalReadProxyDbColumnSchema = z.strictObject({
   dataTypeId: z.number().int(),
 });
 
-export const InternalReadProxyDbQueryResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({
-    status: z.literal('ok'),
-    columns: z.array(InternalReadProxyDbColumnSchema),
-    rows: z.array(z.array(z.unknown())),
-    rowCount: z.number().int().nonnegative(),
-    truncated: z.boolean(),
-    durationMs: z.number().int().nonnegative(),
-  }),
-  z.strictObject({ status: z.literal('invalid_request'), message: z.string().max(256) }),
-  z.strictObject({ status: z.literal('unauthorized') }),
-  z.strictObject({ status: z.literal('forbidden'), reason: z.string().max(128) }),
-  z.strictObject({ status: z.literal('rate_limited'), retryAfterSeconds: RetryAfterSchema }),
-  z.strictObject({
-    status: z.literal('query_error'),
-    code: z.string().max(64),
-    message: z.string().max(256),
-  }),
-  z.strictObject({ status: z.literal('timeout') }),
-  z.strictObject({ status: z.literal('response_too_large') }),
-  z.strictObject({ status: z.literal('unavailable'), retryAfterSeconds: RetryAfterSchema }),
-]);
+export const INTERNAL_READ_PROXY_DB_MAX_COLUMNS = 256;
+
+export const InternalReadProxyDbQueryResultSchema = z
+  .discriminatedUnion('status', [
+    z.strictObject({
+      status: z.literal('ok'),
+      columns: z.array(InternalReadProxyDbColumnSchema).max(INTERNAL_READ_PROXY_DB_MAX_COLUMNS),
+      rows: z
+        .array(z.array(z.unknown()).max(INTERNAL_READ_PROXY_DB_MAX_COLUMNS))
+        .max(INTERNAL_READ_PROXY_DB_MAX_ROWS),
+      rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_DB_MAX_ROWS),
+      truncated: z.boolean(),
+      durationMs: z.number().int().nonnegative(),
+    }),
+    z.strictObject({ status: z.literal('invalid_request'), message: z.string().max(256) }),
+    z.strictObject({ status: z.literal('unauthorized') }),
+    z.strictObject({ status: z.literal('forbidden'), reason: z.string().max(128) }),
+    z.strictObject({ status: z.literal('rate_limited'), retryAfterSeconds: RetryAfterSchema }),
+    z.strictObject({
+      status: z.literal('query_error'),
+      code: z.string().max(64),
+      message: z.string().max(256),
+    }),
+    z.strictObject({ status: z.literal('timeout') }),
+    z.strictObject({ status: z.literal('response_too_large') }),
+    z.strictObject({ status: z.literal('unavailable'), retryAfterSeconds: RetryAfterSchema }),
+  ])
+  .superRefine((result, ctx) => {
+    if (result.status === 'ok' && result.rowCount !== result.rows.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['rowCount'],
+        message: 'rowCount must equal rows.length',
+      });
+    }
+  });
 export type InternalReadProxyDbQueryResult = z.infer<typeof InternalReadProxyDbQueryResultSchema>;
 
 export const InternalReadProxyDbExplainResultSchema = z.discriminatedUnion('status', [
@@ -283,33 +297,107 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
 }
 
 /**
- * Strict per-event validator run by `services/audit-relay` before archiving a batch from
- * `kilo-audit-internal-read-proxy*`. Rejects unrecognized event types and forbids raw token or
- * row-content keys from entering the immutable archive.
+ * Strict per-event allowlist validator run by `services/audit-relay` before archiving a batch from
+ * `kilo-audit-internal-read-proxy*`. Rejects unknown event types, any `outcomeDetail`, any
+ * undeclared attribute key, missing/invalid `service`, and any string attribute containing raw
+ * token prefixes or Postgres connection URLs.
  */
-const FORBIDDEN_AUDIT_ATTRIBUTE_KEYS: Record<string, true> = {
-  token: true,
-  rawToken: true,
-  bearer: true,
-  password: true,
-  connectionString: true,
-  rows: true,
-  results: true,
-  sql: true,
-  params: true,
+const SAFE_ATTR_VALUE_FORBIDDEN = /kilo_irp_|postgresql:\/\/|postgres:\/\//i;
+
+const TokenIssuedAttrsSchema = z.strictObject({
+  service: InternalReadProxyServiceSchema,
+  tokenId: InternalReadProxyTokenIdSchema,
+  ttlDays: InternalReadProxyTtlDaysSchema,
+  permissionGeneration: InternalReadProxyGenerationSchema,
+  expiresAt: z.iso.datetime(),
+});
+
+const TokenRevokedAttrsSchema = z.strictObject({
+  service: InternalReadProxyServiceSchema,
+  tokenId: InternalReadProxyTokenIdSchema.optional(),
+  revokedCount: z.number().int().nonnegative().optional(),
+  reason: z.enum(['caller', 'caller_all']),
+});
+
+const TokenDeniedAttrsSchema = z.strictObject({
+  service: InternalReadProxyServiceSchema,
+  reason: z.string().min(1).max(128),
+});
+
+const SubjectRevokedAttrsSchema = z.strictObject({
+  service: InternalReadProxyServiceSchema,
+  subject: z.string().min(1).max(256),
+  operationId: z.uuid(),
+  maxGeneration: InternalReadProxyGenerationSchema,
+  revokedCount: z.number().int().nonnegative(),
+  reason: z.enum(['admin_demoted', 'permission_revoked', 'account_deleted', 'account_blocked']),
+});
+
+const QueryAdmittedAttrsSchema = z.strictObject({
+  service: InternalReadProxyServiceSchema,
+  tokenId: InternalReadProxyTokenIdSchema,
+  operation: z.enum(['query', 'explain']),
+  sqlSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sqlLength: z.number().int().nonnegative(),
+  sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
+});
+
+const QueryExecutedAttrsSchema = z.strictObject({
+  service: InternalReadProxyServiceSchema,
+  tokenId: InternalReadProxyTokenIdSchema,
+  operation: z.enum(['query', 'explain']).optional(),
+  sqlSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sqlLength: z.number().int().nonnegative(),
+  sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
+  resultStatus: z.string().min(1).max(64).optional(),
+  durationMs: z.number().int().nonnegative(),
+  rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_DB_MAX_ROWS).optional(),
+  truncated: z.boolean().optional(),
+  bytesOut: z.number().int().nonnegative(),
+});
+
+const QueryDeniedAttrsSchema = z.strictObject({
+  service: InternalReadProxyServiceSchema,
+  tokenId: InternalReadProxyTokenIdSchema,
+  operation: z.enum(['query', 'explain']),
+  reason: z.string().min(1).max(128),
+});
+
+const QueryFailedAttrsSchema = z.strictObject({
+  service: InternalReadProxyServiceSchema,
+  tokenId: InternalReadProxyTokenIdSchema,
+  operation: z.enum(['query', 'explain']),
+  sqlSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sqlLength: z.number().int().nonnegative(),
+  sqlPreview: z.string().max(INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS),
+  resultStatus: z.string().min(1).max(64),
+  bytesOut: z.number().int().nonnegative(),
+});
+
+const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.ZodType>> = {
+  'ai.kilo.internal_read_proxy.token.issued': TokenIssuedAttrsSchema,
+  'ai.kilo.internal_read_proxy.token.revoked': TokenRevokedAttrsSchema,
+  'ai.kilo.internal_read_proxy.token.denied': TokenDeniedAttrsSchema,
+  'ai.kilo.internal_read_proxy.subject.revoked': SubjectRevokedAttrsSchema,
+  'ai.kilo.internal_read_proxy.query.admitted': QueryAdmittedAttrsSchema,
+  'ai.kilo.internal_read_proxy.query.executed': QueryExecutedAttrsSchema,
+  'ai.kilo.internal_read_proxy.query.denied': QueryDeniedAttrsSchema,
+  'ai.kilo.internal_read_proxy.query.failed': QueryFailedAttrsSchema,
 };
+
+function containsForbiddenSecretValue(value: unknown): boolean {
+  if (typeof value === 'string') return SAFE_ATTR_VALUE_FORBIDDEN.test(value);
+  if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);
+  return false;
+}
 
 export function isInternalReadProxyAuditEvent(event: AuditEvent): boolean {
   if (!Object.hasOwn(INTERNAL_READ_PROXY_AUDIT_TYPES, event.type)) return false;
-  const attrs = event.data.attributes;
-  for (const key of Object.keys(attrs)) {
-    if (Object.hasOwn(FORBIDDEN_AUDIT_ATTRIBUTE_KEYS, key)) return false;
-  }
-  if (
-    typeof attrs.service === 'string' &&
-    !(INTERNAL_READ_PROXY_SERVICES as readonly string[]).includes(attrs.service)
-  ) {
-    return false;
+  if (event.data.outcomeDetail !== undefined) return false;
+  const schema = AUDIT_ATTRS_BY_TYPE[event.type as InternalReadProxyAuditEventType];
+  if (!schema.safeParse(event.data.attributes).success) return false;
+  for (const value of Object.values(event.data.attributes)) {
+    if (containsForbiddenSecretValue(value)) return false;
   }
   return true;
 }

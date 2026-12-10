@@ -1279,7 +1279,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   // production grant may mint it, and STS verifies the token on those routes itself.
   sts: { scopes: ['sts:secret-crud'] },
   // Internal Read Proxy (`services/internal-read-proxy`): admin read-replica token management
-  // and demotion revocation; granted to `web` in production and custom staging only.
+  // and demotion revocation; granted to `web` in production only.
   [INTERNAL_READ_PROXY_AUDIENCE]: {
     scopes: [
       STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,

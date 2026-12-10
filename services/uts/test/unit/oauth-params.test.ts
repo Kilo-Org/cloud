@@ -271,6 +271,7 @@ describe('request parameters', () => {
         'https://pages-dev.kiloapps.io': 'pages-dev',
         'https://ai-gateway.kilo.ai': 'kilo-gateway',
         'https://sts.kiloapps.io': 'sts',
+        'https://internal-read-proxy.kiloapps.io': 'internal-read-proxy',
       },
       staging: {
         'https://staging-app.kilo.ai': 'kilo-api',
@@ -295,6 +296,7 @@ describe('request parameters', () => {
         'http://localhost:8794': 'cloud-agent-next',
         'http://localhost:8815/mcp': 'kilo-mcp',
         'http://localhost:8825': 'sts',
+        'http://localhost:8828': 'internal-read-proxy',
       },
     });
     // Kilo MCP's resource is the one entry with a path: its MCP endpoint, matched exactly.

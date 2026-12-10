@@ -1040,9 +1040,12 @@ function auditQueueProblems(block: Block): string[] {
         )
       );
     }
-    if (queue.startsWith('kilo-audit-internal-read-proxy')) {
+    if (
+      queue.startsWith('kilo-audit-internal-read-proxy') ||
+      deadLetter?.startsWith('kilo-audit-internal-read-proxy')
+    ) {
       const expectedDlq = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
-      if (deadLetter !== expectedDlq) {
+      if (!queue.startsWith('kilo-audit-internal-read-proxy') || deadLetter !== expectedDlq) {
         problems.push(
           `${block.where}: ${queue} must use only its own internal-read-proxy dead-letter queue`
         );

@@ -2,11 +2,13 @@
 -- by `services/internal-read-proxy` on the main application database.
 --
 -- Run as `postgres` against the primary database using PG* environment variables and a 0600
--- PGPASSFILE (never pass passwords on argv and never paste into the Supabase Dashboard SQL editor):
+-- PGPASSFILE (never pass passwords on argv and never paste into the Supabase Dashboard SQL editor).
+-- Load `KILO_INTERNAL_READ_PROXY_PASSWORD` from a 0600 env file rather than an inline shell arg:
 --
+--   set -a; . "$HOME/.config/kilo/irp-role.env"; set +a
 --   PGHOST=<primary-host> PGPORT=5432 PGDATABASE=postgres PGUSER=postgres \
 --   PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
---   PGPASSFILE="$pgpass" KILO_INTERNAL_READ_PROXY_PASSWORD="<43+ char base64url secret>" \
+--   PGPASSFILE="$pgpass" \
 --     psql -X -v ON_ERROR_STOP=1 -v owner_role=kilocode_app \
 --       -f services/sts/sql/setup-internal-read-proxy.sql
 --
@@ -16,19 +18,25 @@
 --   zero owned objects.
 -- - Sets read-only and timeout defaults (`default_transaction_read_only = on`,
 --   `statement_timeout = '30s'`, `lock_timeout = '5s'`, `idle_in_transaction_session_timeout = '30s'`,
---   `search_path = public`).
--- - Grants `SELECT` on base and partitioned tables (`relkind IN ('r', 'p')`) in `public`, EXCEPT
---   an explicit denylist of all auth, session, passkey, OAuth, BYOK/BYOC, credential, webhook,
---   payment-instrument, export, email-log, and raw-request-log tables, and EXCEPT `kilocode_users`
---   and `organizations`, which receive explicit column-level `SELECT` grants excluding sensitive
---   columns (`api_token_pepper`, `web_session_pepper`, `app_store_account_token`, safety
---   identifiers, `signup_ip`, and `organizations.settings`).
--- - Grants ZERO privileges on views, materialized views, sequences, functions/routines, or any
---   schema outside `public` (`drizzle`, `kilo_mig_lease`, `web_uts_authority`, `web_uts_import`,
---   `web_desktop_auth`, etc.).
--- - Fails closed and rolls back if any excluded table, excluded column, write privilege, sequence
---   privilege, non-public schema privilege, or SECURITY DEFINER function in `public` is reachable
---   by `kilocode_internal_read_proxy` (directly or through `PUBLIC`).
+--   `search_path = public`). Note: session defaults are defense-in-depth; the Worker also enforces
+--   `BEGIN TRANSACTION READ ONLY` and `SET LOCAL` timeouts per query, and Postgres enforces table
+--   and column SELECT-only grants.
+-- - Grants `SELECT` on top-level base and partitioned tables (`relkind IN ('r', 'p') AND NOT
+--   relispartition`) in `public`, EXCEPT an explicit denylist of all auth, session, passkey, OAuth,
+--   BYOK/BYOC, share-token, IP/fingerprint, credential, webhook, payment-instrument, export,
+--   email-log, and raw-request-log tables, and EXCEPT tables with column-level exclusions
+--   (`kilocode_users`, `organizations`, `auto_top_up_configs`, `cli_sessions_v2`), which receive
+--   explicit column-level `SELECT` grants excluding sensitive columns. Child partitions receive no
+--   direct grants (reads through granted parents inherit parent ACLs, and partitions of excluded
+--   parents such as `webhook_events_v2` stay unreadable even when queried directly).
+-- - Explicitly revokes both table-level AND column-level grants before re-granting so re-running
+--   cleanly removes any newly excluded column.
+-- - Grants ZERO privileges on views, materialized views, foreign tables, sequences, functions, or
+--   any non-system schema outside `public`.
+-- - Fails closed and rolls back if any excluded table, partition of an excluded table, excluded
+--   column, write privilege, view/sequence privilege, non-public schema privilege, PUBLIC default
+--   ACL, direct database TEMP grant, or non-system SECURITY DEFINER routine is reachable by
+--   `kilocode_internal_read_proxy` (directly or through `PUBLIC`).
 --
 -- Never run with `psql -a` or `-e`. Re-running rotates the password and refreshes grants cleanly.
 
@@ -183,6 +191,11 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('uts_guided_subject_reservations'),
   ('auth_audit_logs'),
   ('stytch_fingerprints'),
+  -- Bearer share-token tables and raw IP / TLS fingerprint tables
+  ('shared_cloud_agent_sessions'),
+  ('shared_cli_sessions'),
+  ('http_ip'),
+  ('ja4_digest'),
   -- Third-party OAuth, API keys, BYOK/BYOC, custom LLM credentials, env vars, coding plan keys
   ('byok_api_keys'),
   ('byoc_connections'),
@@ -244,11 +257,15 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('kilocode_users', 'api_token_pepper'),
   ('kilocode_users', 'web_session_pepper'),
   ('kilocode_users', 'app_store_account_token'),
+  ('kilocode_users', 'anthropic_user_profile_id'),
   ('kilocode_users', 'openrouter_upstream_safety_identifier'),
   ('kilocode_users', 'openrouter_downstream_safety_identifier'),
   ('kilocode_users', 'vercel_downstream_safety_identifier'),
   ('kilocode_users', 'signup_ip'),
-  ('organizations', 'settings');
+  ('organizations', 'settings'),
+  ('organizations', 'anthropic_user_profile_id'),
+  ('auto_top_up_configs', 'stripe_payment_method_id'),
+  ('cli_sessions_v2', 'public_id');
 
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.
 DO $$
@@ -299,8 +316,8 @@ BEGIN
     RAISE EXCEPTION 'owner_role % has unexpected privilege attributes', owner_role;
   END IF;
 
-  -- Create or rotate password on the dedicated proxy login. Never alter SUPERUSER/CREATEDB/
-  -- CREATEROLE/REPLICATION/BYPASSRLS on an existing role (PG 15 requires superuser even for false).
+  -- Create or rotate password on the dedicated proxy login. Catch both query_canceled and OTHERS
+  -- so the dynamic statement text never surfaces in server error messages.
   BEGIN
     IF to_regrole(proxy_role) IS NULL THEN
       EXECUTE format(
@@ -313,10 +330,13 @@ BEGIN
         proxy_role, pw
       );
     END IF;
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
-    RAISE EXCEPTION 'proxy role % setup failed (SQLSTATE %)', proxy_role, btrim(state)
-      USING ERRCODE = state;
+  EXCEPTION
+    WHEN query_canceled THEN
+      RAISE EXCEPTION 'proxy role % setup was canceled', proxy_role USING ERRCODE = '57014';
+    WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+      RAISE EXCEPTION 'proxy role % setup failed (SQLSTATE %)', proxy_role, btrim(state)
+        USING ERRCODE = state;
   END;
 
   SELECT oid, rolsuper, rolreplication, rolbypassrls, rolcreaterole, rolcreatedb, rolinherit, rolcanlogin
@@ -348,12 +368,14 @@ BEGIN
     RAISE EXCEPTION 'proxy role % owns % object(s); reassign them first', proxy_role, owned_count;
   END IF;
 
+  -- Fail closed on any default ACL granting privileges to proxy_role OR PUBLIC (other than the
+  -- stock `REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC` which carries no grantee=0 grant entry).
   SELECT count(*) INTO default_acl_count
   FROM pg_catalog.pg_default_acl d
   CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) acl
-  WHERE acl.grantee = proxy_oid;
+  WHERE acl.grantee IN (proxy_oid, 0);
   IF default_acl_count > 0 THEN
-    RAISE EXCEPTION 'proxy role % appears in % default ACL entr(ies); revoke them first',
+    RAISE EXCEPTION 'default ACL grants exist for % or PUBLIC (% entries); revoke them first',
       proxy_role, default_acl_count;
   END IF;
 
@@ -382,24 +404,51 @@ BEGIN
     END IF;
   END IF;
 
-  -- Clean slate for direct grants in `public` and on the current database so re-running revokes
-  -- any newly excluded table/column automatically.
+  -- Clean slate: revoke database, schema, table, sequence, routine, AND existing column-level
+  -- grants so re-running automatically revokes any newly excluded table or column.
   EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), proxy_role);
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), proxy_role);
+
+  FOR rel IN
+    SELECT DISTINCT c.oid, c.oid::regclass AS fqname
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+    WHERE n.nspname = 'public'
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND acl.grantee = proxy_oid
+  LOOP
+    SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum)
+    INTO col_list
+    FROM pg_catalog.pg_attribute a
+    WHERE a.attrelid = rel.oid
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND a.attacl IS NOT NULL;
+    IF col_list IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL (%s) ON TABLE %s FROM %I', col_list, rel.fqname, proxy_role);
+    END IF;
+  END LOOP;
+
   EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', proxy_role);
   EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', proxy_role);
   EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM %I', proxy_role);
   EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', proxy_role);
   EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', proxy_role);
 
-  -- Grant SELECT on non-excluded base and partitioned tables in `public` that do not have
-  -- column-level exclusions.
+  -- Grant SELECT on top-level non-excluded base and partitioned tables (`NOT c.relispartition`).
+  -- Child partitions never receive direct grants: reads through a granted partitioned parent
+  -- succeed without partition grants, and partitions of excluded parents (such as
+  -- `webhook_events_v2_YYYY_MM_DD`) stay inaccessible even when addressed directly.
   FOR rel IN
     SELECT c.oid::regclass AS fqname, c.relname
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p')
+      AND NOT c.relispartition
       AND NOT EXISTS (
         SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = c.relname
       )
@@ -411,13 +460,14 @@ BEGIN
     EXECUTE format('GRANT SELECT ON TABLE %s TO %I', rel.fqname, proxy_role);
   END LOOP;
 
-  -- Column-level SELECT grants for tables with excluded columns (`kilocode_users`, `organizations`).
+  -- Column-level SELECT grants for top-level tables with excluded columns.
   FOR rel IN
     SELECT DISTINCT c.oid, c.oid::regclass AS fqname, c.relname
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p')
+      AND NOT c.relispartition
       AND EXISTS (
         SELECT 1 FROM kilo_irp_excluded_columns ec WHERE ec.relname = c.relname
       )
@@ -453,35 +503,41 @@ $$;
 DO $$
 DECLARE
   proxy_role text := pg_catalog.current_setting('kilo_irp.proxy_role');
+  proxy_oid oid := to_regrole(proxy_role)::oid;
   rel record;
   att record;
   fn record;
   sch record;
   priv text;
+  direct_temp_grants int;
 BEGIN
-  -- No CREATE on database or any schema, and no access to reserved/internal schemas.
+  -- No CREATE on database and no direct TEMP grant on database for proxy_role.
   IF pg_catalog.has_database_privilege(proxy_role, current_database(), 'CREATE') THEN
     RAISE EXCEPTION '% holds CREATE on database %', proxy_role, current_database();
   END IF;
-  IF pg_catalog.has_database_privilege(proxy_role, current_database(), 'TEMP') THEN
-    -- TEMP is granted to PUBLIC by default in Postgres; warn nothing unless non-PUBLIC grant.
-    NULL;
+  SELECT count(*) INTO direct_temp_grants
+  FROM pg_catalog.pg_database d
+  CROSS JOIN LATERAL pg_catalog.aclexplode(
+    coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba))
+  ) acl
+  WHERE d.datname = current_database()
+    AND acl.grantee = proxy_oid
+    AND acl.privilege_type = 'TEMP';
+  IF direct_temp_grants > 0 THEN
+    RAISE EXCEPTION '% holds direct TEMP grant on database %', proxy_role, current_database();
   END IF;
 
+  -- Zero USAGE/CREATE on EVERY non-public, non-system schema.
   FOR sch IN
     SELECT nspname
     FROM pg_catalog.pg_namespace
-    WHERE nspname IN (
-      'drizzle',
-      'kilo_mig_lease',
-      'web_uts_authority',
-      'web_uts_import',
-      'web_desktop_auth'
-    )
+    WHERE nspname NOT IN ('public', 'pg_catalog', 'information_schema')
+      AND nspname NOT LIKE 'pg_toast%'
+      AND nspname NOT LIKE 'pg_temp%'
   LOOP
     IF pg_catalog.has_schema_privilege(proxy_role, sch.nspname, 'USAGE')
       OR pg_catalog.has_schema_privilege(proxy_role, sch.nspname, 'CREATE') THEN
-      RAISE EXCEPTION '% holds privilege on restricted schema %', proxy_role, sch.nspname;
+      RAISE EXCEPTION '% holds privilege on non-public schema %', proxy_role, sch.nspname;
     END IF;
   END LOOP;
 
@@ -489,33 +545,48 @@ BEGIN
     RAISE EXCEPTION '% holds CREATE on schema public', proxy_role;
   END IF;
 
-  -- Every excluded table must have ZERO effective privileges (including via PUBLIC).
+  -- Every excluded table AND every partition whose partition root is excluded must have ZERO
+  -- effective privileges (including via PUBLIC).
   FOR rel IN
-    SELECT c.oid::regclass AS fqname, c.relname
+    SELECT c.oid::regclass AS fqname, c.relname, root.relname AS root_relname
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_class root ON root.oid = pg_catalog.pg_partition_root(c.oid)
     WHERE n.nspname = 'public'
-      AND EXISTS (SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = c.relname)
+      AND c.relkind IN ('r', 'p')
+      AND (
+        EXISTS (SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = c.relname)
+        OR EXISTS (SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = root.relname)
+      )
   LOOP
     FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
       IF pg_catalog.has_table_privilege(proxy_role, rel.fqname, priv) THEN
-        RAISE EXCEPTION '% holds % on excluded relation %', proxy_role, priv, rel.fqname;
+        RAISE EXCEPTION '% holds % on excluded relation % (root: %)',
+          proxy_role, priv, rel.fqname, rel.root_relname;
       END IF;
     END LOOP;
   END LOOP;
 
-  -- Every excluded column must have ZERO effective SELECT/INSERT/UPDATE privileges.
+  -- Every excluded column (on the parent or any partition of a column-excluded parent) must have
+  -- ZERO effective SELECT/INSERT/UPDATE privileges.
   FOR att IN
     SELECT c.oid::regclass AS fqname, c.relname, a.attname
     FROM pg_catalog.pg_attribute a
     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_class root ON root.oid = pg_catalog.pg_partition_root(c.oid)
     WHERE n.nspname = 'public'
       AND a.attnum > 0
       AND NOT a.attisdropped
-      AND EXISTS (
-        SELECT 1 FROM kilo_irp_excluded_columns ec
-        WHERE ec.relname = c.relname AND ec.attname = a.attname
+      AND (
+        EXISTS (
+          SELECT 1 FROM kilo_irp_excluded_columns ec
+          WHERE ec.relname = c.relname AND ec.attname = a.attname
+        )
+        OR EXISTS (
+          SELECT 1 FROM kilo_irp_excluded_columns ec
+          WHERE ec.relname = root.relname AND ec.attname = a.attname
+        )
       )
   LOOP
     IF pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'SELECT')
@@ -554,12 +625,15 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Zero EXECUTE on SECURITY DEFINER routines in `public`.
+  -- Zero EXECUTE on SECURITY DEFINER routines across all non-system schemas.
   FOR fn IN
     SELECT p.oid, p.oid::regprocedure AS sig
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-    WHERE n.nspname = 'public' AND p.prosecdef
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
+      AND p.prosecdef
   LOOP
     IF pg_catalog.has_function_privilege(proxy_role, fn.oid, 'EXECUTE') THEN
       RAISE EXCEPTION '% can execute SECURITY DEFINER routine %', proxy_role, fn.sig;

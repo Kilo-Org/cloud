@@ -1,14 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import { serviceRoot } from './repo';
+import { repoRoot, serviceRoot } from './repo';
 
 /**
- * Production-shaped PostgreSQL integration tests for `setup-internal-read-proxy.sql`.
- * Runs on both PostgreSQL 15 (matching prod 15.14) and PostgreSQL 17 using the same bootstrap URLs
- * as `db-migration-lease-pg17.test.ts` (`DB_MIGRATION_LEASE_PG15_URL`, `DB_MIGRATION_LEASE_PG17_URL`).
+ * Production-shaped PostgreSQL integration tests and schema-sync guard for
+ * `setup-internal-read-proxy.sql`.
  */
 const PG15_SUPER_URL = process.env.DB_MIGRATION_LEASE_PG15_URL;
 const PG17_SUPER_URL = process.env.DB_MIGRATION_LEASE_PG17_URL;
@@ -70,10 +70,42 @@ async function ensureNonSuperPostgres(superHref: string): Promise<void> {
   });
 }
 
+describe('setup-internal-read-proxy.sql schema-sync guard', () => {
+  it('excludes every table/column in packages/db/src/schema.ts with secret, credential, or bearer-token column names', () => {
+    const schemaText = readFileSync(join(repoRoot, 'packages/db/src/schema.ts'), 'utf8');
+    const sqlText = readFileSync(join(serviceRoot, 'sql/setup-internal-read-proxy.sql'), 'utf8');
+
+    const excludedTables = new Set(
+      [...sqlText.matchAll(/\('([a-z0-9_]+)'\)/g)].map(m => m[1])
+    );
+    const excludedColumns = new Set(
+      [...sqlText.matchAll(/\('([a-z0-9_]+)',\s*'([a-z0-9_]+)'\)/g)].map(m => `${m[1]}.${m[2]}`)
+    );
+
+    const suspectColumn =
+      /(password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id)/i;
+
+    const tablePattern = /export const \w+ = pgTable\(\s*'([^']+)'\s*,\s*\{([\s\S]*?)\n\s*\}/g;
+    const unexcluded: string[] = [];
+    for (const match of schemaText.matchAll(tablePattern)) {
+      const table = match[1];
+      const body = match[2];
+      if (excludedTables.has(table)) continue;
+      for (const colMatch of body.matchAll(/^\s+([a-zA-Z0-9_]+):\s*\w+\(/gm)) {
+        const col = colMatch[1];
+        if (!excludedColumns.has(`${table}.${col}`) && suspectColumn.test(col)) {
+          unexcluded.push(`${table}.${col}`);
+        }
+      }
+    }
+    expect(unexcluded).toEqual([]);
+  });
+});
+
 function suiteFor(label: string, superUrl: string | undefined) {
   const runner = superUrl ? describe : describe.skip;
   runner(`setup-internal-read-proxy.sql (${label})`, () => {
-    it('provisions least-privilege role, enforces exclusions, and fails closed on PUBLIC drift', async () => {
+    it('provisions least-privilege role, blocks partitions/columns/schemas, revokes stale column grants, and fails closed on drift', async () => {
       if (!superUrl) throw new Error('missing bootstrap URL');
       const parsed = new URL(superUrl);
       const dbName = `irp_role_test_${randomBytes(4).toString('hex')}`;
@@ -86,7 +118,12 @@ function suiteFor(label: string, superUrl: string | undefined) {
       };
 
       await ensureNonSuperPostgres(superUrl);
+      let serverVersionNum = 150000;
       await withClient(superUrl, async superAdmin => {
+        const ver = await superAdmin.query<{ v: string }>(
+          "SELECT current_setting('server_version_num') AS v"
+        );
+        serverVersionNum = Number(ver.rows[0]?.v ?? '150000');
         await superAdmin.query(`CREATE DATABASE ${dbName} OWNER postgres`);
         await superAdmin.query(`
           DO $$
@@ -96,8 +133,16 @@ function suiteFor(label: string, superUrl: string | undefined) {
             END IF;
           END $$;
         `);
-        // Match PG 15/17 Supabase-shaped ownership: postgres holds kilocode_app membership.
-        await superAdmin.query('GRANT kilocode_app TO postgres WITH ADMIN OPTION');
+        // Normalize postgres's membership in kilocode_app (PG16+ isolates from prior test suites
+        // and sets INHERIT FALSE so the script's temporary INHERIT grant/restore path is exercised).
+        if (serverVersionNum >= 160000) {
+          await superAdmin.query('REVOKE kilocode_app FROM postgres');
+          await superAdmin.query(
+            'GRANT kilocode_app TO postgres WITH ADMIN TRUE, INHERIT FALSE, SET TRUE'
+          );
+        } else {
+          await superAdmin.query('GRANT kilocode_app TO postgres WITH ADMIN OPTION');
+        }
       });
 
       try {
@@ -105,9 +150,12 @@ function suiteFor(label: string, superUrl: string | undefined) {
           await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
           await admin.query('CREATE SCHEMA drizzle AUTHORIZATION kilocode_app');
           await admin.query('REVOKE ALL ON SCHEMA drizzle FROM PUBLIC');
-          await admin.query('CREATE SCHEMA web_uts_authority AUTHORIZATION kilocode_app');
-          await admin.query('REVOKE ALL ON SCHEMA web_uts_authority FROM PUBLIC');
+          await admin.query('CREATE SCHEMA custom_internal AUTHORIZATION kilocode_app');
+          await admin.query('REVOKE ALL ON SCHEMA custom_internal FROM PUBLIC');
 
+          // Run DDL inside one explicit transaction so SET LOCAL ROLE kilocode_app actually takes
+          // effect and all app relations are genuinely owned by kilocode_app.
+          await admin.query('BEGIN');
           await admin.query('SET LOCAL ROLE kilocode_app');
           await admin.query(`
             CREATE TABLE public.kilocode_users (
@@ -117,13 +165,25 @@ function suiteFor(label: string, superUrl: string | undefined) {
               api_token_pepper text NOT NULL,
               web_session_pepper text NOT NULL,
               app_store_account_token text,
+              anthropic_user_profile_id text,
               signup_ip text
             );
             CREATE TABLE public.organizations (
               id uuid PRIMARY KEY,
               name text NOT NULL,
               plan text,
+              anthropic_user_profile_id text,
               settings jsonb NOT NULL DEFAULT '{}'::jsonb
+            );
+            CREATE TABLE public.auto_top_up_configs (
+              id uuid PRIMARY KEY,
+              enabled boolean NOT NULL,
+              stripe_payment_method_id text NOT NULL
+            );
+            CREATE TABLE public.cli_sessions_v2 (
+              id uuid PRIMARY KEY,
+              title text NOT NULL,
+              public_id uuid
             );
             CREATE TABLE public.usage_daily (
               id serial PRIMARY KEY,
@@ -133,18 +193,34 @@ function suiteFor(label: string, superUrl: string | undefined) {
               id uuid PRIMARY KEY,
               secret text NOT NULL
             );
-            CREATE TABLE public.platform_oauth_credentials (
-              id uuid PRIMARY KEY,
-              access_token text NOT NULL
+            CREATE TABLE public.shared_cloud_agent_sessions (
+              public_id uuid PRIMARY KEY,
+              session_id uuid NOT NULL
+            );
+            CREATE TABLE public.shared_cli_sessions (
+              share_id text PRIMARY KEY,
+              session_id uuid NOT NULL
+            );
+            CREATE TABLE public.http_ip (
+              id serial PRIMARY KEY,
+              ip text NOT NULL
+            );
+            CREATE TABLE public.ja4_digest (
+              id serial PRIMARY KEY,
+              digest text NOT NULL
             );
             CREATE TABLE public.byok_api_keys (
               id uuid PRIMARY KEY,
               encrypted_key text NOT NULL
             );
-            CREATE TABLE public.magic_link_tokens (
-              id uuid PRIMARY KEY,
-              token_hash text NOT NULL
-            );
+            CREATE TABLE public.webhook_events_v2 (
+              id uuid NOT NULL,
+              created_at date NOT NULL,
+              payload jsonb NOT NULL,
+              PRIMARY KEY (id, created_at)
+            ) PARTITION BY RANGE (created_at);
+            CREATE TABLE public.webhook_events_v2_2026_12_10 PARTITION OF public.webhook_events_v2
+              FOR VALUES FROM ('2026-12-10') TO ('2026-12-11');
             CREATE VIEW public.microdollar_usage_view AS SELECT id, request_count FROM public.usage_daily;
             CREATE FUNCTION public.secret_definer_fn() RETURNS text
               LANGUAGE sql SECURITY DEFINER AS 'SELECT ''secret''';
@@ -156,17 +232,40 @@ function suiteFor(label: string, superUrl: string | undefined) {
               'pepper-secret',
               'session-pepper',
               'apple-secret',
+              'uprof_secret',
               '203.0.113.10'
             );
             INSERT INTO public.organizations VALUES (
               '22222222-2222-4222-8222-222222222222',
               'Acme',
               'teams',
+              'uprof_org_secret',
               '{"sso_secret":"hidden"}'::jsonb
             );
+            INSERT INTO public.auto_top_up_configs VALUES (
+              '44444444-4444-4444-8444-444444444444',
+              true,
+              'pm_secret_123'
+            );
+            INSERT INTO public.cli_sessions_v2 VALUES (
+              '55555555-5555-4555-8555-555555555555',
+              'debug session',
+              '66666666-6666-4666-8666-666666666666'
+            );
             INSERT INTO public.usage_daily (request_count) VALUES (42);
-            INSERT INTO public.web_browser_authorities VALUES ('33333333-3333-4333-8333-333333333333', 'auth-secret');
+            INSERT INTO public.webhook_events_v2 VALUES (
+              '77777777-7777-4777-8777-777777777777',
+              '2026-12-10',
+              '{"secret":"webhook-payload"}'::jsonb
+            );
           `);
+          await admin.query('COMMIT');
+
+          // Confirm fixture ownership really belongs to kilocode_app (not postgres).
+          const owners = await admin.query<{ owner: string }>(
+            "SELECT relowner::regrole::text AS owner FROM pg_class WHERE oid = 'public.kilocode_users'::regclass"
+          );
+          expect(owners.rows[0]?.owner).toBe('kilocode_app');
         });
 
         const conn = {
@@ -177,41 +276,62 @@ function suiteFor(label: string, superUrl: string | undefined) {
           password: NONSUPER_POSTGRES_PASSWORD,
         };
 
-        // Run twice to prove idempotency.
+        // Run twice to prove idempotency, including PG16+ INHERIT FALSE temporary-grant restore.
         runSetupSql(conn);
         runSetupSql(conn);
+
+        if (serverVersionNum >= 160000) {
+          await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+            const hasUsage = await admin.query<{ u: boolean }>(
+              "SELECT pg_has_role('postgres', 'kilocode_app', 'USAGE') AS u"
+            );
+            expect(hasUsage.rows[0]?.u).toBe(false);
+          });
+        }
 
         await withClient(dbUrlFor('kilocode_internal_read_proxy', PROXY_PASSWORD), async proxy => {
           // Allowed reads succeed.
           const usage = await proxy.query('SELECT request_count FROM public.usage_daily');
           expect(usage.rows).toEqual([{ request_count: 42 }]);
 
-          const user = await proxy.query('SELECT id, google_user_email FROM public.kilocode_users');
+          const user = await proxy.query(
+            'SELECT id, google_user_email FROM public.kilocode_users'
+          );
           expect(user.rows[0]?.google_user_email).toBe('dev@example.com');
 
           const org = await proxy.query('SELECT id, name, plan FROM public.organizations');
           expect(org.rows[0]?.name).toBe('Acme');
 
-          // Excluded columns on kilocode_users and organizations are denied.
-          await expect(
-            proxy.query('SELECT api_token_pepper FROM public.kilocode_users')
-          ).rejects.toThrow(/permission denied/);
-          await expect(
-            proxy.query('SELECT web_session_pepper FROM public.kilocode_users')
-          ).rejects.toThrow(/permission denied/);
-          await expect(proxy.query('SELECT signup_ip FROM public.kilocode_users')).rejects.toThrow(
-            /permission denied/
-          );
-          await expect(proxy.query('SELECT settings FROM public.organizations')).rejects.toThrow(
-            /permission denied/
-          );
+          const topup = await proxy.query('SELECT id, enabled FROM public.auto_top_up_configs');
+          expect(topup.rows[0]?.enabled).toBe(true);
 
-          // Excluded tables are denied.
+          const cli = await proxy.query('SELECT id, title FROM public.cli_sessions_v2');
+          expect(cli.rows[0]?.title).toBe('debug session');
+
+          // Excluded columns are denied.
+          for (const q of [
+            'SELECT api_token_pepper FROM public.kilocode_users',
+            'SELECT web_session_pepper FROM public.kilocode_users',
+            'SELECT anthropic_user_profile_id FROM public.kilocode_users',
+            'SELECT signup_ip FROM public.kilocode_users',
+            'SELECT settings FROM public.organizations',
+            'SELECT anthropic_user_profile_id FROM public.organizations',
+            'SELECT stripe_payment_method_id FROM public.auto_top_up_configs',
+            'SELECT public_id FROM public.cli_sessions_v2',
+          ]) {
+            await expect(proxy.query(q)).rejects.toThrow(/permission denied/);
+          }
+
+          // Excluded tables AND child partitions of excluded partitioned tables are denied.
           for (const tbl of [
             'web_browser_authorities',
-            'platform_oauth_credentials',
+            'shared_cloud_agent_sessions',
+            'shared_cli_sessions',
+            'http_ip',
+            'ja4_digest',
             'byok_api_keys',
-            'magic_link_tokens',
+            'webhook_events_v2',
+            'webhook_events_v2_2026_12_10',
             'microdollar_usage_view',
           ]) {
             await expect(proxy.query(`SELECT * FROM public.${tbl}`)).rejects.toThrow(
@@ -229,18 +349,50 @@ function suiteFor(label: string, superUrl: string | undefined) {
           );
         });
 
-        // Fail-closed drift check: granting an excluded table to PUBLIC causes setup to fail.
+        // Clean-slate column revoke test: simulate a stale column grant on a newly excluded column
+        // and prove re-running revokes it cleanly without failing.
         await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
           await admin.query('SET LOCAL ROLE kilocode_app');
-          await admin.query('GRANT SELECT ON TABLE public.byok_api_keys TO PUBLIC');
+          await admin.query(
+            'GRANT SELECT (api_token_pepper) ON TABLE public.kilocode_users TO kilocode_internal_read_proxy'
+          );
+          await admin.query('COMMIT');
+        });
+        runSetupSql(conn);
+
+        // Fail-closed drift check 1: PUBLIC grant on an excluded child partition fails setup.
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('GRANT SELECT ON TABLE public.webhook_events_v2_2026_12_10 TO PUBLIC');
+          await admin.query('COMMIT');
         });
         expect(() => runSetupSql(conn)).toThrow();
-
-        // Restoring PUBLIC ACL lets setup succeed again.
         await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
           await admin.query('SET LOCAL ROLE kilocode_app');
-          await admin.query('REVOKE SELECT ON TABLE public.byok_api_keys FROM PUBLIC');
+          await admin.query(
+            'REVOKE SELECT ON TABLE public.webhook_events_v2_2026_12_10 FROM PUBLIC'
+          );
+          await admin.query('COMMIT');
         });
+
+        // Fail-closed drift check 2: non-public custom schema USAGE grant fails setup.
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('GRANT USAGE ON SCHEMA custom_internal TO PUBLIC');
+          await admin.query('COMMIT');
+        });
+        expect(() => runSetupSql(conn)).toThrow();
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query('BEGIN');
+          await admin.query('SET LOCAL ROLE kilocode_app');
+          await admin.query('REVOKE USAGE ON SCHEMA custom_internal FROM PUBLIC');
+          await admin.query('COMMIT');
+        });
+
         runSetupSql(conn);
       } finally {
         await withClient(superUrl, async superAdmin => {

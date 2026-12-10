@@ -79,7 +79,6 @@ const VERIFIER_ONLY_CALLERS: Record<string, true> = {
 const PRODUCTION_VERIFIER_ONLY_CALLERS: Record<string, true> = {
   'kilo-ai-attribution': true,
   sts: true,
-  'internal-read-proxy': true,
 };
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;

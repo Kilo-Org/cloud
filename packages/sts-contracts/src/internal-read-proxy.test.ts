@@ -7,6 +7,7 @@ import {
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   InternalReadProxyDbQueryRequestSchema,
+  InternalReadProxyDbQueryResultSchema,
   InternalReadProxyMintRequestSchema,
   isInternalReadProxyAuditEvent,
   isValidInternalReadProxyStreamRest,
@@ -83,6 +84,16 @@ describe('internal-read-proxy contracts', () => {
         params: ['ok', 42, true, null],
       }).success
     ).toBe(true);
+    expect(
+      InternalReadProxyDbQueryResultSchema.safeParse({
+        status: 'ok',
+        columns: [{ name: 'n', dataTypeId: 23 }],
+        rows: [[1]],
+        rowCount: 2,
+        truncated: false,
+        durationMs: 5,
+      }).success
+    ).toBe(false);
   });
 
   it('validates proxy streams and rejects forbidden audit attributes', () => {
@@ -98,6 +109,39 @@ describe('internal-read-proxy contracts', () => {
       'internal-read-proxy:development:query:2'
     );
     expect(isInternalReadProxyAuditEvent(sampleEvent())).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: { ...sampleEvent().data, outcomeDetail: 'kilo_irp_db_leaked' },
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              sqlPreview: 'SELECT kilo_irp_db_secret',
+            },
+          },
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              extraKey: 'not-allowed',
+            },
+          },
+        })
+      )
+    ).toBe(false);
     expect(
       isInternalReadProxyAuditEvent(sampleEvent({ type: 'ai.kilo.sts.bundle.delivered' }))
     ).toBe(false);

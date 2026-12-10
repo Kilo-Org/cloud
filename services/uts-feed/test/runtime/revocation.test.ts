@@ -454,6 +454,24 @@ describe('FeedReader entrypoint', () => {
     }
   );
 
+  it('refuses internal-read-proxy in staging and development, and internal-read-proxy-local in staging', async () => {
+    for (const [environment, caller] of [
+      ['staging', 'internal-read-proxy'],
+      ['development', 'internal-read-proxy'],
+      ['staging', 'internal-read-proxy-local'],
+    ] as const) {
+      const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+      const reader = new FeedReader(ctx, {
+        UTS_ENVIRONMENT: environment,
+        UTS_MINT: { signerKeys: async () => null },
+        UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+        CF_VERSION_METADATA: { ...VERSION, id: `reader-irp-refused-${environment}-${caller}` },
+      });
+      expect(await reader.head()).toEqual({ status: 'refused' });
+      await waitOnExecutionContext(ctx);
+    }
+  });
+
   it('asks the widget-grant store for held grants only when its caller does', async () => {
     const status = vi.fn(async (_sids: readonly string[], options?: { held?: boolean }) => ({
       status: 'ok',

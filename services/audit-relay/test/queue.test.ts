@@ -601,5 +601,35 @@ describe('audit-relay direct hot path', () => {
     expect(await (await env.AUDIT_ARCHIVE.get(wrongEnvKeys[0]))?.text()).toContain(
       'refused_environment_mismatch'
     );
+
+    // Internal-read-proxy event types sent on the STS queue must be refused (no validation bypass).
+    const smuggledOnSts: AuditBatch = {
+      ...validBatch,
+      stream: 'sts:staging:bundle:web',
+      events: [
+        {
+          ...validBatch.events[0],
+          id: '44444444-4444-4444-8444-444444444444',
+          source: 'kilo:sts:staging',
+          data: {
+            ...validBatch.events[0].data,
+            attributes: { service: 'db', token: 'kilo_irp_db_smuggled_on_sts' },
+          },
+        },
+      ],
+    };
+    const smuggled = await runDelivery(
+      'kilo-audit-local',
+      [{ body: await encodeAuditBatch(smuggledOnSts), attempts: 1, id: 'smuggled-irp-1' }],
+      target
+    );
+    expect(smuggled.result.explicitAcks).toHaveLength(1);
+    const smuggledKeys = (await listObjectKeys('dead-letter/unknown/')).filter(key =>
+      key.includes('smuggled-irp-1')
+    );
+    expect(smuggledKeys).toHaveLength(1);
+    const smuggledText = await (await env.AUDIT_ARCHIVE.get(smuggledKeys[0]))?.text();
+    expect(smuggledText).not.toContain('kilo_irp_db_smuggled_on_sts');
+    expect(smuggledText).toContain('refused_source_mismatch');
   });
 });

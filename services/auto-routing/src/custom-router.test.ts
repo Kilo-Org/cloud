@@ -774,10 +774,27 @@ describe('public custom router decide', () => {
   });
 
   it('filters configured unavailable models from personal CLI custom router decisions', async () => {
+    const altModel = 'openai/gpt-5-mini';
+    findCustomRouter.mockResolvedValue(
+      customRouter({
+        entries: [
+          sonnet,
+          { kind: 'gateway', model: altModel, variants: [] },
+        ],
+      })
+    );
+    customTable = table({
+      [ROUTE]: [
+        { model: SONNET, accuracy: 0.95, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
+        { model: altModel, accuracy: 0.9, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
+      ],
+    });
     findConfiguredUnavailableModelIds.mockResolvedValue([SONNET]);
-    const { decision } = await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody()));
-    expect(decision.model).not.toBe(SONNET);
-    expect(decision.entry.kind).toBe('gateway');
+    const { decision } = await decisionOf(
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }))
+    );
+    expect(decision.model).toBe(altModel);
+    expect(decision.entry).toEqual({ kind: 'gateway', model: altModel });
   });
 
   it('serves the live alias with the fallback marker when the pinned target retired', async () => {

@@ -9,6 +9,7 @@ import {
   type EnvironmentBuildLogs,
   type EnvironmentBuildRequestResult,
   type EnvironmentBuildStatus,
+  type EnvironmentNetworkSecretPins,
 } from '@cloud-agent-shared/environment-build-status';
 import type { User } from '@kilocode/db/schema';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -43,6 +44,7 @@ export type EnvironmentBuildClient = {
   logs(input: EnvironmentBuildLogsInput): Promise<EnvironmentBuildLogs>;
   cancel(input: EnvironmentBuildCancelInput): Promise<EnvironmentBuildCancelResult>;
   environmentDeleted(environmentId: string): Promise<void>;
+  networkSecretPins(input: EnvironmentBuildScope): Promise<EnvironmentNetworkSecretPins>;
 };
 
 function personalReadContext(
@@ -110,6 +112,7 @@ export function createEnvironmentBuildClient(authToken: string): EnvironmentBuil
     cancel: input => call(() => client.cancelEnvironmentBuild(input)),
     environmentDeleted: environmentId =>
       call(() => client.notifyEnvironmentDeleted({ environmentId })),
+    networkSecretPins: input => call(() => client.getEnvironmentNetworkSecretPins(input)),
   };
 }
 
@@ -161,5 +164,6 @@ export async function environmentBuildClientFor(
     cancel: input => call(async () => (await customer()).cancelEnvironmentBuild(input)),
     environmentDeleted: environmentId =>
       call(async () => (await customer()).notifyEnvironmentDeleted({ environmentId })),
+    networkSecretPins: input => call(async () => (await customer()).getEnvironmentNetworkSecretPins(input)),
   };
 }

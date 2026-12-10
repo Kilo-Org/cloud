@@ -22,7 +22,7 @@ type MockRequest = {
   failureCode: string | null;
 };
 
-const mockPermissions = { resolved: true, isSuperadmin: false };
+const mockPermissions = { resolved: true, isSuperadmin: false, isLoading: false };
 const mockRefetch = jest.fn<() => Promise<unknown>>();
 const mockToastError = jest.fn();
 const mockValidateCalls: Array<{ enabled: boolean | undefined; input: unknown }> = [];
@@ -174,6 +174,7 @@ jest.mock('@/app/admin/useAdminPermissions', () => ({
   useAdminPermissions: () => ({
     isPermissionResolved: mockPermissions.resolved,
     isSuperadmin: mockPermissions.isSuperadmin,
+    isLoading: mockPermissions.isLoading,
   }),
 }));
 
@@ -250,6 +251,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     jest.useFakeTimers();
     mockPermissions.resolved = true;
     mockPermissions.isSuperadmin = false;
+    mockPermissions.isLoading = false;
     mockValidateKind = 'success';
     mockValidateCalls.length = 0;
     mockMutateCalls.length = 0;
@@ -672,22 +674,87 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(audit).not.toContain('Revoked by');
   });
 
-  it('shows non-blocking dev guidance for non-super-admins on new keys and hides it for existing keys', () => {
+  it('keeps the secrets advisory permanently visible at the top across permission load, super-admin resolution, tabs, and operations', () => {
+    mockPermissions.resolved = false;
+    mockPermissions.isSuperadmin = false;
+    mockPermissions.isLoading = true;
     mockDevSecrets = [{ folder: '/workloads/web', key: 'EXISTING', version: 1, updatedAt: null }];
     renderPage();
 
-    expect(container.textContent).toContain('Before you create a secret');
+    const requireAdvisory = () => {
+      const element = container.querySelector('section[aria-label="Secret creation guidance"]');
+      if (!element) throw new Error('Secrets advisory section missing');
+      return element;
+    };
+    expect(requireAdvisory().textContent).toContain('Before you create a secret');
+    const devTabButton = buttonByText('DEV');
+    // DOCUMENT_POSITION_FOLLOWING (4): the tab controls follow the top advisory.
+    expect(requireAdvisory().compareDocumentPosition(devTabButton) & 4).toBe(4);
+
+    // Permissions resolve to super-admin in the same mounted page: advisory must stay visible.
+    mockPermissions.resolved = true;
+    mockPermissions.isSuperadmin = true;
+    mockPermissions.isLoading = false;
+    renderPage();
+    expect(requireAdvisory().textContent).toContain('Before you create a secret');
     expect(container.querySelector('#secret-attestation-0')).toBeNull();
 
+    // Typing an existing dev key must not hide the top advisory.
     typeInto(inputByLabel('Key'), 'EXISTING');
-    expect(container.textContent).not.toContain('Before you create a secret');
+    expect(requireAdvisory().textContent).toContain('Before you create a secret');
+
+    // Switching to production and non-create operations keeps the advisory on top.
+    goProduction();
+    expect(requireAdvisory().textContent).toContain('Before you create a secret');
+    const requestSection = sectionByHeading('Request a production change');
+    expect(requireAdvisory().compareDocumentPosition(requestSection) & 4).toBe(4);
+    selectOperation('update');
+    expect(requireAdvisory().textContent).toContain('Before you create a secret');
+    selectOperation('delete');
+    expect(requireAdvisory().textContent).toContain('Before you create a secret');
   });
 
-  it('hides dev guidance for super-admins', () => {
+  it('shows dev key-name hints for new keys for all admins and hides them for existing keys', () => {
     mockPermissions.isSuperadmin = true;
+    mockDevSecrets = [
+      { folder: '/workloads/web', key: 'EXISTING_URL', version: 1, updatedAt: null },
+    ];
     renderPage();
 
-    expect(container.textContent).not.toContain('Before you create a secret');
+    typeInto(inputByLabel('Key'), 'NEW_API_URL');
+    expect(container.textContent).toContain('This name looks like non-secret configuration');
+    expect(container.querySelector('#secret-attestation-0')).toBeNull();
+
+    typeInto(inputByLabel('Key'), 'EXISTING_URL');
+    expect(container.textContent).not.toContain('This name looks like non-secret configuration');
+  });
+
+  it('does not flash production attestation checkboxes while permissions load, and falls back fail-safe on error', () => {
+    mockPermissions.resolved = false;
+    mockPermissions.isSuperadmin = false;
+    mockPermissions.isLoading = true;
+    renderPage();
+    goProduction();
+    fillCreateTarget('NEW_SECRET_KEY');
+
+    expect(container.querySelector('#secret-attestation-0')).toBeNull();
+    expect(submitButton().disabled).toBe(true);
+
+    // If permissions resolve to super-admin, checkboxes never appear and submit unlocks.
+    mockPermissions.resolved = true;
+    mockPermissions.isSuperadmin = true;
+    mockPermissions.isLoading = false;
+    renderPage();
+    expect(container.querySelector('#secret-attestation-0')).toBeNull();
+    expect(submitButton().disabled).toBe(false);
+
+    // If permissions fail (not loading, not resolved), attestation renders fail-safe so submit is not deadlocked.
+    mockPermissions.resolved = false;
+    mockPermissions.isSuperadmin = false;
+    mockPermissions.isLoading = false;
+    renderPage();
+    expect(container.querySelector('#secret-attestation-0')).not.toBeNull();
+    expect(submitButton().disabled).toBe(true);
   });
   function textareaByLabel(label: string): HTMLTextAreaElement {
     const textarea = container.querySelector<HTMLTextAreaElement>(
@@ -985,8 +1052,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     goProduction();
     fillCreateTarget('NEXT_PUBLIC_FOO');
 
-    expect(container.textContent).toContain('exposed to every browser visitor');
-    expect(container.textContent).toContain('Vercel environment variables instead of Infisical');
+    expect(container.textContent).toContain('NEXT_PUBLIC_* values are public, never secrets');
+    expect(container.textContent).toContain('Vercel environment variables');
     expect(submitButton().disabled).toBe(true);
   });
 

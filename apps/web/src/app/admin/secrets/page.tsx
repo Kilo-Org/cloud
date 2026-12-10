@@ -27,7 +27,11 @@ import {
   type SecretRequestActors,
 } from '@/lib/admin-secrets/request-actors';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { SecretCreationGuidance } from './SecretCreationGuidance';
+import {
+  SecretCreationAdvisory,
+  SecretCreationAttestations,
+  SecretKeyHints,
+} from './SecretCreationGuidance';
 import {
   StepUpSignInAgainButton,
   reauthRequiredFromSearch,
@@ -69,6 +73,7 @@ export default function AdminSecretsPage() {
   const queryClient = useQueryClient();
   const permissions = useAdminPermissions();
   const isNonSuperadmin = !(permissions.isPermissionResolved && permissions.isSuperadmin);
+  const showAttestation = isNonSuperadmin && !permissions.isLoading;
   const canApprove = permissions.isPermissionResolved && permissions.isSuperadmin;
   const [tab, setTab] = useState<EnvTab>('dev');
   const [slots, setSlots] = useState<OpenSlots>({});
@@ -178,6 +183,7 @@ export default function AdminSecretsPage() {
     >
       <div className="ph-no-capture flex w-full flex-col gap-y-4" data-ph-no-capture>
         <h2 className="text-2xl font-bold">Secrets</h2>
+        <SecretCreationAdvisory />
         <div
           className={
             tab === 'dev'
@@ -241,13 +247,14 @@ export default function AdminSecretsPage() {
           </div>
         ) : null}
         {tab === 'dev' ? (
-          <DevTab onChanged={invalidateAll} isNonSuperadmin={isNonSuperadmin} />
+          <DevTab onChanged={invalidateAll} />
         ) : (
           <ProdTab
             onChanged={invalidateAll}
             slots={slots}
             setSlots={setSlots}
             isNonSuperadmin={isNonSuperadmin}
+            showAttestation={showAttestation}
             canApprove={canApprove}
           />
         )}
@@ -333,13 +340,7 @@ function SecretValueWhitespaceNotice(props: {
   );
 }
 
-function DevTab({
-  onChanged,
-  isNonSuperadmin,
-}: {
-  onChanged: () => void;
-  isNonSuperadmin: boolean;
-}) {
+function DevTab({ onChanged }: { onChanged: () => void }) {
   const trpc = useTRPC();
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
@@ -455,9 +456,8 @@ function DevTab({
           Create / update
         </Button>
       </form>
-      {isNonSuperadmin &&
-      (key.trim() === '' || !secrets.some(s => s.folder === folder && s.key === key)) ? (
-        <SecretCreationGuidance keyName={key} requireAttestation={false} />
+      {key.trim() !== '' && !secrets.some(s => s.folder === folder && s.key === key) ? (
+        <SecretKeyHints keyName={key} />
       ) : null}
 
       {list.isLoading ? <p>Loading dev secrets…</p> : null}
@@ -560,12 +560,14 @@ function ProdTab({
   slots,
   setSlots,
   isNonSuperadmin,
+  showAttestation,
   canApprove,
 }: {
   onChanged: () => void;
   slots: OpenSlots;
   setSlots: (updater: (previous: OpenSlots) => OpenSlots) => void;
   isNonSuperadmin: boolean;
+  showAttestation: boolean;
   canApprove: boolean;
 }) {
   const trpc = useTRPC();
@@ -837,7 +839,7 @@ function ProdTab({
 
   return (
     <div className="flex flex-col gap-6">
-      <section>
+      <section className="flex flex-col gap-3">
         <h3 className="font-semibold">Request a production change</h3>
         <form
           className="grid grid-cols-1 gap-2 md:grid-cols-3"
@@ -899,10 +901,9 @@ function ProdTab({
             Submit for super-admin approval
           </Button>
         </form>
-        {operation === 'create' && isNonSuperadmin ? (
-          <SecretCreationGuidance
-            keyName={key}
-            requireAttestation={true}
+        {operation === 'create' ? <SecretKeyHints keyName={key} /> : null}
+        {operation === 'create' && showAttestation ? (
+          <SecretCreationAttestations
             attestation={attestation}
             onAttestationChange={(index, checked) =>
               setAttestation(previous => {
@@ -914,12 +915,6 @@ function ProdTab({
               })
             }
           />
-        ) : null}
-        {operation === 'create' && isPublicBrowserKey(key) && !isNonSuperadmin ? (
-          <p role="alert" className="text-red-700">
-            NEXT_PUBLIC_* variables are exposed to every browser visitor, so they are not secrets:
-            put them in Vercel environment variables instead of Infisical.
-          </p>
         ) : null}
         {validateEnabled ? (
           validate.isLoading || validate.isFetching ? (

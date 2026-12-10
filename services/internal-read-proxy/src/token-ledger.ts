@@ -94,6 +94,7 @@ function toSummary(row: TokenRow): InternalReadProxyTokenSummary {
 export class TokenLedgerDO extends DurableObject<Env> {
   readonly #config: ProxyConfig;
   readonly #db: LedgerDb;
+  readonly #outbox: AuditOutbox;
   readonly #inFlightBySubject = new Map<string, Map<string, number>>();
 
   constructor(ctx: DurableObjectState, env: Env) {

@@ -40,3 +40,14 @@ export const apiRequestLogExporterProcedure = adminProcedure.use(
     return next();
   }, 'api_request_log_exporter')
 );
+
+export const orgUsageExporterProcedure = adminProcedure.use(
+  markPrivilegedGuard(async ({ ctx, path, type, next }) => {
+    const { actionClass, inventoryId } = actionClassForAdminProcedure(path, type);
+    await requirePrivilegedActor(
+      { permission: 'org_usage_exporter', actionClass, inventoryId },
+      ctx
+    );
+    return next();
+  }, 'org_usage_exporter')
+);

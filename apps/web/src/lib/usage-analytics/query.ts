@@ -697,7 +697,7 @@ function rewriteExemptModelSql(model: SQL): SQL {
  * without a requested model fall back to the served model, and vice versa.
  * Rollup rows give its `usage_model` id, live rows its text.
  */
-function responseModelSql(mode: UsageReadMode): SQL {
+export function responseModelSql(mode: UsageReadMode): SQL {
   if (mode === 'live') {
     return sql`(CASE
       WHEN u.requested_model IS NULL OR ${rewriteExemptModelSql(sql.raw('u.requested_model'))}

@@ -1881,6 +1881,7 @@ async function resolveKiloApiBearer(
       can_view_sessions: false,
       can_manage_credits: false,
       can_export_api_request_logs: false,
+      can_export_org_usage: false,
     },
     userBearerFamily: 'uts',
     ...(actor === null &&

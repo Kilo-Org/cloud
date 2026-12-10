@@ -129,6 +129,10 @@ describe('session event public projection', () => {
       'The Kilo model catalog could not be loaded',
     ],
     [
+      'Failed to load the Kilo model catalog (network). Check your connection and credentials.',
+      'The Kilo model catalog could not be loaded',
+    ],
+    [
       'Failed to load the Kilo model catalog (HTTP 503). Check your connection and credentials.',
       'Assistant service is unavailable',
     ],

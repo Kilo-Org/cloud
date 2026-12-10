@@ -239,8 +239,8 @@ These do not write the ledger:
 | Kilo Pass current-period usage (user and admin) | `apps/web/src/routers/kilo-pass-router.ts`, `apps/web/src/routers/admin-router.ts` | user, period, primary | Bounded (one period) | Union both. It needs fresh, exact sums, so it cannot use a rollup. |
 | Kilo Pass 3-month average | `kilo-pass-router.ts` | `microdollar_usage_daily` only | Bounded (90 d) | No change. |
 | Autocomplete November usage | `apps/web/src/lib/autocomplete-november-usage.ts` | user, fixed month | Bounded | Union both (it is a fixed past month, so the old table only). |
-| Profile usage chart | `apps/web/src/app/api/profile/usage/route.ts` | user (+ organization), period | Period, with `all` = **full** | Move to `usage_daily` plus the live tail. `all` starts at `USAGE_HOURLY_START` unless the rollup is backfilled earlier. |
-| Autocomplete metrics | `user-router.ts` `getAutocompleteMetrics` | user, model, period | Period, with `all` = **full** | Same as the profile chart. |
+| Profile usage chart | `apps/web/src/app/api/profile/usage/route.ts` | user (+ organization), period | Period, with `all` = **full** | Move to `usage_daily` plus the raw tail and partial-day edges. Keep its scopes (personal, one organization, or both for the `all` view) and its `COALESCE(requested_model, model)` grouping. The `all` period starts at `USAGE_HOURLY_START` unless the rollup is backfilled earlier. |
+| Autocomplete metrics | `user-router.ts` `getAutocompleteMetrics` | user, model, period | Period, with `all` = **full** | Same as the profile chart. Filter on the stored `model` id for the autocomplete model, as the raw query filters on `model`, not `requested_model`. |
 | User balance recomputation | `apps/web/src/lib/user/recompute-balances.ts` (admin) | user, `ORDER BY created_at`, primary | **Full**, row order | Merge both tables in `created_at` order until archive. Then use a checkpoint (see [Full-history readers](#full-history-readers)). |
 | Organization balance recomputation | `apps/web/src/lib/recomputeOrganizationBalances.ts` (admin) | organization, `ORDER BY created_at`, primary | **Full**, row order | Same as the user recomputation. |
 | Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query. `all` becomes "retained history". |
@@ -554,7 +554,9 @@ guarantee and the age bound.
     partition a month for each table.
   - If it outgrows the budget, there are three options:
     - give the ledger its own cron run
-    - analyze only a recent-partitions inheritance sample
+    - analyze the partitions directly (autovacuum already does) and accept
+      default estimates on the parents, since PostgreSQL 15 has no
+      `ANALYZE ONLY`
     - rely on retention to keep the partition count bounded
   - Rollup and report readers filter by partition key, so stale parent
     statistics mostly affect joins and grouping.

@@ -359,3 +359,51 @@ describe('internal refusal observability', () => {
     }
   });
 });
+
+describe('internal workload admission', () => {
+  it('admits session-ingest on the single-session lookup only', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const app = appFor(async () => true);
+    const userID = `session-ingest-${crypto.randomUUID()}`;
+    const headers = await serviceAuthorization(
+      signer,
+      'session-ingest',
+      'session-sync:summaries.read'
+    );
+    const base = `/internal/users/${encodeURIComponent(userID)}/sessions`;
+
+    expect(
+      (
+        await call(
+          app,
+          'POST',
+          `${base}/lookup`,
+          { version: 1, sessionID: newSessionID() },
+          headers
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await call(
+          app,
+          'POST',
+          `${base}/summaries`,
+          { version: 1, tenant: { type: 'user', id: userID }, sessionIds: [newSessionID()] },
+          headers
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await call(
+          app,
+          'POST',
+          `${base}/list`,
+          { version: 1, tenant: { type: 'user', id: userID } },
+          headers
+        )
+      ).status
+    ).toBe(403);
+  });
+});

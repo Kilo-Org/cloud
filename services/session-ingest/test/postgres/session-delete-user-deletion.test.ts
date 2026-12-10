@@ -144,6 +144,11 @@ beforeAll(async () => {
       updated_at timestamptz NOT NULL DEFAULT now(),
       PRIMARY KEY (session_id, kilo_user_id)
     );
+    CREATE TABLE shared_cloud_agent_sessions (
+      kilo_user_id text NOT NULL,
+      session_id text NOT NULL,
+      revoked_at timestamptz
+    );
   `);
 });
 
@@ -158,7 +163,7 @@ clearCounters(() => {
 
 beforeEach(async () => {
   await client.db.execute(sql`
-    TRUNCATE cli_sessions_v2, cloud_agent_worktrees, user_deletion_requests, user_deletion_steps
+    TRUNCATE cli_sessions_v2, cloud_agent_worktrees, user_deletion_requests, user_deletion_steps, shared_cloud_agent_sessions
   `);
   await client.db.execute(sql`
     INSERT INTO cloud_agent_worktrees (worktree_id, kilo_user_id)

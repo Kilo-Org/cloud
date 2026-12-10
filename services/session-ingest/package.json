@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@kilocode/app-shared": "workspace:*",
+    "@kilocode/cloud-agent-sdk": "workspace:*",
     "@kilocode/db": "workspace:*",
     "@kilocode/encryption": "workspace:*",
     "@kilocode/notifications": "workspace:*",
@@ -23,8 +24,8 @@
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/verify": "workspace:*",
-    "@kilocode/worker-uts-auth": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@streamparser/json": "0.0.22",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",

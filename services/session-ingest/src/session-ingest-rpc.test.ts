@@ -5103,12 +5103,14 @@ describe('SessionIngestRPC.getSessionMessages (authorized generic history)', () 
 
     expect(select.leftJoin).toHaveBeenCalledWith(organization_memberships, expect.anything());
     expect(select.leftJoin).toHaveBeenCalledWith(organizations, expect.anything());
-    const condition = select.where.mock.calls[0]?.[0];
-    if (!(condition instanceof SQL)) {
-      throw new Error('Expected where condition');
-    }
-    const generated = new PgDialect().sqlToQuery(condition);
-    expect(generated.sql).toMatch(/"organizations"\."deleted_at" is null/i);
+    // The manifest membership read runs first; the legacy accessibility query follows it and
+    // still proves the live organization.
+    const generated = select.where.mock.calls
+      .map(call => call[0])
+      .filter((condition): condition is SQL => condition instanceof SQL)
+      .map(condition => new PgDialect().sqlToQuery(condition).sql);
+    expect(generated[0]).toContain('jsonb_array_elements');
+    expect(generated.some(sql => /"organizations"\."deleted_at" is null/i.test(sql))).toBe(true);
   });
 
   it('defaults omitted limit to the shared page size and pairs it with a continuation cursor', async () => {

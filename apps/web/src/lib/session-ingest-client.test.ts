@@ -559,6 +559,45 @@ describe('shareSession', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
+  it('keeps a worker 503 retryable on the legacy credential without attaching the session', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail for ses_abc123', {
+        status: 503,
+        headers: { 'Retry-After': '9' },
+      })
+    );
+
+    const error = await shareSession('ses_abc123', 'user_123').catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(String((error as Error).message)).not.toContain('worker detail');
+    expect(sessionIngestTrpcError('Failed to share session', error).code).toBe(
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps a worker 503 retryable on the browser credential without attaching the session', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail for ses_abc123', {
+        status: 503,
+        headers: { 'Retry-After': '9' },
+      })
+    );
+
+    const error = await shareSession('ses_abc123', { token: 'uts-token' }).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(sessionIngestTrpcError('Failed to share session', error).code).toBe(
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('throws and calls captureException on 500', async () => {
     mockFetch.mockResolvedValue({
       ok: false,
@@ -660,6 +699,45 @@ describe('unshareSession', () => {
         extra: { sessionId: 'ses_abc123', status: 500 },
       })
     );
+  });
+
+  it('keeps a worker 503 retryable on the legacy credential without attaching the session', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail for ses_abc123', {
+        status: 503,
+        headers: { 'Retry-After': '9' },
+      })
+    );
+
+    const error = await unshareSession('ses_abc123', 'user_123').catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(String((error as Error).message)).not.toContain('worker detail');
+    expect(sessionIngestTrpcError('Failed to unshare session', error).code).toBe(
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps a worker 503 retryable on the browser credential without attaching the session', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail for ses_abc123', {
+        status: 503,
+        headers: { 'Retry-After': '9' },
+      })
+    );
+
+    const error = await unshareSession('ses_abc123', { token: 'uts-token' }).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(sessionIngestTrpcError('Failed to unshare session', error).code).toBe(
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 });
 

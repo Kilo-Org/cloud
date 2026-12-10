@@ -24,6 +24,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import {
+  activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
   hasOrganizationAccess,
   organizationMembershipJoinCondition,
@@ -157,6 +158,7 @@ import {
 } from './services/hosted-delete-ledger';
 import {
   lockWorktreeManifests,
+  readWorktreeSessionManifest,
   removeDeletedSessionsFromManifests,
 } from './services/worktree-session-manifest';
 import {
@@ -1750,6 +1752,35 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     organizationId?: string | null;
   }): Promise<{ cloudAgentSessionId: string } | null> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    // A workspace chat's root identity is its workspace manifest entry. The retired row is
+    // consulted only for a chat no manifest carries, for example one created before the registry.
+    const [workspace] = await db
+      .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+      .from(cloud_agent_worktrees)
+      .where(
+        and(
+          eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
+          isNull(cloud_agent_worktrees.deletion_started_at),
+          isNull(cloud_agent_worktrees.deletion_completed_at),
+          sql`EXISTS (
+            SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+            WHERE entry->>'sessionId' = ${params.kiloSessionId}
+          )`,
+          params.organizationId === undefined
+            ? activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.kiloUserId)
+            : params.organizationId === null
+              ? isNull(cloud_agent_worktrees.organization_id)
+              : eq(cloud_agent_worktrees.organization_id, params.organizationId)
+        )
+      )
+      .limit(1);
+    if (workspace !== undefined) {
+      const member = readWorktreeSessionManifest(workspace.sessionManifest).entries.find(
+        entry => entry.sessionId === params.kiloSessionId
+      );
+      if (member !== undefined) return { cloudAgentSessionId: member.cloudAgentSessionId };
+    }
+
     const rows = await db
       .select({ cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id })
       .from(cli_sessions_v2)

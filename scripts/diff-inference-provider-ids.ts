@@ -32,15 +32,19 @@ type EndpointsResponse = {
 /** The parsed body, or null when the resource does not exist. */
 async function fetchJson<T>(url: string): Promise<T | null> {
   for (let attempt = 1; ; attempt++) {
+    let response: Response;
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
       if (response.ok) return (await response.json()) as T;
-      if (response.status === 404) return null;
-      if (attempt >= MAX_ATTEMPTS || (response.status < 500 && response.status !== 429)) {
-        throw new Error(`${url}: HTTP ${response.status}`);
-      }
     } catch (error) {
       if (attempt >= MAX_ATTEMPTS) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+      continue;
+    }
+    if (response.status === 404) return null;
+    const retryable = response.status >= 500 || response.status === 429;
+    if (!retryable || attempt >= MAX_ATTEMPTS) {
+      throw new Error(`${url}: HTTP ${response.status}`);
     }
     await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
   }

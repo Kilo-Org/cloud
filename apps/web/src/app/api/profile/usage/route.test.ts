@@ -2,13 +2,27 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import { microdollar_usage, type User } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
+import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { rebuildUsageDailyDay, usageDailyDaysToBuild } from '@/lib/usage-daily-rollup';
+import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
+import { recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
+import { getDateThreshold, type Period } from '@/routers/user-router';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  errorExceptInTest: jest.fn(),
+  logExceptInTest: jest.fn(),
+}));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
@@ -36,9 +50,9 @@ async function insertUsage(kiloUserId: string, organizationId: string | null, co
 
 type Credential = 'uts-bearer' | 'uts-cookie' | 'legacy';
 
-function authenticateAs(credential: Credential) {
+function authenticateAs(credential: Credential, id: string = userId) {
   mockedGetUserFromAuth.mockResolvedValue({
-    user: { id: userId } as User,
+    user: { id } as User,
     authFailedResponse: null,
     ...(credential === 'uts-bearer' && { userBearerFamily: 'uts' as const }),
     ...(credential === 'uts-cookie' && { browserSessionFamily: 'uts' as const }),
@@ -57,6 +71,7 @@ async function usageTotal(viewType: string): Promise<number> {
 describe('GET /api/profile/usage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
+    clearUsageCoverageCacheForTest();
     jest.resetAllMocks();
     await insertUsage(userId, null, PERSONAL_COST);
     await insertUsage(userId, organizationA, ORGANIZATION_A_COST);
@@ -159,5 +174,324 @@ describe('GET /api/profile/usage', () => {
       expect(entry).toContain(userId);
       expect(JSON.parse(entry)).toHaveProperty('message');
     });
+  });
+});
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+function iso(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+/** The route's query before it read the rollups, kept as the reference its results must match. */
+async function referenceUsage({
+  kiloUserId,
+  viewType,
+  period,
+  groupByModel,
+  credential,
+}: {
+  kiloUserId: string;
+  viewType: string;
+  period: Period;
+  groupByModel: boolean;
+  credential: Credential;
+}) {
+  const conditions = [eq(microdollar_usage.kilo_user_id, kiloUserId)];
+  const personalRowsOnly =
+    viewType === 'personal' || (viewType === 'all' && credential === 'uts-bearer');
+  if (personalRowsOnly) {
+    conditions.push(isNull(microdollar_usage.organization_id));
+  } else if (viewType !== 'all') {
+    conditions.push(eq(microdollar_usage.organization_id, viewType));
+  }
+  const dateThreshold = getDateThreshold(period);
+  if (dateThreshold) conditions.push(gte(microdollar_usage.created_at, dateThreshold));
+  const model = sql<
+    string | null
+  >`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`;
+  return db
+    .select({
+      date: sql<string>`DATE(${microdollar_usage.created_at})`,
+      ...(groupByModel && { model }),
+      total_cost: sql<number>`SUM(${microdollar_usage.cost})::float`,
+      request_count: sql<number>`COUNT(*)::float`,
+      total_input_tokens: sql<number>`SUM(${microdollar_usage.input_tokens})::float`,
+      total_output_tokens: sql<number>`SUM(${microdollar_usage.output_tokens})::float`,
+      total_cache_write_tokens: sql<number>`SUM(${microdollar_usage.cache_write_tokens})::float`,
+      total_cache_hit_tokens: sql<number>`SUM(${microdollar_usage.cache_hit_tokens})::float`,
+    })
+    .from(microdollar_usage)
+    .where(and(...conditions))
+    .groupBy(sql`DATE(${microdollar_usage.created_at})`, ...(groupByModel ? [model] : []))
+    .orderBy(desc(sql`DATE(${microdollar_usage.created_at})`), ...(groupByModel ? [model] : []));
+}
+
+async function routeUsage(query: string): Promise<unknown[]> {
+  const response = await GET(new NextRequest(`http://localhost:3000/api/profile/usage?${query}`));
+  expect(response.status).toBe(200);
+  const { usage } = (await response.json()) as { usage: unknown[] };
+  return usage;
+}
+
+const MODELS: { requested_model: string | null; model: string | null }[] = [
+  { requested_model: 'anthropic/claude-sonnet', model: 'anthropic/claude-sonnet-served' },
+  { requested_model: null, model: 'openai/gpt-mini' },
+  { requested_model: 'kilo-auto/frontier', model: null },
+  { requested_model: null, model: null },
+];
+
+describe('GET /api/profile/usage over the usage rollups', () => {
+  let rollupUserId: string;
+  let organizationId: string;
+  let salesDemoOrganizationId: string;
+  // Hours [builtFrom, builtUntil) are built; usage before and after is only in `microdollar_usage`.
+  let builtFrom: number;
+  let builtUntil: number;
+  let usageTimes: number[];
+  let staleDay: string;
+
+  beforeEach(async () => {
+    await cleanupDbForTest();
+    clearUsageCoverageCacheForTest();
+    jest.resetAllMocks();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+
+    const now = Date.now();
+    const hourStart = Math.floor(now / HOUR_MS) * HOUR_MS;
+    builtFrom = hourStart - 40 * DAY_MS;
+    builtUntil = hourStart - 5 * HOUR_MS;
+    const midnight = Math.floor((now - 10 * DAY_MS) / DAY_MS) * DAY_MS;
+    usageTimes = [
+      now - 500 * DAY_MS,
+      now - 100 * DAY_MS,
+      builtFrom - 1,
+      builtFrom,
+      builtFrom + 3 * HOUR_MS + 17 * 60 * 1000,
+      now - 35 * DAY_MS,
+      now - 30 * DAY_MS - 60 * 1000,
+      now - 30 * DAY_MS + 60 * 1000,
+      midnight - 1,
+      midnight,
+      midnight + 2 * HOUR_MS,
+      now - 7 * DAY_MS - 60 * 1000,
+      now - 7 * DAY_MS + 60 * 1000,
+      now - 3 * DAY_MS,
+      builtUntil - 1,
+      builtUntil,
+      now - 2 * HOUR_MS,
+      now - 60 * 1000,
+    ];
+    staleDay = iso(now - 35 * DAY_MS).slice(0, 10);
+
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    rollupUserId = user.id;
+    organizationId = (await createTestOrganization('Rollup Org', user.id, 0)).id;
+    const otherOrganizationId = (await createTestOrganization('Other Org', user.id, 0)).id;
+    salesDemoOrganizationId = (
+      await createTestOrganization('Sales Demo', user.id, 0, demoOrganizationSettings(new Date()))
+    ).id;
+
+    const owners: { kiloUserId: string; organizationId: string | null }[] = [
+      { kiloUserId: user.id, organizationId: null },
+      { kiloUserId: user.id, organizationId },
+      { kiloUserId: user.id, organizationId: otherOrganizationId },
+      { kiloUserId: user.id, organizationId: salesDemoOrganizationId },
+      { kiloUserId: otherUser.id, organizationId: null },
+      { kiloUserId: otherUser.id, organizationId },
+    ];
+    const rows = usageTimes.flatMap((time, timeIndex) =>
+      owners.map((owner, ownerIndex) => {
+        const n = timeIndex * owners.length + ownerIndex + 1;
+        return {
+          kilo_user_id: owner.kiloUserId,
+          organization_id: owner.organizationId,
+          ...MODELS[n % MODELS.length],
+          cost: 1_000 * n + 7,
+          input_tokens: 100 * n,
+          output_tokens: 10 * n + 1,
+          cache_write_tokens: n % 3,
+          cache_hit_tokens: 5 * n,
+          created_at: iso(time),
+        };
+      })
+    );
+    await db.insert(microdollar_usage).values(rows);
+
+    const builtHours = new Set(
+      usageTimes
+        .filter(time => time >= builtFrom && time < builtUntil)
+        .map(time => Math.floor(time / HOUR_MS) * HOUR_MS)
+    );
+    for (const hour of builtHours) await rebuildUsageHourlyHour(iso(hour), { db });
+    await recordUsageHours(iso(builtFrom), iso(builtUntil));
+    for (const day of await usageDailyDaysToBuild(db)) await rebuildUsageDailyDay(day, { db });
+    // Usage added to an hour after its day was built: rebuilding the hour leaves the day stale
+    // in `usage_daily`, which lacks this row, so the day must be read from `usage_hourly`.
+    await db.insert(microdollar_usage).values({
+      kilo_user_id: user.id,
+      organization_id: null,
+      model: 'late/model',
+      cost: 50_000_000,
+      input_tokens: 1,
+      output_tokens: 2,
+      cache_write_tokens: 3,
+      cache_hit_tokens: 4,
+      created_at: iso(now - 35 * DAY_MS + 1),
+    });
+    await rebuildUsageHourlyHour(iso(Math.floor((now - 35 * DAY_MS) / HOUR_MS) * HOUR_MS), { db });
+  });
+
+  async function expectEveryViewToMatchReference() {
+    let compared = 0;
+    for (const period of ['week', 'month', 'year', 'all'] as const) {
+      for (const viewType of ['personal', 'all', organizationId, salesDemoOrganizationId]) {
+        for (const groupByModel of [false, true]) {
+          for (const credential of ['legacy', 'uts-bearer'] as const) {
+            authenticateAs(credential, rollupUserId);
+            const query = `period=${period}&viewType=${viewType}&groupByModel=${groupByModel}`;
+            const actual = await routeUsage(query);
+            const expected = await referenceUsage({
+              kiloUserId: rollupUserId,
+              viewType,
+              period,
+              groupByModel,
+              credential,
+            });
+            // Compared as JSON, so key order and number formatting are part of the contract.
+            expect({ query, credential, usage: JSON.stringify(actual) }).toEqual({
+              query,
+              credential,
+              usage: JSON.stringify(expected),
+            });
+            compared++;
+          }
+        }
+      }
+    }
+    expect(compared).toBe(64);
+  }
+
+  it('builds the fixture with usage in daily, hourly and unbuilt hours', async () => {
+    const [{ days, stale }] = (
+      await db.execute<{ days: number; stale: number }>(sql`
+        SELECT count(*)::int AS days, count(*) FILTER (WHERE day = ${staleDay}::date)::int AS stale
+        FROM usage_daily_days
+      `)
+    ).rows;
+    expect(days).toBeGreaterThan(30);
+    expect(stale).toBe(1);
+    authenticateAs('legacy', rollupUserId);
+    const usage = await routeUsage('period=all&viewType=all&groupByModel=true');
+    expect(usage.length).toBeGreaterThan(usageTimes.length);
+  });
+
+  it('returns what the raw query returns for every period, view and grouping', async () => {
+    await expectEveryViewToMatchReference();
+  });
+
+  it('reads built hours from the rollups, not from raw usage', async () => {
+    authenticateAs('legacy', rollupUserId);
+    const query = 'period=all&viewType=all&groupByModel=true';
+    const before = await routeUsage(query);
+    // Sales demo usage stays: the rollups leave it out, so it is always read raw.
+    await db.execute(sql`
+      DELETE FROM microdollar_usage
+      WHERE created_at >= ${iso(builtFrom)}::timestamptz
+        AND created_at < ${iso(builtUntil)}::timestamptz
+        AND organization_id IS DISTINCT FROM ${salesDemoOrganizationId}::uuid
+    `);
+    // Days held current in `usage_daily` are read from it, not from their hours.
+    await db.execute(sql`
+      DELETE FROM usage_hourly
+      WHERE (hour AT TIME ZONE 'UTC')::date IN (
+        SELECT day FROM usage_daily_days WHERE day <> ${staleDay}::date
+      )
+    `);
+
+    expect(await routeUsage(query)).toEqual(before);
+  });
+
+  it('keeps sales demo usage in the all view after the user left that organization', async () => {
+    // What the usage writer's daily rollup repairs record for the user's paid usage there.
+    await db.execute(sql`
+      INSERT INTO microdollar_usage_daily (kilo_user_id, organization_id, usage_date, total_cost_microdollars)
+      SELECT kilo_user_id, organization_id, (created_at AT TIME ZONE 'UTC')::date, sum(cost)
+      FROM microdollar_usage
+      WHERE kilo_user_id = ${rollupUserId} AND organization_id = ${salesDemoOrganizationId}::uuid
+      GROUP BY 1, 2, 3
+    `);
+    await db.execute(sql`
+      DELETE FROM organization_memberships
+      WHERE organization_id = ${salesDemoOrganizationId}::uuid AND kilo_user_id = ${rollupUserId}
+    `);
+
+    await expectEveryViewToMatchReference();
+  });
+
+  it('logs no database error message for a UTS bearer when the rollup read fails', async () => {
+    const failingViewType = `not-a-uuid-${rollupUserId}`;
+    authenticateAs('uts-bearer', rollupUserId);
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const failure: unknown = await GET(
+      new NextRequest(
+        `http://localhost:3000/api/profile/usage?period=all&viewType=${failingViewType}`
+      )
+    ).catch((caught: unknown) => caught);
+
+    const errorCalls = error.mock.calls;
+    error.mockRestore();
+    expect(failure).toBeInstanceOf(TRPCError);
+    expect(errorCalls).toHaveLength(1);
+    const entry = String(errorCalls[0]?.[0]);
+    expect(entry).not.toContain(rollupUserId);
+    expect(JSON.parse(entry)).toEqual({
+      type: 'usage_query_error',
+      route: 'profile/usage',
+      queryLabel: 'profile_usage_by_date',
+      scope: 'user',
+      period: 'all',
+      reason: 'query_failed',
+    });
+  });
+
+  it('reads raw usage when the coverage lookup fails', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await db.execute(sql`ALTER TABLE usage_hourly_hours RENAME TO usage_hourly_hours_hidden`);
+    try {
+      await db.execute(sql`UPDATE usage_hourly SET cost_microdollars = cost_microdollars * 1000`);
+      authenticateAs('legacy', rollupUserId);
+      const query = 'period=all&viewType=all&groupByModel=true';
+      expect(JSON.stringify(await routeUsage(query))).toBe(
+        JSON.stringify(
+          await referenceUsage({
+            kiloUserId: rollupUserId,
+            viewType: 'all',
+            period: 'all',
+            groupByModel: true,
+            credential: 'legacy',
+          })
+        )
+      );
+    } finally {
+      await db.execute(sql`ALTER TABLE usage_hourly_hours_hidden RENAME TO usage_hourly_hours`);
+    }
+  });
+
+  it('reads raw usage when the snapshot misses a built hour of the cached coverage', async () => {
+    authenticateAs('legacy', rollupUserId);
+    await routeUsage('period=all&viewType=all');
+    // As on a replica that has not replayed an hour the cached coverage includes. The hour is
+    // inside every period's window.
+    await db.execute(sql`
+      DELETE FROM usage_hourly_hours WHERE hour = ${iso(builtUntil - 2 * HOUR_MS)}::timestamptz
+    `);
+    await db.execute(sql`UPDATE usage_hourly SET cost_microdollars = cost_microdollars * 1000`);
+    await db.execute(sql`UPDATE usage_daily SET cost_microdollars = cost_microdollars * 1000`);
+
+    await expectEveryViewToMatchReference();
   });
 });

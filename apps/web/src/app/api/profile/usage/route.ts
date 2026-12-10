@@ -4,8 +4,8 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
-import { microdollar_usage } from '@kilocode/db/schema';
-import { eq, sql, desc, isNull, and, gte } from 'drizzle-orm';
+import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
+import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getDateThreshold, type Period } from '@/routers/user-router';
 
 const VALID_PERIODS = new Set(['week', 'month', 'year', 'all']);
@@ -28,41 +28,6 @@ export async function GET(request: NextRequest) {
 
   if (authFailedResponse) return authFailedResponse;
 
-  const userId = user.id;
-
-  // Build the select object conditionally
-  const selectFields = {
-    date: sql<string>`DATE(${microdollar_usage.created_at})`,
-    ...(groupByModel && {
-      model: sql<
-        string | null
-      >`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`,
-    }),
-    total_cost: sql<number>`SUM(${microdollar_usage.cost})::float`,
-    request_count: sql<number>`COUNT(*)::float`,
-    total_input_tokens: sql<number>`SUM(${microdollar_usage.input_tokens})::float`,
-    total_output_tokens: sql<number>`SUM(${microdollar_usage.output_tokens})::float`,
-    total_cache_write_tokens: sql<number>`SUM(${microdollar_usage.cache_write_tokens})::float`,
-    total_cache_hit_tokens: sql<number>`SUM(${microdollar_usage.cache_hit_tokens})::float`,
-  };
-
-  // Build the group by and order by clauses conditionally
-  const groupByClause = [
-    sql`DATE(${microdollar_usage.created_at})`,
-    ...(groupByModel
-      ? [sql`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`]
-      : []),
-  ];
-  const orderByClause = [
-    desc(sql`DATE(${microdollar_usage.created_at})`),
-    ...(groupByModel
-      ? [sql`COALESCE(${microdollar_usage.requested_model}, ${microdollar_usage.model})`]
-      : []),
-  ];
-
-  // Build where conditions based on view type
-  const conditions = [eq(microdollar_usage.kilo_user_id, userId)];
-
   // A UTS bearer reaches `all` only without a signed organization: the gate refuses any `org`
   // other than the route's, which `all` leaves unset. That personal credential proves no
   // organization, so it reads personal rows only, never rows attributed to an organization,
@@ -70,18 +35,15 @@ export async function GET(request: NextRequest) {
   const personalRowsOnly =
     viewType === 'personal' || (viewType === 'all' && userBearerFamily === 'uts');
 
-  if (personalRowsOnly) {
-    conditions.push(isNull(microdollar_usage.organization_id));
-  } else if (viewType !== 'all') {
-    conditions.push(eq(microdollar_usage.organization_id, viewType));
-  }
+  const scope: ProfileUsageScope = personalRowsOnly
+    ? { kind: 'personal' }
+    : viewType === 'all'
+      ? { kind: 'all' }
+      : { kind: 'organization', organizationId: viewType };
 
-  const dateThreshold = getDateThreshold(period);
-  if (dateThreshold) {
-    conditions.push(gte(microdollar_usage.created_at, dateThreshold));
-  }
-
-  // Query usage data
+  const since = getDateThreshold(period);
+  // Without coverage the read sums raw usage only, as it did before the rollups.
+  const coverage = await getUsageCoverage().catch(() => null);
   const usage = await timedUsageQuery(
     {
       db: readDb,
@@ -91,14 +53,16 @@ export async function GET(request: NextRequest) {
       period,
       // A failed query's message names its bound parameters, the UTS subject among them.
       omitErrorMessage: userBearerFamily === 'uts',
+      snapshot: true,
     },
     tx =>
-      tx
-        .select(selectFields)
-        .from(microdollar_usage)
-        .where(and(...conditions))
-        .groupBy(...groupByClause)
-        .orderBy(...orderByClause)
+      readProfileUsage(tx, {
+        userId: user.id,
+        scope,
+        since,
+        groupByModel,
+        coverage,
+      })
   );
 
   return NextResponse.json({

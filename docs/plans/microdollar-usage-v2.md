@@ -104,7 +104,7 @@ value is clear.
 | `has_error` as a status code | **No** | It is already a 1-byte boolean. |
 | Merge the metadata columns into the same row | **Yes** | See [One table](#one-table-for-usage-and-metadata). |
 | `session_id` and `parent_session_id` as `bigint` ids pointing to `usage_session` | **Yes** | Most rows carry long session ids. A `bigint` shrinks the heap and the session index, as in `enkrypt_usage_v2`. Readers that filter by session resolve the id once: request logs, the code review billing summary, the agent briefing reconciliation, the admin provider-metadata download and the benchmark scoreboard. |
-| Move `message_id` (the upstream generation id) to the R2 provider-metadata object | **Yes** | It is free text on every row, and the only PostgreSQL reader is `microdollar_usage_view` (admin raw usage). `api_request_log_2.generation_id` already keeps it for logged requests. The per-request R2 object (`kilo-routing-decision.ts`, keyed by usage id) is where per-request diagnostics live. R2 objects expire after 30 days, so admin raw usage shows the generation id only for recent rows. |
+| Move `message_id` (the upstream generation id) to the R2 provider-metadata object | **Yes** | It is free text on every row, and the only PostgreSQL reader is `microdollar_usage_view` (admin raw usage). `api_request_log_2.generation_id` already keeps it for logged requests. The per-request R2 object (`kilo-routing-decision.ts`, keyed by usage id) is where per-request diagnostics live. R2 objects expire after 30 days, so admin raw usage shows the generation id only for recent rows. See [Generation id in R2](#generation-id-in-r2). |
 | Move the auto-routing decision columns to `auto_routing_decision_v2` | **Yes** | See [Auto-routing decision columns](#auto-routing-decision-columns). |
 | Foreign keys from v2, including today's metadata lookup foreign keys (`http_user_agent` and the others) | **No** | This follows the `usage_hourly` and `enkrypt_usage_v2` convention: ids are logical references, so an insert does no extra lookups. |
 
@@ -189,6 +189,27 @@ The trade-off is a wider row for readers that need only core columns:
 - Balance recomputation, the Kilo Pass period sums and the daily-rollup repair
   fetch one heap tuple per matching row. A user's rows are scattered across
   pages anyway, so row width barely changes the pages they read.
+
+### Generation id in R2
+
+Today's `KiloRoutingDecisionRecord` has no generation id field, and
+`captureRoutingDecision` fixes the record when the provider is selected,
+before the upstream response exists. The upload body reads the record plus
+values that are captured lazily, such as the Enkrypt report and BYOK failover
+attempts.
+
+Storing the generation id there needs three things:
+
+- an optional `generation_id` field on the record;
+- a lazy capture, like `captureEnkryptReport`;
+- a call that sets it from the response's id in the `llm-proxy` handler, where
+  the capture is created (`createAiProviderMetadataCapture`).
+
+If `routing_candidates` moves to R2, it uses the same mechanism.
+
+Writers that have no capture keep no generation id. These are sales demo
+seeding, the dev route, the classifier and the grader. The classifier and the
+grader write the `'<missing>'` placeholder today anyway.
 
 ### Auto-routing decision columns
 
@@ -469,9 +490,7 @@ rejected with a permanent error.
 ### Insert path for v2
 
 The v2 branch keeps today's single CTE statement for the ledger rows. These
-changes apply. The generation id goes into the R2 provider-metadata object
-instead of the row; it is already known when that object is uploaded after the
-response.
+changes apply.
 
 1. **Transaction.** Set `isolationLevel: 'read committed'` explicitly. Today the
    transaction inherits the database default.
@@ -493,18 +512,29 @@ response.
 4. **Idempotent insert.** The statement is:
 
    ```sql
-   INSERT INTO microdollar_usage_v2 ...
-   SELECT ...
-   ON CONFLICT (id, created_at) DO NOTHING
-   RETURNING id, created_at
+   WITH usage_ins AS (
+     INSERT INTO microdollar_usage_v2 ...
+     SELECT ...
+     ON CONFLICT (id, created_at) DO NOTHING
+     RETURNING id, created_at
+   ), decision_ins AS (
+     -- Only when the request carries an auto-routing decision.
+     INSERT INTO auto_routing_decision_v2 (id, created_at, ...)
+     SELECT id, created_at, ... FROM usage_ins
+     ON CONFLICT (id, created_at) DO NOTHING
+   )
+   ...
    ```
 
    - It runs only after the pre-check (step 5) finds nothing. The pre-check
      runs as its own statement while the advisory lock is held.
    - `ON CONFLICT` stays as a backstop for writers that do not take the lock,
      such as seeds and tests.
-   - The row carries the metadata columns, so there is no second insert. The
-     balance update in the same statement reads the `RETURNING` row.
+   - The usage row carries the metadata columns, so metadata needs no insert of
+     its own.
+   - The companion `auto_routing_decision_v2` insert reads `usage_ins`, so a
+     duplicate attempt inserts neither row. Its own `ON CONFLICT` is a backstop.
+   - The balance update in the same statement also reads `usage_ins`.
    - The steps after the statement run only when a row was inserted: the
      daily-rollup repair enqueue, the Bouncer outbox enqueue and the
      organization consumption or usage mutation.

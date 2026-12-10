@@ -19,6 +19,8 @@ const context = {
   custom_llm_pricing: null,
 } satisfies ResponseUsageContext;
 
+const responseIds = { usageId: '019e0000-0000-7000-8000-000000000001', onUpstreamId: () => {} };
+
 function jsonResponse(body: unknown, init: ResponseInit = {}) {
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -30,7 +32,7 @@ function jsonResponse(body: unknown, init: ResponseInit = {}) {
 describe('rewriteUsageEndpointBody', () => {
   test('rewrites the model to the requested id', () => {
     const body = { model: 'openai/text-embedding-3-small-20240125', usage: { cost: 0 } };
-    rewriteUsageEndpointBody(body, context);
+    rewriteUsageEndpointBody(body, context, responseIds);
     expect(body.model).toBe('openai/text-embedding-3-small');
   });
 
@@ -38,32 +40,32 @@ describe('rewriteUsageEndpointBody', () => {
     'keeps the upstream model for the exempt id %s',
     requested => {
       const body = { model: 'upstream/model' };
-      rewriteUsageEndpointBody(body, { ...context, requested_model: requested });
+      rewriteUsageEndpointBody(body, { ...context, requested_model: requested }, responseIds);
       expect(body.model).toBe('upstream/model');
     }
   );
 
   test('leaves a body without a model without adding one', () => {
     const body = {};
-    rewriteUsageEndpointBody(body, context);
+    rewriteUsageEndpointBody(body, context, responseIds);
     expect(body).toEqual({});
   });
 
   test('removes upstream provider metadata', () => {
     const body = { model: 'm', providerMetadata: { gateway: {} }, provider_metadata: {} };
-    rewriteUsageEndpointBody(body, context);
+    rewriteUsageEndpointBody(body, context, responseIds);
     expect(body).toEqual({ model: 'openai/text-embedding-3-small' });
   });
 
   test('reports the billed cost of a paid request', () => {
     const body = { usage: { prompt_tokens: 10, cost: 0.000002, is_byok: false } };
-    rewriteUsageEndpointBody(body, context);
+    rewriteUsageEndpointBody(body, context, responseIds);
     expect(body.usage).toEqual({ prompt_tokens: 10, cost: 0.000002, is_byok: false });
   });
 
   test('zeroes the cost of a free model', () => {
     const body = { usage: { prompt_tokens: 10, cost: 0.000002, is_byok: false } };
-    rewriteUsageEndpointBody(body, { ...context, is_free: true });
+    rewriteUsageEndpointBody(body, { ...context, is_free: true }, responseIds);
     expect(body.usage).toEqual({ prompt_tokens: 10, cost: 0, is_byok: false });
   });
 
@@ -77,7 +79,7 @@ describe('rewriteUsageEndpointBody', () => {
         cost_details: { upstream_inference_cost: 0.0002 },
       },
     };
-    rewriteUsageEndpointBody(body, { ...context, user_byok: true });
+    rewriteUsageEndpointBody(body, { ...context, user_byok: true }, responseIds);
     expect(body.usage).toMatchObject({ cost: 0, is_byok: true });
   });
 
@@ -90,7 +92,7 @@ describe('rewriteUsageEndpointBody', () => {
         cost_details: { upstream_inference_cost: 0.0002 },
       },
     };
-    rewriteUsageEndpointBody(body, context);
+    rewriteUsageEndpointBody(body, context, responseIds);
     expect(body.usage).toMatchObject({ cost: 0.0002, is_byok: false });
   });
 
@@ -100,7 +102,7 @@ describe('rewriteUsageEndpointBody', () => {
       usage: { prompt_tokens: 10 },
       providerMetadata: { gateway: { cost: '0.000003', marketCost: '0.000004' } },
     };
-    rewriteUsageEndpointBody(body, { ...context, provider: 'vercel' });
+    rewriteUsageEndpointBody(body, { ...context, provider: 'vercel' }, responseIds);
     expect(body).toEqual({
       model: 'openai/text-embedding-3-small',
       usage: {
@@ -116,13 +118,13 @@ describe('rewriteUsageEndpointBody', () => {
     const body = { model: 'upstream/model', usage } as Parameters<
       typeof rewriteUsageEndpointBody
     >[0];
-    rewriteUsageEndpointBody(body, context);
+    rewriteUsageEndpointBody(body, context, responseIds);
     expect(body).toEqual({ model: 'openai/text-embedding-3-small', usage });
   });
 
   test('leaves a paid transcription cost without a BYOK flag as the upstream reported it', () => {
     const body = { usage: { input_tokens: 10, cost: 0.00002 } };
-    rewriteUsageEndpointBody(body, { ...context, api_kind: 'audio_transcriptions' });
+    rewriteUsageEndpointBody(body, { ...context, api_kind: 'audio_transcriptions' }, responseIds);
     expect(body.usage).toEqual({ input_tokens: 10, cost: 0.00002 });
   });
 
@@ -130,28 +132,36 @@ describe('rewriteUsageEndpointBody', () => {
     const body = {
       usage: { input_tokens: 1_000_000, output_tokens: 0, cost: 0.5, market_cost: 0.5 },
     };
-    rewriteUsageEndpointBody(body, {
-      ...context,
-      api_kind: 'audio_transcriptions',
-      custom_llm_pricing: [
-        {
-          start_context_length: 0,
-          pricing: {
-            prompt_per_million: 2,
-            completion_per_million: 3,
-            input_cache_read_per_million: null,
-            input_cache_write_per_million: null,
+    rewriteUsageEndpointBody(
+      body,
+      {
+        ...context,
+        api_kind: 'audio_transcriptions',
+        custom_llm_pricing: [
+          {
+            start_context_length: 0,
+            pricing: {
+              prompt_per_million: 2,
+              completion_per_million: 3,
+              input_cache_read_per_million: null,
+              input_cache_write_per_million: null,
+            },
           },
-        },
-      ],
-    });
+        ],
+      },
+      responseIds
+    );
     expect(body.usage).toMatchObject({ cost: 2, is_byok: false });
     expect(body.usage).not.toHaveProperty('market_cost');
   });
 
   test('zeroes a free transcription even without a BYOK flag', () => {
     const body = { usage: { input_tokens: 10, cost: 0.00002 } };
-    rewriteUsageEndpointBody(body, { ...context, api_kind: 'audio_transcriptions', is_free: true });
+    rewriteUsageEndpointBody(
+      body,
+      { ...context, api_kind: 'audio_transcriptions', is_free: true },
+      responseIds
+    );
     expect(body.usage).toEqual({ input_tokens: 10, cost: 0, is_byok: false });
   });
 
@@ -159,33 +169,37 @@ describe('rewriteUsageEndpointBody', () => {
     const body = {
       usage: { cost: 0.001, market_cost: 0.001, gateway_cost: 0.001 },
     };
-    rewriteUsageEndpointBody(body, context);
+    rewriteUsageEndpointBody(body, context, responseIds);
     expect(body.usage).not.toHaveProperty('market_cost');
     expect(body.usage).not.toHaveProperty('gateway_cost');
   });
 
   test('applies custom pricing to the input and output tokens', () => {
     const body = { usage: { input_tokens: 1_000_000, output_tokens: 1_000_000, cost: 1 } };
-    rewriteUsageEndpointBody(body, {
-      ...context,
-      custom_llm_pricing: [
-        {
-          start_context_length: 0,
-          pricing: {
-            prompt_per_million: 2,
-            completion_per_million: 3,
-            input_cache_read_per_million: null,
-            input_cache_write_per_million: null,
+    rewriteUsageEndpointBody(
+      body,
+      {
+        ...context,
+        custom_llm_pricing: [
+          {
+            start_context_length: 0,
+            pricing: {
+              prompt_per_million: 2,
+              completion_per_million: 3,
+              input_cache_read_per_million: null,
+              input_cache_write_per_million: null,
+            },
           },
-        },
-      ],
-    });
+        ],
+      },
+      responseIds
+    );
     expect(body.usage.cost).toBe(5);
   });
 });
 
 describe('rewriteModelResponse_UsageEndpoint', () => {
-  const params = { usageContext: context, vercelRequestId: null };
+  const params = { usageContext: context, responseIds, vercelRequestId: null };
 
   test('rewrites the model and cost of a JSON response', async () => {
     const rewritten = await rewriteModelResponse_UsageEndpoint({
@@ -280,7 +294,7 @@ describe('rewriteBilledUsageEndpointBody', () => {
       usage: { prompt_tokens: 10, cost: 0.000002, is_byok: true, market_cost: 0.000002 },
       provider_metadata: { gateway: {} },
     };
-    rewriteBilledUsageEndpointBody(body, { cost_mUsd: 7 }, context);
+    rewriteBilledUsageEndpointBody(body, { cost_mUsd: 7 }, context, responseIds);
     expect(body).toEqual({
       model: 'openai/text-embedding-3-small',
       usage: { prompt_tokens: 10, cost: 0.000007, is_byok: false },
@@ -292,7 +306,12 @@ describe('rewriteBilledUsageEndpointBody', () => {
       usage: { prompt_tokens: 10 },
       providerMetadata: { gateway: { cost: '0', marketCost: '0.000004' } },
     };
-    rewriteBilledUsageEndpointBody(body, { cost_mUsd: 0 }, { ...context, user_byok: true });
+    rewriteBilledUsageEndpointBody(
+      body,
+      { cost_mUsd: 0 },
+      { ...context, user_byok: true },
+      responseIds
+    );
     expect(body).toEqual({
       usage: {
         prompt_tokens: 10,
@@ -307,7 +326,7 @@ describe('rewriteBilledUsageEndpointBody', () => {
     const body = { model: 'upstream/model', usage } as Parameters<
       typeof rewriteBilledUsageEndpointBody
     >[0];
-    rewriteBilledUsageEndpointBody(body, { cost_mUsd: 7 }, context);
+    rewriteBilledUsageEndpointBody(body, { cost_mUsd: 7 }, context, responseIds);
     expect(body).toEqual({ model: 'openai/text-embedding-3-small', usage });
   });
 });
@@ -319,6 +338,7 @@ describe('rewriteBilledResponse_UsageEndpoint', () => {
     init: ResponseInit = { headers: { 'content-type': 'application/json' } }
   ) {
     return rewriteBilledResponse_UsageEndpoint({
+      responseIds,
       response: new Response(null, init),
       body: Promise.resolve({ text, json: parseJson(text) }),
       billed,
@@ -386,6 +406,7 @@ describe('rewriteBilledResponse_UsageEndpoint', () => {
 
   test('passes a response without a body through', async () => {
     const rewritten = await rewriteBilledResponse_UsageEndpoint({
+      responseIds,
       response: new Response(null, { headers: { 'content-type': 'application/json' } }),
       body: Promise.resolve(null),
       billed: Promise.resolve(null),
@@ -399,6 +420,7 @@ describe('rewriteBilledResponse_UsageEndpoint', () => {
 
   test('answers a timeout while reading the body with a 503 naming the request', async () => {
     const rewritten = await rewriteBilledResponse_UsageEndpoint({
+      responseIds,
       response: new Response(null, { headers: { 'content-type': 'application/json' } }),
       body: Promise.reject(new DOMException('timed out', 'TimeoutError')),
       billed: Promise.resolve(null),
@@ -417,6 +439,7 @@ describe('rewriteBilledResponse_UsageEndpoint', () => {
     const readError = new Error('unexpected');
     await expect(
       rewriteBilledResponse_UsageEndpoint({
+        responseIds,
         response: new Response(null, { headers: { 'content-type': 'application/json' } }),
         body: Promise.reject(readError),
         billed: Promise.resolve(null),

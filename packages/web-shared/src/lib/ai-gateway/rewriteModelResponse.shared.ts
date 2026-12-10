@@ -19,6 +19,7 @@ import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
 import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
 import type { createParser } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
@@ -53,6 +54,15 @@ export function rewriteResponseId(value: { id?: unknown }, ids: ResponseIdRewrit
   if (typeof value.id !== 'string' || value.id === '') return;
   ids.onUpstreamId(value.id);
   value.id = ids.usageId;
+}
+
+/**
+ * A `ResponseIdRewrite` that archives the upstream ids it replaces under `usageId`. Call it in the
+ * request scope, since the archive upload is scheduled with `after()` when this runs.
+ */
+export function archivedResponseIds(usageId: string): ResponseIdRewrite {
+  const archive = createUpstreamIdArchive(usageId);
+  return { usageId, onUpstreamId: id => archive?.captureUpstreamId(id) };
 }
 
 export type RewriteResponseParams = {

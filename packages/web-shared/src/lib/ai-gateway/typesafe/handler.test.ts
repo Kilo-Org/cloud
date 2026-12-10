@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { z } from 'zod';
 import { captureException } from '@sentry/nextjs';
 import type * as Sentry from '@sentry/nextjs';
@@ -81,12 +82,26 @@ import type * as BouncerInference from '@kilocode/web-shared/lib/bouncer/inferen
 import type { DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
+import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import {
+  archivedUpstreamIdRecord,
+  UPSTREAM_ID_BUCKET,
+  upstreamIdArchiveEnv,
+  USAGE_ID_PATTERN,
+} from '@kilocode/web-shared/tests/helpers/upstream-id-archive.helper';
 import { handleSystemOneRequest } from './handler';
 
 jest.mock('next/server', () => ({
   ...jest.requireActual<typeof NextServer>('next/server'),
   after: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
+  jest
+    .requireActual<{
+      createFakeR2ClientModule: () => FakeR2ClientModule;
+    }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
+    .createFakeR2ClientModule()
+);
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
   captureException: jest.fn(),
@@ -224,6 +239,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: jest.fn(),
 }));
 
+const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+  '@kilocode/web-shared/lib/r2/create-client'
+);
 const routeUrl = 'http://localhost:3000/api/gateway/typesafe/v1/systemone';
 // The handler reads `performance.now()` once per measured point: request start, the upstream
 // fetch start and its headers (read by `fetchUpstream`), first byte, then the metrics read.
@@ -282,9 +300,11 @@ const upstreamBody = {
   usage: { input_tokens: 23, output_tokens: 7, cost: 0.0001236, total_tokens: 30 },
   upstream_metadata: { retained: true },
 };
-// The caller sees the cost the ledger row bills, in whole microdollars.
+// The caller sees the cost the ledger row bills, in whole microdollars, and the usage id as the
+// response id.
 const billedBody = {
   ...upstreamBody,
+  id: expect.stringMatching(USAGE_ID_PATTERN),
   usage: { ...upstreamBody.usage, cost: 0.000124, is_byok: false },
 };
 const memberDecision = {
@@ -401,6 +421,25 @@ async function runAfter() {
   const callbacks = deferredUsageCallbacks();
   expect(callbacks).toHaveLength(1);
   await callbacks[0]();
+}
+
+/** The usage id of the one usage row the request recorded. */
+function recordedUsageId(): string {
+  expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+  const [, context] = jest.mocked(logMicrodollarUsageAndReportToBouncer).mock.calls[0];
+  const { usageId } = context;
+  if (!usageId) throw new Error('Expected the usage context to carry a usage id');
+  return usageId;
+}
+
+function enableUpstreamIdArchive() {
+  jest.replaceProperty(process, 'env', { ...process.env, ...upstreamIdArchiveEnv() });
+  fakeR2.objects.clear();
+  jest.spyOn(fakeR2, 'send');
+}
+
+async function runDeferred() {
+  for (const callback of deferredUsageCallbacks()) await callback();
 }
 
 function mockVerdict(verdict: DecideResponse | null) {
@@ -573,10 +612,12 @@ describe('handleSystemOneRequest', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(billedBody);
+    const body = await response.json();
+    expect(body).toEqual(billedBody);
     expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
     await runAfter();
     expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+    expect(body.id).toBe(recordedUsageId());
     expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
       expect.objectContaining({
         messageId: upstreamBody.id,
@@ -677,6 +718,108 @@ describe('handleSystemOneRequest', () => {
       expect(upstreamRequest().body).not.toHaveProperty('provider');
     }
   );
+
+  describe('response id', () => {
+    const archiveKey = (usageId: string) => `${UPSTREAM_ID_BUCKET}/${usageId}.json`;
+
+    it('answers with the usage id the row records and archives the upstream id', async () => {
+      enableUpstreamIdArchive();
+
+      const response = await handleSystemOneRequest(makeRequest());
+      const body = await response.json();
+      await runDeferred();
+
+      const usageId = recordedUsageId();
+      expect(body.id).toBe(usageId);
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+      expect([...fakeR2.objects.keys()]).toEqual([archiveKey(usageId)]);
+      expect(archivedUpstreamIdRecord(fakeR2, usageId)).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        upstream_id: upstreamBody.id,
+      });
+    });
+
+    it("archives Vercel's generation id as the upstream id and leaves none in the body", async () => {
+      enableUpstreamIdArchive();
+      jest
+        .mocked(resolveEmbeddingOrDecisionRoute)
+        .mockResolvedValue({ provider: kiloVercelProvider, userByok: null });
+      mockedFetch.mockImplementation(async () =>
+        Response.json({ ...vercelUpstreamBody, generationId: 'gen_vercel_systemone' })
+      );
+
+      const body = await (await handleSystemOneRequest(makeRequest())).json();
+      await runDeferred();
+
+      const usageId = recordedUsageId();
+      expect(body.id).toBe(usageId);
+      expect(JSON.stringify(body)).not.toContain('gen_vercel_systemone');
+      expect(archivedUpstreamIdRecord(fakeR2, usageId)?.upstream_id).toBe('gen_vercel_systemone');
+    });
+
+    it('answers normally when the archive upload fails', async () => {
+      enableUpstreamIdArchive();
+      jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 is down'));
+
+      const response = await handleSystemOneRequest(makeRequest());
+      const body = await response.json();
+      await runDeferred();
+
+      expect(response.status).toBe(200);
+      expect(body.id).toBe(recordedUsageId());
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.objects.size).toBe(0);
+      expect(errorExceptInTest).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives a body without an id none and archives nothing', async () => {
+      enableUpstreamIdArchive();
+      mockedFetch.mockImplementation(async () =>
+        Response.json(
+          { ...upstreamBody, id: undefined },
+          { headers: { 'x-generation-id': 'gen-header' } }
+        )
+      );
+
+      const response = await handleSystemOneRequest(makeRequest());
+
+      // The answer schema requires an id, so the request is accounted as unreadable.
+      expect(response.status).toBe(502);
+      await runDeferred();
+      expect(fakeR2.send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'the upstream answers with an error',
+        () => Response.json({ error: 'nope' }, { status: 500 }),
+      ],
+      ['the upstream call fails', () => Promise.reject(new TypeError('fetch failed'))],
+    ])('records one row under a usage id when %s', async (_case, upstream) => {
+      mockedFetch.mockImplementation(async () => upstream());
+
+      jest.mocked(wrapInSafeNextResponse).mockReturnValue(new NextResponse(null, { status: 500 }));
+
+      await handleSystemOneRequest(makeRequest());
+      await runDeferred();
+
+      expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);
+    });
+
+    it('records the reconciliation row of an unusable answer under one usage id', async () => {
+      mockedFetch.mockImplementation(async () =>
+        Response.json({ ...upstreamBody, usage: undefined })
+      );
+
+      expect((await handleSystemOneRequest(makeRequest())).status).toBe(502);
+      await runDeferred();
+
+      expect(recordedUsageId()).toMatch(USAGE_ID_PATTERN);
+    });
+  });
 
   it('reports the provider cost the ledger row bills even when the body claims BYOK', async () => {
     const usage = {
@@ -1468,7 +1611,7 @@ describe('handleSystemOneRequest', () => {
         {
           tags: { source: 'usage_response_parsing', api_kind: 'systemone' },
           extra: {
-            usageId: undefined,
+            usageId: expect.stringMatching(USAGE_ID_PATTERN),
             kiloUserId: user.id,
             organizationId: undefined,
             provider: 'openrouter',
@@ -1545,7 +1688,7 @@ describe('handleSystemOneRequest', () => {
         {
           tags: { source: 'usage_response_parsing', api_kind: 'systemone' },
           extra: {
-            usageId: undefined,
+            usageId: expect.stringMatching(USAGE_ID_PATTERN),
             kiloUserId: user.id,
             organizationId: 'org-123',
             provider: 'openrouter',
@@ -2294,7 +2437,7 @@ describe('handleSystemOneRequest', () => {
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body).toEqual({
-        id: 'gen_vercel_systemone',
+        id: expect.stringMatching(USAGE_ID_PATTERN),
         model: TYPESAFE_MODEL,
         provider: 'typesafe-ai',
         answers: upstreamBody.answers,
@@ -2314,6 +2457,7 @@ describe('handleSystemOneRequest', () => {
         }),
         expect.objectContaining({ provider: 'vercel' })
       );
+      expect(body.id).toBe(recordedUsageId());
     });
 
     it('reconciles a Vercel response without a usable cost through the Vercel generation', async () => {

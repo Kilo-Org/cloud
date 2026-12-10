@@ -1,4 +1,5 @@
 import { after, NextResponse, type NextRequest } from 'next/server';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { z } from 'zod';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from '../handlers/gateway-bearer';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -87,6 +88,7 @@ import {
   responseUsageContext,
   rewriteBilledUsageEndpointBody,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
+import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
 import {
   bareIpLiteral,
@@ -407,8 +409,12 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const bouncerRejection = bouncer.apply(bouncerVerdict, bouncerUsage);
   if (bouncerRejection) return bouncerRejection;
 
+  // Every path below records exactly one usage row for the request, so each context carries the
+  // id, and the answer reports it as its id.
+  const usageId = createUsageId();
   const usageContextOf = (statusCode: number, ttfb: number | null): MicrodollarUsageContext => ({
     ...usageBase.context,
+    usageId,
     api_kind: 'systemone',
     provider: route.provider.type,
     requested_model: requestedModel,
@@ -685,6 +691,11 @@ export async function handleSystemOneRequest(request: NextRequest) {
     await logMicrodollarUsageAndReportToBouncer(stats, context);
   });
   // The caller gets the model id it asked for and the cost the ledger row bills, as on chat.
-  rewriteBilledUsageEndpointBody(answer, stats, responseUsageContext(context));
+  rewriteBilledUsageEndpointBody(
+    answer,
+    stats,
+    responseUsageContext(context),
+    archivedResponseIds(usageId)
+  );
   return NextResponse.json(answer);
 }

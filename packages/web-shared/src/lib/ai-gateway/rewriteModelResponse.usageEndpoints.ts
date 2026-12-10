@@ -13,9 +13,11 @@ import {
   rewriteBilledUsage,
   rewriteJsonBody,
   rewriteJsonResponse,
+  rewriteResponseId,
   rewriteResponseMetadata,
   rewriteUsageFromTokens,
   type ResponseMetadata,
+  type ResponseIdRewrite,
   type ResponseUsage,
   type ResponseUsageContext,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
@@ -39,7 +41,11 @@ export function responseUsageContext(usageContext: MicrodollarUsageContext): Res
  * already get: the model is the id the caller asked for, `usage.cost` is what Kilo bills, and no
  * upstream provider metadata leaks. Mutates `body`.
  */
-export function rewriteUsageEndpointBody(body: UsageEndpointBody, context: ResponseUsageContext) {
+export function rewriteUsageEndpointBody(
+  body: UsageEndpointBody,
+  context: ResponseUsageContext,
+  responseIds: ResponseIdRewrite
+) {
   const usage = body.usage;
   // OpenRouter transcriptions report no `is_byok`, and the ledger prices them from the generation
   // lookup, because a BYOK-served one reports only the fee. A paid cost the response cannot verify
@@ -70,6 +76,7 @@ export function rewriteUsageEndpointBody(body: UsageEndpointBody, context: Respo
     }
   }
   rewriteResponseMetadata(body, context);
+  rewriteResponseId(body, responseIds);
 }
 
 /**
@@ -79,13 +86,15 @@ export function rewriteUsageEndpointBody(body: UsageEndpointBody, context: Respo
 export function rewriteBilledUsageEndpointBody(
   body: UsageEndpointBody,
   billed: Pick<JustTheCostsUsageStats, 'cost_mUsd'>,
-  context: ResponseUsageContext
+  context: ResponseUsageContext,
+  responseIds: ResponseIdRewrite
 ) {
   const usage = body.usage;
   if (typeof usage === 'object' && usage !== null && !Array.isArray(usage)) {
     rewriteBilledUsage(usage, billed, context, body.provider_metadata ?? body.providerMetadata);
   }
   rewriteResponseMetadata(body, context);
+  rewriteResponseId(body, responseIds);
 }
 
 /**
@@ -100,12 +109,14 @@ export async function rewriteBilledResponse_UsageEndpoint({
   body,
   billed,
   usageContext,
+  responseIds,
   vercelRequestId,
 }: {
   response: Response;
   body: Promise<ReadResponseBody | null>;
   billed: Promise<Pick<JustTheCostsUsageStats, 'cost_mUsd'> | null>;
   usageContext: ResponseUsageContext;
+  responseIds: ResponseIdRewrite;
   vercelRequestId: string | null;
 }): Promise<NextResponse> {
   const headers = getOutputHeaders(response);
@@ -125,8 +136,11 @@ export async function rewriteBilledResponse_UsageEndpoint({
   // A pricing failure fails the ledger write, not the response.
   const billedCosts = await billed.catch(() => null);
   return rewriteJsonBody<UsageEndpointBody>(read, init, responseBody => {
-    if (billedCosts) rewriteBilledUsageEndpointBody(responseBody, billedCosts, usageContext);
-    else rewriteUsageEndpointBody(responseBody, usageContext);
+    if (billedCosts) {
+      rewriteBilledUsageEndpointBody(responseBody, billedCosts, usageContext, responseIds);
+    } else {
+      rewriteUsageEndpointBody(responseBody, usageContext, responseIds);
+    }
   });
 }
 
@@ -138,23 +152,29 @@ export async function rewriteBilledResponse_UsageEndpoint({
 export async function rewriteModelResponse_UsageEndpoint({
   response,
   usageContext,
+  responseIds,
   vercelRequestId,
 }: {
   response: Response;
   usageContext: ResponseUsageContext;
+  responseIds: ResponseIdRewrite;
   vercelRequestId: string | null;
 }): Promise<NextResponse> {
   if (!response.ok) return wrapInSafeNextResponse(response);
+  // The id also arrives in a header, which stands in for a body that carries none. A body id is
+  // captured first and wins.
+  const headerId = response.headers.get('x-generation-id');
   // `response_format` can ask for a plain-text body, which is never rewritten.
-  if (!response.headers.get('content-type')?.includes('application/json')) {
-    return wrapInSafeNextResponse(response);
-  }
-  return rewriteJsonResponse<UsageEndpointBody>({
-    response,
-    headers: getOutputHeaders(response),
-    vercelRequestId,
-    capture: null,
-    reasoningEffort: null,
-    mutate: body => rewriteUsageEndpointBody(body, usageContext),
-  });
+  const rewritten = response.headers.get('content-type')?.includes('application/json')
+    ? await rewriteJsonResponse<UsageEndpointBody>({
+        response,
+        headers: getOutputHeaders(response),
+        vercelRequestId,
+        capture: null,
+        reasoningEffort: null,
+        mutate: body => rewriteUsageEndpointBody(body, usageContext, responseIds),
+      })
+    : wrapInSafeNextResponse(response);
+  if (headerId) responseIds.onUpstreamId(headerId);
+  return rewritten;
 }

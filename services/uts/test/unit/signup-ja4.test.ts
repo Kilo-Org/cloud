@@ -109,7 +109,9 @@ describe('JA4 after identity proof', () => {
     ]) {
       expect(await provedSignupJa4(requestOf(cookie), methods, other)).toBeUndefined();
     }
-    expect(await provedSignupJa4(requestOf(`${cookie}; ${cookie}`), methods, stored)).toBeUndefined();
+    expect(
+      await provedSignupJa4(requestOf(`${cookie}; ${cookie}`), methods, stored)
+    ).toBeUndefined();
     expect(read).not.toHaveBeenCalled();
     expect(await provedSignupJa4(requestOf(cookie), methods, stored)).toBe(body.ja4);
     expect(read).toHaveBeenCalledExactlyOnceWith(await hashOf(stored), await sha256(binder));

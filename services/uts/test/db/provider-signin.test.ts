@@ -2560,7 +2560,9 @@ describe('privileges and maintenance', () => {
       [expired, live]
     );
     expect(
-      await sqlStateOf(() => app.query('DELETE FROM uts.sign_in_signup_ja4 WHERE tx_hash = $1', [live]))
+      await sqlStateOf(() =>
+        app.query('DELETE FROM uts.sign_in_signup_ja4 WHERE tx_hash = $1', [live])
+      )
     ).toBe('23514');
 
     const rows = await new IdentityStore(app).drizzle(tx => maintainProviderSignInRows(tx));

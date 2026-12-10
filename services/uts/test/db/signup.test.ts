@@ -154,7 +154,9 @@ describe('Web sign-up JA4 storage', () => {
       );
     await identity.transaction(tx => registerSignupJa4(tx, txHash, 'first_digest'));
     const first = await registered();
-    expect(first.rows).toEqual([expect.objectContaining({ ja4: 'first_digest', ten_minutes: true })]);
+    expect(first.rows).toEqual([
+      expect.objectContaining({ ja4: 'first_digest', ten_minutes: true }),
+    ]);
     await identity.transaction(tx => registerSignupJa4(tx, txHash, 'different_digest'));
     expect((await registered()).rows).toEqual(first.rows);
   });
@@ -171,9 +173,7 @@ describe('Web sign-up JA4 storage', () => {
     expect(await read(txHash, binderA)).toBeUndefined();
     expect(
       await sqlStateOf(() =>
-        app.query('UPDATE uts.sign_in_signup_ja4 SET bound_at = now() WHERE tx_hash = $1', [
-          txHash,
-        ])
+        app.query('UPDATE uts.sign_in_signup_ja4 SET bound_at = now() WHERE tx_hash = $1', [txHash])
       )
     ).toBe('23514');
 
@@ -262,7 +262,9 @@ describe('pending sign-ups', () => {
 
   it('snapshots only a valid Vercel fingerprint in the pending row', async () => {
     const { id, cookieHash } = await oauthPending(randomUUID(), address(), 'registered_digest');
-    expect(await store.readSignUp(id, cookieHash)).toMatchObject({ vercelJa4: 'registered_digest' });
+    expect(await store.readSignUp(id, cookieHash)).toMatchObject({
+      vercelJa4: 'registered_digest',
+    });
     await expect(oauthPending(randomUUID(), address(), 'Invalid digest!')).rejects.toMatchObject({
       sqlState: '23514',
     });
@@ -444,7 +446,14 @@ describe('pending sign-ups', () => {
   it('lets the app change only consumed_at, never the identity or the binder', async () => {
     const email = address();
     const { id } = await oauthPending(randomUUID(), email);
-    for (const column of ['email', 'cookie_hash', 'admission_id', 'return_to', 'subject', 'vercel_ja4']) {
+    for (const column of [
+      'email',
+      'cookie_hash',
+      'admission_id',
+      'return_to',
+      'subject',
+      'vercel_ja4',
+    ]) {
       expect(
         await sqlStateOf(() =>
           app.query(`UPDATE uts.sign_in_pending_signups SET ${column} = ${column} WHERE false`)
@@ -548,7 +557,12 @@ describe('email sign-up routes over the real store', () => {
     return { methods, mail, account: () => created };
   }
 
-  async function start(methods: SignInMethods, mail: SignInEmail[], email: string, returnTo: string) {
+  async function start(
+    methods: SignInMethods,
+    mail: SignInEmail[],
+    email: string,
+    returnTo: string
+  ) {
     const response = await handleEmailRequest(
       new Request(`${ISSUER}/signin/email/start`, {
         method: 'POST',

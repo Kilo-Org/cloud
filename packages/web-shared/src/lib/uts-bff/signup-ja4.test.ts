@@ -162,16 +162,8 @@ describe('registerSignupJa4', () => {
       setupFor('production'),
       { ...PRODUCTION_RUNTIME, VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' },
     ],
-    [
-      'a production setup under a preview runtime',
-      setupFor('production'),
-      STAGING_RUNTIME,
-    ],
-    [
-      'a staging setup under a production runtime',
-      setupFor('staging'),
-      PRODUCTION_RUNTIME,
-    ],
+    ['a production setup under a preview runtime', setupFor('production'), STAGING_RUNTIME],
+    ['a staging setup under a production runtime', setupFor('staging'), PRODUCTION_RUNTIME],
   ])('does nothing in %s, without minting or fetching', async (_label, setup, runtime) => {
     const { mint, fetchImpl } = standIns();
     await registerSignupJa4(
@@ -220,23 +212,30 @@ describe('registerSignupJa4', () => {
   });
 
   test.each([
-    ['another issuer origin', (setup: SignupJa4Setup) => authorizeUrl({ ...setup, issuer: 'https://uts-staging.kiloapps.io' })],
-    ['another authorize path', (setup: SignupJa4Setup) => authorizeUrl(setup).replace('/authorize', '/other')],
+    [
+      'another issuer origin',
+      (setup: SignupJa4Setup) =>
+        authorizeUrl({ ...setup, issuer: 'https://uts-staging.kiloapps.io' }),
+    ],
+    [
+      'another authorize path',
+      (setup: SignupJa4Setup) => authorizeUrl(setup).replace('/authorize', '/other'),
+    ],
     ['another client', (setup: SignupJa4Setup) => authorizeUrl(setup, { client_id: 'other' })],
     [
       'another callback',
       (setup: SignupJa4Setup) => authorizeUrl(setup, { redirect_uri: 'https://app.example/other' }),
     ],
-    ['a plain challenge method', (setup: SignupJa4Setup) => authorizeUrl(setup, { code_challenge_method: 'plain' })],
+    [
+      'a plain challenge method',
+      (setup: SignupJa4Setup) => authorizeUrl(setup, { code_challenge_method: 'plain' }),
+    ],
     ['a short state', (setup: SignupJa4Setup) => authorizeUrl(setup, { state: 'a'.repeat(42) })],
     [
       'a padded challenge',
       (setup: SignupJa4Setup) => authorizeUrl(setup, { code_challenge: `${'b'.repeat(42)}=` }),
     ],
-    [
-      'a repeated state',
-      (setup: SignupJa4Setup) => `${authorizeUrl(setup)}&state=${STATE}`,
-    ],
+    ['a repeated state', (setup: SignupJa4Setup) => `${authorizeUrl(setup)}&state=${STATE}`],
     [
       'a repeated challenge',
       (setup: SignupJa4Setup) => `${authorizeUrl(setup)}&code_challenge=${CHALLENGE}`,
@@ -262,11 +261,16 @@ describe('registerSignupJa4', () => {
       async () => new Response(null, { status })
     );
     await expect(
-      registerSignupJa4(browserRequest({ 'x-vercel-ja4-digest': JA4 }), authorizeUrl(setup), setup, {
-        runtime: PRODUCTION_RUNTIME,
-        mint,
-        fetchImpl,
-      })
+      registerSignupJa4(
+        browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+        authorizeUrl(setup),
+        setup,
+        {
+          runtime: PRODUCTION_RUNTIME,
+          mint,
+          fetchImpl,
+        }
+      )
     ).resolves.toBeUndefined();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(mint).toHaveBeenCalledTimes(1);
@@ -279,11 +283,16 @@ describe('registerSignupJa4', () => {
       throw new Error('network unavailable');
     });
     await expect(
-      registerSignupJa4(browserRequest({ 'x-vercel-ja4-digest': JA4 }), authorizeUrl(setup), setup, {
-        runtime: PRODUCTION_RUNTIME,
-        mint,
-        fetchImpl,
-      })
+      registerSignupJa4(
+        browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+        authorizeUrl(setup),
+        setup,
+        {
+          runtime: PRODUCTION_RUNTIME,
+          mint,
+          fetchImpl,
+        }
+      )
     ).resolves.toBeUndefined();
   });
 
@@ -294,12 +303,17 @@ describe('registerSignupJa4', () => {
       async () => new Response(null, { status: 204 })
     );
     await expect(
-      registerSignupJa4(browserRequest({ 'x-vercel-ja4-digest': JA4 }), authorizeUrl(setup), setup, {
-        runtime: PRODUCTION_RUNTIME,
-        mint,
-        fetchImpl,
-        deadlineMs: 20,
-      })
+      registerSignupJa4(
+        browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+        authorizeUrl(setup),
+        setup,
+        {
+          runtime: PRODUCTION_RUNTIME,
+          mint,
+          fetchImpl,
+          deadlineMs: 20,
+        }
+      )
     ).resolves.toBeUndefined();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -316,12 +330,17 @@ describe('registerSignupJa4', () => {
         })
     );
     await expect(
-      registerSignupJa4(browserRequest({ 'x-vercel-ja4-digest': JA4 }), authorizeUrl(setup), setup, {
-        runtime: PRODUCTION_RUNTIME,
-        mint,
-        fetchImpl,
-        deadlineMs: 20,
-      })
+      registerSignupJa4(
+        browserRequest({ 'x-vercel-ja4-digest': JA4 }),
+        authorizeUrl(setup),
+        setup,
+        {
+          runtime: PRODUCTION_RUNTIME,
+          mint,
+          fetchImpl,
+          deadlineMs: 20,
+        }
+      )
     ).resolves.toBeUndefined();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });

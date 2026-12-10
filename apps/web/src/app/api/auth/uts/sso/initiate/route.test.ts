@@ -353,7 +353,8 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = jest.fn(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       calls.push({ url, init });
       return new Response(null, { status: 204 });
     }) as typeof fetch;
@@ -379,7 +380,8 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
   test('skips forwarding on unbound/signed-in/off paths and fails open on 404', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async input => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       calls.push(url);
       return new Response(null, { status: 404 });
     }) as typeof fetch;
@@ -398,9 +400,7 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     expect(calls).toHaveLength(0);
 
     state.mockResolvedValue({ status: 'signed_out' });
-    const failedOpen = await GET(
-      initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } })
-    );
+    const failedOpen = await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
     expect(failedOpen.status).toBe(303);
     expect(new URL(failedOpen.headers.get('location') ?? '').origin).toBe(ISSUER);
     expect(failedOpen.headers.getSetCookie().length).toBeGreaterThan(0);

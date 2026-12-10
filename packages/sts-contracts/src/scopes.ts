@@ -934,7 +934,6 @@ export const STS_UTS_SIGNUP_JA4_WRITE = {
   scope: 'uts:signup-ja4.write',
 } as const;
 
-
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
 /** Hash-only org bot key lookup on the UTS issuer; workload grants are separate. */

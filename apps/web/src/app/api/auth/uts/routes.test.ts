@@ -2054,7 +2054,8 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = jest.fn(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/internal/signup-ja4')) {
         calls.push({ url, init });
         return new Response(null, { status: 204 });
@@ -2067,9 +2068,7 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     expect(calls).toHaveLength(0);
     const binding = firstPair(bootstrap.headers.getSetCookie()[0] ?? '');
 
-    const response = await start(
-      navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4 })
-    );
+    const response = await start(navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4 }));
     expect(response.status).toBe(303);
     const location = new URL(response.headers.get('location') ?? '');
     expect(location.origin).toBe(new URL(uts.issuer).origin);
@@ -2088,7 +2087,8 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
   test('skips forwarding when selector is off or request is speculative, and fails open on 503', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async (input, init) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.endsWith('/internal/signup-ja4')) {
         calls.push(url);
         return new Response(null, { status: 503 });
@@ -2118,7 +2118,9 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
       navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4 })
     );
     expect(failedOpen.status).toBe(303);
-    expect(new URL(failedOpen.headers.get('location') ?? '').origin).toBe(new URL(uts.issuer).origin);
+    expect(new URL(failedOpen.headers.get('location') ?? '').origin).toBe(
+      new URL(uts.issuer).origin
+    );
     expect(failedOpen.headers.getSetCookie().length).toBeGreaterThan(0);
     expect(calls).toHaveLength(1);
   });

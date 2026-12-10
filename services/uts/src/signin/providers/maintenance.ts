@@ -93,9 +93,14 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
     );
   const j = signInSignupJa4;
   const now = sql<string>`now()`;
-  const signupJa4 = await tx.delete(j).where(
-    inArray(j.txHash, tx.select({ hash: j.txHash }).from(j).where(lte(j.expiresAt, now)).limit(batch))
-  );
+  const signupJa4 = await tx
+    .delete(j)
+    .where(
+      inArray(
+        j.txHash,
+        tx.select({ hash: j.txHash }).from(j).where(lte(j.expiresAt, now)).limit(batch)
+      )
+    );
   const a = networkEmailStartAttestations;
   const attestations = await tx
     .delete(a)

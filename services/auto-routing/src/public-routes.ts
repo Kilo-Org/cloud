@@ -47,6 +47,7 @@ import {
   publicCustomRouterDecision,
 } from './custom-router-decision';
 import {
+  findConfiguredUnavailableModelIds,
   findServingCustomRouter,
   findCustomRouterById,
   type CustomRouterOwner,
@@ -203,18 +204,28 @@ export const publicDecideHandler = publicHandler(async c => {
       })
     ),
   ];
-  const policyDeniedModelIds =
-    caller.organizationId === null
-      ? []
-      : await deniedOrganizationModelIds(
-          c.env,
-          {
-            userId: caller.userId,
-            organizationId: caller.organizationId,
-            modelIds: gatewayModelIds,
-          },
-          requestContext(c)
-        );
+  let policyDeniedModelIds: string[] | null;
+  if (caller.organizationId === null) {
+    if (gatewayModelIds.length === 0) {
+      policyDeniedModelIds = [];
+    } else {
+      // Personal CLI decisions do not call the gateway (no org policy and no worker-side
+      // catalog-mode provider catalog); gateway redemption still resolves catalog-mode bespoke
+      // entries and blocks unavailable targets before inference.
+      const unavailable = new Set(await findConfiguredUnavailableModelIds(c.env));
+      policyDeniedModelIds = gatewayModelIds.filter(id => unavailable.has(id));
+    }
+  } else {
+    policyDeniedModelIds = await deniedOrganizationModelIds(
+      c.env,
+      {
+        userId: caller.userId,
+        organizationId: caller.organizationId,
+        modelIds: gatewayModelIds,
+      },
+      requestContext(c)
+    );
+  }
   // An unreadable policy admits no gateway entry. The listed client entries can still serve;
   // without one the request is retryable, not a permanently unavailable router.
   if (

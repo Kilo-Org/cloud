@@ -89,9 +89,14 @@ import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature
 import {
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
+  dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
   policyNeedsCandidateEvaluation,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import {
+  getConfiguredUnavailableModelIdSet,
+  isConfiguredUnavailableModel,
+} from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   enabledStoredByokKeys,
   getStoredByokKeys,
@@ -312,6 +317,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
     string,
     unknown
   >),
+  getConfiguredUnavailableModelIdSet: jest.fn(async () => new Set()),
+  isConfiguredUnavailableModel: jest.fn(async () => false),
   isUnavailableModel: jest.fn(async (modelId: string) =>
     [
       'google/gemma-4-26b-a4b-it:free',
@@ -489,17 +496,21 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () => ({
   gatewaySettingsIneligibleCandidates: jest.fn(async () => []),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => ({
-  candidateModelIdsFromTable: jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => {
+  const actual = jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'
-  ).candidateModelIdsFromTable,
-  // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
-  policyNeedsCandidateEvaluation: jest.fn(() => false),
-  collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
-  collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
-  deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
-  dataCollectionRequiredAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
-}));
+  );
+  return {
+    candidateModelIdsFromTable: actual.candidateModelIdsFromTable,
+    createPolicyEvaluationMemo: actual.createPolicyEvaluationMemo,
+    // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
+    policyNeedsCandidateEvaluation: jest.fn(() => false),
+    collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
+    collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
+    deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
+    dataCollectionRequiredAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
 }));
@@ -583,6 +594,11 @@ const mockedCollectDeniedAutoRoutingModelIds = jest.mocked(collectDeniedAutoRout
 const mockedCollectDataCollectionRequiredAutoRoutingModelIds = jest.mocked(
   collectDataCollectionRequiredAutoRoutingModelIds
 );
+const mockedDataCollectionRequiredAutoRoutingCandidates = jest.mocked(
+  dataCollectionRequiredAutoRoutingCandidates
+);
+const mockedGetConfiguredUnavailableModelIdSet = jest.mocked(getConfiguredUnavailableModelIdSet);
+const mockedIsConfiguredUnavailableModel = jest.mocked(isConfiguredUnavailableModel);
 const mockedLogMicrodollarUsage = jest.mocked(logMicrodollarUsage);
 const mockedApplyResolvedAutoModel = jest.mocked(applyResolvedAutoModel);
 const mockedGetDirectByokModel = jest.mocked(getDirectByokModel);
@@ -6396,7 +6412,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(response.status).toBe(200);
       expect(mockedCollectDataCollectionRequiredAutoRoutingModelIds).toHaveBeenCalledWith(
         'efficient',
-        { zdr }
+        expect.objectContaining({ zdr })
       );
       expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
         expect.objectContaining({ deniedModelIds: ['meta/muse-spark-1.3-contributor'] })
@@ -7447,6 +7463,32 @@ describe('custom routers and signed auto decisions', () => {
       });
     });
 
+    it('rejects a signed alias decision when the alias itself is configured unavailable even if its target is enabled', async () => {
+      mockedReadLatestAliasTargets.mockResolvedValue(
+        new Map([[ALIAS_MODEL, { alias: ALIAS_MODEL, target: FALLBACK_MODEL }]])
+      );
+      mockedIsConfiguredUnavailableModel.mockImplementation(
+        async modelId => modelId === ALIAS_MODEL
+      );
+      try {
+        const response = await requestWithDecision(
+          {
+            entryModel: ALIAS_MODEL,
+            model: ALIAS_MODEL,
+            servingFallback: true,
+            servingPinModel: PINNED_MODEL,
+            servingFallbackTarget: FALLBACK_MODEL,
+          },
+          ALIAS_MODEL
+        );
+
+        expect(response.status).toBe(404);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      } finally {
+        mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+      }
+    });
+
     it('serves the saved pin a timely token names instead of the moved alias', async () => {
       const response = await requestWithDecision(
         { entryModel: ALIAS_MODEL, model: PINNED_MODEL },
@@ -7792,6 +7834,79 @@ describe('auto routing with organization gateway settings', () => {
 
     expect(allowed).toBe(false);
     expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+  });
+
+  it('skips an Auto Free candidate that requires data collection when data_collection is deny', async () => {
+    regionEnabled();
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 10,
+      plan: 'enterprise',
+      settings: { data_region: 'eu', data_collection: 'deny' },
+    });
+    mockedDataCollectionRequiredAutoRoutingCandidates.mockResolvedValue([`${inRegionModel}:free`]);
+    let allowed: boolean | undefined;
+    mockedApplyResolvedAutoModel.mockImplementation(async params => {
+      allowed = await params.isAutoFreeCandidateAllowed?.(`${inRegionModel}:free`);
+      return { kind: 'no_free_models_available' };
+    });
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+    expect(response.status).toBe(503);
+    expect(allowed).toBe(false);
+    expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+  });
+
+  it('passes configured unavailable models in deniedModelIds and rejects routed configured unavailable models', async () => {
+    mockedGetConfiguredUnavailableModelIdSet.mockResolvedValue(new Set(['inception/mercury-3']));
+    mockedIsConfiguredUnavailableModel.mockImplementation(
+      async modelId => modelId === 'inception/mercury-3'
+    );
+    try {
+      mockedApplyResolvedAutoModel.mockImplementation(async (params, req) => {
+        await params.efficientDecision?.();
+        req.body.model = 'inception/mercury-3';
+        return { kind: 'ok', resolved: { model: 'inception/mercury-3' }, routingOutcome: 'auto' };
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0].deniedModelIds).toContain(
+        'inception/mercury-3'
+      );
+      expect(response.status).toBe(404);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    } finally {
+      mockedGetConfiguredUnavailableModelIdSet.mockResolvedValue(new Set());
+      mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+    }
+  });
+
+  it('rejects a routed latest alias whose resolved target is configured unavailable', async () => {
+    mockedResolveOpenRouterModelAlias.mockImplementation(async modelId =>
+      modelId === '~inception/mercury-latest' ? 'inception/mercury-3' : modelId
+    );
+    mockedIsConfiguredUnavailableModel.mockImplementation(
+      async modelId => modelId === 'inception/mercury-3'
+    );
+    try {
+      mockedApplyResolvedAutoModel.mockImplementation(async (_params, req) => {
+        req.body.model = '~inception/mercury-latest';
+        return {
+          kind: 'ok',
+          resolved: { model: '~inception/mercury-latest' },
+          routingOutcome: 'auto',
+        };
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(response.status).toBe(404);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    } finally {
+      mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+      mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+    }
   });
 
   describe('a classifier decision outside the region', () => {

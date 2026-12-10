@@ -41,6 +41,7 @@ import {
   isAutoFreeEligibleModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import { getOpenRouterChatModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import {
   isVercelModel,
   isVercelRoutingEnabledForModel,
@@ -391,7 +392,8 @@ export async function resolveAutoModel(
     if (params.efficientDecision) {
       try {
         decision = await params.efficientDecision();
-      } catch {
+      } catch (error) {
+        if (error instanceof OrganizationFeaturesUnavailableError) throw error;
         return { kind: 'auto_routing_unavailable' };
       }
     }
@@ -412,7 +414,13 @@ export async function resolveAutoModel(
     return { kind: 'ok', resolved: fallbackModel, routingOutcome: 'fallback' };
   }
   if (model === KILO_AUTO_FRONTIER_MODEL.id && params.frontierDecision) {
-    const decision = await params.frontierDecision();
+    let decision: AutoRoutingDecision | null = null;
+    try {
+      decision = await params.frontierDecision();
+    } catch (error) {
+      if (error instanceof OrganizationFeaturesUnavailableError) throw error;
+      return { kind: 'auto_routing_unavailable' };
+    }
     if (decision && !isVirtualAutoModelId(decision.model)) {
       const resolvedFromDecision = await resolveAutoRoutingDecisionModel(decision);
       if (resolvedFromDecision) {

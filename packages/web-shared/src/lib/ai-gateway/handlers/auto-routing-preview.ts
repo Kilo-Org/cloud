@@ -19,6 +19,7 @@ import {
   candidateModelIdsFromTable,
   deniedAutoRoutingModelIdsForMember,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { getConfiguredUnavailableModelIdSet } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import {
   gatewayAccountRateLimitRejection,
@@ -102,7 +103,7 @@ function previewPolicy(
   return async (modelIds: readonly string[]): Promise<Set<string>> => {
     const unique = [...new Set(modelIds)];
     const denied = new Set(unique.filter(isVirtualAutoModelId));
-    if (!organizationId || unique.length === denied.size) return denied;
+    if (unique.length === denied.size) return denied;
 
     const pairs = await Promise.all(
       unique
@@ -112,14 +113,17 @@ function previewPolicy(
           target: await resolveOpenRouterModelAlias(id),
         }))
     );
-    const deniedInScope = new Set(
-      await deniedAutoRoutingModelIdsForMember({
-        userId,
-        organizationId,
-        organizationBot,
-        modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
-      })
-    );
+    const deniedInScope = organizationId
+      ? new Set(
+          await deniedAutoRoutingModelIdsForMember({
+            userId,
+            organizationId,
+            organizationBot,
+            apiKind: 'chat_completions',
+            modelIds: [...new Set(pairs.flatMap(({ id, target }) => [id, target]))],
+          })
+        )
+      : await getConfiguredUnavailableModelIdSet();
     for (const { id, target } of pairs) {
       if (
         deniedInScope.has(id) ||
@@ -217,7 +221,11 @@ export async function prepareAutoRoutingPreview(request: Request) {
     if (organizationId && !table) {
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
     }
-    const deniedModelIds = await deniedModels(candidateModelIdsFromTable(table));
+    const [tableDenied, configuredUnavailable] = await Promise.all([
+      deniedModels(candidateModelIdsFromTable(table)),
+      getConfiguredUnavailableModelIdSet(),
+    ]);
+    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
 
     const body = { model: `kilo-auto/${profile}`, messages: [{ role: 'user', content: prompt }] };
     const input = normalizeClassifierInput('chat_completions', body);

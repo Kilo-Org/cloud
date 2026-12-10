@@ -862,6 +862,47 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     });
   });
 
+  test.each([
+    ['guaranteed endpoint first', [true, false]],
+    ['guaranteed endpoint last', [false, true]],
+  ])(
+    'takes the worst guarantees across multiple Vercel endpoints when injecting a snapshot model, %s',
+    async (_label, guaranteed) => {
+      const data = [tencentProviderData()];
+      const vercelModels: Record<string, GatewayModelWithEndpoints> = {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: 'NVIDIA Nemotron 3 Super',
+          endpoints: [
+            { provider_name: 'nvidia' },
+            ...guaranteed.map(isGuaranteed => ({
+              provider_name: 'tencent',
+              has_no_training: isGuaranteed,
+              has_zdr: isGuaranteed,
+            })),
+          ],
+        },
+      };
+      await injectSnapshotModels(vercelModels, [
+        ...data,
+        {
+          provider: provider('nvidia', 'NVIDIA', {
+            training: true,
+            retainsPrompts: true,
+            canPublish: false,
+          }),
+          models: [nvidiaModel()],
+        },
+      ]);
+
+      expect(data[0]?.models).toHaveLength(1);
+      expect(data[0]?.models[0]?.endpoint?.data_policy).toEqual({
+        training: true,
+        retainsPrompts: true,
+      });
+    }
+  );
+
   test('merges worst-of Vercel endpoint data policy onto an existing OpenRouter standard-variant listing', async () => {
     const minimaxModel: OpenRouterModel = {
       ...nvidiaModel(),

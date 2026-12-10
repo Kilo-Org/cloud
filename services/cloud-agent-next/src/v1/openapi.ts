@@ -418,7 +418,9 @@ function successResponse(success: Success) {
     ...(success.operationHeaders || success.locationHeader
       ? {
           headers: {
-            ...(success.locationHeader ? { Location: { schema: { type: 'string' } } } : {}),
+            ...(success.locationHeader || success.operationHeaders
+              ? { Location: { schema: { type: 'string' } } }
+              : {}),
             ...(success.operationHeaders ? { 'Retry-After': { schema: { type: 'integer' } } } : {}),
           },
         }

@@ -51,9 +51,9 @@ class PresenceRunnerGrantUnavailableError extends Error {
 }
 
 /**
- * The step an upload authorization rejected at. The uploader retries the rejection, so one line
- * per rejection names the failing step: the runtime reports a rejected entrypoint RPC as a hung
- * invocation, and that label alone cannot tell a rejection from a hang.
+ * The step an upload authorization rejected at, or the budget that ended it. The uploader retries
+ * the rejection, so one line per rejection names the failing step: the runtime reports a rejected
+ * entrypoint RPC as a hung invocation, and that label alone cannot tell a rejection from a hang.
  */
 type UploadAuthorizationStep =
   | 'credential_verification'
@@ -61,6 +61,7 @@ type UploadAuthorizationStep =
   | 'ownership_owner_lookup'
   | 'ownership_roots_lookup'
   | 'ownership_lineage'
+  | 'ownership_unproven'
   | 'authorization_issue'
   | 'deadline';
 
@@ -78,36 +79,56 @@ function errorCode(error: unknown): string | undefined {
   return undefined;
 }
 
-function uploadAuthorizationFailure(step: UploadAuthorizationStep, error?: unknown): void {
-  const errorName = error instanceof Error && ERROR_NAME.test(error.name) ? error.name : undefined;
-  const code = errorCode(error);
-  console.warn({
-    event: 'session_sync_upload_authorization_failed',
-    step,
-    ...(errorName === undefined ? {} : { errorName }),
-    ...(code === undefined ? {} : { code }),
-  });
-}
+/**
+ * One diagnostic line per caller-visible rejection. The first outcome reports: a step that
+ * rejects reports its own error, and a deadline that fires first keeps the losing step's later
+ * rejection from adding a second line for the same request. A deadline also names the step it
+ * interrupted, because the losing operation keeps running.
+ */
+function uploadAuthorizationTrace() {
+  let reported = false;
+  let pending: UploadAuthorizationStep | undefined;
 
-/** Reports the step that rejected the authorization, then rethrows the same error unchanged. */
-async function atUploadStep<T>(
-  step: UploadAuthorizationStep,
-  run: () => PromiseLike<T>
-): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    uploadAuthorizationFailure(step, error);
+  function report(step: UploadAuthorizationStep, error?: unknown): void {
+    if (reported) return;
+    reported = true;
+    const errorName =
+      error instanceof Error && ERROR_NAME.test(error.name) ? error.name : undefined;
+    const code = errorCode(error);
+    console.warn({
+      event: 'session_sync_upload_authorization_failed',
+      step,
+      ...(step === 'deadline' && pending !== undefined ? { pendingStep: pending } : {}),
+      ...(errorName === undefined ? {} : { errorName }),
+      ...(code === undefined ? {} : { code }),
+    });
+  }
+
+  /** Runs one step under the budget and records which step a deadline would interrupt. */
+  async function run<T>(
+    step: UploadAuthorizationStep,
+    operation: () => PromiseLike<T>
+  ): Promise<T> {
+    pending = step;
+    try {
+      return await operation();
+    } catch (error) {
+      report(step, error);
+      throw error;
+    }
+  }
+
+  /** Ends the authorization when its budget is spent before the next step starts. */
+  function expire(): never {
+    const error = new Error('Native session ownership lookup timed out');
+    report('deadline', error);
     throw error;
   }
+
+  return { report, run, expire };
 }
 
-/** The authorization budget ran out while proving native ancestry. */
-function uploadAuthorizationDeadline(): never {
-  const error = new Error('Native session ownership lookup timed out');
-  uploadAuthorizationFailure('deadline', error);
-  throw error;
-}
+type UploadAuthorizationTrace = ReturnType<typeof uploadAuthorizationTrace>;
 
 /** Binding-only authorization. No human credential or general service secret enters the sandbox. */
 export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
@@ -168,25 +189,29 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
   }
 
   async authorizeUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
+    const trace = uploadAuthorizationTrace();
     return withTimeout(
-      this.#resolveUpload(input),
+      this.#resolveUpload(input, trace),
       4_500,
       'Cloud Agent upload authorization timed out',
-      () => uploadAuthorizationFailure('deadline')
+      () => trace.report('deadline')
     );
   }
 
-  async #resolveUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
+  async #resolveUpload(
+    input: unknown,
+    trace: UploadAuthorizationTrace
+  ): Promise<CloudAgentSyncAuthorization | null> {
     const deadlineAt = Date.now() + 4_000;
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) return null;
     const { handle, sessionID } = parsed.data;
     const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
-    const claims = await atUploadStep('credential_verification', () =>
+    const claims = await trace.run('credential_verification', () =>
       verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
     );
     if (!claims) return null;
-    const credential = await atUploadStep('grant_resolution', () =>
+    const credential = await trace.run('grant_resolution', () =>
       withCallScope({ deadlineAt }, () =>
         // The token is not forwarded: this reads only the grant's identity.
         readRuntimeCredentialProxyGrant(
@@ -223,7 +248,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       // manifest entry's runtime id is client-supplied when its chat is created, so another
       // owner's entry is a claim, not proof, and must not deny this caller's upload; the row's
       // owner does.
-      const [owner] = await atUploadStep('ownership_owner_lookup', () =>
+      const [owner] = await trace.run('ownership_owner_lookup', () =>
         db
           .select({ userId: cli_sessions_v2.kilo_user_id })
           .from(cli_sessions_v2)
@@ -247,8 +272,8 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       ];
       let owned = false;
       for (const root of rootPairs) {
-        if (Date.now() >= deadlineAt) uploadAuthorizationDeadline();
-        owned = await atUploadStep('ownership_lineage', () =>
+        if (Date.now() >= deadlineAt) trace.expire();
+        owned = await trace.run('ownership_lineage', () =>
           withCallScope({ deadlineAt }, () =>
             getSandboxSessionStub(this.env, claims.userId, root.cloudAgentSessionId, {
               retry: stubRetryForDeadline(deadlineAt),
@@ -261,7 +286,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       // A child session is not a manifest member: its retired row is the only record of the
       // lineage, so it is the last source of ancestry for a scope member without a scope view.
       if (!owned) {
-        const rows = await atUploadStep('ownership_roots_lookup', () =>
+        const rows = await trace.run('ownership_roots_lookup', () =>
           db
             .select({
               sessionId: cli_sessions_v2.cloud_agent_session_id,
@@ -279,10 +304,10 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
             )
         );
         for (const row of rows) {
-          if (Date.now() >= deadlineAt) uploadAuthorizationDeadline();
+          if (Date.now() >= deadlineAt) trace.expire();
           const cloudSessionId = row.sessionId;
           if (!cloudSessionId) continue;
-          owned = await atUploadStep('ownership_lineage', () =>
+          owned = await trace.run('ownership_lineage', () =>
             withCallScope({ deadlineAt }, () =>
               getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
                 retry: stubRetryForDeadline(deadlineAt),
@@ -295,7 +320,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
       if (!owned) {
         const error = new Error('Native session ownership is not available');
-        uploadAuthorizationFailure('ownership_lineage', error);
+        trace.report('ownership_unproven', error);
         throw error;
       }
     }
@@ -303,7 +328,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     // producer epoch committed for exactly this runtime incarnation. The epoch fences writes that
     // were already admitted when a wrapper restarts inside the same allocation.
     const hostedProducer = credential.hostedProducer;
-    return atUploadStep('authorization_issue', async () =>
+    return trace.run('authorization_issue', async () =>
       cloudAgentSyncAuthorizationSchema.parse({
         userID: claims.userId,
         ...(credential.organizationId ? { organizationID: credential.organizationId } : {}),

@@ -643,11 +643,21 @@ function ProdTab({
     trpc.admin.secrets.executeDelete.mutationOptions({
       ...onDone('Delete executed'),
       onError: (error, variables) => {
-        if (errorMessage(error) === 'uts_step_up_required') setStepUpNeeded(true);
+        const message = errorMessage(error);
+        if (message === 'uts_step_up_required') setStepUpNeeded(true);
+        const keepsActive =
+          message === 'uts_step_up_required' ||
+          message === 'not_requester' ||
+          message === 'identity_rejected' ||
+          message === 'invalid_request' ||
+          message === 'approver_revoked' ||
+          message === 'operation_mismatch' ||
+          message === 'incomplete_visibility';
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
+        const guidance = formatSecretCrudRefusal(message, targetFolder, 'delete');
         toast.error(
-          `${formatSecretCrudRefusal(errorMessage(error), targetFolder, 'delete')} — request state refreshed; do not retry blindly`
+          keepsActive ? guidance : `${guidance} — request state refreshed; do not retry blindly`
         );
         onChanged();
       },

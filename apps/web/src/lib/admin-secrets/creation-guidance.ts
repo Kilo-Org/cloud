@@ -226,13 +226,13 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   recent_reads_in_axiom:
     'This delete was blocked because a recent delivery was detected: either Axiom audit records (744-hour window: 720-hour silence proof plus 24-hour revalidation margin) or a workload\u2019s local BundleDO delivery tail (unrelayed deliveries plus the last 24 hours of relayed deliveries) shows this key was read recently. Stop every workload from reading it, then wait until it has been unread for the full window before deleting it.',
   identity_rejected:
-    'STS rejected the staff session before accepting the write. Refresh the page or sign in again, then retry.',
+    'STS rejected the staff session before accepting this request. Refresh the page or sign in again, then retry.',
   invalid_request:
-    'STS rejected the request shape before touching the approval. Check the entered value and retry.',
+    'STS rejected the request shape before changing any approval. Check your input and retry.',
   approver_revoked:
-    'The original approver is no longer an active super-admin, so this approval cannot execute. Ask an active super-admin to approve a fresh request.',
+    'The original approver is no longer an active super-admin, so this approval cannot execute. Have an active super-admin use Revoke approval to release the key, then submit and approve a fresh request.',
   operation_mismatch:
-    'This request is not a blind-write operation. Refresh the page and use the matching action for its operation.',
+    'This request does not match the selected action. Refresh the page and use the matching action for its operation.',
   uts_step_up_required:
     'Passkey step-up verification is required before executing this change. Complete step-up above, then retry.',
 };

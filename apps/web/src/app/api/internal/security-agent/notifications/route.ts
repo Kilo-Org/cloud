@@ -1,6 +1,6 @@
 import {
   SECURITY_NOTIFICATIONS_SCOPES,
-  authorizeInternalStsOnlyRequest,
+  authorizeInternalRouteRequest,
   insufficientScope,
   internalMetadataUrl,
   webStsDeployment,
@@ -192,7 +192,7 @@ function isNotificationStillEligible(
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await authorizeInternalStsOnlyRequest(
+  const auth = await authorizeInternalRouteRequest(
     req,
     'security_notifications',
     'security_agent_notifications'

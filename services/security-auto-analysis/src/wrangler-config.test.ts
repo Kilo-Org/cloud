@@ -72,7 +72,6 @@ describe('security-auto-analysis wrangler.jsonc', () => {
     expect(dev?.vars.ENVIRONMENT).toBe('development');
     expect(dev?.vars).not.toHaveProperty('SECRETS_SOURCE');
     expect(dev?.vars).not.toHaveProperty('SECRETS_COMPARE_ENABLED');
-    expect(dev?.vars).not.toHaveProperty('WEB_INTERNAL_AUTH');
     expect(dev?.services.map(service => service.binding)).not.toContain('STS');
     expect(dev?.secrets_store_secrets?.map(entry => entry.secret_name).sort()).toEqual([
       'CALLBACK_TOKEN_SECRET_DEV',

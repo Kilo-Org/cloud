@@ -166,6 +166,7 @@ const PRODUCTION_STRICT_SELECTORS = [
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
   'MODELS_HEALTH_RECEIVER_AUTH',
   'SCIM_SYNC_RECEIVER_AUTH',
+  'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
 ] as const;
 const SWITCHES = [
   ...PRODUCTION_STRICT_SELECTORS,
@@ -1082,6 +1083,10 @@ describe('the usage record writers (USAGE_RECORD_AUTH=dual)', () => {
 describe('security notifications bind each scope to its body', () => {
   const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
 
+  beforeEach(() => {
+    process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'sts';
+  });
+
   const lifecycleBody = {
     event: 'analysis_completed',
     findingId: crypto.randomUUID(),
@@ -1198,6 +1203,7 @@ describe('the /api/internal protected-resource metadata', () => {
   });
 
   it('is the document a real route challenge names, and that document covers the route', async () => {
+    process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'sts';
     const target = `${ORIGIN}/api/internal/security-agent/notifications`;
 
     const refused = await securityNotification(

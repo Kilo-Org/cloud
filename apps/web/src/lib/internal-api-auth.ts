@@ -466,6 +466,8 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   security_notifications: {
+    nonProductionSwitch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
+    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope,

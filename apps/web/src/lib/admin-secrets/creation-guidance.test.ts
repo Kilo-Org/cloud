@@ -278,11 +278,11 @@ describe('formatSecretCrudRefusal', () => {
       'sign in again'
     );
     expect(formatSecretCrudRefusal('invalid_request', '/workloads/web').toLowerCase()).toContain(
-      'before touching the approval'
+      'before changing any approval'
     );
-    expect(formatSecretCrudRefusal('approver_revoked', '/workloads/web').toLowerCase()).toContain(
-      'super-admin'
-    );
+    const revoked = formatSecretCrudRefusal('approver_revoked', '/workloads/web').toLowerCase();
+    expect(revoked).toContain('revoke approval');
+    expect(revoked).toContain('fresh request');
     expect(formatSecretCrudRefusal('operation_mismatch', '/workloads/web').toLowerCase()).toContain(
       'matching action'
     );

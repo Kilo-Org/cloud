@@ -238,7 +238,7 @@ environmentGrants:
     });
   });
 
-  it('re-projects an unchanged policy sealed at bundle version 1 and drops its cached shared row', async () => {
+  it('re-projects an unchanged policy sealed with an older resolver from the same folder', async () => {
     const index = loadPolicies({
       'o11y.yaml': `
 workload: o11y
@@ -253,8 +253,7 @@ environmentGrants:
     class AliasFallbackBundleDO extends BundleDO {
       static override readonly policies = index;
     }
-    // The same YAML this index loads, hashed as `load.ts` did at BUNDLE_POLICY_VERSION 1.
-    const v1PolicyHash = await sha256Base64Url(
+    const oldDigest = await sha256Base64Url(
       JSON.stringify({
         bundlePolicyVersion: 1,
         workload: 'o11y',
@@ -262,11 +261,11 @@ environmentGrants:
         aliases: ['EXACT:CANONICAL', 'PLAIN:CANONICAL', 'SHARED:CANONICAL'],
       })
     );
-    expect(v1PolicyHash).not.toBe(await index.workloadHash('staging', 'o11y'));
+    const oldPolicyHash = `/workloads/o11y:${oldDigest}`;
     const stub = getBundleStub(env, config, 'o11y');
     await runInDurableObject(stub, async (_instance, state) => {
       const object = new AliasFallbackBundleDO(state, env);
-      const bundle = await workloadBundle({}, { policyHash: v1PolicyHash });
+      const bundle = await workloadBundle({}, { policyHash: oldPolicyHash });
       const fixture = { value: 'fixture', version: 1, id: 'fixture' };
       bundle.secrets = {
         PLAIN: { ...fixture, source: 'own' },
@@ -383,6 +382,41 @@ environmentGrants:
     expect((await auditRows(stub)).count).toBe(0);
   });
 
+  it.each(['', '/ci/o11y:'])(
+    'does not serve or revalidate a copy from an unknown or different folder (%j)',
+    async source => {
+      installManager({ secrets: [], loginStatus: 500 });
+      const stub = getBundleStub(env, config, 'o11y');
+      const legacyDigest = await sha256Base64Url(
+        JSON.stringify({ bundlePolicyVersion: 2, workload: 'o11y', secrets: [...O11Y_GRANTS].sort() })
+      );
+      const stored = await putBundle(
+        stub,
+        await workloadBundle(
+          { O11Y_CF_AE_API_TOKEN: { version: 1, value: 'old-fixture' } },
+          { policyHash: `${source}${legacyDigest}` }
+        )
+      );
+      if (stored.status !== 'stored') throw new Error('expected stored');
+
+      expect(await read(stub, stored.etag)).toMatchObject({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+      });
+      expect((await auditRows(stub)).count).toBe(0);
+
+      await putBundle(
+        stub,
+        await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1, value: 'current-fixture' } })
+      );
+      const refreshed = await read(stub, stored.etag);
+      expect(refreshed).toMatchObject({
+        status: 'ok',
+        secrets: { O11Y_CF_AE_API_TOKEN: { version: 1, value: 'current-fixture' } },
+      });
+    }
+  );
+
   it('serves the sealed bundle and appends one delivery row in the same call', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await putBundle(
@@ -424,9 +458,10 @@ environmentGrants:
       O11Y_SLACK_WEBHOOK_PAGE: { value: 'plain-fixture', id: 'plain-row', version: 3 },
     };
     const workload = 'o11y';
-    const policyHash = await sha256Base64Url(
+    const oldDigest = await sha256Base64Url(
       JSON.stringify({ workload, secrets: [...O11Y_GRANTS].sort() })
     );
+    const policyHash = `/workloads/o11y:${oldDigest}`;
     const missing = O11Y_GRANTS.filter(name => !Object.hasOwn(secrets, name)).sort();
     const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
     const key = await crypto.subtle.importKey(
@@ -666,7 +701,7 @@ environmentGrants:
       stub,
       await workloadBundle(
         { O11Y_CF_AE_API_TOKEN: { version: 1 }, REMOVED_GRANT_SECRET: { version: 1 } },
-        { policyHash: 'policy-before-the-deploy' }
+        { policyHash: '/workloads/o11y:policy-before-the-deploy' }
       )
     );
     if (stored.status !== 'stored') throw new Error('expected stored');

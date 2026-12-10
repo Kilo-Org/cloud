@@ -2087,6 +2087,10 @@ on argv.
          -f services/sts/sql/setup-lease-issuer-app.sql
      ```
    - UTS DB (production `ngggrkxdmuyzmfcuopql` and staging `oqjbuiwoyfjesqqvumif`, PG 17):
+     Before upgrading the invoker-rights issuer, pause new UTS leases and let STS drop the
+     outstanding leases. The new issuer has `NOCREATEROLE` and no `uts_owner` membership.
+     Only the postgres-owned helpers can create, block, or drop tracked migration leases.
+     Review existing cluster roles and owner grants for any roles outside the STS lease registry.
      ```sh
      pgpass=$(mktemp); chmod 0600 "$pgpass"
      trap 'rm -f "$pgpass"' EXIT
@@ -2098,7 +2102,7 @@ on argv.
        PGUSER=postgres \
        PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
        PGPASSFILE="$pgpass" \
-       psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
+       psql -X -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
      ```
      Run the same file against `db.oqjbuiwoyfjesqqvumif.supabase.co` with the staging identity
      store's `postgres` password, keeping that run's `KILO_LEASE_ISSUER_PASSWORD`: the staging STS

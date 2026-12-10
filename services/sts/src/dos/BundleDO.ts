@@ -32,7 +32,7 @@ import * as schema from '../db/bundle-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { GithubRunSchema, type GithubRun } from '../identity/verify';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { bundlePolicyHashPrefix, type PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import { plainCopy } from '../rpc';
 import {
@@ -190,12 +190,14 @@ export class BundleDO extends DurableObject<Env> {
     }
     this.#checkRefresher();
 
-    // Capture the row before the first await: a concurrent push may rewrite it while this
-    // request is serving the old one.
+    // Capture the row before yielding. A copy with no source folder or a different folder
+    // cannot be projected onto this policy, even when its secret names are unchanged.
+    const policyPrefix = bundlePolicyHashPrefix(policy);
     let row = this.#readBundle();
-    if (row === null) {
+    if (row === null || !row.policyHash.startsWith(policyPrefix)) {
       const filled = await this.#fill(target.workload);
-      if (filled === null || filled === 'retry_soon') {
+      row = filled === 'retry_soon' ? null : (this.#readBundle() ?? filled);
+      if (row === null || !row.policyHash.startsWith(policyPrefix)) {
         return {
           status: 'unavailable',
           reason: 'manager_unreachable_no_copy',
@@ -203,7 +205,6 @@ export class BundleDO extends DurableObject<Env> {
             filled === 'retry_soon' ? COLD_FILL_RETRY_AFTER_SECONDS : MANAGER_RETRY_AFTER_SECONDS,
         };
       }
-      row = this.#readBundle() ?? filled;
     }
 
     const served = await this.#serve(row, policy, ifNoneMatch, vercelTarget);

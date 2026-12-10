@@ -11,8 +11,12 @@
 --   PGUSER=postgres \
 --   PGSSLMODE=verify-full PGSSLROOTCERT=services/uts/scripts/ca-bundle.pem \
 --   PGPASSFILE="$pgpass" KILO_LEASE_ISSUER_PASSWORD="<43+ char random secret>" \
---     psql -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
+--     psql -X -v ON_ERROR_STOP=1 -f services/sts/sql/setup-lease-issuer-uts.sql
 -- Re-running rotates `kilo_lease_issuer`'s password and refreshes all `kilo_mig_lease` helpers.
+-- When upgrading from the invoker-rights issuer, pause new UTS migration leases and let
+-- STS drop the outstanding leases first. PostgreSQL 17 gives the creator ADMIN on those
+-- roles, so the new postgres-owned helpers cannot administer roles the old issuer created.
+-- Inspect the cluster's role grants separately for roles that STS did not track.
 -- Never run with `psql -a` or `-e` (which echo statements).
 
 \set ON_ERROR_STOP 1
@@ -201,16 +205,30 @@ CREATE TEMP TABLE kilo_mig_lease_secret (password text NOT NULL) ON COMMIT DROP;
 -- The password stays only in the transaction-local temp table: no GUC and no parameterized
 -- query carries it, so plan/explain logging cannot substitute it as a bound constant.
 
--- 1. Validate caller, prerequisite `uts_owner`, and password strength.
+-- 1. Validate caller, owner delegation, and password strength.
 DO $$
 DECLARE
   pw text;
+  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
 BEGIN
   IF session_user <> 'postgres' OR current_user <> 'postgres' THEN
     RAISE EXCEPTION 'setup-lease-issuer-uts.sql must be run as postgres, not %', session_user;
   END IF;
   IF to_regrole('uts_owner') IS NULL THEN
     RAISE EXCEPTION 'uts_owner role does not exist; apply services/uts/migrations/0000_roles.sql first';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'postgres' AND rolcreaterole) THEN
+    RAISE EXCEPTION 'postgres must have CREATEROLE to own the UTS lease helpers';
+  END IF;
+  IF pg_ver >= 160000 THEN
+    IF NOT pg_catalog.pg_has_role('postgres', 'uts_owner', 'SET') OR NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_auth_members
+      WHERE roleid = 'uts_owner'::regrole AND member = 'postgres'::regrole AND admin_option
+    ) THEN
+      RAISE EXCEPTION 'postgres must hold SET and ADMIN on uts_owner';
+    END IF;
+  ELSIF NOT pg_catalog.pg_has_role('postgres', 'uts_owner', 'USAGE') THEN
+    RAISE EXCEPTION 'on PostgreSQL 15, postgres must hold USAGE on uts_owner for REASSIGN OWNED';
   END IF;
   SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
   IF pw !~ '^[A-Za-z0-9._~+/=-]{32,}$' THEN
@@ -228,23 +246,22 @@ CREATE TABLE IF NOT EXISTS uts_migrations.applied (
   applied_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 2. Create or update the dedicated non-superuser `kilo_lease_issuer` login.
+-- 2. Create or update the unprivileged issuer login. Only the definer helpers manage roles.
 DO $$
 DECLARE
   pw text;
-  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   state text;
 BEGIN
   SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
   BEGIN
     IF to_regrole('kilo_lease_issuer') IS NULL THEN
       EXECUTE format(
-        'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
+        'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
         pw
       );
     ELSE
       EXECUTE format(
-        'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB CREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
+        'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
         pw
       );
     END IF;
@@ -262,17 +279,17 @@ BEGIN
   END;
   IF EXISTS (
     SELECT 1 FROM pg_catalog.pg_roles
-    WHERE rolname = 'kilo_lease_issuer' AND (rolsuper OR rolreplication OR rolbypassrls)
+    WHERE rolname = 'kilo_lease_issuer'
+      AND (rolsuper OR rolreplication OR rolbypassrls OR rolcreaterole OR rolcreatedb)
   ) THEN
-    RAISE EXCEPTION 'kilo_lease_issuer has unexpected superuser/replication/bypassrls attribute';
+    RAISE EXCEPTION 'kilo_lease_issuer has unexpected privilege attributes';
   END IF;
 
-  -- Grant ADMIN on `uts_owner` without INHERIT or SET (PG 16+) so the issuer can delegate
-  -- `uts_owner` to ephemeral migration logins without holding `uts_owner` privileges itself.
-  IF pg_ver >= 160000 THEN
-    GRANT uts_owner TO kilo_lease_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
-  ELSE
-    GRANT uts_owner TO kilo_lease_issuer WITH ADMIN OPTION;
+  IF pg_catalog.pg_has_role('kilo_lease_issuer', 'uts_owner', 'MEMBER') THEN
+    REVOKE uts_owner FROM kilo_lease_issuer CASCADE;
+    IF pg_catalog.pg_has_role('kilo_lease_issuer', 'uts_owner', 'MEMBER') THEN
+      RAISE EXCEPTION 'kilo_lease_issuer still has membership in uts_owner';
+    END IF;
   END IF;
 END
 $$;
@@ -295,7 +312,7 @@ END
 $$;
 
 -- 3. Schema, config, tracked lease table, and helpers owned by `postgres`.
-CREATE SCHEMA IF NOT EXISTS kilo_mig_lease;
+CREATE SCHEMA IF NOT EXISTS kilo_mig_lease AUTHORIZATION postgres;
 REVOKE ALL ON SCHEMA kilo_mig_lease FROM PUBLIC;
 
 CREATE TABLE IF NOT EXISTS kilo_mig_lease.config (
@@ -315,11 +332,27 @@ CREATE TABLE IF NOT EXISTS kilo_mig_lease.lease_role (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+DO $$
+BEGIN
+  IF to_regprocedure('kilo_mig_lease.track_and_grant_uts_ledger(text)') IS NOT NULL AND EXISTS (
+    SELECT 1
+    FROM kilo_mig_lease.lease_role l
+    JOIN pg_catalog.pg_roles r ON r.oid = l.role
+    WHERE l.target = 'uts'
+  ) THEN
+    RAISE EXCEPTION 'pause issuance and drop outstanding UTS migration leases before upgrading';
+  END IF;
+END
+$$;
+
+DROP FUNCTION IF EXISTS kilo_mig_lease.track_and_grant_uts_ledger(text);
+DROP FUNCTION IF EXISTS kilo_mig_lease.cleanup_owned(text);
+
 CREATE OR REPLACE FUNCTION kilo_mig_lease.check_username(username text) RETURNS void
 LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-  IF session_user <> 'kilo_lease_issuer' THEN
-    RAISE EXCEPTION 'kilo_mig_lease helpers serve kilo_lease_issuer only, not %', session_user;
+  IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
+    RAISE EXCEPTION 'unauthorized caller for UTS migration lease helpers';
   END IF;
   IF username IS NULL OR username !~ '^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$' THEN
     RAISE EXCEPTION 'invalid migration lease username: %', coalesce(username, '<null>');
@@ -327,115 +360,49 @@ BEGIN
 END
 $$;
 
--- Tracks the newly created role and grants it direct `uts_migrations.applied` ledger access
--- (required because `services/uts/scripts/migrator.ts` runs `RESET ROLE` before inserting into
--- `uts_migrations.applied` while the ephemeral login is `NOINHERIT`).
-CREATE OR REPLACE FUNCTION kilo_mig_lease.track_and_grant_uts_ledger(username text) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-  lease_oid oid;
-BEGIN
-  PERFORM kilo_mig_lease.check_username(username);
-  SELECT r.oid INTO lease_oid
-  FROM pg_catalog.pg_roles r
-  JOIN pg_catalog.pg_auth_members m
-    ON m.member = r.oid AND m.roleid = 'uts_owner'::regrole AND NOT m.admin_option
-  WHERE r.rolname = username
-    AND NOT r.rolsuper
-    AND NOT r.rolcreaterole
-    AND NOT r.rolcreatedb
-    AND NOT r.rolinherit
-    AND r.rolconnlimit = 2;
-  IF lease_oid IS NULL THEN
-    RAISE EXCEPTION 'lease role % does not satisfy UTS migration lease invariants', username;
-  END IF;
-
-  INSERT INTO kilo_mig_lease.lease_role (role, target, migration_role)
-  VALUES (lease_oid, 'uts', 'uts_owner'::regrole)
-  ON CONFLICT (role) DO UPDATE
-    SET target = EXCLUDED.target, migration_role = EXCLUDED.migration_role;
-
-  EXECUTE format('GRANT USAGE ON SCHEMA uts_migrations TO %I', username);
-  EXECUTE format('GRANT SELECT, INSERT ON TABLE uts_migrations.applied TO %I', username);
-END
-$$;
-
 CREATE OR REPLACE FUNCTION kilo_mig_lease.end_sessions(username text) RETURNS integer
-LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-  SELECT pg_catalog.pg_stat_clear_snapshot();
-  WITH checked AS (
-    SELECT kilo_mig_lease.check_username(username)
-  ),
-  leases AS (
-    SELECT l.role
-    FROM kilo_mig_lease.lease_role l
-    CROSS JOIN checked
-    LEFT JOIN pg_catalog.pg_roles r ON r.oid = l.role
-    WHERE r.oid IS NULL
-      OR (NOT r.rolsuper
-        AND (r.rolname = username OR NOT r.rolcanlogin OR r.rolvaliduntil < pg_catalog.now()))
-  ),
-  targets AS MATERIALIZED (
-    SELECT a.pid
-    FROM pg_catalog.pg_stat_activity a
-    WHERE a.pid <> pg_catalog.pg_backend_pid()
-      AND a.usesysid IN (SELECT role FROM leases)
-  ),
-  forgotten AS (
-    DELETE FROM kilo_mig_lease.lease_role l
-    WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = l.role)
-      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = l.role)
-  )
-  SELECT (count(*) FILTER (WHERE pg_catalog.pg_terminate_backend(pid)))::integer FROM targets
-$$;
-
-CREATE OR REPLACE FUNCTION kilo_mig_lease.cleanup_owned(username text) RETURNS void
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
-  tracked record;
-  pg_ver int := pg_catalog.current_setting('server_version_num')::int;
-  granted_inherit boolean := false;
+  ended int := 0;
+  pid int;
 BEGIN
   PERFORM kilo_mig_lease.check_username(username);
-  SELECT l.role, l.migration_role, r.rolcanlogin, r.rolsuper
-  INTO tracked
-  FROM kilo_mig_lease.lease_role l
-  JOIN pg_catalog.pg_roles r ON r.oid = l.role
-  WHERE r.rolname = username;
-  IF tracked IS NULL THEN
-    RAISE EXCEPTION 'role % is not a tracked migration lease', username;
-  END IF;
-  IF tracked.rolsuper OR tracked.rolcanlogin THEN
-    RAISE EXCEPTION 'role % must be non-superuser and NOLOGIN before cleanup', username;
-  END IF;
-  -- On PG 16.0-16.15 and 17.0-17.11, non-superuser REASSIGN OWNED requires USAGE (INHERIT TRUE)
-  -- on the destination role. `0000_roles.sql` grants `uts_owner TO postgres WITH INHERIT FALSE`,
-  -- so grant INHERIT temporarily inside this transaction and revoke it immediately after.
-  IF pg_ver >= 160000 AND NOT pg_catalog.pg_has_role('postgres', tracked.migration_role, 'USAGE') THEN
-    EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', tracked.migration_role::text);
-    granted_inherit := true;
-  END IF;
-  EXECUTE format('REASSIGN OWNED BY %I TO %I', username, tracked.migration_role::text);
-  IF granted_inherit THEN
-    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres', tracked.migration_role::text);
-  END IF;
-  EXECUTE format('DROP OWNED BY %I', username);
+  PERFORM pg_catalog.pg_stat_clear_snapshot();
+  FOR pid IN
+    SELECT a.pid
+    FROM kilo_mig_lease.lease_role l
+    LEFT JOIN pg_catalog.pg_roles r ON r.oid = l.role
+    JOIN pg_catalog.pg_stat_activity a ON a.usesysid = l.role
+    WHERE l.target = 'uts'
+      AND (r.oid IS NULL OR (NOT r.rolsuper
+        AND (r.rolname = username OR NOT r.rolcanlogin OR r.rolvaliduntil < pg_catalog.now())))
+      AND a.pid <> pg_catalog.pg_backend_pid()
+  LOOP
+    IF pg_catalog.pg_terminate_backend(pid) THEN
+      ended := ended + 1;
+    END IF;
+  END LOOP;
+  DELETE FROM kilo_mig_lease.lease_role l
+  WHERE l.target = 'uts'
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = l.role)
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = l.role);
+  RETURN ended;
 END
 $$;
 
--- Invoker-rights creation helper: runs as `kilo_lease_issuer`, creates a NOINHERIT NOCREATEROLE
--- ephemeral login with `uts_owner WITH SET TRUE, INHERIT FALSE`, plus direct UTS ledger grants.
--- Note: ephemeral logins are intentionally `NOCREATEROLE` so a CI run cannot mint a persistent
--- backdoor role; rare role-creating migrations (such as 0032_web_account_mirror.sql) run via the
--- break-glass operator launcher as `postgres`.
+-- UTS migrations explicitly SET LOCAL ROLE uts_owner, so setup needs no invoker phase.
+-- The new login, SET-only owner grant and direct ledger access commit with its tracked OID.
+-- Migrations that create roles still require the break-glass operator.
 CREATE OR REPLACE FUNCTION kilo_mig_lease.create_lease(
   username text,
   password_verifier text,
   valid_until timestamptz
 ) RETURNS void
-LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  lease_oid oid;
+  state text;
 BEGIN
   PERFORM kilo_mig_lease.check_username(username);
   IF password_verifier IS NULL
@@ -452,9 +419,14 @@ BEGIN
       'CREATE ROLE %I LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 2 PASSWORD %L VALID UNTIL %L',
       username, password_verifier, valid_until
     );
-  EXCEPTION WHEN OTHERS THEN
-    RAISE EXCEPTION 'UTS migration lease role % could not be created: %', username, SQLERRM
-      USING ERRCODE = SQLSTATE;
+  EXCEPTION
+    WHEN query_canceled THEN
+      RAISE EXCEPTION 'UTS migration lease role % creation was canceled', username
+        USING ERRCODE = '57014';
+    WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS state = RETURNED_SQLSTATE;
+      RAISE EXCEPTION 'UTS migration lease role % could not be created', username
+        USING ERRCODE = state;
   END;
 
   IF pg_ver >= 160000 THEN
@@ -463,15 +435,30 @@ BEGIN
     EXECUTE format('GRANT uts_owner TO %I', username);
   END IF;
 
-  PERFORM kilo_mig_lease.track_and_grant_uts_ledger(username);
+  SELECT oid INTO STRICT lease_oid FROM pg_catalog.pg_roles WHERE rolname = username;
+  INSERT INTO kilo_mig_lease.lease_role (role, target, migration_role)
+  VALUES (lease_oid, 'uts', 'uts_owner'::regrole);
+
+  -- The UTS migrator resets to the lease login before recording an applied migration.
+  EXECUTE format('GRANT USAGE ON SCHEMA uts_migrations TO %I', username);
+  EXECUTE format('GRANT SELECT, INSERT ON TABLE uts_migrations.applied TO %I', username);
 END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.block_lease(username text) RETURNS void
-LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  can_login boolean;
 BEGIN
   PERFORM kilo_mig_lease.check_username(username);
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = username AND rolcanlogin) THEN
+  SELECT r.rolcanlogin INTO can_login
+  FROM kilo_mig_lease.lease_role l
+  JOIN pg_catalog.pg_roles r ON r.oid = l.role
+  WHERE l.target = 'uts' AND r.rolname = username AND NOT r.rolsuper;
+  IF NOT FOUND AND to_regrole(username) IS NOT NULL THEN
+    RAISE EXCEPTION 'role % is not a tracked UTS migration lease', username;
+  END IF;
+  IF can_login THEN
     EXECUTE format('ALTER ROLE %I NOLOGIN VALID UNTIL %L', username, '-infinity');
   END IF;
   PERFORM kilo_mig_lease.end_sessions(username);
@@ -479,16 +466,25 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.drop_lease(username text) RETURNS text
-LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
+  can_login boolean;
+  had_self_grant boolean;
 BEGIN
   PERFORM kilo_mig_lease.check_username(username);
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = username) THEN
     PERFORM kilo_mig_lease.end_sessions(username);
     RETURN 'gone';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = username AND rolcanlogin) THEN
+  SELECT r.rolcanlogin INTO can_login
+  FROM kilo_mig_lease.lease_role l
+  JOIN pg_catalog.pg_roles r ON r.oid = l.role
+  WHERE l.target = 'uts' AND r.rolname = username AND NOT r.rolsuper;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'role % is not a tracked UTS migration lease', username;
+  END IF;
+  IF can_login THEN
     RAISE EXCEPTION 'lease role % still has LOGIN: commit block_lease first', username;
   END IF;
   PERFORM kilo_mig_lease.end_sessions(username);
@@ -499,7 +495,27 @@ BEGIN
     ELSE
       EXECUTE format('GRANT %I TO postgres', username);
     END IF;
-    PERFORM kilo_mig_lease.cleanup_owned(username);
+    -- Older PostgreSQL 17 minor versions also require USAGE on the REASSIGN OWNED
+    -- destination. Preserve the bootstrap's SET-only grant once cleanup is complete.
+    IF pg_ver >= 160000 AND NOT pg_catalog.pg_has_role('postgres', 'uts_owner', 'USAGE') THEN
+      SELECT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = 'uts_owner'::regrole AND member = 'postgres'::regrole
+          AND grantor = 'postgres'::regrole
+      ) INTO had_self_grant;
+      IF had_self_grant THEN
+        GRANT uts_owner TO postgres WITH INHERIT TRUE;
+      ELSE
+        GRANT uts_owner TO postgres WITH INHERIT TRUE, SET FALSE;
+      END IF;
+    END IF;
+    EXECUTE format('REASSIGN OWNED BY %I TO uts_owner', username);
+    IF had_self_grant THEN
+      REVOKE INHERIT OPTION FOR uts_owner FROM postgres GRANTED BY postgres;
+    ELSIF had_self_grant = false THEN
+      REVOKE uts_owner FROM postgres GRANTED BY postgres;
+    END IF;
+    EXECUTE format('DROP OWNED BY %I', username);
     PERFORM kilo_mig_lease.end_sessions(username);
     EXECUTE format('DROP ROLE %I', username);
   EXCEPTION WHEN OTHERS THEN
@@ -512,14 +528,10 @@ END
 $$;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA kilo_mig_lease FROM PUBLIC;
-REVOKE ALL ON ALL ROUTINES IN SCHEMA kilo_mig_lease FROM PUBLIC;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA kilo_mig_lease FROM PUBLIC, kilo_lease_issuer;
 GRANT USAGE ON SCHEMA kilo_mig_lease TO kilo_lease_issuer;
 GRANT SELECT ON TABLE kilo_mig_lease.config TO kilo_lease_issuer;
 GRANT EXECUTE ON FUNCTION
-  kilo_mig_lease.check_username(text),
-  kilo_mig_lease.track_and_grant_uts_ledger(text),
-  kilo_mig_lease.end_sessions(text),
-  kilo_mig_lease.cleanup_owned(text),
   kilo_mig_lease.create_lease(text, text, timestamptz),
   kilo_mig_lease.block_lease(text),
   kilo_mig_lease.drop_lease(text)

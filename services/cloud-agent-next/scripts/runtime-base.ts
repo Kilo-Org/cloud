@@ -45,16 +45,11 @@ export async function runtimeBaseInputId(packageRoot: string): Promise<string> {
   );
 }
 
-export function runRuntimeTool(
-  command: string,
-  args: string[],
-  cwd: string,
-  timeoutMs = 20 * 60_000
-): string {
+export function runRuntimeTool(command: string, args: string[], cwd: string): string {
   const result = spawnSync(command, args, {
     cwd,
     encoding: 'utf8',
-    timeout: timeoutMs,
+    timeout: 20 * 60_000,
     killSignal: 'SIGKILL',
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -75,8 +70,12 @@ async function runBoundedTool(
   command: string,
   args: string[],
   cwd: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal: AbortSignal
 ): Promise<string> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Interrupted');
+  }
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   const child = spawn(command, args, {
     cwd,
@@ -100,17 +99,15 @@ async function runBoundedTool(
     if (settled) return;
     settled = true;
     clearTimeout(timer);
-    process.off('SIGINT', onSignal);
-    process.off('SIGTERM', onSignal);
+    signal.removeEventListener('abort', onAbort);
     if (error) reject(error);
     else resolve(output ?? '');
   };
-  const onSignal = (signal: NodeJS.Signals) => {
+  const onAbort = () => {
     killGroup();
-    finish(new RuntimeToolCancelledError(signal));
+    finish(signal.reason instanceof Error ? signal.reason : new Error('Interrupted'));
   };
-  process.on('SIGINT', onSignal);
-  process.on('SIGTERM', onSignal);
+  signal.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => {
     killGroup();
     finish(new Error(command + ' runtime publication command failed'));
@@ -332,81 +329,101 @@ export async function withRuntimeRegistry<T>(
       directory
     );
     let lastError: Error | undefined;
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        lastError ??= new Error('Runtime registry authentication deadline exceeded');
-        break;
-      }
-      const credTimeoutMs = Math.min(commandTimeoutMs, remainingMs);
-      let credentials: { username: string; password: string } | undefined;
-      try {
-        const raw = await runBoundedTool(
-          'pnpm',
-          ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
-          packageRoot,
-          credTimeoutMs
-        );
+    const cancel = new AbortController();
+    const onSignal = (signal: NodeJS.Signals) => {
+      cancel.abort(new RuntimeToolCancelledError(signal));
+    };
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
+    try {
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (cancel.signal.aborted) throw cancel.signal.reason;
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          lastError ??= new Error('Runtime registry authentication deadline exceeded');
+          break;
+        }
+        const credTimeoutMs = Math.min(commandTimeoutMs, remainingMs);
+        let credentials: { username: string; password: string } | undefined;
         try {
-          credentials = z
-            .object({ username: z.string().min(1), password: z.string().min(1) })
-            .parse(JSON.parse(raw));
-        } catch {
-          // Never forward JSON/Zod parse errors: raw stdout may contain the registry password.
-          lastError = new Error('Runtime registry credentials response was invalid');
-        }
-      } catch (error) {
-        if (error instanceof RuntimeToolCancelledError) throw error;
-        lastError =
-          error instanceof Error ? error : new Error('Runtime registry credential fetch failed');
-      }
-      if (credentials !== undefined) {
-        const loginRemainingMs = deadline - Date.now();
-        if (loginRemainingMs <= 0) {
-          lastError = new Error('Runtime registry authentication deadline exceeded');
-          break;
-        }
-        const login = spawnSync(
-          'docker',
-          [
-            'login',
-            'registry.cloudflare.com',
-            '--username',
-            credentials.username,
-            '--password-stdin',
-          ],
-          {
-            input: credentials.password,
-            encoding: 'utf8',
-            cwd: packageRoot,
-            timeout: Math.min(commandTimeoutMs, loginRemainingMs),
-            killSignal: 'SIGKILL',
+          const raw = await runBoundedTool(
+            'pnpm',
+            ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
+            packageRoot,
+            credTimeoutMs,
+            cancel.signal
+          );
+          try {
+            credentials = z
+              .object({ username: z.string().min(1), password: z.string().min(1) })
+              .parse(JSON.parse(raw));
+          } catch {
+            // Never forward JSON/Zod parse errors: raw stdout may contain the registry password.
+            lastError = new Error('Runtime registry credentials response was invalid');
           }
-        );
-        if (!login.error && login.status === 0) {
-          lastError = undefined;
-          break;
+        } catch (error) {
+          if (error instanceof RuntimeToolCancelledError) throw error;
+          lastError =
+            error instanceof Error ? error : new Error('Runtime registry credential fetch failed');
         }
-        const detail = [
-          login.error && 'code' in login.error && typeof login.error.code === 'string'
-            ? `code=${login.error.code}`
-            : undefined,
-          login.status !== null ? `status=${login.status}` : undefined,
-          login.signal !== null ? `signal=${login.signal}` : undefined,
-        ]
-          .filter(Boolean)
-          .join(', ');
-        lastError = new Error(
-          detail
-            ? `Runtime registry authentication failed (${detail})`
-            : 'Runtime registry authentication failed'
-        );
+        if (credentials !== undefined) {
+          const loginRemainingMs = deadline - Date.now();
+          if (loginRemainingMs <= 0) {
+            lastError = new Error('Runtime registry authentication deadline exceeded');
+            break;
+          }
+          const login = spawnSync(
+            'docker',
+            [
+              'login',
+              'registry.cloudflare.com',
+              '--username',
+              credentials.username,
+              '--password-stdin',
+            ],
+            {
+              input: credentials.password,
+              encoding: 'utf8',
+              cwd: packageRoot,
+              timeout: Math.min(commandTimeoutMs, loginRemainingMs),
+              killSignal: 'SIGKILL',
+            }
+          );
+          if (!login.error && login.status === 0) {
+            lastError = undefined;
+            break;
+          }
+          const detail = [
+            login.error && 'code' in login.error && typeof login.error.code === 'string'
+              ? `code=${login.error.code}`
+              : undefined,
+            login.status !== null ? `status=${login.status}` : undefined,
+            login.signal !== null ? `signal=${login.signal}` : undefined,
+          ]
+            .filter(Boolean)
+            .join(', ');
+          lastError = new Error(
+            detail
+              ? `Runtime registry authentication failed (${detail})`
+              : 'Runtime registry authentication failed'
+          );
+        }
+        const afterFailureMs = deadline - Date.now();
+        if (attempt < maxAttempts && afterFailureMs > 0) {
+          const waitMs = Math.min(retryDelayMs * attempt, afterFailureMs);
+          if (waitMs > 0) {
+            try {
+              await sleep(waitMs, undefined, { signal: cancel.signal });
+            } catch {
+              if (cancel.signal.aborted) throw cancel.signal.reason;
+              throw new Error('Runtime registry retry wait interrupted');
+            }
+          }
+        }
       }
-      const afterFailureMs = deadline - Date.now();
-      if (attempt < maxAttempts && afterFailureMs > 0) {
-        const waitMs = Math.min(retryDelayMs * attempt, afterFailureMs);
-        if (waitMs > 0) await sleep(waitMs);
-      }
+    } finally {
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
     }
     if (lastError) throw lastError;
     return await run();

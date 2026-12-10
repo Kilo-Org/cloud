@@ -9,6 +9,7 @@ import type {
 import {
   buildDataCollectionRequiredModelIds,
   buildModelIdToProviderSlugsIndex,
+  buildModelPrivacyProviderSlugsIndex,
   createModelsByProviderIndexLoader,
   getEndpointProviderSlugs,
   narrowProviderSlugsToVariant,
@@ -190,6 +191,61 @@ describe('buildDataCollectionRequiredModelIds', () => {
     ];
 
     expect(buildDataCollectionRequiredModelIds(snapshot)).toEqual(new Set([FREE_MODEL]));
+  });
+});
+
+describe('buildModelPrivacyProviderSlugsIndex', () => {
+  it('tracks non-training and ZDR provider slugs separately per model variant', () => {
+    const snapshot = makeSnapshot();
+    snapshot.providers = [
+      {
+        name: 'Novita',
+        displayName: 'Novita',
+        slug: 'Novita',
+        dataPolicy: { training: true, retainsPrompts: true, canPublish: false },
+        models: [
+          snapshotModel('vendor/mixed', 'standard'),
+          snapshotModel('vendor/all-train', 'standard'),
+        ],
+      },
+      {
+        name: 'DeepInfra',
+        displayName: 'DeepInfra',
+        slug: 'DeepInfra',
+        dataPolicy: { training: false, retainsPrompts: true, canPublish: false },
+        models: [snapshotModel('vendor/mixed', 'standard')],
+      },
+      {
+        name: 'Fireworks',
+        displayName: 'Fireworks',
+        slug: 'fireworks',
+        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        models: [snapshotModel('vendor/zdr-ok', 'standard')],
+      },
+      {
+        name: 'Synthetic',
+        displayName: 'Synthetic',
+        slug: 'synthetic',
+        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        byokOnly: true,
+        models: [snapshotModel('vendor/all-train', 'standard')],
+      },
+    ];
+
+    const index = buildModelPrivacyProviderSlugsIndex(snapshot);
+
+    expect(index.get('vendor/mixed')).toEqual({
+      nonTraining: new Set(['deepinfra']),
+      zdr: new Set(),
+    });
+    expect(index.get('vendor/zdr-ok')).toEqual({
+      nonTraining: new Set(['fireworks']),
+      zdr: new Set(['fireworks']),
+    });
+    expect(index.get('vendor/all-train')).toEqual({
+      nonTraining: new Set(),
+      zdr: new Set(),
+    });
   });
 });
 

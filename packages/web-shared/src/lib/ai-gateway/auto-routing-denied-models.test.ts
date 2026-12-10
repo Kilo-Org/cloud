@@ -2,13 +2,17 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
-  getDataCollectionRequiredModelIds,
+  getModelPrivacyProviderSlugsIndex,
   getProviderSlugsForModel,
+  type ModelPrivacyProviderSlugs,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
+  resolveOrganizationDefaultModelPolicy,
   resolveOrganizationMemberModelPolicy,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import { getConfiguredUnavailableModelIdSet } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   getModelInferenceUserByokProviders,
   getOrganizationByokProviderIds,
@@ -36,6 +40,7 @@ import {
   candidateModelIdsFromTable,
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
+  dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
   deniedAutoRoutingModelIdsForMember,
   deniedModelIdsForCandidates,
@@ -61,10 +66,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
   () => ({
-    getDataCollectionRequiredModelIds: jest.fn(),
+    getModelPrivacyProviderSlugsIndex: jest.fn(async () => new Map()),
     getProviderSlugsForModel: jest.fn(),
   })
 );
+jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
+  getConfiguredUnavailableModelIdSet: jest.fn(async () => new Set()),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/byok'),
   getOrganizationByokProviderIds: jest.fn(async () => []),
@@ -93,6 +101,7 @@ jest.mock(
     ...jest.requireActual<object>(
       '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server'
     ),
+    resolveOrganizationDefaultModelPolicy: jest.fn(),
     resolveOrganizationMemberModelPolicy: jest.fn(),
   })
 );
@@ -459,7 +468,28 @@ describe('deniedAutoRoutingCandidates with providers Kilo does not route to', ()
   });
 });
 
+function privacyIndexOf(
+  entries: Record<string, { nonTraining: string[]; zdr?: string[] }>
+): Map<string, ModelPrivacyProviderSlugs> {
+  return new Map(
+    Object.entries(entries).map(([modelId, { nonTraining, zdr = nonTraining }]) => [
+      modelId,
+      { nonTraining: new Set(nonTraining), zdr: new Set(zdr) },
+    ])
+  );
+}
+
 describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
+  beforeEach(() => {
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(new Map());
+    jest.mocked(getConfiguredUnavailableModelIdSet).mockResolvedValue(new Set());
+    jest.mocked(getDirectByokCatalogModelIds).mockResolvedValue(new Set());
+    jest.mocked(getStoredByokKeys).mockResolvedValue({
+      keys: [],
+      decrypt: jest.fn(),
+    } as unknown as StoredByokKeys);
+  });
+
   it('returns routing candidates that cannot be served without data collection', async () => {
     jest.mocked(getCachedRoutingTable).mockResolvedValue({
       routes: {
@@ -471,9 +501,13 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
         ],
       },
     } as never);
-    jest
-      .mocked(getDataCollectionRequiredModelIds)
-      .mockResolvedValue(new Set(['meta/muse-spark-1.3-contributor', 'unrelated/model']));
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'meta/muse-spark-1.3-contributor': { nonTraining: [] },
+        'meta/muse-spark-1.3': { nonTraining: ['meta'] },
+        'unrelated/model': { nonTraining: [] },
+      })
+    );
 
     await expect(collectDataCollectionRequiredAutoRoutingModelIds('efficient')).resolves.toEqual([
       'meta/muse-spark-1.3-contributor',
@@ -498,9 +532,12 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
               routes: { 'implementation/code_generation': [{ model: 'efficient/private-model' }] },
             }) as never
     );
-    jest
-      .mocked(getDataCollectionRequiredModelIds)
-      .mockResolvedValue(new Set(['frontier/private-model', 'efficient/private-model']));
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'frontier/private-model': { nonTraining: [] },
+        'efficient/private-model': { nonTraining: [] },
+      })
+    );
 
     await expect(collectDataCollectionRequiredAutoRoutingModelIds('frontier')).resolves.toEqual([
       'frontier/private-model',
@@ -534,7 +571,7 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
           'implementation/code_generation': [{ model: customModel }, { model: 'openai/gpt-4o' }],
         },
       } as never);
-      jest.mocked(getDataCollectionRequiredModelIds).mockResolvedValue(new Set());
+      jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(new Map());
 
       await expect(collectDataCollectionRequiredAutoRoutingModelIds('efficient')).resolves.toEqual(
         []
@@ -546,10 +583,90 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
       await deleteCustomLlmForTest(customModel);
     }
   });
+
+  it('denies paid catalog models whose providers all retain prompts under zdr: true', async () => {
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'vendor/retains-only': { nonTraining: ['deepinfra'], zdr: [] },
+        'vendor/zdr-supported': { nonTraining: ['fireworks'], zdr: ['fireworks'] },
+      })
+    );
+
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/retains-only', 'vendor/zdr-supported'])
+    ).resolves.toEqual([]);
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/retains-only', 'vendor/zdr-supported'], {
+        zdr: true,
+      })
+    ).resolves.toEqual(['vendor/retains-only']);
+  });
+
+  it('denies a model when provider_allow_list and non-training providers do not intersect', async () => {
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['novita', 'fireworks']));
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'vendor/mixed': { nonTraining: ['fireworks'] },
+      })
+    );
+    const restrictedPolicy = policy({
+      organizationProviderCeiling: ['novita'],
+      memberGrant: { mode: 'organization_baseline' },
+    });
+
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/mixed'], { policy: restrictedPolicy })
+    ).resolves.toEqual(['vendor/mixed']);
+  });
+
+  it('denies a model when request provider.only or ignore leaves no non-training provider', async () => {
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'vendor/mixed': { nonTraining: ['fireworks'] },
+      })
+    );
+
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/mixed'], {
+        requestProvider: { only: ['novita'] },
+      })
+    ).resolves.toEqual(['vendor/mixed']);
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/mixed'], {
+        requestProvider: { ignore: ['fireworks'] },
+      })
+    ).resolves.toEqual(['vendor/mixed']);
+    // Endpoint-specific ignore leaves the provider's other endpoints eligible.
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/mixed'], {
+        requestProvider: { ignore: ['fireworks/turbo'] },
+      })
+    ).resolves.toEqual([]);
+  });
+
+  it('denies a model when byok_only_providers removes the only non-training provider on Kilo routes', async () => {
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'openai/gpt-5': { nonTraining: ['amazon-bedrock'] },
+      })
+    );
+    const orgPolicy = policy({
+      memberGrant: { mode: 'organization_baseline' },
+    });
+
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['openai/gpt-5'], { policy: orgPolicy })
+    ).resolves.toEqual(['openai/gpt-5']);
+  });
 });
 
 describe('deniedAutoRoutingModelIdsForMember', () => {
   const member = { userId: 'user-1', organizationId: '22222222-2222-4222-8222-222222222222' };
+
+  beforeEach(() => {
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(new Map());
+    jest.mocked(getConfiguredUnavailableModelIdSet).mockResolvedValue(new Set());
+  });
 
   it('applies the organization deny list to a baseline grant', async () => {
     jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(
@@ -596,9 +713,11 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
     jest
       .mocked(resolveOrganizationMemberModelPolicy)
       .mockResolvedValue(policy({ dataCollection: 'deny' }));
-    jest
-      .mocked(getDataCollectionRequiredModelIds)
-      .mockResolvedValue(new Set(['meta/muse-spark-1.3-contributor']));
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'meta/muse-spark-1.3-contributor': { nonTraining: [] },
+      })
+    );
     await expect(
       deniedAutoRoutingModelIdsForMember({
         ...member,
@@ -615,14 +734,27 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
     jest
       .mocked(resolveOrganizationMemberModelPolicy)
       .mockResolvedValue(policy({ dataCollection: 'allow' }));
-    jest.mocked(getDataCollectionRequiredModelIds).mockClear();
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockClear();
     await expect(
       deniedAutoRoutingModelIdsForMember({
         ...member,
         modelIds: ['meta/muse-spark-1.3-contributor', 'provider/free-model:free'],
       })
     ).resolves.toEqual([]);
-    expect(getDataCollectionRequiredModelIds).not.toHaveBeenCalled();
+    expect(getModelPrivacyProviderSlugsIndex).not.toHaveBeenCalled();
+  });
+
+  it('denies operator-configured unavailable models', async () => {
+    jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(policy());
+    jest
+      .mocked(getConfiguredUnavailableModelIdSet)
+      .mockResolvedValue(new Set(['inception/mercury-3']));
+    await expect(
+      deniedAutoRoutingModelIdsForMember({
+        ...member,
+        modelIds: ['inception/mercury-3', 'anthropic/claude'],
+      })
+    ).resolves.toEqual(['inception/mercury-3']);
   });
 });
 
@@ -688,6 +820,22 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
     expect(lastRouting().caller).toEqual({
       userId: member.userId,
       organizationId: member.organizationId,
+    });
+  });
+
+  it('forwards organization bot identity to gateway settings checks', async () => {
+    const member = await setUp({ settings: { data_region: 'eu' } });
+    jest.mocked(resolveOrganizationDefaultModelPolicy).mockResolvedValue(policy());
+
+    await deniedAutoRoutingModelIdsForMember({ ...member, organizationBot: true, modelIds });
+
+    expect(resolveOrganizationDefaultModelPolicy).toHaveBeenCalledWith({
+      organizationId: member.organizationId,
+    });
+    expect(lastRouting().caller).toEqual({
+      userId: member.userId,
+      organizationId: member.organizationId,
+      botId: ORGANIZATION_BOT_ID,
     });
   });
 

@@ -212,6 +212,7 @@ export const publicDecideHandler = publicHandler(async c => {
             userId: caller.userId,
             organizationId: caller.organizationId,
             modelIds: gatewayModelIds,
+            ...(caller.organizationBot ? { organizationBot: true } : {}),
           },
           requestContext(c)
         );

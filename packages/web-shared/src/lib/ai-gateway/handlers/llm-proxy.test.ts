@@ -312,6 +312,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
     string,
     unknown
   >),
+  getConfiguredUnavailableModelIdSet: jest.fn(async () => new Set()),
+  isConfiguredUnavailableModel: jest.fn(async () => false),
   isUnavailableModel: jest.fn(async (modelId: string) =>
     [
       'google/gemma-4-26b-a4b-it:free',
@@ -7790,6 +7792,27 @@ describe('auto routing with organization gateway settings', () => {
 
     await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
+    expect(allowed).toBe(false);
+    expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+  });
+
+  it('skips an Auto Free candidate that requires data collection when data_collection is deny', async () => {
+    regionEnabled();
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 10,
+      plan: 'enterprise',
+      settings: { data_region: 'eu', data_collection: 'deny' },
+    });
+    mockedDataCollectionRequiredAutoRoutingCandidates.mockResolvedValue([`${inRegionModel}:free`]);
+    let allowed: boolean | undefined;
+    mockedApplyResolvedAutoModel.mockImplementation(async params => {
+      allowed = await params.isAutoFreeCandidateAllowed?.(`${inRegionModel}:free`);
+      return { kind: 'no_free_models_available' };
+    });
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+    expect(response.status).toBe(503);
     expect(allowed).toBe(false);
     expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
   });

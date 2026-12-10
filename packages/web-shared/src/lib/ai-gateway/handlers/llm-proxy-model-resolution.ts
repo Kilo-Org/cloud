@@ -44,7 +44,12 @@ import {
   dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
   policyNeedsCandidateEvaluation,
+  type PrivacyCandidateOptions,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import {
+  getConfiguredUnavailableModelIdSet,
+  isConfiguredUnavailableModel,
+} from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import {
   gatewaySettingsIneligibleCandidates,
@@ -230,7 +235,7 @@ async function resolveGatewaySettingsRouting(
 async function autoRoutingDenials(
   ctx: ModelResolutionContext,
   fromPolicy: (policy: EffectiveOrganizationModelPolicy) => Promise<string[]>,
-  fromPrivacy: (options: { zdr: boolean }) => Promise<string[]>,
+  fromPrivacy: (options: PrivacyCandidateOptions) => Promise<string[]>,
   fromGatewaySettings: {
     routing: () => Promise<GatewaySettingsRouting | null>;
     candidateIds: () => Promise<ReadonlyArray<string>>;
@@ -242,14 +247,27 @@ async function autoRoutingDenials(
     return gatewaySettingsIneligibleCandidates(routing, await fromGatewaySettings.candidateIds());
   };
   const groupPolicy = await ctx.organizationGroupPolicyPromise;
-  const [deniedFromPolicy, deniedFromPrivacy, deniedFromGatewaySettings] = await Promise.all([
-    groupPolicy ? fromPolicy(groupPolicy) : [],
-    isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy)
-      ? fromPrivacy({ zdr: ctx.effectivePrivacy.zdr === true })
-      : [],
-    gatewaySettingsDenials(),
-  ]);
-  return [...new Set([...deniedFromPolicy, ...deniedFromPrivacy, ...deniedFromGatewaySettings])];
+  const [deniedFromPolicy, deniedFromPrivacy, deniedFromGatewaySettings, configuredUnavailable] =
+    await Promise.all([
+      groupPolicy ? fromPolicy(groupPolicy) : [],
+      isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy)
+        ? fromPrivacy({
+            zdr: ctx.effectivePrivacy.zdr === true,
+            policy: groupPolicy,
+            requestProvider: ctx.request.body.provider,
+          })
+        : [],
+      gatewaySettingsDenials(),
+      getConfiguredUnavailableModelIdSet(),
+    ]);
+  return [
+    ...new Set([
+      ...deniedFromPolicy,
+      ...deniedFromPrivacy,
+      ...deniedFromGatewaySettings,
+      ...configuredUnavailable,
+    ]),
+  ];
 }
 
 function decisionRequest(ctx: ModelResolutionContext, caller: RoutingCaller) {
@@ -472,6 +490,19 @@ async function resolveAutoModelId(
           getGatewaySettingsRouting(),
         ]);
         if (policy && !(await getEffectiveModelDecision(policy, modelId)).allowed) return false;
+        if (await isConfiguredUnavailableModel(modelId)) return false;
+        if (
+          isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy) &&
+          (
+            await dataCollectionRequiredAutoRoutingCandidates([modelId], {
+              zdr: ctx.effectivePrivacy.zdr === true,
+              policy,
+              requestProvider: ctx.request.body.provider,
+            })
+          ).length > 0
+        ) {
+          return false;
+        }
         // Free models are served on Kilo's own accounts, so BYOK keys are not considered.
         return (
           !routing ||

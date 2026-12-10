@@ -52,7 +52,13 @@ function baseProxy(request: NextRequestWithAuth) {
     response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
   }
 
-  const normalizedPath = request.nextUrl.pathname.replace(/\/+$/, '') || '/';
+  let decodedPath = request.nextUrl.pathname;
+  try {
+    decodedPath = decodeURIComponent(decodedPath);
+  } catch {
+    // Keep the raw pathname when percent-encoding is malformed.
+  }
+  const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
   const skipGenericCsp =
     UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath] ||
     ((request.method === 'GET' || isBrowserDocumentPost(request)) &&

@@ -449,8 +449,6 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_NATIVE_EMAIL_START_PATH ||
     pathname === UTS_PASSKEY_OPTIONS_PATH ||
     pathname === UTS_PASSKEY_VERIFY_PATH ||
-    pathname === '/signin/passkey/step-up/options' ||
-    pathname === '/signin/passkey/step-up/verify' ||
     pathname === UTS_SECRET_CRUD_CONFIRM_START_PATH ||
     pathname === UTS_SECRET_CRUD_CONFIRM_FINISH_PATH ||
     pathname.startsWith('/.well-known/') ||

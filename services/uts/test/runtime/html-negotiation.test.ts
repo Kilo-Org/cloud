@@ -411,8 +411,6 @@ describe('review findings round 2', () => {
       '/signin/native/email/start',
       '/signin/passkey/options',
       '/signin/passkey/verify',
-      '/signin/passkey/step-up/options',
-      '/signin/passkey/step-up/verify',
       '/confirm/secret-crud/start',
       '/confirm/secret-crud/finish',
       '/token',

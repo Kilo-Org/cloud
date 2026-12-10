@@ -82,6 +82,7 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/callback/google',
     '/api/auth/callback/google/',
     '/api/auth/callback',
+    '/api/auth/%63allback/google',
   ])('skips the generic CSP on %s', async pathname => {
     const response = await run(pathname);
     expect(response?.headers.get('content-security-policy')).toBeNull();

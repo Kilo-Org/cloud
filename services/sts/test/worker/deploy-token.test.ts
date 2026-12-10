@@ -263,6 +263,8 @@ type FakeCloudflare = {
   /** Each zone's Workers routes, as `GET /zones/<zone>/workers/routes` lists them (none: empty). */
   routes: Map<string, FakeRoute[]>;
   setCreateStatus: (status: number) => void;
+  /** Queues custom responses for the next `POST /tokens` calls before falling back to `createStatus`. */
+  queueCreateResponse: (...responses: (() => Response)[]) => void;
   setDeleteStatus: (status: number) => void;
   /** Answers a delete of these token ids with this status (no `Retry-After`), before any other. */
   deleteStatusFor: Map<string, number>;
@@ -295,6 +297,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
   const reads: URL[] = [];
   const loginBodies: unknown[] = [];
   let createStatus = 200;
+  const queuedCreateResponses: (() => Response)[] = [];
   let deleteStatus = 200;
   let listStatus = 200;
   let scriptsStatus = 200;
@@ -351,6 +354,8 @@ function installFakes(github: TestProvider): FakeCloudflare {
     }
     const tokensPath = `/accounts/${ACCOUNT_ID}/tokens`;
     if (method === 'POST' && path === tokensPath) {
+      const queued = queuedCreateResponses.shift();
+      if (queued !== undefined) return queued();
       if (createStatus !== 200) {
         const headers: Record<string, string> = createStatus === 429 ? { 'retry-after': '90' } : {};
         return new Response('refused', { status: createStatus, headers });
@@ -462,6 +467,9 @@ function installFakes(github: TestProvider): FakeCloudflare {
     routes,
     setCreateStatus: status => {
       createStatus = status;
+    },
+    queueCreateResponse: (...responses) => {
+      queuedCreateResponses.push(...responses);
     },
     setDeleteStatus: status => {
       deleteStatus = status;
@@ -1886,12 +1894,13 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(1);
   });
 
-  it('audits a creation whose outcome is unknown and brings the sweep forward', async () => {
+  it('audits a creation whose outcome is unknown, retries a 5xx once, and brings the sweep forward', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     cloudflare.setCreateStatus(502);
     const before = Date.now();
     expect((await mint()).result).toMatchObject({ status: 'unavailable' });
+    expect(cloudflare.creates()).toHaveLength(2);
     const next = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
       state.storage.sql
         .exec<{ next_sweep_at: number }>('SELECT next_sweep_at FROM deploy_token_sweep')
@@ -1901,17 +1910,92 @@ describe('mint', () => {
     const events = await tokenEvents();
     expect(events.map(event => [event.type, event.data.attributes.outcome])).toEqual([
       ['ai.kilo.sts.deploy_token.mint_failed', 'unknown'],
+      ['ai.kilo.sts.deploy_token.mint_failed', 'unknown'],
     ]);
     expect(events[0].data.attributes.slot).toEqual(expect.any(Number));
-    const row = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+    expect(events[1].data.attributes.slot).not.toBe(events[0].data.attributes.slot);
+    const rows = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
       state.storage.sql
-        .exec<{ outcome_unknown: number }>('SELECT outcome_unknown FROM deploy_token')
-        .one()
+        .exec<{ outcome_unknown: number }>('SELECT outcome_unknown FROM deploy_token ORDER BY slot')
+        .toArray()
     );
-    // It counts against the account share until such a token would have been swept.
-    expect(row.outcome_unknown).toBe(1);
+    // Both failed attempts count against the account share until such tokens would have been swept.
+    expect(rows.map(row => row.outcome_unknown)).toEqual([1, 1]);
     expect(events[0].data.attributes).not.toHaveProperty('httpStatus');
     expect(JSON.stringify(events)).not.toContain('cfat_');
+  });
+
+  it('retries a transient Cloudflare 500 in a fresh slot while preserving the first slot for sweep and audit', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.queueCreateResponse(() => new Response('upstream error', { status: 500 }));
+    const before = Date.now();
+    const minted = await mint();
+    expect(minted.status).toBe(200);
+    const token = issued(minted.result);
+    expect(cloudflare.creates()).toHaveLength(2);
+
+    const next = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ next_sweep_at: number }>('SELECT next_sweep_at FROM deploy_token_sweep')
+        .one()
+    );
+    expect(next.next_sweep_at).toBeLessThan(before + 2 * 3600_000);
+
+    const rows = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ slot: number; state: string; outcome_unknown: number; token_id: string | null }>(
+          'SELECT slot, state, outcome_unknown, token_id FROM deploy_token ORDER BY slot'
+        )
+        .toArray()
+    );
+    expect(rows).toEqual([
+      { slot: expect.any(Number), state: 'failed', outcome_unknown: 1, token_id: null },
+      { slot: expect.any(Number), state: 'active', outcome_unknown: 0, token_id: token.tokenId },
+    ]);
+    expect(rows[1].slot).not.toBe(rows[0].slot);
+
+    const events = await tokenEvents();
+    expect(events.map(event => [event.type, event.data.attributes.outcome ?? null])).toEqual([
+      ['ai.kilo.sts.deploy_token.mint_failed', 'unknown'],
+      ['ai.kilo.sts.deploy_token.minted', null],
+    ]);
+  });
+
+  it('does not retry a non-5xx unknown creation outcome such as an unreadable 200 body', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.queueCreateResponse(() => Response.json({ success: true, result: {} }));
+    expect((await mint()).result).toMatchObject({ status: 'unavailable' });
+    expect(cloudflare.creates()).toHaveLength(1);
+  });
+
+  it('does not exceed workload rate limits when retrying a Cloudflare 500', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // ci-deploy-bouncer allows maxActive: 2 and maxPerHour: 4. Spend 3 slots cleanly first.
+    for (let i = 0; i < 3; i += 1) {
+      const ok = issued((await mint()).result);
+      expect((await revoke(ok.tokenId)).status).toBe(200);
+    }
+    // The 4th slot hits a Cloudflare 500: no 5th slot may be allocated inside the hour.
+    cloudflare.queueCreateResponse(() => new Response('upstream error', { status: 500 }));
+    const fourth = await mint();
+    expect(fourth.status).toBe(503);
+    expect(fourth.result).toMatchObject({ status: 'unavailable' });
+    expect(cloudflare.creates()).toHaveLength(4);
+  });
+
+  it('does not retry a Cloudflare 503 when Retry-After exceeds remaining mint budget', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.queueCreateResponse(
+      () => new Response('overloaded', { status: 503, headers: { 'retry-after': '45' } })
+    );
+    const res = await mint();
+    expect(res.status).toBe(503);
+    expect(res.result).toMatchObject({ status: 'unavailable', retryAfterSeconds: 45 });
+    expect(cloudflare.creates()).toHaveLength(1);
   });
 });
 

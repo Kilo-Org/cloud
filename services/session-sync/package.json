@@ -37,6 +37,6 @@
     "typescript": "catalog:",
     "vitest": "catalog:vitest5",
     "wrangler": "catalog:",
-    "ws": "8.23.0"
+    "ws": "8.23.2"
   }
 }

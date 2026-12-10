@@ -3270,6 +3270,13 @@
       "when": 1796936193461,
       "tag": "0466_drop_cache_discount",
       "breakpoints": true
+    },
+    {
+      "idx": 467,
+      "version": "7",
+      "when": 1796941492863,
+      "tag": "0467_internal_read_proxy_permissions_and_revocations",
+      "breakpoints": true
     }
   ]
 }

@@ -58,6 +58,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     }),
 
   mintToken: internalReadProxyProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['internal_read_proxy.token.minted'] } })
     .input(
       z.object({
         service: ServiceSchema.default('db'),
@@ -117,6 +118,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     }),
 
   revokeToken: internalReadProxyProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['internal_read_proxy.token.revoked'] } })
     .input(
       z.object({
         tokenId: InternalReadProxyTokenIdSchema,
@@ -149,6 +151,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     }),
 
   revokeAllForUser: superadminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['internal_read_proxy.subject.revoked'] } })
     .input(
       z.object({
         targetUserId: z.string().min(1).max(256),

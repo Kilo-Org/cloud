@@ -52,7 +52,9 @@ export function formatCsv(columns, rows) {
 export function formatTable(columns, rows) {
   const names = columns.map(c => c.name);
   const strRows = rows.map(r =>
-    r.map(v => (v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v)))
+    r.map(v =>
+      v === null || v === undefined ? 'NULL' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+    )
   );
   const widths = names.map((name, i) =>
     Math.min(64, Math.max(name.length, ...strRows.map(r => (r[i] ?? '').length)))

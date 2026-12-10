@@ -4,9 +4,9 @@ import {
 } from '@kilocode/sts-contracts';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { eq } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
+import { evaluateInternalReadProxyEligibility } from '@/lib/admin/admin-permissions';
 import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -45,20 +45,5 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     },
   });
 
-  if (!user) {
-    return jsonResponse({ status: 'denied', reason: 'not_found' });
-  }
-  if (isBlockedAccount(user)) {
-    return jsonResponse({ status: 'denied', reason: 'blocked' });
-  }
-  if (!user.is_admin) {
-    return jsonResponse({ status: 'denied', reason: 'not_admin' });
-  }
-  if (!user.can_use_internal_read_proxy) {
-    return jsonResponse({ status: 'denied', reason: 'permission_missing' });
-  }
-  return jsonResponse({
-    status: 'eligible',
-    permissionGeneration: user.internal_read_proxy_generation,
-  });
+  return jsonResponse(evaluateInternalReadProxyEligibility(user ?? null));
 }

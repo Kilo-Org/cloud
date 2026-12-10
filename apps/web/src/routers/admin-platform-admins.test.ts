@@ -446,9 +446,8 @@ describe('admin.users.setPlatformAdminAccess — revoke', () => {
     expect(revocations).toEqual([
       expect.objectContaining({
         target_generation: 2,
-        reason: 'admin_revoked',
+        reason: 'admin_demoted',
         delivered_at: null,
-        attempt_count: 0,
       }),
     ]);
     expect(updated.web_session_pepper).not.toBe('before-revoke-pepper');

@@ -304,10 +304,7 @@ export default function AdminReadProxyPage() {
             </div>
             <div className="space-y-1.5">
               <Label>Expiry</Label>
-              <Select
-                value={String(ttlDays)}
-                onValueChange={v => setTtlDays(Number(v) as TtlDays)}
-              >
+              <Select value={String(ttlDays)} onValueChange={v => setTtlDays(Number(v) as TtlDays)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>

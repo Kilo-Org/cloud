@@ -2507,6 +2507,7 @@ export const adminRouter = createTRPCRouter({
               });
             }
 
+            let revokedReadProxy = false;
             if (!input.isAdmin) {
               await revokeOpenSupportGrants(tx, {
                 actorKiloUserId: target.id,
@@ -2514,6 +2515,7 @@ export const adminRouter = createTRPCRouter({
                 performedByKiloUserId: actor.id,
               });
               await revokeInternalReadProxyAccess(tx, target.id, 'admin_demoted');
+              revokedReadProxy = true;
             }
             // The session pepper and API pepper rotated above, so every step-up
             // proof bound to the old credentials is no longer usable.
@@ -2543,6 +2545,7 @@ export const adminRouter = createTRPCRouter({
               retryWithMembershipLock: false as const,
               result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
               previous: adminRoleSnapshot(target),
+              revokedReadProxy,
             };
           });
 
@@ -2556,7 +2559,7 @@ export const adminRouter = createTRPCRouter({
             message: 'Failed to serialize superadmin revocation',
           });
         }
-        if (attempt.result.changed && !input.isAdmin) {
+        if (attempt.result.changed && 'revokedReadProxy' in attempt && attempt.revokedReadProxy) {
           void drainPendingReadProxyRevocations(20).catch(() => undefined);
         }
 
@@ -2734,7 +2737,10 @@ export const adminRouter = createTRPCRouter({
             audit: { notes, changes, previous: adminRoleSnapshot(target) },
           };
         });
-        if (outcome.result.changed && outcome.audit?.changes.can_use_internal_read_proxy === false) {
+        if (
+          outcome.result.changed &&
+          outcome.audit?.changes.can_use_internal_read_proxy === false
+        ) {
           void drainPendingReadProxyRevocations(20).catch(() => undefined);
         }
 

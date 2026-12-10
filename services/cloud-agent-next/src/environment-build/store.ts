@@ -129,6 +129,11 @@ export class BuildStore {
       .run();
   }
 
+  /** Receipts older than the reconciliation window resolve no retry. */
+  pruneRequestReceipts(before: number): void {
+    this.db.delete(buildRequests).where(lt(buildRequests.created_at, before)).run();
+  }
+
   latestTerminal(): BuildRow | null {
     return (
       this.db

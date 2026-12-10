@@ -146,12 +146,14 @@ export const profileHandlers = {
       activeForMs: 2 * 60_000,
     });
     if (claim.kind === 'replay') {
-      return replayResponse(
-        claim,
-        claim.status === 201 && claim.resourceId !== null
-          ? `/v1/profiles/${claim.resourceId}`
-          : undefined
-      );
+      if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
+      // A create replay must not advertise a resource that was deleted in between.
+      const existing = await getProfile(configDb(c.env), claim.resourceId, owner).catch(error => {
+        if (isTrpcNotFound(error)) return null;
+        throw error;
+      });
+      if (existing == null) throw notFound('No such profile');
+      return replayResponse(claim, `/v1/profiles/${claim.resourceId}`);
     }
     try {
       const database = configDb(c.env);

@@ -77,11 +77,13 @@ export const environmentBuildHandlers = {
         environmentId: id,
         requestId: claim.resourceId,
       });
-      if (recovered !== null) {
-        const body = { status: 'accepted' as const, buildId: recovered, created: false };
-        await claim.complete({ status: 202, body, resourceId: recovered });
+      // An accepted request whose build was pruned answers 404; fresh admission must not run.
+      if (recovered.kind === 'pruned') throw notFound('No such build');
+      if (recovered.kind === 'accepted') {
+        const body = { status: 'accepted' as const, buildId: recovered.buildId, created: false };
+        await claim.complete({ status: 202, body, resourceId: recovered.buildId });
         return json(body, 202, {
-          location: `/v1/environments/${id}/builds/${recovered}`,
+          location: `/v1/environments/${id}/builds/${recovered.buildId}`,
         });
       }
       await assertBillableBalance(c.env, auth.token, auth.principal.orgId);

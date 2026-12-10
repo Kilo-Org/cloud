@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
+import { recordEnvironmentSecretRead } from '../../environment-secret-reads.js';
 import {
   ENVIRONMENT_SETUP_LIMITS,
   getBuiltinAgentSettings,
@@ -146,7 +147,8 @@ async function resolveEnvironment(
   const repository = launchRepositoryIdentity(input.repository);
   if (!repository) return null;
 
-  const resolution = await loadEnvironmentForSession(db ?? getPgDb(ctx.env), {
+  const database = db ?? getPgDb(ctx.env);
+  const resolution = await loadEnvironmentForSession(database, {
     owner: environmentOwnerForSession(ctx, input),
     repository,
     ...(binding
@@ -159,8 +161,18 @@ async function resolveEnvironment(
         : {}),
   });
   switch (resolution.status) {
-    case 'match':
+    case 'match': {
+      const networkSecrets = Object.values(resolution.environment.layer.networkSecrets ?? {});
+      if (networkSecrets.some(secret => 'aws' in secret)) {
+        // A cleanup that runs before this start registers must keep the SSM parameters it
+        // already read; the marker is consulted after the environment row is deleted.
+        await recordEnvironmentSecretRead(
+          database,
+          resolution.environment.reference.environmentId
+        ).catch(() => undefined);
+      }
       return resolution.environment;
+    }
     case 'none':
       return null;
     case 'requested-not-found':

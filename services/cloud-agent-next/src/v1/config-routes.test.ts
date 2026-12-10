@@ -421,6 +421,7 @@ describe('/v1/profiles', () => {
 
 describe('idempotent configuration creates', () => {
   it('replays a created environment with its Location', async () => {
+    profile.getEnvironment.mockResolvedValue(environmentResponse);
     claimIdempotency.mockResolvedValue({
       kind: 'replay',
       status: 201,
@@ -471,6 +472,7 @@ describe('idempotent configuration creates', () => {
 
   it('replays a created profile with its Location', async () => {
     access.mockResolvedValue('manage');
+    profile.getProfile.mockResolvedValue(profileResponse);
     claimIdempotency.mockResolvedValue({
       kind: 'replay',
       status: 201,
@@ -491,6 +493,58 @@ describe('idempotent configuration creates', () => {
     );
     expect(response.status).toBe(201);
     expect(response.headers.get('location')).toBe(`/v1/profiles/${profileResponse.id}`);
+    expect(profile.createProfileWithContent).not.toHaveBeenCalled();
+  });
+
+  it('answers a create replay after deletion with 404', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'replay',
+      status: 201,
+      body: { id: environmentResponse.id },
+      resourceId: environmentResponse.id,
+    });
+    profile.getEnvironment.mockResolvedValue(undefined);
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](
+        context(
+          'https://x.test/v1/environments',
+          {},
+          personal,
+          createBody,
+          {},
+          {
+            'idempotency-key': 'k1',
+          }
+        )
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(profile.createEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('answers a profile create replay after deletion with 404', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'replay',
+      status: 201,
+      body: { id: profileResponse.id },
+      resourceId: profileResponse.id,
+    });
+    profile.getProfile.mockResolvedValue(undefined);
+    const error = await failure(
+      profileHandlers['POST /v1/profiles'](
+        context(
+          'https://x.test/v1/profiles',
+          {},
+          personal,
+          { name: 'default' },
+          {},
+          {
+            'idempotency-key': 'k1',
+          }
+        )
+      )
+    );
+    expect(error.status).toBe(404);
     expect(profile.createProfileWithContent).not.toHaveBeenCalled();
   });
 

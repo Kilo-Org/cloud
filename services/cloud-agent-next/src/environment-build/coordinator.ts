@@ -125,7 +125,7 @@ export type CoordinatorDeps = {
   sandboxV1Admission?(input: {
     build: BuildRow;
     target: EnvironmentBuildTarget;
-  }): Promise<{ ok: true } | { ok: false; reason: string }>;
+  }): Promise<{ ok: true } | { ok: false; reason: string; retryable: boolean }>;
   /** The builder's control base URL for `buildId`, or null when the Worker URL is unknown. */
   runnerUrl(environmentId: string, buildId: string): string | null;
   /** The signed runner credential bound to this build and allocation. */
@@ -217,6 +217,15 @@ export type SnapshotResolution = {
 const ACTIVE_RUNNER_STATES: readonly BuildState[] = ['preparing'];
 const CAPTURE_POLL_MS = 15_000;
 const LEASE_RENEW_INTERVAL_MS = 60_000;
+/** Retry a `/v1` entitlement lookup that was unavailable; the build deadline bounds the wait. */
+const V1_ADMISSION_RETRY_MS = 30_000;
+/** A `/v1` build request id resolves to its build for the same window as the idempotency ledger. */
+const BUILD_REQUEST_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+
+type V1Check =
+  | { kind: 'allowed' }
+  | { kind: 'denied'; reason: string }
+  | { kind: 'unavailable'; reason: string };
 
 export class EnvironmentBuildCoordinator {
   private lastLeaseRenewalAt = 0;
@@ -245,6 +254,7 @@ export class EnvironmentBuildCoordinator {
   }): Promise<EnvironmentBuildRequestResult> {
     const { store } = this.deps;
     store.bindEnvironment(this.environmentId);
+    store.pruneRequestReceipts(this.deps.now() - BUILD_REQUEST_RECEIPT_TTL_MS);
     if (this.deps.unsupportedReason(request.owner) !== null) {
       return { status: 'rejected', reason: 'unsupported_provider' };
     }
@@ -266,8 +276,11 @@ export class EnvironmentBuildCoordinator {
         return { status: 'conflict', reason: 'cleanup_pending', buildId: active.id };
       }
       if (active.revision === request.expectedRevision) {
-        // Remember the coalesced request so its own retry after this build ends resolves here.
-        store.insertRequestReceipt(request.requestId, active.id, this.deps.now());
+        // Remember a coalesced `/v1` request so its own retry after this build ends resolves
+        // here. Legacy and automatic requests have no reconciliation window.
+        if (request.admission === 'sandbox_v1') {
+          store.insertRequestReceipt(request.requestId, active.id, this.deps.now());
+        }
         return { status: 'accepted', buildId: active.id, created: false };
       }
       return { status: 'conflict', reason: 'build_in_progress', buildId: active.id };
@@ -323,7 +336,9 @@ export class EnvironmentBuildCoordinator {
       // Another request admitted a build between the read and the insert.
       const raced = store.activeBuild();
       if (raced !== null && raced.revision === request.expectedRevision) {
-        store.insertRequestReceipt(request.requestId, raced.id, this.deps.now());
+        if (request.admission === 'sandbox_v1') {
+          store.insertRequestReceipt(request.requestId, raced.id, this.deps.now());
+        }
         return { status: 'accepted', buildId: raced.id, created: false };
       }
       return { status: 'conflict', reason: 'build_in_progress', buildId: raced?.id ?? null };
@@ -331,31 +346,49 @@ export class EnvironmentBuildCoordinator {
     return { status: 'accepted', buildId, created: true };
   }
 
-  /** The build an accepted request id resolved to, or null when it has no live record. */
-  acceptedBuild(requestId: string): string | null {
+  /**
+   * The build an accepted request id resolved to. `pruned` is distinct from `none`: the request
+   * was accepted, but history pruning removed its build, so a retry answers 404 instead of
+   * starting a fresh balance and target admission.
+   */
+  acceptedBuild(
+    requestId: string
+  ): { kind: 'none' } | { kind: 'accepted'; buildId: string } | { kind: 'pruned' } {
     const receipt = this.deps.store.requestReceipt(requestId);
-    if (receipt === null) return null;
-    return this.deps.store.build(receipt.build_id)?.id ?? null;
+    if (receipt === null) return { kind: 'none' };
+    const build = this.deps.store.build(receipt.build_id);
+    return build === null ? { kind: 'pruned' } : { kind: 'accepted', buildId: build.id };
   }
 
   /**
-   * The `/v1` entitlement of a build that asked for it, rechecked while the build runs. A
-   * legacy build carries no admission and is never rechecked here.
+   * The live `/v1` entitlement of a build that asked for it, rechecked while the build runs.
+   * A legacy build carries no admission and is never rechecked here.
    */
-  private async v1Refusal(build: BuildRow): Promise<string | null> {
-    if (build.admission !== 'sandbox_v1' || this.deps.sandboxV1Admission === undefined) return null;
+  private async v1Check(build: BuildRow): Promise<V1Check> {
+    if (build.admission !== 'sandbox_v1' || this.deps.sandboxV1Admission === undefined) {
+      return { kind: 'allowed' };
+    }
     const target = this.targetOf(build, parseBuildInput(build));
     const result = await this.deps.sandboxV1Admission({ build, target });
-    return result.ok ? null : result.reason;
+    if (result.ok) return { kind: 'allowed' };
+    return result.retryable
+      ? { kind: 'unavailable', reason: result.reason }
+      : { kind: 'denied', reason: result.reason };
   }
 
-  /** Stop a `/v1` build whose live entitlement no longer holds; returns true when it stopped. */
-  private async recheckV1AndStop(build: BuildRow): Promise<boolean> {
-    const reason = await this.v1Refusal(build);
-    if (reason === null) return false;
-    this.beginStopping(build.id, [build.state], 'failed', { reason });
-    await this.deps.armAlarm(this.deps.now());
-    return true;
+  /**
+   * A confirmed denial stops the build; an unavailable lookup keeps it alive and retries before
+   * the deadline. Returns the check so each caller can skip its launch or renewal.
+   */
+  private async recheckV1(build: BuildRow): Promise<V1Check> {
+    const check = await this.v1Check(build);
+    if (check.kind === 'denied') {
+      this.beginStopping(build.id, [build.state], 'failed', { reason: check.reason });
+      await this.deps.armAlarm(this.deps.now());
+    } else if (check.kind === 'unavailable') {
+      await this.deps.armAlarm(this.deps.now() + V1_ADMISSION_RETRY_MS);
+    }
+    return check;
   }
 
   /**
@@ -401,7 +434,9 @@ export class EnvironmentBuildCoordinator {
         created_at: now,
         deadline_at: now + BUILD_DEADLINE_MS,
       });
-      this.deps.store.insertRequestReceipt(requestId, buildId, now);
+      if (admission === 'sandbox_v1') {
+        this.deps.store.insertRequestReceipt(requestId, buildId, now);
+      }
       if (trigger === 'session') {
         this.deps.store.recordAutoAdmitted(input.reference.configurationRevision, now);
       }
@@ -833,11 +868,14 @@ export class EnvironmentBuildCoordinator {
     });
     if (now - this.lastLeaseRenewalAt >= LEASE_RENEW_INTERVAL_MS) {
       this.lastLeaseRenewalAt = now;
-      if (await this.recheckV1AndStop(build)) return { action: 'cancel' };
-      await this.deps.provider
-        .bind(this.allocationOf(build))
-        .renewLease()
-        .catch(() => undefined);
+      const check = await this.recheckV1(build);
+      if (check.kind === 'denied') return { action: 'cancel' };
+      if (check.kind === 'allowed') {
+        await this.deps.provider
+          .bind(this.allocationOf(build))
+          .renewLease()
+          .catch(() => undefined);
+      }
     }
     return { action: 'continue' };
   }
@@ -1090,8 +1128,9 @@ export class EnvironmentBuildCoordinator {
     }
     const input = parseBuildInput(build);
     // A queued `/v1` build can lose its entitlement (a paid-to-shadow downgrade, a removed
-    // BYOC connection) after admission; it must not start compute the API would now refuse.
-    if (await this.recheckV1AndStop(build)) return;
+    // BYOC enrollment) after admission; it must not start compute the API would now refuse.
+    // An unavailable lookup retries on the alarm instead of starting or stopping.
+    if ((await this.recheckV1(build)).kind !== 'allowed') return;
     try {
       await provider.admitBilling(
         this.deps.billingInput({
@@ -1188,7 +1227,8 @@ export class EnvironmentBuildCoordinator {
     }
     if (now - this.lastLeaseRenewalAt >= LEASE_RENEW_INTERVAL_MS) {
       this.lastLeaseRenewalAt = now;
-      if (await this.recheckV1AndStop(build)) return;
+      const check = await this.recheckV1(build);
+      if (check.kind !== 'allowed') return;
       await this.deps.provider
         .bind(this.allocationOf(build))
         .renewLease()
@@ -1207,8 +1247,9 @@ export class EnvironmentBuildCoordinator {
       return;
     }
     const provider = this.deps.provider.bind(this.allocationOf(build));
-    if (await this.recheckV1AndStop(build)) return;
-    await provider.renewLease().catch(() => undefined);
+    const check = await this.recheckV1(build);
+    if (check.kind === 'denied') return;
+    if (check.kind === 'allowed') await provider.renewLease().catch(() => undefined);
     let result;
     try {
       result = await provider.capture(build.capture_id, this.lifecycleOf(build.id));

@@ -410,12 +410,18 @@ export const environmentHandlers = {
       activeForMs: 2 * 60_000,
     });
     if (claim.kind === 'replay') {
-      return replayResponse(
-        claim,
-        claim.status === 201 && claim.resourceId !== null
-          ? `/v1/environments/${claim.resourceId}`
-          : undefined
-      );
+      if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
+      // A create replay must not advertise a resource that was deleted in between.
+      const existing = await getEnvironment(
+        configDb(c.env),
+        claim.resourceId,
+        environmentOwner(auth)
+      ).catch(error => {
+        if (isTrpcNotFound(error)) return null;
+        throw error;
+      });
+      if (existing == null) throw notFound('No such environment');
+      return replayResponse(claim, `/v1/environments/${claim.resourceId}`);
     }
     try {
       const database = configDb(c.env);

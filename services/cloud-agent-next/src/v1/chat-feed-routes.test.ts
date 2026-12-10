@@ -44,7 +44,7 @@ beforeEach(() => {
 
 describe('the chat feed cursor', () => {
   it('round-trips and refuses anything else', () => {
-    const cursor = { mutationCursor: 42, epoch: 'epoch-1' };
+    const cursor = { mutationCursor: 42, prunedThrough: 0, epoch: 'epoch-1' };
     expect(decodeChatCursor(encodeChatCursor(cursor))).toEqual(cursor);
     expect(decodeChatCursor('%%')).toBeNull();
     expect(decodeChatCursor(btoa('{"c":-1,"e":"x"}').replace(/=+$/, ''))).toBeNull();
@@ -68,7 +68,7 @@ describe('GET /v1/chats/:id/events', () => {
     stub.pollChatEvents.mockResolvedValue({
       type: 'page',
       items: [{ entityId: 'message/msg_1', type: 'kilocode', timestamp: 't', data: {} }],
-      cursor: { mutationCursor: 7, epoch: 'epoch-1' },
+      cursor: { mutationCursor: 7, prunedThrough: 0, epoch: 'epoch-1' },
       cursorExpired: false,
       hasMore: false,
       chatStatus: 'running',
@@ -79,7 +79,11 @@ describe('GET /v1/chats/:id/events', () => {
     const body = (await response.json()) as Record<string, unknown>;
     expect(stub.pollChatEvents).toHaveBeenCalledWith({ cursor: null, waitMs: 25_000, limit: 10 });
     expect(body).not.toHaveProperty('cursorExpired');
-    expect(decodeChatCursor(String(body.cursor))).toEqual({ mutationCursor: 7, epoch: 'epoch-1' });
+    expect(decodeChatCursor(String(body.cursor))).toEqual({
+      mutationCursor: 7,
+      prunedThrough: 0,
+      epoch: 'epoch-1',
+    });
     expect(body).toMatchObject({ hasMore: false, chatStatus: 'running' });
   });
 

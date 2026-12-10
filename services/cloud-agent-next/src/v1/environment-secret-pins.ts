@@ -2,6 +2,7 @@ import { and, eq, isNull, isNotNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { EnvironmentOwner } from '@kilocode/cloud-agent-profile';
+import { hasRecentEnvironmentSecretRead } from '../environment-secret-reads.js';
 import { hashToSandboxId } from '../sandbox-id.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
@@ -60,6 +61,19 @@ export async function collectEnvironmentSecretPins(
     // A supported standalone sandbox has no worktree row and is not reachable from here, so
     // its pins cannot be ruled out.
     logPinRefusal('standalone_session');
+    return { safe: false, parameters: [] };
+  }
+  let readInFlight: boolean;
+  try {
+    readInFlight = await hasRecentEnvironmentSecretRead(db, environmentId);
+  } catch {
+    logPinRefusal('secret_read_lookup_failed');
+    return { safe: false, parameters: [] };
+  }
+  if (readInFlight) {
+    // A start loaded this environment's secret reference before it registered; the cleanup
+    // must keep the parameters until that start has pinned them.
+    logPinRefusal('secret_read_in_flight');
     return { safe: false, parameters: [] };
   }
   const workspaceScope = and(

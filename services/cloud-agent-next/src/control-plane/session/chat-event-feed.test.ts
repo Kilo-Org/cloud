@@ -77,12 +77,12 @@ describe('resolveFeedStart', () => {
   });
 
   it('resumes after a current cursor', () => {
-    const cursor = { mutationCursor: 20, epoch: 'e1' };
+    const cursor = { mutationCursor: 20, prunedThrough: 0, epoch: 'e1' };
     expect(resolveFeedStart({ ...base, cursor })).toEqual({ after: 20, expired: false });
   });
 
   it('resumes a cursor below the watermark while its row is retained', () => {
-    const cursor = { mutationCursor: 9, epoch: 'e1' };
+    const cursor = { mutationCursor: 9, prunedThrough: 10, epoch: 'e1' };
     expect(resolveFeedStart({ ...base, cursor, hasCursor: value => value === 9 })).toEqual({
       after: 9,
       expired: false,
@@ -90,9 +90,9 @@ describe('resolveFeedStart', () => {
   });
 
   it.each([
-    ['another epoch', { mutationCursor: 20, epoch: 'e0' }],
-    ['a cursor ahead of the log', { mutationCursor: 51, epoch: 'e1' }],
-    ['a cursor behind pruned rows', { mutationCursor: 9, epoch: 'e1' }],
+    ['another epoch', { mutationCursor: 20, prunedThrough: 0, epoch: 'e0' }],
+    ['a cursor ahead of the log', { mutationCursor: 51, prunedThrough: 0, epoch: 'e1' }],
+    ['a cursor behind pruned rows', { mutationCursor: 9, prunedThrough: 0, epoch: 'e1' }],
   ])('expires %s', (_name, cursor) => {
     expect(resolveFeedStart({ ...base, cursor })).toEqual({ after: 0, expired: true });
   });
@@ -208,7 +208,10 @@ function fakeFeed() {
 
 const poll = (deps: ChatEventPollDeps, cursor: number | null, waitMs: number) =>
   pollChatEvents(deps, {
-    cursor: cursor === null ? null : { mutationCursor: cursor, epoch: 'epoch-1' },
+    cursor:
+      cursor === null
+        ? null
+        : { mutationCursor: cursor, prunedThrough: deps.prunedThrough(), epoch: 'epoch-1' },
     waitMs,
     limit: 100,
   });
@@ -240,7 +243,7 @@ describe('pollChatEvents', () => {
     const feed = fakeFeed();
     feed.store('a');
     const page = await pollChatEvents(feed.deps, {
-      cursor: { mutationCursor: 1, epoch: 'epoch-0' },
+      cursor: { mutationCursor: 1, prunedThrough: 0, epoch: 'epoch-0' },
       waitMs: 25_000,
       limit: 100,
     });
@@ -340,7 +343,7 @@ describe('pollChatEvents across pruned ranges', () => {
       cursorExpired: false,
     });
     const second = await pollChatEvents(feed.deps, {
-      cursor: { mutationCursor: 1, epoch: 'epoch-1' },
+      cursor: { mutationCursor: 1, prunedThrough: 1, epoch: 'epoch-1' },
       waitMs: 0,
       limit: 1,
     });
@@ -361,7 +364,7 @@ describe('pollChatEvents across pruned ranges', () => {
       cursorExpired: false,
     });
     const second = await pollChatEvents(feed.deps, {
-      cursor: { mutationCursor: 5, epoch: 'epoch-1' },
+      cursor: { mutationCursor: 5, prunedThrough: 5, epoch: 'epoch-1' },
       waitMs: 0,
       limit: 1,
     });

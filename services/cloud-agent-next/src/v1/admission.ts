@@ -18,7 +18,8 @@ import { containersBillingIdentity } from '../container-usage-context.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { SandboxProviderBinding } from '../sandbox-provider-binding.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
-import { byocOwnerFields, type ByocOwner } from '../byoc/owner.js';
+import { byocOwnerFields, enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
+import { enrolledByocVercelOwner } from '../byoc/vercel-owner.js';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import {
   ByocCredentialResolverError,
@@ -581,6 +582,41 @@ export async function assertBillableBalance(
     retryable: true,
     retryAfterSeconds: 2,
   });
+}
+
+/** Rechecking a running build's live entitlement: a denial, a retryable unknown, or allowed. */
+export type LiveBuildAdmission = { ok: true } | { ok: false; reason: string; retryable: boolean };
+
+/**
+ * The live builder gate. Initial target resolution already requires provider enrollment, but a
+ * saved BYOC connection can outlive the owner's enrollment, so launch and renewal check it
+ * again. A billing or connection lookup that cannot answer is retryable, never a denial: a
+ * transient outage must not stop a healthy build.
+ */
+export async function admitLiveEnvironmentBuildTarget(
+  env: Env,
+  principal: V1Principal,
+  target: EnvironmentBuildTarget
+): Promise<LiveBuildAdmission> {
+  const owner = {
+    userId: principal.userId,
+    ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+  };
+  if (target.provider === 'aws-ec2' && enrolledByocOwner(env.BYOC_AWS_IDS, owner) === undefined) {
+    return { ok: false, reason: 'byoc_not_enrolled', retryable: false };
+  }
+  if (target.provider === 'vercel' && enrolledByocVercelOwner(env, owner) === undefined) {
+    return { ok: false, reason: 'byoc_not_enrolled', retryable: false };
+  }
+  try {
+    await admitEnvironmentBuildTarget(env, principal, target);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof V1Failure) {
+      return { ok: false, reason: error.code, retryable: error.status === 503 };
+    }
+    throw error;
+  }
 }
 
 /**

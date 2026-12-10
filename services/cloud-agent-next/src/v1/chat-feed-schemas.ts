@@ -73,10 +73,14 @@ export const toolRefSchema = z.strictObject({
 
 const MAX_EPOCH_LENGTH = 64;
 
-/** The opaque public cursor: `{c: mutationCursor, e: epoch}` as base64url JSON. */
+/** The opaque public cursor: `{c: mutationCursor, p: prunedThrough, e: epoch}` as base64url JSON. */
 export function encodeChatCursor(cursor: ChatFeedCursor): string {
   const bytes = new TextEncoder().encode(
-    JSON.stringify({ c: cursor.mutationCursor, e: cursor.epoch })
+    JSON.stringify({
+      c: cursor.mutationCursor,
+      p: cursor.prunedThrough,
+      e: cursor.epoch,
+    })
   );
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -88,10 +92,11 @@ export function decodeChatCursor(value: string): ChatFeedCursor | null {
   try {
     const parsed: unknown = JSON.parse(atob(value.replaceAll('-', '+').replaceAll('_', '/')));
     if (parsed === null || typeof parsed !== 'object') return null;
-    const { c, e } = parsed as { c?: unknown; e?: unknown };
+    const { c, p, e } = parsed as { c?: unknown; p?: unknown; e?: unknown };
     if (typeof c !== 'number' || !Number.isSafeInteger(c) || c < 0) return null;
+    if (typeof p !== 'number' || !Number.isSafeInteger(p) || p < 0) return null;
     if (typeof e !== 'string' || e.length === 0 || e.length > MAX_EPOCH_LENGTH) return null;
-    return { mutationCursor: c, epoch: e };
+    return { mutationCursor: c, prunedThrough: p, epoch: e };
   } catch {
     return null;
   }

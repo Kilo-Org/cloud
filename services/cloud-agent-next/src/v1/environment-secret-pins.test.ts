@@ -19,15 +19,17 @@ const environmentId = '00000000-0000-4000-8000-000000000001';
 
 function dbOf(
   rows: Array<{ worktreeId: string; version: number }>,
-  standalone: Array<{ id: string }> = []
+  standalone: Array<{ id: string }> = [],
+  secretReads: Array<{ id: string }> = []
 ): WorkerDb {
   let query = 0;
   return {
     select: () => {
-      const first = query++ === 0;
+      const index = query++;
+      const result = index === 0 ? standalone : index === 1 ? secretReads : rows;
       return {
         from: () => ({
-          where: () => ({ limit: async () => (first ? standalone : rows) }),
+          where: () => ({ limit: async () => result }),
         }),
       };
     },
@@ -103,6 +105,17 @@ describe('environmentSecretPins', () => {
     const result = await collectEnvironmentSecretPins(
       env,
       dbOf([], [{ id: 'session-1' }]),
+      owner,
+      environmentId
+    );
+    expect(result).toEqual({ safe: false, parameters: [] });
+    expect(pins).not.toHaveBeenCalled();
+  });
+
+  it('protects every candidate while a session start holds a recent secret read', async () => {
+    const result = await collectEnvironmentSecretPins(
+      env,
+      dbOf([], [], [{ id: 'read-1' }]),
       owner,
       environmentId
     );

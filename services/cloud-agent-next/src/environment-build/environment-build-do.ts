@@ -53,8 +53,7 @@ import type { PublishedSnapshot } from './policy.js';
 import type { EnvironmentScope } from './reference.js';
 import type { BuildAdmission, BuildTrigger } from './sqlite-schema.js';
 import { BuildStore, parseBuildInput } from './store.js';
-import { admitEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
-import { V1Failure } from '../v1/errors.js';
+import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
 import migrations from './drizzle/migrations';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
@@ -221,15 +220,9 @@ export class EnvironmentBuild extends DurableObject<Env> {
             ? { userId: build.actor_user_id, orgId: owner.id }
             : { userId: owner.id, orgId: null };
         if (!sandboxV1Enabled(env, principal)) {
-          return { ok: false as const, reason: 'sandbox_v1_not_enabled' };
+          return { ok: false as const, reason: 'sandbox_v1_not_enabled', retryable: false };
         }
-        try {
-          await admitEnvironmentBuildTarget(env, principal, target);
-          return { ok: true as const };
-        } catch (error) {
-          if (error instanceof V1Failure) return { ok: false as const, reason: error.code };
-          throw error;
-        }
+        return await admitLiveEnvironmentBuildTarget(env, principal, target);
       },
       preparation: createBuilderPreparation({
         aws,
@@ -282,7 +275,10 @@ export class EnvironmentBuild extends DurableObject<Env> {
   }
 
   /** The build an accepted request id resolved to, for a retry after a lost acknowledgement. */
-  async acceptedBuild(input: { environmentId: string; requestId: string }): Promise<string | null> {
+  async acceptedBuild(input: {
+    environmentId: string;
+    requestId: string;
+  }): Promise<{ kind: 'none' } | { kind: 'accepted'; buildId: string } | { kind: 'pruned' }> {
     return (await this.coordinatorFor(input.environmentId)).acceptedBuild(input.requestId);
   }
 

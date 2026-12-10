@@ -27,7 +27,15 @@ export const CHAT_EVENT_DELTA_COALESCE_MS = PART_TEXT_FLUSH_MS;
 export const CHAT_EVENT_EPOCH_KEY = 'chat_event_feed_epoch';
 
 export type ChatFeedStatus = 'idle' | 'running' | 'needs_input';
-export type ChatFeedCursor = { mutationCursor: number; epoch: string };
+/**
+ * An opaque cursor. `prunedThrough` is the watermark the cursor was issued against, so a later
+ * prune that crosses it is distinguishable from retained durable rows below the watermark.
+ */
+export type ChatFeedCursor = {
+  mutationCursor: number;
+  prunedThrough: number;
+  epoch: string;
+};
 export type ChatEventItem = {
   entityId: string | null;
   type: string;
@@ -268,6 +276,7 @@ export async function pollChatEvents(
       // next request would reject the cursor the API just issued.
       cursor: {
         mutationCursor: read.lastCursor ?? Math.max(start.after, deps.prunedThrough()),
+        prunedThrough: deps.prunedThrough(),
         epoch,
       },
       cursorExpired: start.expired,

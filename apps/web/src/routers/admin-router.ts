@@ -50,14 +50,8 @@ import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
-import {
-  fetchSessionIngestHistory,
-  fetchSessionTranscript,
-  type SessionTranscript,
-} from '@/lib/session-transcript';
-import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
+import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
 import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
-import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
 import { isSyncStale, parseIsoTimestamp } from '@/lib/providers/sync-state';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
 import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/sync-direct-byok';
@@ -3234,108 +3228,51 @@ export const adminRouter = createTRPCRouter({
             reason: input.reason,
           });
 
-          let transcript: SessionTranscript | null | undefined;
-          let transcriptError: unknown;
-          try {
-            transcript = await fetchSessionTranscript(session);
-          } catch (error) {
-            transcriptError = error;
-            console.error('[SessionTraces] Failed to fetch v2 session snapshot', {
-              sessionId: input.session_id,
-              error,
-            });
+          const read = await readSessionTranscriptForDisplay(session);
+
+          for (const failure of read.failures) {
+            if (failure.source === 'transcript') {
+              console.error('[SessionTraces] Failed to fetch v2 session snapshot', {
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            } else if (failure.source === 'cloud-agent') {
+              console.error('[SessionTraces] Failed to fetch Cloud Agent session history', {
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            } else {
+              console.error('[SessionTraces] Failed to fetch v2 session history', {
+                event: 'admin_session_trace_ingest_history_failed',
+                sessionId: input.session_id,
+                error: failure.error,
+              });
+            }
           }
 
-          // A mirror with no record, no messages, or an error is not proof of
-          // an empty session: read the bounded source the transcript UI uses.
-          // `null` is a Session Sync tombstone and is left empty.
-          if (transcript && transcript.source !== 'missing' && transcript.messages.length > 0) {
+          if (read.messages.length > 0) {
             return {
-              messages:
-                transcript.source === 'ingest'
-                  ? sortSessionMessagesForDisplay(transcript.messages)
-                  : transcript.messages,
-              ...(transcript.source === 'sync' && transcript.incompleteMessageCount > 0
-                ? { incompleteMessageCount: transcript.incompleteMessageCount }
+              messages: read.messages,
+              ...(read.incompleteMessageCount > 0
+                ? { incompleteMessageCount: read.incompleteMessageCount }
                 : {}),
               format: 'v2' as const,
             };
           }
 
-          if (transcript !== null || transcriptError !== undefined) {
-            const workspaceSessionId = session.cloudAgentSessionId?.startsWith('workspace_')
-              ? session.cloudAgentSessionId
-              : undefined;
-            if (workspaceSessionId !== undefined) {
-              try {
-                const cloudAgentHistory = await fetchCloudAgentSessionHistory({
-                  ownerUserId: session.userId,
-                  organizationId: session.organizationId,
-                  cloudAgentSessionId: workspaceSessionId,
-                  kiloSessionId: session.sessionId,
-                });
-                if (
-                  cloudAgentHistory &&
-                  (cloudAgentHistory.messages.length > 0 || cloudAgentHistory.omittedItemCount > 0)
-                ) {
-                  return {
-                    messages: cloudAgentHistory.messages,
-                    ...(cloudAgentHistory.omittedItemCount > 0
-                      ? { incompleteMessageCount: cloudAgentHistory.omittedItemCount }
-                      : {}),
-                    format: 'v2' as const,
-                  };
-                }
-              } catch (error) {
-                console.error('[SessionTraces] Failed to fetch Cloud Agent session history', {
-                  sessionId: input.session_id,
-                  error,
-                });
-                transcriptError ??= error;
-              }
-            }
-
-            // A `workspace_` Session DO is not the only mirror for a hosted CLI
-            // session: its messages are also ingested. A missing or failed DO
-            // must not hide them, so this read also follows the DO branch.
-            try {
-              const ingestHistory = await fetchSessionIngestHistory(
-                session.sessionId,
-                session.userId
-              );
-              if (
-                ingestHistory &&
-                (ingestHistory.messages.length > 0 || ingestHistory.omittedItemCount > 0)
-              ) {
-                return {
-                  messages: sortSessionMessagesForDisplay(ingestHistory.messages),
-                  ...(ingestHistory.omittedItemCount > 0
-                    ? { incompleteMessageCount: ingestHistory.omittedItemCount }
-                    : {}),
-                  format: 'v2' as const,
-                };
-              }
-            } catch (error) {
-              console.error('[SessionTraces] Failed to fetch v2 session history', {
-                event: 'admin_session_trace_ingest_history_failed',
-                sessionId: input.session_id,
-                error,
-              });
-              transcriptError ??= error;
-            }
-          }
-
-          if (transcriptError !== undefined) {
+          if (read.failures.length > 0) {
             throw new TRPCError({
               code: 'BAD_GATEWAY',
-              message: `Failed to load the session transcript: ${describeTranscriptFailure(transcriptError)}`,
+              message: `Failed to load the session transcript: ${describeTranscriptFailure(
+                read.failures[0]?.error
+              )}`,
             });
           }
 
           return {
             messages: [],
-            ...(transcript?.source === 'sync' && transcript.incompleteMessageCount > 0
-              ? { incompleteMessageCount: transcript.incompleteMessageCount }
+            ...(read.incompleteMessageCount > 0
+              ? { incompleteMessageCount: read.incompleteMessageCount }
               : {}),
             format: 'v2' as const,
           };

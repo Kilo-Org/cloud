@@ -5,6 +5,7 @@ const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
+const mockFetchSessionMessagesPage = jest.fn();
 const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
 const mockRepairGitLabForgeGrantEnrollment = jest.fn();
 const mockEnrollBitbucketCodeReviewGrant = jest.fn();
@@ -99,13 +100,15 @@ jest.mock('@/lib/r2/cli-sessions', () => ({
   getBlobContent: (...args: unknown[]) => mockGetBlobContent(...args),
 }));
 
-// The router only calls `fetchSessionSnapshot` from the session-ingest client;
-// the rest of the module keeps its real implementation via `requireActual`.
+// The router reads the transcript through the shared display reader: the export
+// snapshot and the paged history stay mocks; the rest of the module keeps its
+// real implementation via `requireActual`.
 jest.mock('@/lib/session-ingest-client', () => {
   const actual: Record<string, unknown> = jest.requireActual('@/lib/session-ingest-client');
   return {
     ...actual,
     fetchSessionSnapshot: (...args: unknown[]) => mockFetchSessionSnapshot(...args),
+    fetchSessionMessagesPage: (...args: unknown[]) => mockFetchSessionMessagesPage(...args),
   };
 });
 
@@ -248,6 +251,7 @@ beforeEach(() => {
   mockEnsureBotUserForOrg.mockResolvedValue({ id: 'code-review-bot' });
   // UTS-only: the Bitbucket enable path always enrols the caller's git-forge grant.
   mockEnrollBitbucketCodeReviewGrant.mockResolvedValue('enrolled');
+  mockFetchSessionMessagesPage.mockResolvedValue({ kiloSessionId: 'unused', history: null });
 });
 
 async function insertGitHubIntegration(userId: string, githubAppType: 'standard' | 'lite') {
@@ -3635,6 +3639,58 @@ describe('codeReviewRouter.getSessionMessages V2 authorization', () => {
     ).resolves.toBeNull();
   });
 
+  it('reads a completed review transcript from the paged history when the ingest export is empty', async () => {
+    const { review, session } = await insertReviewWithSession({ status: 'completed' });
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: session.session_id,
+      history: {
+        messages: [
+          {
+            info: { id: 'msg_review_result', role: 'assistant', time: { created: 1 } },
+            parts: [
+              {
+                id: 'part_review_result',
+                type: 'text',
+                text: 'Review result from paged history',
+              },
+            ],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      },
+    });
+    const caller = await createCallerForUser(memberUser.id);
+
+    const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
+
+    expect(result).toMatchObject({
+      success: true,
+      entries: [{ eventType: 'text', message: 'Review result from paged history' }],
+    });
+    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
+      session.session_id,
+      botUser.id,
+      expect.objectContaining({ limit: 100 })
+    );
+  });
+
+  it('returns a failure instead of an empty transcript when the mirrors cannot be read', async () => {
+    const { review } = await insertReviewWithSession({ status: 'completed' });
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Snapshot worker down'));
+    mockFetchSessionMessagesPage.mockRejectedValue(new Error('Session Ingest is unavailable'));
+    const caller = await createCallerForUser(memberUser.id);
+
+    const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
+
+    expect(result).toMatchObject({ success: false });
+    expect(result).toHaveProperty(
+      'error',
+      expect.stringContaining('Failed to load the session transcript')
+    );
+  });
+
   it('denies outsiders and rechecks viewer membership on every transcript read', async () => {
     const { review } = await insertReviewWithSession();
     const memberCaller = await createCallerForUser(memberUser.id);
@@ -3860,7 +3916,12 @@ describe('codeReviewRouter.getSessionMessages session-source edge cases', () => 
     const caller = await createCallerForUser(testUser.id);
     const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
 
-    expect(result).toEqual({ success: false, error: 'Snapshot worker down' });
+    expect(result).toMatchObject({ success: false });
+    expect(result).toHaveProperty(
+      'error',
+      expect.stringContaining('Failed to load the session transcript')
+    );
+    expect(result).not.toHaveProperty('error', expect.stringContaining('Snapshot worker down'));
   });
 });
 

@@ -22,6 +22,8 @@ import {
   type SessionMessage,
   type SessionSnapshot,
 } from '@/lib/session-ingest-client';
+import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
+import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import { pauseBeforeReplay, readPageWithRetry } from '@/lib/control-plane-page-retry';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
@@ -120,6 +122,112 @@ export async function fetchSessionTranscript(
   return snapshot
     ? { source: 'ingest' as const, messages: snapshot.messages }
     : { source: 'missing' as const };
+}
+
+export type SessionTranscriptReadFailure = {
+  source: 'transcript' | 'cloud-agent' | 'ingest-history';
+  error: unknown;
+};
+
+export type SessionTranscriptRead = {
+  /** Display messages in conversation order. Empty only when every mirror is empty. */
+  messages: SessionMessage[];
+  /** Messages a mirror reported as missing content; 0 when none. */
+  incompleteMessageCount: number;
+  /** Which mirror answered; `empty` when every readable mirror had no messages. */
+  source: 'sync' | 'ingest' | 'cloud-agent' | 'ingest-history' | 'empty';
+  /** Mirrors that did not answer, in read order. A later mirror may still serve the rows. */
+  failures: SessionTranscriptReadFailure[];
+};
+
+/**
+ * Read the messages a transcript viewer should show, tolerating a mirror gap.
+ *
+ * A Session Sync entity or a Session Ingest export that has no messages is not
+ * proof of an empty session: the export can be empty while the native messages
+ * are materialized, and a hosted workspace keeps them in its Cloud Agent DO.
+ * Both the admin trace and the Code Review terminal therefore fall back to the
+ * Cloud Agent DO (`workspace_` sessions) and then the bounded paged Session
+ * Ingest history the web transcript uses. `null` is a Session Sync tombstone and
+ * stays empty: a deleted session is never resurrected from another mirror.
+ */
+export async function readSessionTranscriptForDisplay(
+  session: TranscriptSession & { cloudAgentSessionId: string | null }
+): Promise<SessionTranscriptRead> {
+  const failures: SessionTranscriptReadFailure[] = [];
+  let transcript: SessionTranscript | null | undefined;
+  try {
+    transcript = await fetchSessionTranscript(session);
+  } catch (error) {
+    failures.push({ source: 'transcript', error });
+  }
+
+  if (transcript === null) {
+    return { messages: [], incompleteMessageCount: 0, source: 'empty', failures };
+  }
+
+  if (
+    transcript !== undefined &&
+    transcript.source !== 'missing' &&
+    transcript.messages.length > 0
+  ) {
+    return {
+      messages:
+        transcript.source === 'ingest'
+          ? sortSessionMessagesForDisplay(transcript.messages)
+          : transcript.messages,
+      incompleteMessageCount: transcript.source === 'sync' ? transcript.incompleteMessageCount : 0,
+      source: transcript.source,
+      failures,
+    };
+  }
+
+  const workspaceSessionId = session.cloudAgentSessionId?.startsWith('workspace_')
+    ? session.cloudAgentSessionId
+    : undefined;
+  if (workspaceSessionId !== undefined) {
+    try {
+      const history = await fetchCloudAgentSessionHistory({
+        ownerUserId: session.userId,
+        organizationId: session.organizationId,
+        cloudAgentSessionId: workspaceSessionId,
+        kiloSessionId: session.sessionId,
+      });
+      if (history && (history.messages.length > 0 || history.omittedItemCount > 0)) {
+        return {
+          // The control-plane page carries the same `{ info, parts }` rows as the
+          // ingest snapshot; its SDK types are narrower than the loose wire shape.
+          messages: history.messages as unknown as SessionMessage[],
+          incompleteMessageCount: history.omittedItemCount,
+          source: 'cloud-agent',
+          failures,
+        };
+      }
+    } catch (error) {
+      failures.push({ source: 'cloud-agent', error });
+    }
+  }
+
+  try {
+    const history = await fetchSessionIngestHistory(session.sessionId, session.userId);
+    if (history && (history.messages.length > 0 || history.omittedItemCount > 0)) {
+      return {
+        messages: sortSessionMessagesForDisplay(history.messages),
+        incompleteMessageCount: history.omittedItemCount,
+        source: 'ingest-history',
+        failures,
+      };
+    }
+  } catch (error) {
+    failures.push({ source: 'ingest-history', error });
+  }
+
+  return {
+    messages: [],
+    incompleteMessageCount: transcript?.source === 'sync' ? transcript.incompleteMessageCount : 0,
+    source: 'empty',
+    failures,
+  };
 }
 
 const INGEST_HISTORY_MAX_PAGES = 20;

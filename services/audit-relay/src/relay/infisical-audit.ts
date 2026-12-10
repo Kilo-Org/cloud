@@ -331,14 +331,15 @@ export async function fetchInfisicalAuditPage(
   to: Date,
   offset: number,
   http: typeof fetch = fetch,
-  budget: FetchBudget = createFetchBudget()
+  budget: FetchBudget = createFetchBudget(),
+  limit: number = INFISICAL_AUDIT_PAGE_LIMIT
 ): Promise<InfisicalPage> {
   spendRequest(budget);
   const url = new URL(INFISICAL_AUDIT_PATH, baseUrl);
   url.searchParams.set('startDate', from.toISOString());
   url.searchParams.set('endDate', to.toISOString());
   url.searchParams.set('offset', String(offset));
-  url.searchParams.set('limit', String(INFISICAL_AUDIT_PAGE_LIMIT));
+  url.searchParams.set('limit', String(limit));
 
   let payload: unknown;
   let bytes = 0;
@@ -378,7 +379,7 @@ export async function fetchInfisicalAuditPage(
     if (!sanitized.ok) throw new InfisicalAuditFetchError('validation');
     logs.push(sanitized.log);
   }
-  return { logs, bytes, more: parsed.data.auditLogs.length >= INFISICAL_AUDIT_PAGE_LIMIT };
+  return { logs, bytes, more: parsed.data.auditLogs.length >= limit };
 }
 
 type RangeResult = { logs: SanitizedInfisicalAuditLog[]; bytes: number };
@@ -391,15 +392,20 @@ function sanitizedBytes(logs: readonly SanitizedInfisicalAuditLog[]): number {
   return bytes;
 }
 
+/** The most events one floor range may page through, whatever the page limit in force. */
+const INFISICAL_AUDIT_MAX_RANGE_EVENTS = INFISICAL_AUDIT_MAX_PAGES * INFISICAL_AUDIT_PAGE_LIMIT;
+
 /**
  * One bounded range. Above the minimum span it is a single page: a range that needs a second
  * page is shrunk by time, so a concurrent append can never make an offset walk skip an event,
  * and a range still full signals `split`. At the minimum span there is nothing smaller to split
- * into, so the range pages by offset (bounded by the page cap). A single short page needs no
- * walk and no stability re-read. A multi-page walk verifies itself: any cross-page duplicate
- * id (an append shifted the offsets), or a re-read of offset 0 whose ids or `more` flag moved,
- * means the window moved under the walk; a window that moves twice defers (`budget`) instead
- * of dropping its tail.
+ * into, so the range pages by offset (bounded by an event cap, so the page cap scales with the
+ * limit in force). A page whose raw body exceeds the 4 MiB read bound retries the walk at half
+ * the page limit; only a single event over the bound (limit 1 still too large) is a permanent
+ * `size`. A single short page needs no walk and no stability re-read. A multi-page walk
+ * verifies itself: any cross-page duplicate id (an append shifted the offsets), or a re-read
+ * of offset 0 whose ids or `more` flag moved, means the window moved under the walk; a window
+ * that moves twice defers (`budget`) instead of dropping its tail.
  */
 async function fetchRange(
   baseUrl: string,
@@ -410,7 +416,7 @@ async function fetchRange(
   budget: FetchBudget,
   pageByOffset: boolean
 ): Promise<RangeResult> {
-  const pageAt = (offset: number) =>
+  const pageAt = (offset: number, limit?: number) =>
     fetchInfisicalAuditPage(
       baseUrl,
       token,
@@ -418,52 +424,73 @@ async function fetchRange(
       new Date(queryEndMs),
       offset,
       http,
-      budget
+      budget,
+      limit
     );
   if (!pageByOffset) {
     const result = await pageAt(0);
     if (result.more) throw new InfisicalAuditFetchError('split');
     return { logs: result.logs, bytes: sanitizedBytes(result.logs) };
   }
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let limit: number = INFISICAL_AUDIT_PAGE_LIMIT;
+  let unstableAttempts = 0;
+  while (unstableAttempts < 2) {
     const byId = new Map<string, SanitizedInfisicalAuditLog>();
     let firstPageIds: string[] = [];
     let firstPageMore = false;
     let duplicated = false;
     let pages = 0;
+    let capReached = false;
     let offset = 0;
-    for (let page = 0; page < INFISICAL_AUDIT_MAX_PAGES; page++) {
-      const result = await pageAt(offset);
-      pages = page + 1;
-      if (page === 0) {
-        firstPageIds = result.logs.map(log => log.id);
-        firstPageMore = result.more;
+    try {
+      const maxPages = Math.floor(INFISICAL_AUDIT_MAX_RANGE_EVENTS / limit) + 1;
+      for (let page = 0; page < maxPages; page++) {
+        const result = await pageAt(offset, limit);
+        pages = page + 1;
+        if (page === 0) {
+          firstPageIds = result.logs.map(log => log.id);
+          firstPageMore = result.more;
+        }
+        for (const log of result.logs) {
+          if (byId.has(log.id)) duplicated = true;
+          else byId.set(log.id, log);
+        }
+        if (duplicated) break;
+        if (offset + result.logs.length > INFISICAL_AUDIT_MAX_RANGE_EVENTS) {
+          capReached = true;
+          throw new InfisicalAuditFetchError('size');
+        }
+        if (!result.more) break;
+        offset += limit;
       }
-      for (const log of result.logs) {
-        if (byId.has(log.id)) duplicated = true;
-        else byId.set(log.id, log);
+      // One short page: the range is complete as read; no offset walk happened to verify.
+      if (pages === 1 && !firstPageMore && !duplicated) {
+        const logs = [...byId.values()];
+        return { logs, bytes: sanitizedBytes(logs) };
       }
-      if (!result.more) break;
-      if (page === INFISICAL_AUDIT_MAX_PAGES - 1) {
-        throw new InfisicalAuditFetchError('size');
+      const again = await pageAt(0, limit);
+      const againIds = again.logs.map(log => log.id);
+      const stable =
+        !duplicated &&
+        again.more === firstPageMore &&
+        againIds.length === firstPageIds.length &&
+        againIds.every((id, index) => id === firstPageIds[index]);
+      if (stable) {
+        const logs = [...byId.values()];
+        return { logs, bytes: sanitizedBytes(logs) };
       }
-      offset += INFISICAL_AUDIT_PAGE_LIMIT;
-    }
-    // One short page: the range is complete as read; no offset walk happened to verify.
-    if (pages === 1 && !firstPageMore && !duplicated) {
-      const logs = [...byId.values()];
-      return { logs, bytes: sanitizedBytes(logs) };
-    }
-    const again = await pageAt(0);
-    const againIds = again.logs.map(log => log.id);
-    const stable =
-      !duplicated &&
-      again.more === firstPageMore &&
-      againIds.length === firstPageIds.length &&
-      againIds.every((id, index) => id === firstPageIds[index]);
-    if (stable) {
-      const logs = [...byId.values()];
-      return { logs, bytes: sanitizedBytes(logs) };
+      unstableAttempts++;
+    } catch (error) {
+      // A raw page over the read bound: retry the whole walk at half the page limit. Only
+      // a single event over the bound (limit already 1) is permanently unexportable. A page
+      // cap `size` is about count, not bytes: halving cannot help it (the event cap scales).
+      const oversizedPage =
+        !capReached &&
+        error instanceof InfisicalAuditFetchError &&
+        error.stage === 'size' &&
+        limit > 1;
+      if (!oversizedPage) throw error;
+      limit = Math.max(1, Math.floor(limit / 2));
     }
   }
   throw new InfisicalAuditFetchError('budget');

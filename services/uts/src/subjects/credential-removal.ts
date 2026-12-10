@@ -169,18 +169,20 @@ export async function syncCredentialRemoval(
         }
       }
     }
-    const methods = await remainingMethods(tx, subject, account.email, ssoRequired, unmirrored);
-    if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
-    else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
-      strongestClassLost = 'sso';
-    // An SSO strength the live read could not prove is unknown, not lost: a transient WorkOS
-    // outage must retry, never quarantine the account into credential recovery. When the
-    // account is already in recovery, or an unproven import already quarantines it, that
-    // terminal outcome does not depend on the unknown strength, so there is nothing to retry.
-    if (methods.ssoUnknown && strongestClassLost === 'sso' && !account.recovery && !quarantine)
-      throw remainingAuthorityUnavailable();
-    quarantine =
-      !account.recovery && (quarantine || strongestClassLost !== null || !methods.usable);
+    // An account already in credential recovery, or already quarantined by an unproven
+    // import, has its terminal outcome decided: never consult the live SSO authority for
+    // it, so a WorkOS outage cannot roll the removal back with a retryable failure and
+    // stall the very recovery flow that must clear it.
+    if (!account.recovery && !quarantine) {
+      const methods = await remainingMethods(tx, subject, account.email, ssoRequired, unmirrored);
+      if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
+      else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
+        strongestClassLost = 'sso';
+      // An SSO strength the live read could not prove is unknown, not lost: a transient
+      // WorkOS outage must retry, never quarantine the account into credential recovery.
+      if (methods.ssoUnknown && strongestClassLost === 'sso') throw remainingAuthorityUnavailable();
+      quarantine = strongestClassLost !== null || !methods.usable;
+    }
   }
   if (!deleted) {
     const f = credentialRemovalFences;

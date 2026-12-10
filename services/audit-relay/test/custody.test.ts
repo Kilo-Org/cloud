@@ -45,6 +45,30 @@ it('sweeps a stream that holds only DO custody rows and no archive object', asyn
   expect(after.hotCopyParked).toBe(before.hotCopyParked + 1);
 });
 
+it.each(['hot copy', 'dead letter'])('discovers parked-only %s custody on alarm', async lane => {
+  const stream = uniqueStream('custody-parked-alarm');
+  const registry = getRegistryDOStub(env);
+  const before = await registry.stsBundleCustody();
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (instance, state) => {
+    if (lane === 'hot copy') {
+      await state.storage.put('hot_copy_parked:000000000002', { stream });
+    } else {
+      await state.storage.put({
+        'dead_letter_backup_conflict:fixture': { owner: stream },
+        dead_letter_backup_counters: { rows: 1, bytes: 10, conflicts: 1, unpaged: 0 },
+      });
+    }
+    await instance.alarm();
+  });
+  const after = await registry.stsBundleCustody();
+  expect(after.streamsChecked).toBe(before.streamsChecked + 1);
+  expect(after.hotCopyParked).toBe(before.hotCopyParked + (lane === 'hot copy' ? 1 : 0));
+  expect(after.deadLetterAxiomOwed).toBe(
+    before.deadLetterAxiomOwed + (lane === 'dead letter' ? 1 : 0)
+  );
+});
+
 it('reports hole custody only when the archive scan is complete', async () => {
   const stream = uniqueStream('custody-holes');
   const stub = getVerifierDOStub(env, stream);

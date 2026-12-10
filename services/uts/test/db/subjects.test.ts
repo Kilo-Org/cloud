@@ -930,7 +930,7 @@ describe('credential removal authority', () => {
     );
     const flakyRecovering = authorityStore(input =>
       input.kind === 'domain'
-        ? { outcome: 'not_found' }
+        ? { ...serving(served, ['example.com']), enforcement: 'required' }
         : input.kind === 'connection' && input.workosConnectionId === recoveringOther
           ? { outcome: 'retry' }
           : serving(served, ['example.com'])
@@ -943,6 +943,15 @@ describe('credential removal authority', () => {
         10
       )
     ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.sign_in_methods
+         WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+          [recovering.subject, served]
+        )
+      ).rowCount
+    ).toBe(0);
   });
 
   it('keeps an unmirrored WorkOS method for the domain it was linked for', async () => {

@@ -337,8 +337,8 @@ async function ensureDailyPart(
     sliceProgress,
     (sliceLabel, digest) => `${dailyDir(day)}hour-${label}-slice-${sliceLabel}-${digest}.jsonl.gz`,
     'daily',
-    async () => {
-      cursor.dailyDeferredAttempts = 0;
+    async madeProgress => {
+      if (madeProgress) cursor.dailyDeferredAttempts = 0;
       await registry.writeInfisicalAuditCursor(cursor);
     },
     http,
@@ -589,7 +589,7 @@ async function fetchSlicedHour(
   progress: HourlyProgress,
   sliceKeyFor: (label: string, digest: string) => string,
   gapWindow: 'hourly' | 'daily',
-  checkpoint: () => Promise<void>,
+  checkpoint: (madeProgress: boolean) => Promise<void>,
   http: typeof fetch,
   budget: FetchBudget
 ): Promise<SlicedHourResult> {
@@ -611,12 +611,13 @@ async function fetchSlicedHour(
         )
           axiom = 'ok';
         recorded.posted = true;
-        await checkpoint();
+        await checkpoint(true);
       }
       continue;
     }
     if (progress.gaps.includes(sliceIso)) continue;
     let fetched: InfisicalWindow;
+    let entry: HourlyProgress['slices'][string];
     try {
       fetched = await fetchInfisicalAuditWindow(
         baseUrl,
@@ -626,28 +627,34 @@ async function fetchSlicedHour(
         http,
         budget
       );
+      const jsonl = infisicalJsonl(fetched.logs);
+      const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+      const key = sliceKeyFor(label, digest);
+      // The archive write is part of the slice: a permanent archive size failure gaps
+      // only this slice, never the whole hour.
+      await putJsonl(env, key, jsonl, budget);
+      entry = { key, digest, events: fetched.logs.length, posted: fetched.logs.length === 0 };
     } catch (error) {
       if (!isPermanentWindowFailure(error)) {
-        await checkpoint();
+        // No slice, receipt, or gap advanced: persist the cursor as-is without
+        // resetting the caller's no-progress deferral counter.
+        await checkpoint(false);
         throw error;
       }
       progress.gaps = addGap(progress.gaps, sliceIso);
       logGap(gapWindow, sliceStart, error);
-      await checkpoint();
+      await checkpoint(true);
       continue;
     }
     bytes += fetched.bytes;
-    const jsonl = infisicalJsonl(fetched.logs);
-    const digest = await sha256Hex(new TextEncoder().encode(jsonl));
-    const key = sliceKeyFor(label, digest);
-    await putJsonl(env, key, jsonl, budget);
-    const entry = { key, digest, events: fetched.logs.length, posted: fetched.logs.length === 0 };
     progress.slices[label] = entry;
-    await checkpoint();
-    if ((await postAxiom(env, key, digest, fetched.logs, cursor, http, budget)) === 'ok')
+    await checkpoint(true);
+    if (
+      (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
+    )
       axiom = 'ok';
     entry.posted = true;
-    await checkpoint();
+    await checkpoint(true);
   }
   const entries = Object.entries(progress.slices)
     .sort(([left], [right]) => left.localeCompare(right))
@@ -696,9 +703,10 @@ async function deliverHourSliced(
     progress,
     (label, digest) => hourlySliceKey(hour, label, digest),
     'hourly',
-    async () => {
-      // A completed slice is forward progress: this hour is not stalling on its budget.
-      cursor.hourlyDeferredAttempts = 0;
+    async madeProgress => {
+      // Only an advancing slice, receipt, or gap resets the deferral counter: a budget
+      // throw that completed nothing must keep counting toward the exhausted failure.
+      if (madeProgress) cursor.hourlyDeferredAttempts = 0;
       await registry.writeInfisicalAuditCursor(cursor);
     },
     http,
@@ -727,7 +735,10 @@ async function deliverHourSliced(
   }
   if (progress.gaps.length > 0) cursor.hourlyGaps = addGap(cursor.hourlyGaps, hourIso);
   cursor.hourlyProgress = null;
-  await registry.writeInfisicalAuditCursor(cursor);
+  // No cursor write here: the run loop's settleHour write persists the cleared progress,
+  // the gap records, and the advanced scannedThrough in one state write, so a crash can
+  // never strand a finalized hour with its progress cleared but its boundary unadvanced
+  // (the slices and manifest are immutable and re-finalize identically on the next run).
   return { events: result.events, bytes: result.bytes, archive, axiom: result.axiom, key };
 }
 

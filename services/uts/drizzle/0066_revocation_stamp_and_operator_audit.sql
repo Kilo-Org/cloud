@@ -202,24 +202,3 @@ $$;
 --> statement-breakpoint
 CREATE TRIGGER audit_events_guard_operator BEFORE INSERT ON uts.audit_events
 FOR EACH ROW EXECUTE FUNCTION uts.guard_operator_audit_event();
---> statement-breakpoint
-
--- A mirror transaction that unblocks a subject and then removes its last strong credential
--- lands in credential recovery in the same transaction: the unblock row it just wrote must
--- not publish beside the recovery block (both would stamp in the same millisecond). This
--- narrow routine deletes only an `unblocked_account` row stamped by the caller's own current
--- transaction (`revoked_at = now()`), so neither role needs a general DELETE grant and an
--- unblock from any earlier transaction can never be retired through it.
-CREATE FUNCTION uts.retire_same_tx_unblock(p_subject_id text) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-BEGIN
-  DELETE FROM uts.revocations
-  WHERE kind = 'unblocked_account' AND subject_id = p_subject_id AND revoked_at = now();
-END
-$$;
---> statement-breakpoint
-REVOKE ALL ON FUNCTION uts.retire_same_tx_unblock(text) FROM PUBLIC;
---> statement-breakpoint
-GRANT EXECUTE ON FUNCTION uts.retire_same_tx_unblock(text) TO uts_app, uts_import;

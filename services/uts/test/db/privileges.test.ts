@@ -1521,8 +1521,6 @@ describe('functions', () => {
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
-      { routine: 'retire_same_tx_unblock', grantee: 'uts_app' },
-      { routine: 'retire_same_tx_unblock', grantee: 'uts_import' },
       { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
     ]);
   });
@@ -1655,7 +1653,6 @@ describe('functions', () => {
       'uts.require_inputs(text,boolean)',
       'uts.require_live_device_code_for_token_rotation()',
       'uts.require_refresh_rotation_tombstone()',
-      'uts.retire_same_tx_unblock(text)',
       'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',

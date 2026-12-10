@@ -220,11 +220,5 @@ export async function containCredentialRecovery(
       updatedAt: sql`now()`,
     })
     .where(eq(accounts.id, subject));
-  // A same-transaction unblock (a mirror update that unblocked, then removed the last strong
-  // credential) must not publish beside this block: both rows would stamp in the same
-  // millisecond and the feed could merge them either way. The final state is blocked, so the
-  // unblock row this transaction wrote is deleted before the block lands; an unblock from an
-  // earlier transaction keeps its own (strictly earlier) stamp and stays.
-  await tx.execute(sql`SELECT uts.retire_same_tx_unblock(${subject})`);
   await blockInFeed(tx, subject, 70);
 }

@@ -249,11 +249,12 @@ export class StreamDO extends DurableObject<Env> {
       // already consumed, and a kill mid-run must not strand custody.
       if (await this.hasLegacyWork()) {
         await this.armAt(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
-        // Any work held only in this object must be visible to the delete-gate sweep: register
-        // the stream(s) its rows name (registry inventory only, nothing stored here) before the
-        // lanes run, so invalid or parked rows that no lane ever delivers still register.
-        await this.registerCustodyStreams();
       }
+      // Any work held only in this object must be visible to the delete-gate sweep: register
+      // the stream(s) its rows name (registry inventory only, nothing stored here) before the
+      // lanes run, so invalid or parked rows that no lane ever delivers still register. A
+      // parked-only actor has no legacy work, so this runs on every alarm, not only then.
+      await this.registerCustodyStreams();
 
       try {
         const deadline = Date.now() + LEGACY_DRAIN_BUDGET_MS;
@@ -663,6 +664,16 @@ export class StreamDO extends DurableObject<Env> {
       if (typeof stream === 'string' && this.ownsStream(stream)) {
         await this.registerCustody(stream);
       }
+    }
+    // Parked dead-letter backup rows name their stream as `owner`, not `stream`.
+    const [parked] = (
+      await this.ctx.storage.list<{ owner?: unknown }>({
+        prefix: 'dead_letter_backup_conflict:',
+        limit: 1,
+      })
+    ).values();
+    if (typeof parked?.owner === 'string' && this.ownsStream(parked.owner)) {
+      await this.registerCustody(parked.owner);
     }
   }
 

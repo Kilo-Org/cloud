@@ -180,5 +180,7 @@ export type StreamAttachment = {
   utsSid?: string;
   utsSub?: string;
   utsIssuedAt?: number;
+  utsAuthorizedAt?: number;
   utsRevocationCheckedAt?: number;
+  utsUncertainSince?: number;
 };

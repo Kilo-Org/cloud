@@ -16,7 +16,7 @@ import {
 import { getSessionWorkspacePath } from '../workspace.js';
 import { logger } from '../logger.js';
 import {
-  UTS_SOCKET_RECHECK_INTERVAL_MS,
+  gateUtsSocketFrame,
   utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
 } from '../uts-socket-revocation.js';
@@ -91,7 +91,9 @@ const terminalSocketAttachmentSchema = z
     utsSid: z.string().uuid().optional(),
     utsSub: z.string().min(1).max(256).optional(),
     utsIssuedAt: z.number().int().positive().optional(),
+    utsAuthorizedAt: z.number().int().nonnegative().optional(),
     utsRevocationCheckedAt: z.number().int().nonnegative().optional(),
+    utsUncertainSince: z.number().int().nonnegative().optional(),
   })
   .strict();
 
@@ -390,6 +392,7 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
             utsSid: utsSocket.sid,
             utsSub: utsSocket.sub,
             utsIssuedAt: utsSocket.issuedAt,
+            utsAuthorizedAt: Date.now(),
             utsRevocationCheckedAt: Date.now(),
           }),
     };
@@ -487,25 +490,30 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
   async function handleMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = readAttachment(socket);
     if (!attachment) return;
-    if (
-      attachment.role === 'browser' &&
-      attachment.utsSid !== undefined &&
-      attachment.utsSub !== undefined &&
-      attachment.utsIssuedAt !== undefined &&
-      checkUtsRevoked !== undefined &&
-      Date.now() - (attachment.utsRevocationCheckedAt ?? 0) >= UTS_SOCKET_RECHECK_INTERVAL_MS
-    ) {
-      attachment.utsRevocationCheckedAt = Date.now();
-      socket.serializeAttachment(attachment);
-      const revoked = await checkUtsRevoked({
-        sub: attachment.utsSub,
-        sid: attachment.utsSid,
-        issuedAt: attachment.utsIssuedAt,
-      }).catch(() => false);
-      if (revoked) {
-        closeGeneration(attachment, 1008, 'Session revoked');
+    const browser =
+      attachment.role === 'browser'
+        ? { socket, attachment }
+        : currentSocket('browser', attachment.ptyId);
+    if (browser !== null && checkUtsRevoked !== undefined) {
+      const gate = await gateUtsSocketFrame(browser.attachment, () =>
+        browser.attachment.utsSid === undefined ||
+        browser.attachment.utsSub === undefined ||
+        browser.attachment.utsIssuedAt === undefined
+          ? Promise.resolve('live' as const)
+          : checkUtsRevoked({
+              sub: browser.attachment.utsSub,
+              sid: browser.attachment.utsSid,
+              issuedAt: browser.attachment.utsIssuedAt,
+            })
+      );
+      if (Object.keys(gate.patch).length > 0) {
+        browser.socket.serializeAttachment({ ...browser.attachment, ...gate.patch });
+      }
+      if (gate.action === 'close') {
+        closeGeneration(attachment, 1008, gate.reason ?? 'Session revoked');
         return;
       }
+      if (gate.action === 'hold') return;
     }
     const current = currentSocket(attachment.role, attachment.ptyId);
     if (current?.socket !== socket) {

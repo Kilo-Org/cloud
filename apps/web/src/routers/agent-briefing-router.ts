@@ -21,6 +21,7 @@ import {
   getBriefingPreferences,
   listBriefings,
   saveBriefingPreferences,
+  type BriefingTenantScope,
 } from '@/lib/agent-briefing/store';
 import { estimateBriefingSummary, verifyBriefingEstimate } from '@/lib/agent-briefing/summary';
 import { nextBriefingTime } from '@/lib/agent-briefing/schedule';
@@ -62,6 +63,13 @@ async function assertBriefingTenant(
   if (organizationId) await ensureOrganizationAccess(ctx, organizationId);
 }
 
+/** The preferences tenant a credential may see, from its signed scope. */
+function briefingTenant(ctx: TRPCContext): BriefingTenantScope | undefined {
+  if (ctx.utsPersonalScopeOnly === true) return { kind: 'personal' };
+  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  return signed === undefined ? undefined : { kind: 'organization', organizationId: signed };
+}
+
 export const agentBriefingRouter = createTRPCRouter({
   preferences: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })
@@ -75,7 +83,7 @@ export const agentBriefingRouter = createTRPCRouter({
     )
     .output(briefingPreferencesSchema)
     .query(({ ctx, input }) =>
-      getBriefingPreferences(ctx.user.id, input?.timezone, input?.language)
+      getBriefingPreferences(ctx.user.id, input?.timezone, input?.language, briefingTenant(ctx))
     ),
   updatePreferences: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
@@ -90,7 +98,7 @@ export const agentBriefingRouter = createTRPCRouter({
       })
     )
     .output(briefingPreferencesSchema)
-    .mutation(({ ctx, input }) => saveBriefingPreferences(ctx.user.id, input)),
+    .mutation(({ ctx, input }) => saveBriefingPreferences(ctx.user.id, input, briefingTenant(ctx))),
   updateContextPreferences: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingWrite })
     .input(
@@ -106,8 +114,8 @@ export const agentBriefingRouter = createTRPCRouter({
     .output(briefingPreferencesSchema)
     .mutation(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organizationId);
-      if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
       const current = await briefingContextSettings(ctx.user.id, input.organizationId);
+      if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
       const model = input.model ?? current.model;
       const maxSpendMicrodollars = input.maxSpendMicrodollars ?? current.maxSpendMicrodollars;
       const maxDurationSeconds = input.maxDurationSeconds ?? current.maxDurationSeconds;
@@ -191,7 +199,7 @@ export const agentBriefingRouter = createTRPCRouter({
             );
         }
       });
-      return getBriefingPreferences(ctx.user.id);
+      return getBriefingPreferences(ctx.user.id, 'UTC', 'en', briefingTenant(ctx));
     }),
   estimateSummary: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentBriefingRead })

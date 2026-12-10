@@ -71,7 +71,9 @@ export type AnswerSessionPermissionInput = {
  * card and the activity action both land here. Keeps the manager's
  * organization/personal branch and its `skipBatch` handling.
  */
-export async function answerSessionPermission(input: AnswerSessionPermissionInput): Promise<void> {
+export async function answerSessionPermission(
+  input: AnswerSessionPermissionInput
+): Promise<{ success: boolean }> {
   let sessionId = input.cloudAgentSessionId ?? null;
   if (!sessionId) {
     if (!input.kiloSessionId) {
@@ -85,13 +87,12 @@ export async function answerSessionPermission(input: AnswerSessionPermissionInpu
     response: input.response,
   };
   if (input.organizationId) {
-    await trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
+    return await trpcClient.organizations.cloudAgentNext.answerPermission.mutate(
       { ...payload, organizationId: input.organizationId },
       skipBatchOptions
     );
-    return;
   }
-  await trpcClient.cloudAgentNext.answerPermission.mutate(payload, skipBatchOptions);
+  return await trpcClient.cloudAgentNext.answerPermission.mutate(payload, skipBatchOptions);
 }
 
 /** Terminal codes: the ask is already answered or no longer pending. */
@@ -293,13 +294,16 @@ async function answerPendingPermission(
       };
     }
     const permissionId = match.permissionId;
-    await answerSessionPermission({
+    const answered = await answerSessionPermission({
       kiloSessionId: target.kiloSessionId,
       cloudAgentSessionId,
       organizationId: target.organizationId,
       requestId: permissionId,
       response: 'once',
     });
+    if (answered?.success === false) {
+      return { kind: 'gone', replaced: true };
+    }
     return { kind: 'approved' };
   } catch (error) {
     if (isUnauthorizedApproveError(error)) {

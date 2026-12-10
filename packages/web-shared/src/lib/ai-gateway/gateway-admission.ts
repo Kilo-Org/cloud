@@ -88,6 +88,8 @@ import {
 import {
   OrganizationFeaturesUnavailableError,
   getRuntimeOrganizationFeatures,
+  isOrganizationFeatureEnabled,
+  organizationFeaturesRefreshFailed,
   organizationFeaturesServedColdDefault,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
@@ -233,14 +235,13 @@ export async function resolveOrganizationGatewaySettings(params: {
   const { organizationId, plan, settings } = params;
   if (!organizationId || !settings) return NO_ORGANIZATION_GATEWAY_SETTINGS;
   const features = await getRuntimeOrganizationFeatures();
-  // A cold feature read failure serves the all-disabled default. For an
-  // enterprise organization carrying stored routing restrictions, that
-  // default would silently lift its region pin / OpenRouter disablement, so
-  // the request fails closed (retryable) until a real read succeeds.
+  const restricted =
+    plan === 'enterprise' && Boolean(settings.disable_openrouter || settings.data_region);
   if (
-    plan === 'enterprise' &&
-    (settings.disable_openrouter || settings.data_region) &&
-    organizationFeaturesServedColdDefault()
+    restricted &&
+    (organizationFeaturesServedColdDefault() ||
+      (organizationFeaturesRefreshFailed() &&
+        !isOrganizationFeatureEnabled(features, 'gateway_settings', organizationId)))
   ) {
     throw new OrganizationFeaturesUnavailableError();
   }

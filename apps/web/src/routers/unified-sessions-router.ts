@@ -224,6 +224,9 @@ async function resolveUnifiedScope(
     assertSignedOrganizationScope(ctx, undefined);
     return null;
   }
+  if (ctx.signedOrganizationId !== undefined) {
+    await ensureOrganizationAccess(ctx, ctx.signedOrganizationId);
+  }
   return ctx.signedOrganizationId;
 }
 

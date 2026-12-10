@@ -14,6 +14,23 @@ import {
   ResizeTerminalInput,
   ResizeTerminalOutput,
 } from '../schemas.js';
+import type { TRPCContext } from '../../types.js';
+
+/**
+ * The organization a terminal call must stay inside, from whichever
+ * credential bound it: a Cloud Agent authority, a hosted tenant, or a legacy
+ * control token's signed organization. Personal runtime control is personal.
+ */
+function terminalExpectedOrganization(
+  ctx: TRPCContext
+): { expectedOrganizationId: string | null } | Record<string, never> {
+  if (ctx.personalRuntimeControl) return { expectedOrganizationId: null };
+  const organizationId =
+    ctx.cloudAgentAuthority?.organizationId ??
+    ctx.hostedTenant?.organizationId ??
+    ctx.legacyTokenOrganizationId;
+  return organizationId === undefined ? {} : { expectedOrganizationId: organizationId };
+}
 
 function throwTerminalError(result: OperationResult<unknown>): never {
   const message = result.error ?? 'Terminal is unavailable';
@@ -45,6 +62,7 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            ...terminalExpectedOrganization(ctx),
           });
 
           // Generate once so a retry reuses the same creation identity.
@@ -77,6 +95,7 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            ...terminalExpectedOrganization(ctx),
           });
           const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).terminalResize(
             {
@@ -106,6 +125,7 @@ export function createSessionTerminalHandlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: sessionId,
+            ...terminalExpectedOrganization(ctx),
           });
 
           const result = await getSandboxSessionStub(ctx.env, ctx.userId, sessionId).terminalClose({

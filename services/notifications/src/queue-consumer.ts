@@ -48,7 +48,7 @@ async function processReceiptCheck(
   ctx: SecretsExecutionContext
 ): Promise<void> {
   const accessToken = await readNotificationsSecret(env, 'NOTIFICATIONS_EXPO_ACCESS_TOKEN', ctx);
-  const { staleRegistrations, receiptErrors } = await checkPushReceipts(
+  const { staleRegistrations = [], receiptErrors } = await checkPushReceipts(
     message.ticketTokenPairs,
     accessToken
   );

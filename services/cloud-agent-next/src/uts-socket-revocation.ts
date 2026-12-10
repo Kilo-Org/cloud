@@ -16,6 +16,19 @@ export const UTS_SOCKET_ISSUED_AT_HEADER = 'x-kilo-uts-issued-at';
 export const UTS_SOCKET_RECHECK_INTERVAL_MS = 30_000;
 
 /**
+ * How long a feed outage may leave a socket's authorization uncertain before
+ * it closes. Frames are held (never sent) while uncertain.
+ */
+export const UTS_SOCKET_UNCERTAIN_GRACE_MS = 5 * 60_000;
+
+/**
+ * The longest one ticket redemption may authorize a socket. The redemption
+ * carries no grant expiry, so the socket re-authorizes by reconnecting with
+ * a fresh ticket instead of outliving its session indefinitely.
+ */
+export const UTS_SOCKET_AUTHORIZATION_DEADLINE_MS = 12 * 60 * 60_000;
+
+/**
  * The record a revocation recheck answers for. `issuedAt` is the redemption
  * time in Unix seconds: redemption already proved the grant live then, so a
  * subject-wide revocation stamped after it also ends the socket.
@@ -59,22 +72,96 @@ const gate = createUtsUserGate({
   },
 });
 
-/**
- * True only when the feed positively revokes the record (401). An
- * unavailable feed (503) keeps the socket open and the next interval
- * retries: it proves nothing about the grant.
- */
-export async function isUtsSocketRevoked(
+/** What one revocation recheck learned: a positive answer, or none. */
+export type UtsSocketRevocationOutcome = 'live' | 'revoked' | 'unavailable';
+
+/** Whether a socket's bounded authorization deadline has passed. */
+export function utsSocketAuthorizationExpired(state: UtsSocketLivenessState, now: number): boolean {
+  if (state.utsSid === undefined) return false;
+  const authorizedAt = state.utsAuthorizedAt ?? state.utsRevocationCheckedAt ?? now;
+  return now - authorizedAt >= UTS_SOCKET_AUTHORIZATION_DEADLINE_MS;
+}
+
+/** Whether a socket is due a revocation recheck before its next frame. */
+export function utsSocketRecheckDue(state: UtsSocketLivenessState, now: number): boolean {
+  if (state.utsSid === undefined) return false;
+  return (
+    state.utsUncertainSince !== undefined ||
+    now - (state.utsRevocationCheckedAt ?? 0) >= UTS_SOCKET_RECHECK_INTERVAL_MS
+  );
+}
+
+/** Rechecks one record against the UTS revocation feed. */
+export async function checkUtsSocketRevocation(
   env: { ENVIRONMENT?: string; UTS_FEED?: UtsFeedBinding },
   waitUntil: (promise: Promise<unknown>) => void,
   record: UtsSocketRecord
-): Promise<boolean> {
+): Promise<UtsSocketRevocationOutcome> {
   const result = await gate.checkSession(
     record,
     { environment: env.ENVIRONMENT, feed: env.UTS_FEED },
     { waitUntil }
   );
-  return !result.ok && result.status === 401;
+  if (result.ok) return 'live';
+  return result.status === 401 ? 'revoked' : 'unavailable';
 }
 
-export type UtsSocketRevocationChecker = (record: UtsSocketRecord) => Promise<boolean>;
+export type UtsSocketRevocationChecker = (
+  record: UtsSocketRecord
+) => Promise<UtsSocketRevocationOutcome>;
+
+/** The persisted liveness fields one UTS socket attachment carries. */
+export type UtsSocketLivenessState = {
+  utsSid?: string;
+  utsSub?: string;
+  utsIssuedAt?: number;
+  utsAuthorizedAt?: number;
+  utsRevocationCheckedAt?: number;
+  utsUncertainSince?: number;
+};
+
+export type UtsSocketGateResult = {
+  action: 'allow' | 'hold' | 'close';
+  patch: Partial<UtsSocketLivenessState>;
+  reason?: string;
+};
+
+/**
+ * Decide whether one frame may cross a UTS socket now. A due recheck is
+ * awaited before the frame: only a confirmed `live` result advances
+ * `utsRevocationCheckedAt`. An unavailable feed holds the frame and starts
+ * the uncertainty grace; past the grace (or the authorization deadline) the
+ * socket closes instead of serving on a stale authorization.
+ */
+export async function gateUtsSocketFrame(
+  state: UtsSocketLivenessState,
+  check: () => Promise<UtsSocketRevocationOutcome>,
+  now: number = Date.now()
+): Promise<UtsSocketGateResult> {
+  if (state.utsSid === undefined || state.utsSub === undefined || state.utsIssuedAt === undefined) {
+    return { action: 'allow', patch: {} };
+  }
+  const authorizedAt = state.utsAuthorizedAt ?? state.utsRevocationCheckedAt ?? now;
+  if (now - authorizedAt >= UTS_SOCKET_AUTHORIZATION_DEADLINE_MS) {
+    return { action: 'close', patch: {}, reason: 'Session expired' };
+  }
+  const uncertainSince = state.utsUncertainSince;
+  if (uncertainSince !== undefined && now - uncertainSince >= UTS_SOCKET_UNCERTAIN_GRACE_MS) {
+    return { action: 'close', patch: {}, reason: 'Session expired' };
+  }
+  const due =
+    uncertainSince !== undefined ||
+    now - (state.utsRevocationCheckedAt ?? 0) >= UTS_SOCKET_RECHECK_INTERVAL_MS;
+  if (!due) return { action: 'allow', patch: {} };
+  const outcome = await check().catch((): UtsSocketRevocationOutcome => 'unavailable');
+  if (outcome === 'live') {
+    return {
+      action: 'allow',
+      patch: { utsRevocationCheckedAt: now, utsUncertainSince: undefined },
+    };
+  }
+  if (outcome === 'revoked') {
+    return { action: 'close', patch: {}, reason: 'Session revoked' };
+  }
+  return { action: 'hold', patch: { utsUncertainSince: uncertainSince ?? now } };
+}

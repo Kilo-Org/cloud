@@ -483,9 +483,18 @@ async function resolveCliSessionListScope(
     assertSignedOrganizationScope(ctx, undefined);
     return null;
   }
+  if (ctx.signedOrganizationId !== undefined) {
+    await ensureOrganizationAccess(ctx, ctx.signedOrganizationId);
+  }
   return ctx.signedOrganizationId;
 }
 
+/** The tenant predicate a session write binds to the tenant it authorized. */
+function sessionTenantCondition(organizationId: string | null): SQL {
+  return organizationId === null
+    ? isNull(cliSessions.organization_id)
+    : eq(cliSessions.organization_id, organizationId);
+}
 export const cliSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const { cursor, limit, createdOnPlatform, orderBy } = input;
@@ -636,20 +645,23 @@ export const cliSessionsRouter = createTRPCRouter({
     const { session_id, ...fields } = input;
 
     const existingSession = await getSessionWithExistsCheck(session_id, ctx.user.id);
-    assertSignedOrganizationScope(ctx, existingSession.organization_id ?? undefined);
-
-    if (existingSession.organization_id) {
-      await ensureOrganizationAccess(ctx, existingSession.organization_id);
+    await assertCliSessionTenant(ctx, existingSession);
+    if (input.organization_id !== undefined) {
+      assertSignedOrganizationScope(ctx, input.organization_id ?? undefined);
+      if (input.organization_id) {
+        await ensureOrganizationAccess(ctx, input.organization_id);
+      }
     }
-
-    if (input.organization_id) {
-      await ensureOrganizationAccess(ctx, input.organization_id);
-    }
-
     const [updatedSession] = await db
       .update(cliSessions)
       .set({ ...fields })
-      .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, ctx.user.id)))
+      .where(
+        and(
+          eq(cliSessions.session_id, session_id),
+          eq(cliSessions.kilo_user_id, ctx.user.id),
+          sessionTenantCondition(existingSession.organization_id)
+        )
+      )
       .returning(commonSessionFields);
 
     if (!updatedSession) {
@@ -680,7 +692,13 @@ export const cliSessionsRouter = createTRPCRouter({
 
     const [deletedSession] = await db
       .delete(cliSessions)
-      .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, ctx.user.id)))
+      .where(
+        and(
+          eq(cliSessions.session_id, session_id),
+          eq(cliSessions.kilo_user_id, ctx.user.id),
+          sessionTenantCondition(existing.organization_id)
+        )
+      )
       .returning({
         session_id: cliSessions.session_id,
       });
@@ -705,6 +723,7 @@ export const cliSessionsRouter = createTRPCRouter({
       kiloUserId: ctx.user.id,
       sessionId: session_id,
       sharedState: shared_state,
+      expectedOrganizationId: existing.organization_id,
     });
   }),
 
@@ -740,7 +759,22 @@ export const cliSessionsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const existing = await getSessionWithExistsCheck(input.kilo_session_id, ctx.user.id);
+      const [existing] = await db
+        .select({ organization_id: cliSessions.organization_id })
+        .from(cliSessions)
+        .where(
+          and(
+            eq(cliSessions.session_id, input.kilo_session_id),
+            eq(cliSessions.kilo_user_id, ctx.user.id)
+          )
+        )
+        .limit(1);
+      if (!existing) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Kilo session not found',
+        });
+      }
       await assertCliSessionTenant(ctx, existing);
       const result = await db
         .update(cliSessions)
@@ -750,7 +784,8 @@ export const cliSessionsRouter = createTRPCRouter({
         .where(
           and(
             eq(cliSessions.session_id, input.kilo_session_id),
-            eq(cliSessions.kilo_user_id, ctx.user.id)
+            eq(cliSessions.kilo_user_id, ctx.user.id),
+            sessionTenantCondition(existing.organization_id)
           )
         )
         .returning();

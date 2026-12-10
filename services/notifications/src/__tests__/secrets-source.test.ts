@@ -344,7 +344,11 @@ describe('receipt queue secrets source', () => {
 
   beforeEach(() => {
     vi.mocked(checkPushReceipts).mockReset();
-    vi.mocked(checkPushReceipts).mockResolvedValue({ staleTokens: [], receiptErrors: [] });
+    vi.mocked(checkPushReceipts).mockResolvedValue({
+      staleTokens: [],
+      staleRegistrations: [],
+      receiptErrors: [],
+    });
   });
 
   it.each([

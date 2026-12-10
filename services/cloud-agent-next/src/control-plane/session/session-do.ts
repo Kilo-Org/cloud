@@ -366,7 +366,9 @@ import {
 } from '../sandbox/notifications.js';
 import { createControlPlaneTerminals, type ControlPlaneTerminals } from './terminals.js';
 import {
-  isUtsSocketRevoked,
+  checkUtsSocketRevocation,
+  setUtsSocketHeaders,
+  utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
 } from '../../uts-socket-revocation.js';
 import { createControlPlanePreview, type ControlPlanePreview } from './preview.js';
@@ -5728,7 +5730,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       try {
         const sandboxPeer = this.sandboxPeerFor(sandboxId);
         if (sandboxPeer === null) throw new Error('Sandbox unavailable');
-        return await sandboxPeer.fetch(new Request(url, { headers: { Upgrade: 'websocket' } }));
+        const headers = new Headers({ Upgrade: 'websocket' });
+        const utsSocket = utsSocketRecordFromHeaders(request.headers);
+        if (utsSocket !== null) setUtsSocketHeaders(headers, utsSocket);
+        return await sandboxPeer.fetch(new Request(url, { headers }));
       } catch {
         return new Response('Sandbox unavailable', { status: 503 });
       }
@@ -5775,7 +5780,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private utsSocketRevocationChecker(): UtsSocketRevocationChecker {
-    return record => isUtsSocketRevoked(this.env, promise => this.ctx.waitUntil(promise), record);
+    return record =>
+      checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record);
   }
 
   private streamHandler() {
@@ -6897,9 +6903,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       event.id > 0 && event.mutation_cursor === undefined
         ? this.eventQueries.findById(event.id)
         : null;
-    this.streamHandler().broadcastEvent(
-      stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
-    );
+    void this.streamHandler()
+      .broadcastEvent(
+        stored === null ? event : { ...event, mutation_cursor: stored.mutation_cursor }
+      )
+      .catch(() => undefined);
   }
 
   private deriveCloudStatus(): {

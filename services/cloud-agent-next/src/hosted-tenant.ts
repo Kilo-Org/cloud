@@ -21,3 +21,18 @@ export function assertHostedTenant(
     message: 'Credential is bound to another organization',
   });
 }
+
+/**
+ * The tenant a request is bound to, from whichever credential bound it: a
+ * hosted CLI token's tenant, or a legacy control token's signed organization.
+ * A genuinely unbound legacy credential stays unbound (undefined).
+ */
+export function effectiveHostedTenant(ctx: {
+  hostedTenant?: HostedTenant;
+  legacyTokenOrganizationId?: string;
+}): HostedTenant | undefined {
+  if (ctx.hostedTenant !== undefined) return ctx.hostedTenant;
+  return ctx.legacyTokenOrganizationId === undefined
+    ? undefined
+    : { organizationId: ctx.legacyTokenOrganizationId };
+}

@@ -183,7 +183,10 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     );
 
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'This organization requires SSO sign-in' });
+    expect(await response.json()).toEqual({
+      error: 'sso_required',
+      message: 'This organization requires SSO sign-in',
+    });
     expect(mockedVerifyOrg).toHaveBeenCalledWith(
       expect.anything(),
       organization.id,
@@ -211,7 +214,10 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     );
 
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'This organization requires SSO sign-in' });
+    expect(await response.json()).toEqual({
+      error: 'sso_required',
+      message: 'This organization requires SSO sign-in',
+    });
     expect(mockedVerifyOrg).toHaveBeenCalledWith(
       expect.anything(),
       organization.id,

@@ -2582,6 +2582,7 @@ export const userRouter = createTRPCRouter({
         })
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       const sessionId = isSessionTokenKind(input.kind) ? (input.sessionId ?? null) : null;
       if (sessionId !== null) {
         const platform = input.kind === 'ios_session_activity' ? 'ios' : 'android';
@@ -2780,6 +2781,7 @@ export const userRouter = createTRPCRouter({
       ])
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       const guarded = 'registrations' in input;
       if (!guarded && ctx.userBearerFamily === 'uts') {
         throw new TRPCError({

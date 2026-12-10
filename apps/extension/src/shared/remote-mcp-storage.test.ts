@@ -412,7 +412,8 @@ describe('serialized store updates', () => {
     ]);
 
     saves[1]?.resolve();
-    await Promise.all([first, second]);
+    const outcomes = await Promise.all([first, second]);
+    expect(outcomes.map(outcome => outcome.status)).toStrictEqual(['applied', 'applied']);
 
     expect(normalizeRemoteMcpStore(storedValue).servers.map(server => server.id)).toStrictEqual([
       'server-a',
@@ -437,7 +438,7 @@ describe('serialized store updates', () => {
       });
       setAccountScope('account-b');
       load.resolve({ servers: [] });
-      await pending;
+      await expect(pending).resolves.toStrictEqual({ status: 'superseded' });
       expect([...writes.keys()]).toStrictEqual([]);
     } finally {
       setAccountScope(null);

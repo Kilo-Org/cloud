@@ -379,7 +379,7 @@ describe('worktree changes ready streaming', () => {
         deserializeAttachment: () => ({ filters, connectedAt: 0 }),
       });
       vi.spyOn(state, 'getWebSockets').mockReturnValue([liveSocket]);
-      handler.broadcastEvent(readyEvents[1]);
+      await handler.broadcastEvent(readyEvents[1]);
       expect(parseSentMessages(liveSocket)).toEqual(
         live ? [formatStreamEvent(readyEvents[1], SESSION_ID)] : []
       );
@@ -420,7 +420,7 @@ describe('broadcastEvent closed sockets', () => {
     }
   });
 
-  it('closes a UTS socket whose grant the feed revoked', async () => {
+  it('closes a UTS socket whose grant the feed revoked without sending the frame', async () => {
     const open = Object.assign(makeFakeWebSocket(), {
       deserializeAttachment: () => ({
         filters: { sessionId: SESSION_ID },
@@ -428,17 +428,52 @@ describe('broadcastEvent closed sockets', () => {
         utsSid: 'abcdefab-0000-4000-8000-000000000001',
         utsSub: 'user-1',
         utsIssuedAt: 1_700_000_000,
+        utsAuthorizedAt: Date.now(),
         utsRevocationCheckedAt: 0,
       }),
     });
     const state = makeFakeState();
     vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
     const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
-      checkUtsRevoked: async () => true,
+      checkUtsRevoked: async () => 'revoked',
     });
 
-    handler.broadcastEvent(makeEvent(7));
-    await vi.waitFor(() => expect(open.close).toHaveBeenCalledWith(1008, 'Session revoked'));
+    await handler.broadcastEvent(makeEvent(7));
+    expect(open.close).toHaveBeenCalledWith(1008, 'Session revoked');
+    expect(parseSentMessages(open)).toEqual([]);
+  });
+
+  it('holds a UTS frame while the feed is unavailable and sends after a live recheck', async () => {
+    let checkedAt = 0;
+    const open = Object.assign(makeFakeWebSocket(), {
+      deserializeAttachment: () => ({
+        filters: { sessionId: SESSION_ID },
+        connectedAt: 0,
+        utsSid: 'abcdefab-0000-4000-8000-000000000001',
+        utsSub: 'user-1',
+        utsIssuedAt: 1_700_000_000,
+        utsAuthorizedAt: Date.now(),
+        utsRevocationCheckedAt: checkedAt,
+      }),
+      serializeAttachment: vi.fn((next: { utsRevocationCheckedAt?: number }) => {
+        checkedAt = next.utsRevocationCheckedAt ?? checkedAt;
+      }),
+    });
+    const state = makeFakeState();
+    vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
+    const checkUtsRevoked = vi
+      .fn()
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('live');
+    const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
+      checkUtsRevoked,
+    });
+
+    await handler.broadcastEvent(makeEvent(7));
+    expect(parseSentMessages(open)).toEqual([]);
+    await handler.broadcastEvent(makeEvent(7));
+    expect(parseSentMessages(open)).toEqual([formatStreamEvent(makeEvent(7), SESSION_ID)]);
+    expect(open.close).not.toHaveBeenCalled();
   });
 });
 

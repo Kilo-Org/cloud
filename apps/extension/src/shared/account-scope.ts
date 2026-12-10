@@ -17,11 +17,13 @@ let scopeGeneration = 0;
 
 /** The account the panel in this document is showing; `null` before admission. */
 export const setAccountScope = (subject: string | null): void => {
-  if (subject === currentAccount) return;
+  if (subject === currentAccount) {
+    return;
+  }
   currentAccount = subject;
-  // Every switch invalidates work captured for the previous account: a
-  // pending load-modify-save compares this generation before it persists, so
-  // one account's store can never land under the next account's key.
+  // Every switch invalidates work captured for the previous account.
+  // A pending load-modify-save compares this generation before it persists.
+  // One account's store can therefore never land under the next account's key.
   scopeGeneration += 1;
 };
 

@@ -15,7 +15,12 @@ import {
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import {
+  getRuntimeOrganizationFeatures,
+  isOrganizationFeatureEnabled,
+  organizationFeaturesRefreshFailed,
+  organizationFeaturesServedColdDefault,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { isDeniedByProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
@@ -268,11 +273,26 @@ async function gatewaySettingsDeniedCandidatesForMember(
     .where(and(eq(organizations.id, request.organizationId), isNull(organizations.deleted_at)))
     .limit(1);
   if (!organization) return [];
-  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings(
-    await getRuntimeOrganizationFeatures(),
-    { id: request.organizationId, plan: organization.plan, settings: organization.settings }
-  );
-  // An inference region always turns OpenRouter off.
+  const features = await getRuntimeOrganizationFeatures();
+  const gatewaySettings = getOrganizationGatewaySettings(features, {
+    id: request.organizationId,
+    plan: organization.plan,
+    settings: organization.settings,
+  });
+  const storedRestricted =
+    organization.plan === 'enterprise' &&
+    Boolean(organization.settings?.disable_openrouter || organization.settings?.data_region);
+  const featuresUnavailable =
+    organizationFeaturesServedColdDefault() ||
+    (organizationFeaturesRefreshFailed() &&
+      !isOrganizationFeatureEnabled(features, 'gateway_settings', request.organizationId));
+  const { openRouterDisabled, dataRegion } =
+    !gatewaySettings.openRouterDisabled && storedRestricted && featuresUnavailable
+      ? {
+          openRouterDisabled: true,
+          dataRegion: organization.settings?.data_region ?? null,
+        }
+      : gatewaySettings;
   if (!openRouterDisabled) return [];
   const owner = byokOwner(request.userId, request.organizationId);
   let storedKeys: Promise<StoredByokKeys> | undefined;

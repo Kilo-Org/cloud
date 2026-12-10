@@ -111,6 +111,19 @@ describe('MCP invoke tenant binding', () => {
       'organizations.billingDetails.updateCustomer',
       'organizations.kiloPass.createCheckout',
       'organizations.cloudAgentNext.createWorktreeChat',
+      'kiloclaw.provision',
+      'kiloclaw.updateConfig',
+      'kiloclaw.restartMachine',
+      'kiloclaw.createSubscriptionCheckout',
+      'kiloclaw.cancelSubscription',
+      'organizations.kiloclaw.provision',
+      'organizations.kiloclaw.updateAgent',
+      'organizations.funds.distribute',
+      'user.toggleAutoTopUp',
+      'kiloPass.createCheckoutSession',
+      'codingPlans.subscribe',
+      'user.registerActivityToken',
+      'user.unregisterActivityToken',
     ])('guards %s', path => {
       expect(isGuardedMcpTarget(path)).toBe(true);
     });

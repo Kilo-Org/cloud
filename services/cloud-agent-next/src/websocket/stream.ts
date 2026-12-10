@@ -29,9 +29,10 @@ import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
 import type { CloudMessageFailedPayload } from '../session/message-settlement-outbox.js';
 import {
-  UTS_SOCKET_RECHECK_INTERVAL_MS,
+  gateUtsSocketFrame,
   utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
+  type UtsSocketRevocationOutcome,
 } from '../uts-socket-revocation.js';
 
 /**
@@ -47,6 +48,31 @@ import {
  * At least one event is always sent per round to guarantee forward progress.
  */
 const REPLAY_BATCH_BYTES = 1_048_576; // 1 MiB
+
+/**
+ * One in-flight revocation check per socket, shared across the handler
+ * instances a broadcast creates, so concurrent broadcasts await the same
+ * feed answer instead of racing their own.
+ */
+const inFlightUtsRevocationChecks = new WeakMap<WebSocket, Promise<UtsSocketRevocationOutcome>>();
+
+function sharedUtsRevocationCheck(
+  ws: WebSocket,
+  attachment: StreamAttachment,
+  checkUtsRevoked: UtsSocketRevocationChecker
+): Promise<UtsSocketRevocationOutcome> {
+  const pending = inFlightUtsRevocationChecks.get(ws);
+  if (pending !== undefined) return pending;
+  const check = checkUtsRevoked({
+    sub: attachment.utsSub ?? '',
+    sid: attachment.utsSid ?? '',
+    issuedAt: attachment.utsIssuedAt ?? 0,
+  }).finally(() => {
+    inFlightUtsRevocationChecks.delete(ws);
+  });
+  inFlightUtsRevocationChecks.set(ws, check);
+  return check;
+}
 
 /**
  * Format a stored event for sending to client.
@@ -201,6 +227,7 @@ export function createStreamHandler(
                 utsSid: utsSocket.sid,
                 utsSub: utsSocket.sub,
                 utsIssuedAt: utsSocket.issuedAt,
+                utsAuthorizedAt: Date.now(),
                 utsRevocationCheckedAt: Date.now(),
               }),
         };
@@ -542,7 +569,7 @@ export function createStreamHandler(
      *
      * @param event - The stored event to broadcast
      */
-    broadcastEvent(event: StoredEvent): void {
+    async broadcastEvent(event: StoredEvent): Promise<void> {
       const allWs = state.getWebSockets('stream');
 
       for (const ws of allWs) {
@@ -555,25 +582,19 @@ export function createStreamHandler(
         try {
           const attachment = ws.deserializeAttachment() as StreamAttachment | null;
           if (!attachment) continue;
-          if (
-            attachment.utsSid !== undefined &&
-            attachment.utsSub !== undefined &&
-            attachment.utsIssuedAt !== undefined &&
-            options?.checkUtsRevoked !== undefined &&
-            Date.now() - (attachment.utsRevocationCheckedAt ?? 0) >= UTS_SOCKET_RECHECK_INTERVAL_MS
-          ) {
-            const record = {
-              sub: attachment.utsSub,
-              sid: attachment.utsSid,
-              issuedAt: attachment.utsIssuedAt,
-            };
-            ws.serializeAttachment({ ...attachment, utsRevocationCheckedAt: Date.now() });
-            void options.checkUtsRevoked(record).then(
-              revoked => {
-                if (revoked) closeWebSocketQuietly(ws, 1008, 'Session revoked');
-              },
-              () => undefined
+          if (attachment.utsSid !== undefined && options?.checkUtsRevoked !== undefined) {
+            const checkUtsRevoked = options.checkUtsRevoked;
+            const gate = await gateUtsSocketFrame(attachment, () =>
+              sharedUtsRevocationCheck(ws, attachment, checkUtsRevoked)
             );
+            if (Object.keys(gate.patch).length > 0) {
+              ws.serializeAttachment({ ...attachment, ...gate.patch });
+            }
+            if (gate.action === 'close') {
+              closeWebSocketQuietly(ws, 1008, gate.reason ?? 'Session revoked');
+              continue;
+            }
+            if (gate.action === 'hold') continue;
           }
           const { filters } = attachment;
           if (!matchesFilters(event, filters)) continue;
@@ -589,7 +610,6 @@ export function createStreamHandler(
               error: error instanceof Error ? error.message : String(error),
             })
             .error('Error broadcasting event to client stream WebSocket');
-          // Don't close the WebSocket on broadcast error - let the client handle reconnection
         }
       }
     },

@@ -696,6 +696,14 @@ describe('runGlanceableApprove', () => {
     expect(recordWaitingAsk).not.toHaveBeenCalled();
   });
 
+  it('is gone but replaced, and never acks, when the answer reports not pending', async () => {
+    readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
+    answerPermissionMutate.mockResolvedValue({ success: false });
+    await expect(runGlanceableApprove()).resolves.toEqual({ kind: 'gone', replaced: true });
+    expect(isAttentionAcked('ses_1', { raiseId: 'permission' })).toBe(false);
+    expect(recordWaitingAsk).not.toHaveBeenCalled();
+  });
+
   it('is gone when the projection has no pending permission', async () => {
     readWaitingAsk.mockResolvedValue(PERMISSION_ASK);
     createConnection.mockImplementation(fakeStream([connectedFrame([])]).open);

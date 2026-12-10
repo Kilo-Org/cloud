@@ -58,14 +58,11 @@ function slackPost(): { text: string; blocks: unknown[] } {
   };
 }
 
-function actorFieldTextOf(blocks: readonly unknown[] | undefined): string | undefined {
+function actorFieldOf(blocks: readonly unknown[] | undefined): unknown {
   const section = blocks?.[1];
   if (typeof section !== 'object' || section === null || !('fields' in section)) return undefined;
   const fields = section.fields;
-  if (!Array.isArray(fields)) return undefined;
-  const first = fields[0];
-  if (typeof first !== 'object' || first === null || !('text' in first)) return undefined;
-  return typeof first.text === 'string' ? first.text : undefined;
+  return Array.isArray(fields) ? fields[0] : undefined;
 }
 
 describe('admin actions feed payload', () => {
@@ -135,22 +132,25 @@ describe('admin actions feed payload', () => {
     expect(none.route).toBeNull();
   });
 
-  test('includes actor email alongside user id in fallback text and actor block field', () => {
+  test('includes actor email alongside user id in plain-text fallback and Actor block', () => {
     const message = adminActionsFeedMessage(adminActionsFeedPayload(input()));
+    expect(message.mrkdwn).toBe(false);
     expect(message.text).toContain(
       'Admin action allowed: user.api_key.reset by admin@kilocode.ai (actor-user)'
     );
-    expect(actorFieldTextOf(message.blocks)).toBe(
-      '*Actor*\nadmin@kilocode.ai\nactor-user (platform_admin)'
-    );
+    expect(actorFieldOf(message.blocks)).toEqual({
+      type: 'plain_text',
+      text: 'Actor\nadmin@kilocode.ai\nactor-user (platform_admin)',
+      emoji: false,
+    });
   });
 
-  test('escapes Slack markup delimiters and collapses newlines in actor email', () => {
+  test('renders paired Slack formatting delimiters literally and escapes fallback links/newlines', () => {
     const payload = adminActionsFeedPayload(
       input({
         actor: {
           id: 'actor-user',
-          email: 'a&b<@U123>\n<!channel>@kilocode.ai',
+          email: '_ops_+`a`*~b~&c<@U123>\n<!channel>@kilocode.ai',
           tier: 'platform_admin',
           authVia: 'session',
           tokenSource: null,
@@ -158,12 +158,15 @@ describe('admin actions feed payload', () => {
       })
     );
     const message = adminActionsFeedMessage(payload);
+    expect(message.mrkdwn).toBe(false);
     expect(message.text).toContain(
-      'by a&amp;b&lt;@U123&gt; &lt;!channel&gt;@kilocode.ai (actor-user)'
+      'by _ops_+`a`*~b~&amp;c&lt;@U123&gt; &lt;!channel&gt;@kilocode.ai (actor-user)'
     );
-    expect(actorFieldTextOf(message.blocks)).toBe(
-      '*Actor*\na&amp;b&lt;@U123&gt; &lt;!channel&gt;@kilocode.ai\nactor-user (platform_admin)'
-    );
+    expect(actorFieldOf(message.blocks)).toEqual({
+      type: 'plain_text',
+      text: 'Actor\n_ops_+`a`*~b~&c<@U123> <!channel>@kilocode.ai\nactor-user (platform_admin)',
+      emoji: false,
+    });
   });
 
   test('falls back to user id alone when actor email is blank', () => {
@@ -180,7 +183,11 @@ describe('admin actions feed payload', () => {
     );
     const message = adminActionsFeedMessage(payload);
     expect(message.text).toContain('Admin action allowed: user.api_key.reset by actor-user\n');
-    expect(actorFieldTextOf(message.blocks)).toBe('*Actor*\nactor-user (platform_admin)');
+    expect(actorFieldOf(message.blocks)).toEqual({
+      type: 'plain_text',
+      text: 'Actor\nactor-user (platform_admin)',
+      emoji: false,
+    });
   });
 });
 
@@ -207,9 +214,11 @@ describe('sendAdminActionsFeed', () => {
     expect(posted.text).toContain(
       'Admin action allowed: user.api_key.reset by admin@kilocode.ai (actor-user)'
     );
-    expect(actorFieldTextOf(posted.blocks)).toBe(
-      '*Actor*\nadmin@kilocode.ai\nactor-user (platform_admin)'
-    );
+    expect(actorFieldOf(posted.blocks)).toEqual({
+      type: 'plain_text',
+      text: 'Actor\nadmin@kilocode.ai\nactor-user (platform_admin)',
+      emoji: false,
+    });
     expect(posted.text).toContain('verified 2026-12-08T00:00:00.000Z');
     expect(posted.text).not.toContain('203.0.113.7');
     expect(posted.text).toContain('step-up: fresh');

@@ -5,7 +5,7 @@ import {
   sendAdminSlackNotification,
   type AdminSlackNotification,
 } from '@kilocode/web-shared/lib/slack/admin-notifications';
-import type { MrkdwnElement } from '@slack/types';
+import type { MrkdwnElement, PlainTextElement } from '@slack/types';
 import type { AdminAccessTier } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminStepUpState } from '@kilocode/web-shared/lib/admin/privileged-access';
 
@@ -147,21 +147,18 @@ function targetText(target: AdminActionsFeedPayload['target']): string {
   return `${type} ${listed}${omitted > 0 ? ` (+${omitted} more)` : ''}`;
 }
 
-function escapeSlackInline(value: string): string {
-  return value
+function actorSummaryText(actor: AdminActionsFeedPayload['actor']): string {
+  const email = actor.email
+    .trim()
+    .replace(/\r\n|\r|\n/g, ' ')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replace(/\r\n|\r|\n/g, ' ');
-}
-
-function actorSummaryText(actor: AdminActionsFeedPayload['actor']): string {
-  const email = escapeSlackInline(actor.email.trim());
+    .replaceAll('>', '&gt;');
   return email ? `${email} (${actor.id})` : actor.id;
 }
 
-function actorFieldText(actor: AdminActionsFeedPayload['actor']): string {
-  const email = escapeSlackInline(actor.email.trim());
+function actorPlainText(actor: AdminActionsFeedPayload['actor']): string {
+  const email = actor.email.trim().replace(/\r\n|\r|\n/g, ' ');
   return email ? `${email}\n${actor.id} (${actor.tier})` : `${actor.id} (${actor.tier})`;
 }
 
@@ -180,8 +177,8 @@ export function adminActionsFeedMessage(payload: AdminActionsFeedPayload): Admin
     `time: ${payload.timestamp}`,
   ].join('\n');
   const stepUpVerifiedAt = payload.stepUp?.verifiedAt ?? null;
-  const fields: MrkdwnElement[] = [
-    { type: 'mrkdwn', text: `*Actor*\n${actorFieldText(payload.actor)}` },
+  const fields: (MrkdwnElement | PlainTextElement)[] = [
+    { type: 'plain_text', text: `Actor\n${actorPlainText(payload.actor)}`, emoji: false },
     { type: 'mrkdwn', text: `*Auth*\n${payload.actor.authVia}` },
     { type: 'mrkdwn', text: `*Target*\n${targetText(payload.target)}` },
     { type: 'mrkdwn', text: `*Network*\n${payload.networkDecision ?? 'not measured'}` },
@@ -209,6 +206,7 @@ export function adminActionsFeedMessage(payload: AdminActionsFeedPayload): Admin
       { type: 'section', fields },
       { type: 'context', elements: [{ type: 'mrkdwn', text: payload.timestamp }] },
     ],
+    mrkdwn: false,
     unfurl_links: false,
     unfurl_media: false,
   };

@@ -72,6 +72,8 @@ import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-a
 
 export type AdminActionContext = Omit<AdminAuditContext, 'user'> & {
   user: Pick<User, 'id' | 'google_user_email' | 'google_user_name' | 'is_super_admin'>;
+  /** Redacts actor email and IP in audit logs and the Slack feed (e.g. UTS canary step-up). */
+  redactActor?: boolean;
 };
 
 export type AdminActionTarget = {
@@ -198,7 +200,7 @@ function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null
 }
 
 function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution {
-  const redactEmailAndIp = redactUtsCanaryActor(ctx.trpcPath);
+  const redactEmailAndIp = Boolean(ctx.redactActor) || redactUtsCanaryActor(ctx.trpcPath);
   return {
     kiloUserId: ctx.user.id,
     email: redactEmailAndIp ? '[redacted]' : ctx.user.google_user_email,

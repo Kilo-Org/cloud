@@ -692,6 +692,21 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(lastMutateVariables('devWrite')).toMatchObject({ key: 'MY_KEY', value: 'cleansecret' });
   });
 
+  it('dev clean multiline value shows the LF normalization note without the opt-out checkbox', () => {
+    renderPage();
+    typeInto(inputByLabel('Key'), 'MY_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), 'line1\nline2');
+
+    expect(container.textContent).toContain(
+      'Multiline input normalizes pasted line endings to LF.'
+    );
+    expect(
+      Array.from(container.querySelectorAll('label')).some(label =>
+        label.textContent?.includes('Keep leading/trailing whitespace')
+      )
+    ).toBe(false);
+  });
+
   it('dev value trims edge whitespace by default and preserves it on opt-in', () => {
     renderPage();
     typeInto(inputByLabel('Key'), 'MY_KEY');
@@ -905,7 +920,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     goProduction();
     act(() => buttonByText('Execute delete').click());
 
-    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('744 hours'));
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('744-hour window'));
     expect(mockToastError).toHaveBeenCalledWith(
       expect.stringContaining('request state refreshed; do not retry blindly')
     );

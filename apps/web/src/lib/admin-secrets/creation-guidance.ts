@@ -104,7 +104,7 @@ const NON_SECRET_SUFFIX =
   /_(URL|URI|HOST|HOSTNAME|DOMAIN|ENDPOINT|PORT|REGION|ENV|FLAG|ENABLED|DISABLED|TIMEOUT|TTL|LIMIT|MODEL|PROJECT_ID|ORG_ID)$/;
 
 const CREDENTIAL_BEARING_URL =
-  /(^|_)(DATABASE|POSTGRES|POSTGRESQL|PG|MYSQL|REDIS|MONGO|MONGODB|AMQP|RABBITMQ|KAFKA|CLICKHOUSE|NEON|DB)([A-Z0-9_]*)(URL|URI)$|CONNECTION_STRING|DSN|WEBHOOK_URL/i;
+  /(^|_)(DATABASE|POSTGRES|POSTGRESQL|PG|MYSQL|REDIS|MONGO|MONGODB|AMQP|RABBITMQ|KAFKA|CLICKHOUSE|NEON|DB)([A-Z0-9_]*)(URL|URI)$|CONNECTION_STRING|DSN|WEBHOOK_URL|REPLICA/i;
 
 const TOKENLESS_PATTERNS: readonly RegExp[] = [
   /^(GCP|GOOGLE)_/,
@@ -147,7 +147,7 @@ export function analyzeNewSecretKey(key: string): SecretKeyHint[] {
       code: 'likely_non_secret',
       title: 'This name looks like non-secret configuration',
       detail:
-        'URLs, hosts, domains, ports, regions, flags, timeouts, model names, and project or org IDs are not secrets. Put them in Vercel environment variables (or wrangler.jsonc for Workers) and keep Infisical for secret values only.',
+        'URLs without embedded credentials, hosts, domains, ports, regions, flags, timeouts, model names, and project or org IDs are not secrets. Put non-secret values in Vercel environment variables (or wrangler.jsonc for Workers); keep credential-bearing connection URLs and secret webhook URLs in Infisical.',
     });
   }
 
@@ -195,7 +195,7 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   duplicate_pending_request:
     'A request for this key is already pending approval. Wait for that request to settle instead of opening a second one.',
   still_referenced_in_policy:
-    'This key is still referenced in services/sts/policy/*.yaml. Remove or update the policy declaration through a reviewed PR before deleting the secret.',
+    'This key is still referenced in services/sts/policy/*.yaml or by a stored ${...} secret reference or folder import in Infisical. Remove the policy declaration, secret reference, or folder import before deleting the secret.',
   imported_by_folder:
     'Another folder imports this secret. Change the importing folder to its own copy first, or ask a super-admin to move the import.',
   invalid_reference_value:
@@ -222,7 +222,7 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   requester_limit_reached:
     'You already have 5 active production change requests. Wait for an existing request to settle (approved and executed, rejected, or expired) before submitting another one.',
   recent_reads_in_axiom:
-    'This delete was blocked because recent local delivery evidence shows a workload still reading this key: Axiom audit records and BundleDO delivery tails recorded reads within the last 744 hours (a 720-hour silence window plus a 24-hour revalidation margin). Stop every workload from reading it, then wait until it has been unread for the full window before deleting it.',
+    'This delete was blocked because a recent delivery was detected: either Axiom audit records (744-hour window: 720-hour silence proof plus 24-hour revalidation margin) or a workload\u2019s local BundleDO delivery tail (unrelayed deliveries plus the last 24 hours of relayed deliveries) shows this key was read recently. Stop every workload from reading it, then wait until it has been unread for the full window before deleting it.',
 };
 
 /**

@@ -300,7 +300,13 @@ function SecretValueWhitespaceNotice(props: {
   keepExactWhitespace: boolean;
   onKeepExactWhitespaceChange: (value: boolean) => void;
 }) {
-  if (!hasEdgeWhitespace(props.value)) return null;
+  if (!hasEdgeWhitespace(props.value)) {
+    return props.value.includes('\n') ? (
+      <p className="text-xs text-muted-foreground">
+        Multiline input normalizes pasted line endings to LF.
+      </p>
+    ) : null;
+  }
   if (isWhitespaceOnlySecret(props.value)) {
     return (
       <p role="alert" className="text-xs text-red-700">

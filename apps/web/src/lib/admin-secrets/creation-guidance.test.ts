@@ -61,6 +61,7 @@ describe('analyzeNewSecretKey', () => {
     'FACTORY_DATABASE_URL',
     'REDIS_URL',
     'REDIS_CACHE_URL',
+    'BOUNCER_WATCH_REPLICA_URL',
     'WEBHOOK_URL',
     'MONGO_URI',
     'APP_DSN',
@@ -198,10 +199,17 @@ describe('formatSecretCrudRefusal', () => {
 
   it('explains the recent Axiom reads delete block', () => {
     const message = formatSecretCrudRefusal('recent_reads_in_axiom', '/workloads/web');
-    expect(message).toContain('744 hours');
-    expect(message).toContain('720-hour silence window');
-    expect(message).toContain('BundleDO delivery tails');
-    expect(message).toContain('still reading');
+    expect(message).toContain('744-hour window');
+    expect(message).toContain('720-hour silence proof');
+    expect(message).toContain('BundleDO delivery tail');
+    expect(message).toContain('either Axiom audit records');
+  });
+
+  it('explains both still-referenced deletion paths', () => {
+    const message = formatSecretCrudRefusal('still_referenced_in_policy', '/workloads/web');
+    expect(message).toContain('services/sts/policy/*.yaml');
+    expect(message).toContain('${...} secret reference');
+    expect(message).toContain('folder import in Infisical');
   });
 
   it('explains duplicate and reference refusals', () => {

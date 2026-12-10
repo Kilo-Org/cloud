@@ -11,7 +11,7 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from '../test-support/sts-token-fixture';
+} from '@kilocode/sts-contracts/testing';
 import { stsBinding } from '../test-support/sts';
 
 jest.mock('cloudflare:workers', () => ({ DurableObject: class {} }), { virtual: true });

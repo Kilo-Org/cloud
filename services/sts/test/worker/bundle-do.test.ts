@@ -238,7 +238,7 @@ environmentGrants:
     });
   });
 
-  it('re-projects an unchanged policy sealed at bundle version 1 and drops its cached shared row', async () => {
+  it('re-projects an unchanged policy sealed with an older resolver from the same folder', async () => {
     const index = loadPolicies({
       'o11y.yaml': `
 workload: o11y
@@ -253,8 +253,7 @@ environmentGrants:
     class AliasFallbackBundleDO extends BundleDO {
       static override readonly policies = index;
     }
-    // The same YAML this index loads, hashed as `load.ts` did at BUNDLE_POLICY_VERSION 1.
-    const v1PolicyHash = await sha256Base64Url(
+    const oldDigest = await sha256Base64Url(
       JSON.stringify({
         bundlePolicyVersion: 1,
         workload: 'o11y',
@@ -262,11 +261,11 @@ environmentGrants:
         aliases: ['EXACT:CANONICAL', 'PLAIN:CANONICAL', 'SHARED:CANONICAL'],
       })
     );
-    expect(v1PolicyHash).not.toBe(await index.workloadHash('staging', 'o11y'));
+    const oldPolicyHash = `/workloads/o11y:${oldDigest}`;
     const stub = getBundleStub(env, config, 'o11y');
     await runInDurableObject(stub, async (_instance, state) => {
       const object = new AliasFallbackBundleDO(state, env);
-      const bundle = await workloadBundle({}, { policyHash: v1PolicyHash });
+      const bundle = await workloadBundle({}, { policyHash: oldPolicyHash });
       const fixture = { value: 'fixture', version: 1, id: 'fixture' };
       bundle.secrets = {
         PLAIN: { ...fixture, source: 'own' },
@@ -383,6 +382,45 @@ environmentGrants:
     expect((await auditRows(stub)).count).toBe(0);
   });
 
+  it.each(['', '/ci/o11y:'])(
+    'does not serve or revalidate a copy from an unknown or different folder (%j)',
+    async source => {
+      installManager({ secrets: [], loginStatus: 500 });
+      const stub = getBundleStub(env, config, 'o11y');
+      const legacyDigest = await sha256Base64Url(
+        JSON.stringify({
+          bundlePolicyVersion: 2,
+          workload: 'o11y',
+          secrets: [...O11Y_GRANTS].sort(),
+        })
+      );
+      const stored = await putBundle(
+        stub,
+        await workloadBundle(
+          { O11Y_CF_AE_API_TOKEN: { version: 1, value: 'old-fixture' } },
+          { policyHash: `${source}${legacyDigest}` }
+        )
+      );
+      if (stored.status !== 'stored') throw new Error('expected stored');
+
+      expect(await read(stub, stored.etag)).toMatchObject({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+      });
+      expect((await auditRows(stub)).count).toBe(0);
+
+      await putBundle(
+        stub,
+        await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1, value: 'current-fixture' } })
+      );
+      const refreshed = await read(stub, stored.etag);
+      expect(refreshed).toMatchObject({
+        status: 'ok',
+        secrets: { O11Y_CF_AE_API_TOKEN: { version: 1, value: 'current-fixture' } },
+      });
+    }
+  );
+
   it('serves the sealed bundle and appends one delivery row in the same call', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await putBundle(
@@ -424,9 +462,10 @@ environmentGrants:
       O11Y_SLACK_WEBHOOK_PAGE: { value: 'plain-fixture', id: 'plain-row', version: 3 },
     };
     const workload = 'o11y';
-    const policyHash = await sha256Base64Url(
+    const oldDigest = await sha256Base64Url(
       JSON.stringify({ workload, secrets: [...O11Y_GRANTS].sort() })
     );
+    const policyHash = `/workloads/o11y:${oldDigest}`;
     const missing = O11Y_GRANTS.filter(name => !Object.hasOwn(secrets, name)).sort();
     const keys = { sealKey: createEncryptionKey(), etagKey: createEncryptionKey() };
     const key = await crypto.subtle.importKey(
@@ -666,7 +705,7 @@ environmentGrants:
       stub,
       await workloadBundle(
         { O11Y_CF_AE_API_TOKEN: { version: 1 }, REMOVED_GRANT_SECRET: { version: 1 } },
-        { policyHash: 'policy-before-the-deploy' }
+        { policyHash: '/workloads/o11y:policy-before-the-deploy' }
       )
     );
     if (stored.status !== 'stored') throw new Error('expected stored');
@@ -762,6 +801,32 @@ describe('empty bundle objects', () => {
     ]);
   });
 
+  it('refills a legacy bundle at the same snapshot generation', async () => {
+    const manager = installManager({
+      secrets: [secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'current-fixture')],
+    });
+    const generation = await runInDurableObject(getRefresherStub(env, config), async refresher => {
+      const snapshot = await refresher.buildBundleV2({ workload: 'o11y', fillId: 1 });
+      if (snapshot.status !== 'built') throw new Error('expected cached snapshot');
+      return snapshot.bundle.generation;
+    });
+    const stub = getBundleStub(env, config, 'o11y');
+    const old = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    const legacy = { ...old, policyHash: 'unprefixed-policy-hash', generation };
+    expect(await stub.putBundleV2(legacy)).toMatchObject({ status: 'stored' });
+    expect(await stub.putBundleV2({ ...old, generation: generation - 1 })).toEqual({
+      status: 'superseded',
+    });
+    expect(await stub.putBundleV2(legacy)).toEqual({ status: 'superseded' });
+
+    expect(await read(stub)).toMatchObject({
+      status: 'ok',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'current-fixture', version: 1 } },
+    });
+    expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+    expect(await stub.putBundleV2({ ...old, generation })).toEqual({ status: 'superseded' });
+  });
+
   it.each(['before dispatch', 'after commit', 'missing v2 method'] as const)(
     'does not replay a failed v2 fill: %s',
     async failure => {
@@ -804,13 +869,18 @@ describe('empty bundle objects', () => {
       });
       const stub = getBundleStub(env, config, 'o11y');
       const startedAt = Date.now();
+      const legacyGeneration = failure === 'before dispatch' ? 1 : undefined;
+      if (legacyGeneration !== undefined) {
+        const legacy = await workloadBundle({}, { policyHash: 'unprefixed-policy-hash' });
+        await stub.putBundleV2({ ...legacy, generation: legacyGeneration });
+      }
       const previousFillId = startedAt + 60_000;
       await runInDurableObject(stub, (_object, state) =>
         state.storage.kv.put('bundle-fill-id', previousFillId)
       );
 
       // One application attempt: the runtime owns retrying, and a fresh application retry would
-      // carry a new request identity. The failure reaches the read, which holds no copy.
+      // carry a new request identity. The failure reaches the read, which holds no usable copy.
       const first = await runInDurableObject(stub, (_object, state) =>
         new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
@@ -830,7 +900,7 @@ describe('empty bundle objects', () => {
         await runInDurableObject(stub, (_object, state) =>
           state.storage.kv.get('bundle-generation')
         )
-      ).toBeUndefined();
+      ).toBe(legacyGeneration);
       expect((await auditRows(stub)).count).toBe(0);
 
       // The next read is a new logical fill with its own id, and it builds the bundle.

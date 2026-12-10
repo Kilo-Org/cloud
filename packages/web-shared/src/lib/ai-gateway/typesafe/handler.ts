@@ -166,7 +166,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const startedAtMs = Date.now();
   const ipAddress = rawClientIp(request);
   // Resolve the bearer first: the limiter keys a verified UTS subject by account, not by address.
-  const gatewayBearer = await resolveGatewayBearer(request.headers);
+  const gatewayBearer = await resolveGatewayBearer(request.headers, 'system-one');
   const accountRateLimited = await gatewayAccountRateLimitRejection(
     request,
     ipAddress,

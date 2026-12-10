@@ -101,8 +101,9 @@ type LifecycleClientResolution =
 async function lifecycleClient(
   env: HostedLifecycleEnv,
   operation: LifecycleOperation,
-  ctx?: SecretsExecutionContext,
-  identity?: HostedSessionIdentity
+  ctx: SecretsExecutionContext | undefined,
+  identity: HostedSessionIdentity,
+  timeoutMs?: number
 ): Promise<LifecycleClientResolution> {
   const binding = env.SESSION_SYNC;
   if (binding === undefined || env.STS === undefined) {
@@ -127,6 +128,7 @@ async function lifecycleClient(
       origin: SESSION_SYNC_ORIGIN,
       token: read.token,
       fetch: (input, init) => binding.fetch(input, init),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     }),
   };
 }
@@ -311,23 +313,36 @@ export async function advanceHostedLease(
 }
 
 /**
- * Mirrors a status transition and its activity mark into the hosted summary. A user rename goes
- * through the rename route instead, so this never sets a title: the CLI's generated title is not
- * the user's title override. A failure is recorded and never affects the turn.
+ * Mirrors a status transition, activity mark, or conditional generated title into the hosted
+ * summary. A user rename goes through the rename route instead; `generatedTitle` is applied
+ * atomically by Session Sync only when no real title exists yet, so it never clobbers a user
+ * rename. A failure is recorded and never affects the turn.
  */
 export async function updateHostedSessionMetadata(
   env: HostedLifecycleEnv,
   ctx: SecretsExecutionContext | undefined,
-  input: HostedSessionIdentity & { status?: string | null; activityAt?: number }
+  input: HostedSessionIdentity & {
+    status?: string | null;
+    activityAt?: number;
+    generatedTitle?: string;
+    timeoutMs?: number;
+  }
 ): Promise<boolean> {
-  if (input.status === undefined && input.activityAt === undefined) return true;
-  const sync = await lifecycleClient(env, 'metadata', ctx, input);
+  if (
+    input.status === undefined &&
+    input.activityAt === undefined &&
+    input.generatedTitle === undefined
+  ) {
+    return true;
+  }
+  const sync = await lifecycleClient(env, 'metadata', ctx, input, input.timeoutMs);
   if (sync.kind !== 'client') return false;
   const result = await sync.client.updateHostedMetadata(input.kiloSessionId, {
     version: 1,
     principal: hostedPrincipal(input.userId, input.organizationId),
     ...(input.status === undefined ? {} : { status: input.status }),
     ...(input.activityAt === undefined ? {} : { activityAt: input.activityAt }),
+    ...(input.generatedTitle === undefined ? {} : { generatedTitle: input.generatedTitle }),
   });
   if (result.ok) return true;
   if (result.code === 'session_not_found' || result.code === 'session_type_conflict') return false;

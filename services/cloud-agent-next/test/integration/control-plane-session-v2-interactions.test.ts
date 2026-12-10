@@ -517,6 +517,43 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
     }
   );
 
+  it.each([
+    { type: 'question.asked', reply: { action: 'reject', questionId: 'request-1' } },
+    {
+      type: 'permission.asked',
+      reply: { action: 'permission', permissionId: 'request-1', response: 'reject' },
+    },
+  ])('rejects $type without pausing an unattended message', async ({ type, reply }) => {
+    const { sessionId, stub, peer } = await registerOnlySession();
+    peer.prepareView = peer.view('ready');
+    const id = messageId();
+    await stub.send({ ...promptPayload(id), unattendedMode: 'fail' });
+    expect(await messageStatus(stub, id)).toBe('running');
+
+    await stub.onEvents({ events: [{ type, properties: { id: 'request-1' } }] });
+
+    expect(peer.answerCalls).toEqual([{ sessionId, reply }]);
+    expect(await stub.getPendingInteractions()).toEqual({ questions: [], permissions: [] });
+  });
+
+  it('interrupts the running message and keeps a queued message', async () => {
+    const { sessionId, stub, peer } = await registerOnlySession();
+    peer.prepareView = peer.view('ready');
+    const running = messageId();
+    const waiting = messageId();
+    await stub.send(promptPayload(running));
+    expect(await messageStatus(stub, running)).toBe('running');
+    peer.deliverResult = 'not_ready';
+    await stub.send(promptPayload(waiting));
+    expect(await messageStatus(stub, waiting)).toBe('queued');
+
+    await expect(stub.interrupt()).resolves.toEqual({ interrupted: true });
+
+    expect(await messageStatus(stub, running)).toBe('interrupted');
+    expect(await messageStatus(stub, waiting)).toBe('queued');
+    expect(peer.abortCalls).toEqual([sessionId]);
+  });
+
   it('retains a live pending interaction when delivery fails, then resolves only the successful retry', async () => {
     const { sessionId, stub, peer } = await registerOnlySession();
     peer.prepareView = peer.view('ready');

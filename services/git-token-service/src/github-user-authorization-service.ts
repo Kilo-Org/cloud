@@ -9,7 +9,6 @@ import {
 } from '@kilocode/db/github-identity';
 import { and, eq, exists } from 'drizzle-orm';
 import { z } from 'zod';
-import { isGitHubPersonalCommitSigningEnabledForUser } from '@kilocode/worker-utils/personal-commit-signing';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import {
   GitHubAppCredentialLifecycle,
@@ -97,14 +96,6 @@ const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const RepositoryAccessSchema = z.object({ permissions: z.object({ push: z.boolean() }) });
 
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
-  /** Whether the rollout allowlist enables personal commit signing for this account. */
-  isCommitSigningEnabledForUser(kiloUserId: string): boolean {
-    return isGitHubPersonalCommitSigningEnabledForUser(
-      this.env.GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS,
-      kiloUserId
-    );
-  }
-
   async selectUserAuthorization(params: {
     userId: string;
     githubRepo: string;
@@ -220,6 +211,25 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         .set({ last_used_at: new Date().toISOString() })
         .where(eq(user_github_app_tokens.id, authorization.id));
       const email = `${authorization.github_user_id}+${authorization.github_login}@users.noreply.github.com`;
+      // The row conditions are cheap and go first, so an account without a
+      // stored key never reads organization membership.
+      let gitSigning: GitHubCommitSigningGrant | undefined;
+      if (
+        params.allowCommitSigning === true &&
+        authorization.signing_public_key !== null &&
+        authorization.signing_key_version > 0 &&
+        authorization.connection_generation !== null &&
+        (await this.personalCommitSigningEnabledFor(params.userId, db))
+      ) {
+        gitSigning = {
+          authorizationId: authorization.id,
+          githubUserId: authorization.github_user_id,
+          connectionGeneration: authorization.connection_generation,
+          signingKeyVersion: authorization.signing_key_version,
+          publicKey: authorization.signing_public_key,
+          email,
+        };
+      }
       return {
         selected: true,
         token,
@@ -228,22 +238,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           name: authorization.github_login,
           email,
         },
-        ...(params.allowCommitSigning &&
-        this.isCommitSigningEnabledForUser(params.userId) &&
-        authorization.signing_public_key !== null &&
-        authorization.signing_key_version > 0 &&
-        authorization.connection_generation !== null
-          ? {
-              gitSigning: {
-                authorizationId: authorization.id,
-                githubUserId: authorization.github_user_id,
-                connectionGeneration: authorization.connection_generation,
-                signingKeyVersion: authorization.signing_key_version,
-                publicKey: authorization.signing_public_key,
-                email,
-              },
-            }
-          : {}),
+        ...(gitSigning ? { gitSigning } : {}),
       };
     } catch (error) {
       if (error instanceof CredentialSelectionError) {
@@ -278,10 +273,17 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { ok: false, reason };
     };
 
-    if (!this.isCommitSigningEnabledForUser(params.kiloUserId)) return deny('feature_disabled');
+    // The rollout check and the row read share one connection when the Worker
+    // has one. A missing binding still fails closed: the allowlist refuses an
+    // organization check it cannot run, and an enabled user then fails on the
+    // read below.
+    const db = this.env.HYPERDRIVE ? this.getDatabase() : undefined;
+    if (!(await this.personalCommitSigningEnabledFor(params.kiloUserId, db))) {
+      return deny('feature_disabled');
+    }
 
-    const db = this.getDatabase();
-    const [authorization] = await db
+    const database = db ?? this.getDatabase();
+    const [authorization] = await database
       .select()
       .from(user_github_app_tokens)
       .where(

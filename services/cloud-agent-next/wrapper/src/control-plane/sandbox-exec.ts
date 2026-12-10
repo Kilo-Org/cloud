@@ -488,24 +488,28 @@ export class SandboxExec {
   }
 
   private readRing(state: ProcessState, offset = 0): RingRecord[] {
-    if (offset >= state.ringBytes) return [];
-    let text: string;
     try {
-      const fd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
-      try {
-        const buffer = Buffer.allocUnsafe(state.ringBytes - offset);
-        let read = 0;
-        while (read < buffer.length) {
-          const count = fs.readSync(fd, buffer, read, buffer.length - read, offset + read);
-          if (count === 0) break;
-          read += count;
-        }
-        text = buffer.toString('utf8', 0, read);
-      } finally {
-        if (state.ringFd < 0) fs.closeSync(fd);
-      }
+      return this.readRetainedRing(state, offset);
     } catch {
       return [];
+    }
+  }
+
+  private readRetainedRing(state: ProcessState, offset = 0): RingRecord[] {
+    if (offset >= state.ringBytes) return [];
+    const fd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
+    let text: string;
+    try {
+      const buffer = Buffer.allocUnsafe(state.ringBytes - offset);
+      let read = 0;
+      while (read < buffer.length) {
+        const count = fs.readSync(fd, buffer, read, buffer.length - read, offset + read);
+        if (count <= 0) throw new Error('The process output ring is incomplete');
+        read += count;
+      }
+      text = buffer.toString('utf8');
+    } finally {
+      if (state.ringFd < 0) fs.closeSync(fd);
     }
     const records: RingRecord[] = [];
     for (const line of text.split('\n')) {
@@ -663,10 +667,10 @@ export class SandboxExec {
     maxBytes: number
   ): Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> {
     const state = this.processes.get(processId);
-    if (state === undefined) return [];
+    if (state === undefined) throw new Error('The process output ring is unavailable');
     const chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> = [];
     let bytes = 0;
-    for (const record of this.readRing(state)) {
+    for (const record of this.readRetainedRing(state)) {
       if (record.seq < fromSeq) continue;
       const size = Buffer.byteLength(record.data, 'base64');
       if (bytes + size > maxBytes) break;

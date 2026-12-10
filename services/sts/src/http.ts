@@ -675,9 +675,8 @@ async function oidcRoute<Body, Result>(
       ? jsonResponse({ status: 'invalid_request' }, 413, 'no-store')
       : route.tooLargeResponse();
   }
-  // The attestation may have aged out while the body arrived (a slow upload): recheck with the
-  // verifier's clock tolerance before a CI credential starts its own request clock.
-  if (attestationExpired(caller.attestationExp, Math.floor(Date.now() / 1000))) {
+  // The attestation can age out during the upload. Apply its provider's expiry rule again.
+  if (attestationExpired(caller.provider, caller.attestationExp, Math.floor(Date.now() / 1000))) {
     console.warn(`sts: ${route.route} request refused: attestation expired during the read`, {
       stage: 'attestation',
       outcome: 'expired',

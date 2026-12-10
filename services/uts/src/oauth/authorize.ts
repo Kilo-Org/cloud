@@ -737,10 +737,19 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       'the authorization could not be completed'
     );
   }
+  if (outcome.outcome === 'rate_limited') {
+    return fail(
+      'temporarily_unavailable',
+      'too many recent authorizations; wait a minute and retry'
+    );
+  }
   if (outcome.outcome === 'invalid_scope') {
     // The statement stored nothing: the caller's role in the organization is not one the scope
     // registry lists for a requested scope (`uts.scope_org_roles`).
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
+  }
+  if (outcome.outcome === 'grant_limit') {
+    return fail('access_denied', 'too many grants; disconnect an existing sign-in and retry');
   }
   if (outcome.outcome !== 'issued') {
     return outcome.outcome === 'consent_required'

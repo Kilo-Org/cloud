@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "tail": "wrangler tail",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/code-review-infra/src",

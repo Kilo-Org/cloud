@@ -227,15 +227,18 @@ function retryAfterSecondsOf(response: Response): number | null {
 type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare' | 'delete';
 
 /**
- * The endpoints whose UTS 503 is the worker's documented retryable answer, not
+ * The endpoints whose 503 is the worker's documented retryable answer, not
  * an unexpected one. The transcript page read is the one endpoint a cold UTS
  * key set refuses this way: the worker names a retry window, the router answers
  * with it unchanged and counts the occurrence, and the server `beforeSend`
- * keeps the answer out of the error tracker. Every other endpoint keeps
- * reporting its 503.
+ * keeps the answer out of the error tracker. Share publication also answers a
+ * fixed 503 when its own database cannot serve the request, and so does share
+ * revocation. Every other endpoint keeps reporting its 503.
  */
-const RETRYABLE_UTS_UNAVAILABLE_ENDPOINTS: ReadonlySet<SessionIngestFailureEndpoint> = new Set([
+const SANITIZED_UNAVAILABLE_ENDPOINTS: ReadonlySet<SessionIngestFailureEndpoint> = new Set([
   'messagesPage',
+  'share',
+  'unshare',
 ]);
 
 /**
@@ -246,7 +249,8 @@ const RETRYABLE_UTS_UNAVAILABLE_ENDPOINTS: ReadonlySet<SessionIngestFailureEndpo
  * is never read, so no worker text reaches a client, an error message or
  * Sentry. The legacy arm keeps today's error text, which includes the body.
  * A retryable unavailability on an endpoint that expects it is returned without
- * a capture here; the router that owns the procedure records the occurrence.
+ * a capture here on either arm; the router that owns the procedure records the
+ * occurrence. No session identifier is attached to it.
  */
 async function sessionIngestFailure(
   response: Response,
@@ -256,6 +260,10 @@ async function sessionIngestFailure(
   uts: boolean,
   readLegacyErrorText = () => response.text()
 ): Promise<Error> {
+  if (response.status === 503 && SANITIZED_UNAVAILABLE_ENDPOINTS.has(endpoint)) {
+    void response.body?.cancel().catch(() => undefined);
+    return new SessionIngestUnavailableError(retryAfterSecondsOf(response));
+  }
   if (uts) {
     void response.body?.cancel().catch(() => undefined);
     const error =
@@ -264,12 +272,6 @@ async function sessionIngestFailure(
         : response.status === 503
           ? new SessionIngestUnavailableError(retryAfterSecondsOf(response))
           : new Error(`${label} failed: ${response.status} ${response.statusText}`);
-    if (
-      error instanceof SessionIngestUnavailableError &&
-      RETRYABLE_UTS_UNAVAILABLE_ENDPOINTS.has(endpoint)
-    ) {
-      return error;
-    }
     captureException(error, {
       tags: { source: 'session-ingest-client', endpoint },
       extra: { sessionId, status: response.status },

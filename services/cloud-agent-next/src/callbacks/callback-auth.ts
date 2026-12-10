@@ -4,8 +4,6 @@ import type {
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import {
-  STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
-  STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_SECURITY_ANALYSIS_CALLBACK,
@@ -60,11 +58,10 @@ type CallbackRoute = {
  * until a scope is in `STS_SCOPE_REGISTRY` and the grant is in
  * `services/sts/policy/cloud-agent-next.yaml`, STS refuses it and nothing is sent under `sts`.
  * Origins are the production targets the callers build: the web app's `APP_URL` (bot, Security
- * Agent analysis and code review callbacks), Webhook Agent Ingest's `WEBHOOK_AGENT_URL` and
- * Security Auto Analysis's `SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL` (its analysis and
- * remediation callbacks; `services/security-auto-analysis/src/launch.ts`, `remediation.ts`). The
- * web app has no remediation callback route, so a remediation callback in `web` routing mode
- * matches no entry and keeps its stored headers.
+ * Agent analysis and code review callbacks) and Webhook Agent Ingest's `WEBHOOK_AGENT_URL`. A
+ * Security Auto Analysis callback goes over its service binding (`delivery.ts`), so its HTTP
+ * route keeps its stored headers. The web app has no remediation callback route, so a remediation
+ * callback in `web` routing mode matches no entry and keeps its stored headers.
  */
 export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   {
@@ -96,20 +93,6 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     path: /^\/api\/callbacks\/execution$/,
     legacyHeaders: ['x-callback-token'],
     switch: 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
-  },
-  {
-    ...STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
-    origin: 'https://security-auto-analysis.kilosessions.ai',
-    path: /^\/internal\/security-analysis-callback\/[^/]+$/,
-    legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS',
-  },
-  {
-    ...STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
-    origin: 'https://security-auto-analysis.kilosessions.ai',
-    path: /^\/internal\/security-remediation-callback\/[^/]+$/,
-    legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS',
   },
 ];
 
@@ -234,13 +217,7 @@ export async function callbackAuth(
           terminal: true,
         };
   }
-  const mode =
-    webhookAuth ??
-    senderAuth(
-      configured === 'binding' && route.switch === 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS'
-        ? 'legacy'
-        : configured
-    );
+  const mode = webhookAuth ?? senderAuth(configured);
   if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
   if (mode === 'legacy') return { kind: 'headers', headers: stored };
   if (route.webProofHeader !== undefined && !hasWebProof(stored, route.webProofHeader)) {

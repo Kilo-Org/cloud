@@ -303,6 +303,18 @@ describe('candidate screening', () => {
     ]);
   });
 
+  it('screens the highest effort derived from reasoning_options alone', () => {
+    const model = ScreeningCatalogSchema.parse({
+      data: [
+        {
+          ...catalogModel,
+          opencode: { reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }] },
+        },
+      ],
+    }).data[0];
+    expect(screenVariants(model)).toEqual([null, 'max']);
+  });
+
   it('samples identical cases per route independently of dataset order and excludes agentic routes', () => {
     for (const suite of ['efficient', 'frontier'] as const) {
       const cases = selectSweepCases(suite);

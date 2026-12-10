@@ -30,6 +30,7 @@ import {
   Tags,
   Trash2,
   Github,
+  Download,
 } from 'lucide-react';
 import { usePathname } from 'next/navigation';
 import KiloCrabIcon from '@/components/KiloCrabIcon';
@@ -180,6 +181,11 @@ const financialItems: MenuItem[] = [
     url: '/admin/revenue',
     icon: () => <DollarSign />,
   },
+  {
+    title: () => 'Org Usage Export',
+    url: '/admin/org-usage-export',
+    icon: () => <Download />,
+  },
 ];
 
 const productEngineeringItems: MenuItem[] = [
@@ -321,6 +327,7 @@ type AppSidebarViewProps = {
   pathname: string;
   pendingDisputesCount?: number;
   canViewSessions?: boolean;
+  canExportOrgUsage?: boolean;
   isSuperadmin?: boolean;
   supportAccessEnabled?: boolean;
 } & React.ComponentProps<typeof Sidebar>;
@@ -330,6 +337,7 @@ export function AppSidebarView({
   pathname,
   pendingDisputesCount = 0,
   canViewSessions = false,
+  canExportOrgUsage = false,
   isSuperadmin = false,
   supportAccessEnabled = false,
   ...props
@@ -366,6 +374,7 @@ export function AppSidebarView({
               <SidebarMenu>
                 {section.items
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
+                  .filter(item => item.url !== '/admin/org-usage-export' || canExportOrgUsage)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
                   .filter(item => item.url !== '/admin/support-access' || supportAccessEnabled)
                   .map(item => {
@@ -419,7 +428,7 @@ export function AppSidebar({
 >) {
   const pathname = usePathname();
   const trpc = useTRPC();
-  const { canViewSessions, isSuperadmin } = useAdminPermissions();
+  const { canViewSessions, canExportOrgUsage, isSuperadmin } = useAdminPermissions();
   const disputesSummaryQuery = useQuery({
     ...trpc.admin.disputes.summary.queryOptions(),
     staleTime: DISPUTES_SUMMARY_STALE_TIME_MS,
@@ -432,6 +441,7 @@ export function AppSidebar({
       pathname={pathname}
       pendingDisputesCount={pendingDisputesCount}
       canViewSessions={canViewSessions}
+      canExportOrgUsage={canExportOrgUsage}
       isSuperadmin={isSuperadmin}
       supportAccessEnabled={supportAccessEnabled}
     >

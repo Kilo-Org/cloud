@@ -4,6 +4,7 @@ import type { PendingSignUp, ProviderSignInStore } from '../../src/signin/provid
 import { type SignInMethods, finishFlow, flowCookieName } from '../../src/signin/flows';
 import { handleSignUpRequest } from '../../src/signin/signup/routes';
 import { signUpCookieName } from '../../src/signin/signup/cookie';
+import { signupJa4CookieName, signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
 import { TURNSTILE_RESPONSE_FIELD } from '../../src/signin/email/turnstile';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import { signInInput } from '../secrets-support';
@@ -41,7 +42,9 @@ function webReturnTo() {
     client_id: 'kilo-web',
     redirect_uri: 'http://localhost:3000/api/auth/uts/callback',
     response_type: 'code',
-    state: 's-1',
+    state: 'A'.repeat(43),
+    code_challenge: 'B'.repeat(43),
+    code_challenge_method: 'S256',
   });
   return `/authorize?${query.toString()}`;
 }
@@ -61,6 +64,7 @@ function pending(overrides: Partial<PendingSignUp> = {}): PendingSignUp {
     name: 'New Person',
     imageUrl: null,
     returnTo: webReturnTo(),
+    vercelJa4: null,
     ...overrides,
   };
 }
@@ -417,21 +421,41 @@ describe('create card post', () => {
     expect(location.searchParams.has('domain')).toBe(false);
   });
 
-  it('keeps the row and answers 503 when Web cannot create yet', async () => {
-    const row = pending();
-    const { methods, calls } = methodsWith(
-      { readSignUp: async () => row },
-      { create: async () => ({ outcome: 'retry' }), turnstile: async () => 'passed' }
-    );
-    const response = await handleSignUpRequest(
-      postRequest({ id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' }, cookieFor(row.id)),
-      '/signin/create',
-      methods
-    );
-    expect(response?.status).toBe(503);
-    expect(calls.some(call => call.method === 'completeSignUp')).toBe(false);
-    expect(await response?.text()).toContain(`href="/signin/create?id=${row.id}"`);
-  });
+  it.each([
+    { vercelJa4: 'web_digest', expected: ['web_digest', 'web_digest'] },
+    { vercelJa4: null, expected: ['cf_first', 'cf_second'] },
+  ])(
+    'retries the same card with the snapshot, or the Cloudflare fallback ($vercelJa4)',
+    async ({ vercelJa4, expected }) => {
+      const row = pending({ vercelJa4 });
+      const fingerprints: (string | undefined)[] = [];
+      const { methods, calls } = methodsWith(
+        { readSignUp: async () => row },
+        {
+          create: async input => {
+            expect(input.admissionId).toBe(row.admissionId);
+            fingerprints.push(input.ja4);
+            return { outcome: 'retry' };
+          },
+          turnstile: async () => 'passed',
+        }
+      );
+      for (const cfJa4 of ['CF_FIRST', 'CF_SECOND']) {
+        const request = postRequest(
+          { id: row.id, [TURNSTILE_RESPONSE_FIELD]: 'ok' },
+          cookieFor(row.id),
+          '192.0.2.110'
+        );
+        Object.defineProperty(request, 'cf', { value: { botManagement: { ja4: cfJa4 } } });
+        const response = await handleSignUpRequest(request, '/signin/create', methods);
+        expect(response?.status).toBe(503);
+        expect(response?.headers.get('Set-Cookie')).toBeNull();
+        expect(await response?.text()).toContain(`href="/signin/create?id=${row.id}"`);
+      }
+      expect(fingerprints).toEqual(expected);
+      expect(calls.some(call => call.method === 'completeSignUp')).toBe(false);
+    }
+  );
 
   it('keeps a rate-limited create on the same card', async () => {
     const row = pending();
@@ -633,6 +657,12 @@ describe('offering the card from a finished sign-in', () => {
     });
   }
 
+  async function signalCookie(returnTo: string) {
+    const hash = signupJa4HashOfReturn(config, returnTo);
+    if (hash === null) throw new Error('test URL did not identify a Web sign-up');
+    return `${signupJa4CookieName(await hash)}=${SECRET}`;
+  }
+
   function identity(email: string) {
     return async () => ({
       status: 'ok' as const,
@@ -686,6 +716,120 @@ describe('offering the card from a finished sign-in', () => {
       name: 'New Person',
       imageUrl: null,
     });
+  });
+
+  it.each([
+    { provider: 'google' as const, readFails: false },
+    { provider: 'apple' as const, readFails: false },
+    { provider: 'apple' as const, readFails: true },
+  ])(
+    'uses the stored Web transaction after $provider callback proof (read fails: $readFails)',
+    async ({ provider, readFails }) => {
+      const returnTo = webReturnTo();
+      const state = 'S'.repeat(43);
+      const cookie = `${flowCookieName(await sha256(state))}=${SECRET}; ${await signalCookie(returnTo)}`;
+      const read = vi.fn(async () => {
+        if (readFails) throw storeFailure('retryable');
+        return 'vercel_digest';
+      });
+      const beginSignUp = vi.fn<ProviderSignInStore['beginSignUp']>(async () => ({
+        id: 'pending-1',
+        secret: SECRET,
+      }));
+      const { methods } = methodsWith(
+        { readFlow: readFlowFor(returnTo), localSignInOwner: async () => undefined, beginSignUp },
+        {
+          resolve: async () => ({ outcome: 'missing' }),
+          create: async () => ({ outcome: 'retry' }),
+          turnstile: async () => 'passed',
+          signupJa4: { bind: async () => false, read },
+        }
+      );
+      const params = new URLSearchParams({ state, return_to: '/authorize?client_id=kilo-mobile' });
+      const callback = `${ISSUER}/signin/oauth/${provider}/callback`;
+      const request =
+        provider === 'apple'
+          ? new Request(callback, {
+              method: 'POST',
+              headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: params,
+            })
+          : new Request(`${callback}?${params.toString()}`, { headers: { Cookie: cookie } });
+      const prove = identity('person@example.test');
+      const response = await finishFlow(request, methods, provider, state, async () => {
+        expect(read).not.toHaveBeenCalled();
+        return await prove();
+      });
+      expect(response.status).toBe(303);
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        await signupJa4HashOfReturn(config, returnTo),
+        await sha256(SECRET)
+      );
+      expect(beginSignUp.mock.calls[0]?.[0]).toMatchObject({ provider, returnTo });
+      expect(beginSignUp.mock.calls[0]?.[0].vercelJa4).toBe(
+        readFails ? undefined : 'vercel_digest'
+      );
+    }
+  );
+
+  it('uses the same browser signal after an email card asks for OAuth step-up', async () => {
+    const returnTo = webReturnTo();
+    const row = pending({
+      provider: 'email',
+      method: 'email_code',
+      turnstilePassed: true,
+      returnTo,
+      vercelJa4: 'vercel_digest',
+    });
+    const browserCookie = await signalCookie(returnTo);
+    const create = vi.fn(async () => ({
+      outcome: 'step_up' as const,
+      methods: ['google' as const],
+    }));
+    const beginSignUp = vi.fn<ProviderSignInStore['beginSignUp']>(async () => ({
+      id: 'oauth-pending',
+      secret: SECRET,
+    }));
+    const { methods } = methodsWith(
+      {
+        readSignUp: async () => row,
+        readFlow: readFlowFor(returnTo),
+        localSignInOwner: async () => undefined,
+        beginSignUp,
+      },
+      {
+        create,
+        resolve: async () => ({ outcome: 'missing' }),
+        turnstile: async () => 'passed',
+        signupJa4: { bind: async () => false, read: async () => 'vercel_digest' },
+      }
+    );
+    const stepUp = await handleSignUpRequest(
+      postRequest({ id: row.id }, `${cookieFor(row.id)}; ${browserCookie}`, '198.51.100.91'),
+      '/signin/create',
+      methods
+    );
+    expect(await stepUp?.text()).toContain(
+      `/signin/oauth/google/start?return_to=${encodeURIComponent(returnTo)}`
+    );
+    expect(stepUp?.headers.get('Set-Cookie')).not.toContain('__Host-uts_sja4_');
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'email', ja4: 'vercel_digest' })
+    );
+
+    const state = 'S'.repeat(43);
+    const cookie = `${flowCookieName(await sha256(state))}=${SECRET}; ${browserCookie}`;
+    const callback = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, { headers: { Cookie: cookie } }),
+      methods,
+      'google',
+      state,
+      identity(row.email)
+    );
+    expect(callback.headers.get('Location')).toBe('/signin/create?id=oauth-pending');
+    expect(beginSignUp).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'google', vercelJa4: 'vercel_digest' })
+    );
   });
 
   it('answers a terminal page when no Turnstile check is configured', async () => {

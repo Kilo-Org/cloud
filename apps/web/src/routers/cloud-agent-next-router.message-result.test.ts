@@ -75,9 +75,6 @@ jest.mock('@/lib/cloud-agent/stacked-workspace-preparation', () => ({
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 
-const FLAG = 'CLOUD_AGENT_MESSAGE_RESULT_TOKEN_ISSUER';
-const originalFlag = process.env[FLAG];
-
 const user = { id: 'message-result-owner', is_admin: false } as User;
 const sessionId = 'workspace_33333333-3333-4333-8333-333333333333';
 const worktreeId = 'worktree_44444444-4444-4444-8444-444444444444';
@@ -150,17 +147,11 @@ function legacyContext(): CallerContext {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  process.env[FLAG] = 'uts';
   mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValue({
     kiloSessionId: 'ses_12345678901234567890123456',
   });
   mockGetMessageResult.mockResolvedValue(answer);
   mockQueryScopedMessageResult.mockResolvedValue(answer);
-});
-
-afterEach(() => {
-  if (originalFlag === undefined) delete process.env[FLAG];
-  else process.env[FLAG] = originalFlag;
 });
 
 describe('cloudAgentNextRouter.getMessageResult request controls', () => {
@@ -220,19 +211,12 @@ describe('cloudAgentNextRouter.getMessageResult request controls', () => {
 });
 
 describe('cloudAgentNextRouter.getSessionMessagesPage hydration controls', () => {
-  const HISTORY_FLAG = 'CLOUD_AGENT_SESSION_HISTORY_TOKEN_ISSUER';
-  const originalHistoryFlag = process.env[HISTORY_FLAG];
   const page = null;
   const input = { sessionId };
 
   beforeEach(() => {
-    process.env[HISTORY_FLAG] = 'uts';
     mockGetSessionMessagesPage.mockResolvedValue(page as never);
     mockQueryScopedSessionMessagesPage.mockResolvedValue(page as never);
-  });
-  afterEach(() => {
-    if (originalHistoryFlag === undefined) delete process.env[HISTORY_FLAG];
-    else process.env[HISTORY_FLAG] = originalHistoryFlag;
   });
 
   it('hydrates only through the scoped browser session and never mints a legacy token', async () => {

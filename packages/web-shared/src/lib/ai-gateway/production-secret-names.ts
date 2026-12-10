@@ -3,7 +3,8 @@
  * with `requireCompleteBundle`: one enrolled name the manager does not hold yet fails every read
  * in the deployment. `R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID` is therefore optional: it reads from
  * the bundle whenever the bundle holds it, and keeps the deployment's environment value while the
- * phase-1 grant waits for the rotation that fills the manager.
+ * phase-1 grant waits for the rotation that fills the manager. `ANTHROPIC_USER_PROFILE_HASH_KEY`
+ * is optional for the same reason; without a value the Gateway creates no Anthropic user profiles.
  */
 export const GATEWAY_PRODUCTION_SECRET_NAMES = [
   'AI_GATEWAY_PROVIDER_API_KEY',
@@ -38,6 +39,7 @@ export const GATEWAY_PRODUCTION_SECRET_NAMES = [
  * requires a name the policy is about to stop granting.
  */
 export const GATEWAY_OPTIONAL_SECRET_NAMES = [
+  'ANTHROPIC_USER_PROFILE_HASH_KEY',
   'MISTRAL_API_KEY',
   'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
 ] as const;

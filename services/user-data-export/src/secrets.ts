@@ -9,9 +9,10 @@ import {
  * environment suffix) mapped to the binding it reads today. `INTERNAL_API_SECRET` and
  * `NEXTAUTH_SECRET` resolve from `/shared`; the R2 key pair resolves from
  * `/workloads/user-data-export`. services/sts/policy/user-data-export.yaml grants the three
- * production reads. `INTERNAL_API_SECRET` serves the non-production shared-key arm only:
- * production pins admission and discovery to STS, so no production path reads it, and a rollback
- * that re-admits the shared key must restore that grant first, because every read goes over STS.
+ * production reads. `INTERNAL_API_SECRET` serves the non-production legacy send arm only:
+ * production pins the outbound dispatch, and every inbound admission and the discovery document,
+ * to STS, so no production path reads it, and a rollback that re-admits the shared key must
+ * restore that grant first, because every read goes over STS.
  */
 export const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',

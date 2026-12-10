@@ -36,6 +36,9 @@ const dayAgo = sql<string>`now() - interval '1 day'`;
 const accountCodeLimit = 10;
 const networkCodeLimit = 30;
 const networkStartLimit = 30;
+// At six attempts per fixed one-hour window, 25 intersecting windows spend at most 150 decodes
+// of the project's 5,000 on one network during a UTC day.
+const networkAttestationLimit = 6;
 /**
  * The unauthenticated email start's Play Integrity decodes a day, project-wide: half of Google's
  * default 10,000, so the start can never spend the quota `POST /token`'s own decodes need.
@@ -198,27 +201,27 @@ export async function countEmailNetworkStart(
 }
 
 /**
- * Counts one device-proof attempt of the native email start's network; refused once the network
- * has attempted 30 this hour already, with the seconds its window has left. Kept apart from
- * `countEmailNetworkStart` so a proof that fails never spends a send a verified start shares.
+ * Counts device-proof attempts per network before they can spend the shared Play Integrity
+ * quota. Failed proofs never spend a send. Requests without an address share a bucket disjoint
+ * from the /24 and /48 buckets used for verified connecting addresses.
  */
 export async function countEmailStartAttestationAttempt(
   tx: UtsDb,
   clientIp: string | null
 ): Promise<EmailNetworkStartCount> {
-  if (clientIp === null) return { allowed: true };
+  const key = clientIp === null ? '0.0.0.0/32' : clientNetwork(clientIp);
   const network = networkEmailStartAttestations;
   const expired = lte(network.windowStartedAt, hourAgo);
   const rows = await tx
     .insert(network)
-    .values({ clientNetwork: clientNetwork(clientIp), attempts: 1, windowStartedAt: now })
+    .values({ clientNetwork: key, attempts: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
         attempts: sql`case when ${expired} then 1 else ${network.attempts} + 1 end`,
         windowStartedAt: nextWindow(expired, network.windowStartedAt),
       },
-      setWhere: sql`${expired} or ${network.attempts} < ${networkStartLimit}`,
+      setWhere: sql`${expired} or ${network.attempts} < ${networkAttestationLimit}`,
     })
     .returning({ attempts: network.attempts });
   if (rows.length !== 0) return { allowed: true };
@@ -227,7 +230,7 @@ export async function countEmailStartAttestationAttempt(
       retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + interval '1 hour' - now())))::int`,
     })
     .from(network)
-    .where(eq(network.clientNetwork, clientNetwork(clientIp)));
+    .where(eq(network.clientNetwork, key));
   return { allowed: false, retryAfterSeconds: window?.retryAfter ?? 3600 };
 }
 

@@ -22,8 +22,6 @@ jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
   computeCloudAgentNextBalanceCheckEligibility: jest.fn(),
 }));
 
-const flag = 'CLOUD_AGENT_ENVIRONMENT_SETUP_READ_TOKEN_ISSUER';
-const originalFlag = process.env[flag];
 const user = { id: 'synthetic-user' } as User;
 const sessionId = 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f';
 const session = { sessionId, userId: user.id, execution: null, timestamp: 1, version: 1 };
@@ -40,14 +38,11 @@ function context(scoped: { uts?: boolean } = {}): TRPCContext {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  process.env[flag] = 'uts';
   mockUtsRead.mockResolvedValue(session);
 });
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (originalFlag === undefined) delete process.env[flag];
-  else process.env[flag] = originalFlag;
 });
 
 it('selects the UTS read only for a personal scoped UTS browser session', () => {
@@ -58,7 +53,6 @@ it('selects the UTS read only for a personal scoped UTS browser session', () => 
   );
   expect(usesEnvironmentSetupUtsRead(context({ uts: false }), undefined)).toBe(false);
 
-  delete process.env[flag];
   expect(usesEnvironmentSetupUtsRead(context(), undefined)).toBe(true);
 });
 

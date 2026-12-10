@@ -8,6 +8,9 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
   PatListSchema,
+  SANDBOX_V1_SCOPES,
+  readSandboxV1Allowlist,
+  sandboxV1AllowlistAdmits,
   UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_ORGS_PATH,
@@ -20,7 +23,7 @@ import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader'
 import { decodeJwt } from 'jose';
 import { headers } from 'next/headers';
 import { z } from 'zod';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
@@ -54,6 +57,20 @@ const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 type Target = { kind: 'pat' } | { kind: 'bot'; orgId: string };
 type Operation = { action: 'list' | 'create' } | { action: 'revoke' | 'keep'; id: string };
+
+const SANDBOX_V1_SCOPE_OPTIONS: ReadonlySet<string> = new Set(Object.values(SANDBOX_V1_SCOPES));
+
+function isSandboxV1CredentialScope(scope: string): boolean {
+  return SANDBOX_V1_SCOPE_OPTIONS.has(scope);
+}
+
+/**
+ * `SANDBOX_V1_ENABLED_IDS`: a comma-separated list of Kilo user ids, or `*`. Empty or absent
+ * admits nobody, so the sandbox capabilities stay off until an operator names callers.
+ */
+export function sandboxV1Enabled(userId: string): boolean {
+  return sandboxV1AllowlistAdmits(readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS), userId, null);
+}
 
 function credentialError(status: number, error: string, retryAfterSeconds?: number | null) {
   return browserSessionResponse({ status, json: { error }, retryAfterSeconds });
@@ -116,7 +133,12 @@ function rowOf(row: CredentialRow): CredentialRow {
   };
 }
 
-async function accountAnswer(response: Response, target: Target, operation: Operation) {
+async function accountAnswer(
+  response: Response,
+  target: Target,
+  operation: Operation,
+  expectedScope: string
+) {
   if (response.status === 204 && (operation.action === 'revoke' || operation.action === 'keep')) {
     return browserSessionResponse({ status: 204 });
   }
@@ -161,7 +183,7 @@ async function accountAnswer(response: Response, target: Target, operation: Oper
     const parsed = (target.kind === 'pat' ? CreatedPatSchema : CreatedBotKeySchema).safeParse(body);
     if (
       parsed.success &&
-      parsed.data.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
+      parsed.data.scope === expectedScope &&
       parsed.data.org === (target.kind === 'pat' ? null : target.orgId) &&
       parsed.data.token.endsWith(parsed.data.last_four) &&
       (target.kind === 'pat' ? parsePat(parsed.data.token).ok : parseBotKey(parsed.data.token).ok)
@@ -226,6 +248,7 @@ export async function manageAccountCredential(
   }
 
   let body: string | undefined;
+  let expectedScope = KILO_GATEWAY_INFERENCE_SCOPE;
   if (operation.action === 'create') {
     if (
       request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json'
@@ -236,8 +259,30 @@ export async function manageAccountCredential(
       await boundedJson(request.body, CREATE_BODY_BYTES)
     );
     if (!input.success) return credentialError(400, 'invalid_credential');
+    expectedScope = input.data.scope ?? KILO_GATEWAY_INFERENCE_SCOPE;
+    // An organization bot key carries inference only. The three sandbox capabilities belong to a
+    // person, and the ownership and runtime-admission contracts have no bot principal.
+    if (target.kind === 'bot' && expectedScope !== KILO_GATEWAY_INFERENCE_SCOPE) {
+      return credentialError(403, 'credential_access_denied');
+    }
+    // The `/v1` sandbox capabilities follow their own rollout allowlist. A caller outside it is
+    // refused here, before UTS is called, so the browser cannot mint a credential the API would
+    // not serve.
+    if (
+      target.kind === 'pat' &&
+      isSandboxV1CredentialScope(expectedScope) &&
+      !sandboxV1Enabled(auth.user.id)
+    ) {
+      console.error(
+        JSON.stringify({
+          event: 'web.uts_bff.sandbox_pat_refused',
+          reason: 'sandbox_v1_not_enabled',
+        })
+      );
+      return credentialError(403, 'credential_access_denied');
+    }
     const schema = target.kind === 'pat' ? CreatePatRequestSchema : CreateBotKeyRequestSchema;
-    const parsed = schema.safeParse({ ...input.data, scope: KILO_GATEWAY_INFERENCE_SCOPE });
+    const parsed = schema.safeParse({ ...input.data, scope: expectedScope });
     if (!parsed.success) return credentialError(400, 'invalid_credential');
     body = JSON.stringify(parsed.data);
   }
@@ -292,7 +337,7 @@ export async function manageAccountCredential(
       redirect: 'error',
       signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
     });
-    const answer = await accountAnswer(response, target, operation);
+    const answer = await accountAnswer(response, target, operation, expectedScope);
     if (answer.ok && (operation.action === 'create' || operation.action === 'list')) {
       const current = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
       if (current.kind === 'unavailable') return unavailable();

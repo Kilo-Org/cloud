@@ -75,6 +75,7 @@ describe('SessionSyncDO migration', () => {
           'cloud_agent_session_id',
           'created_on_platform',
           'title_override',
+          'generated_title',
           'last_activity_at',
         ])
       );

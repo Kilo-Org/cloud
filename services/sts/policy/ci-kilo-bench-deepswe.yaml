@@ -10,6 +10,5 @@ identity:
   jobWorkflowRefs: [Kilo-Org/kilo-bench/.github/workflows/deepswe.yml@refs/heads/main]
   events: [workflow_dispatch]
   directWorkflow: true
-audiences: [uts]
 scopes: [uts:bot-token.mint]
 secrets: [KILO_BENCH_CF_ACCESS_CLIENT_SECRET]

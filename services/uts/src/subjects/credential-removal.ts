@@ -11,6 +11,7 @@ import {
   subjectOperations,
   subjectTombstones,
 } from '../db/schema';
+import type { FeedMode } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockSubject } from './authority-locks';
 import {
@@ -42,7 +43,8 @@ export async function syncCredentialRemoval(
   input: CredentialRemovalInput,
   mirroredLegacyRef?: Buffer,
   ssoRequired: boolean | null = false,
-  unmirrored: UnmirroredWorkos = new Map()
+  unmirrored: UnmirroredWorkos = new Map(),
+  feedMode: FeedMode = 'credential'
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const { subject, actor, credential, source_version: version } = request;
@@ -203,8 +205,17 @@ export async function syncCredentialRemoval(
         legacy_class = coalesce(${f.legacyClass}, excluded.legacy_class)
     `);
   }
-  if (quarantine) await containCredentialRecovery(tx, subject, 'credential_change', environment);
-  else if (removed) await revokeEverything(tx, subject, 'credential_change', 70, { environment });
+  if (quarantine)
+    await containCredentialRecovery(tx, subject, 'credential_change', environment, feedMode);
+  else if (removed)
+    await revokeEverything(
+      tx,
+      subject,
+      'credential_change',
+      70,
+      { environment, auditPats: true },
+      feedMode
+    );
   if (!deleted && (removed || quarantine || !account)) {
     const eventId = await writeAuditEvent(tx, {
       environment,

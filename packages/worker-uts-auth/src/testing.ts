@@ -110,6 +110,8 @@ export type UtsFixture = {
   /** Replaces the extra revoked sessions in the next signed feed snapshot. */
   setRevokedSessions(sids: readonly string[]): Promise<void>;
   setRevokedKids(kids: readonly string[]): Promise<void>;
+  /** Replaces the revoked PATs in the next signed feed snapshot. */
+  setRevokedPats(patIds: readonly string[]): Promise<void>;
   /** A UTS access token signed with the fixture's token key. */
   mint(claims: FixtureClaims): Promise<string>;
   /** The same token, signed with a key the key set does not hold. */
@@ -132,13 +134,14 @@ export async function createUtsFixture(
   };
   let revokedSessions: readonly string[] = [];
   let revokedKids: readonly string[] = [];
+  let revokedPats: readonly string[] = [];
   async function encodeList() {
     const bytes = encoder.encode(
       JSON.stringify({
         revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
         revoked_sids: [FIXTURE_REVOKED_SESSION, ...revokedSessions],
         revoked_kids: revokedKids,
-        revoked_pat_ids: [],
+        revoked_pat_ids: revokedPats,
         blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
       })
     );
@@ -218,6 +221,10 @@ export async function createUtsFixture(
     },
     async setRevokedKids(kids) {
       revokedKids = kids;
+      list = await encodeList();
+    },
+    async setRevokedPats(patIds) {
+      revokedPats = patIds;
       list = await encodeList();
     },
     mint: claims => signJws(tokenKey, header, payload(claims)),

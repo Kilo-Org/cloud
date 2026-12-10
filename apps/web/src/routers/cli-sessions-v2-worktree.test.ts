@@ -159,11 +159,66 @@ jest.mock('@/lib/cloud-agent/session-events', () => ({
   queueWorkspaceUpdates: jest.fn(),
 }));
 
+// A manifest-only workspace takes its titles and status from Session Sync; this suite fixes the
+// answer so the database shape stays the subject. A test may override it to model a chat the
+// summary index has not adopted.
+jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
+  const actual = jest.requireActual('@/lib/cloud-agent/session-sync-summaries') as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...actual,
+    getHostedSessionSummaries: jest.fn(async (_scope: unknown, ids: readonly string[]) => ({
+      ok: true,
+      value: ids.map(id => ({
+        sessionID: id,
+        tenant: { type: 'user', id: 'user-1' },
+        title: `title ${id}`,
+        status: 'idle',
+        statusUpdatedAt: null,
+        createdAt: 1,
+        updatedAt: 2,
+        lastActivityAt: 2,
+        cloudAgentSessionId: null,
+        createdOnPlatform: 'cloud-agent-web',
+      })),
+    })),
+  };
+});
+
 jest.mock('next/server', () => ({
   after: (callback: () => void | Promise<void>) => {
     afterCallbacks.push(callback);
   },
 }));
+
+/** A Session Sync summary for one chat, for a test whose workspace becomes manifest-backed. */
+function hostedSummary(sessionID: string, title: string) {
+  return {
+    sessionID,
+    tenant: { type: 'user', id: 'user-1' },
+    title,
+    status: 'idle',
+    statusUpdatedAt: null,
+    createdAt: 1,
+    updatedAt: 2,
+    lastActivityAt: 2,
+    cloudAgentSessionId: null,
+    createdOnPlatform: 'cloud-agent-web',
+  };
+}
+
+/** The next exact-id summary read answers these titles instead of the suite default. */
+function mockHostedSummariesOnce(summaries: readonly unknown[]): void {
+  jest
+    .requireMock<{
+      getHostedSessionSummaries: jest.Mock<
+        (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+      >;
+    }>('@/lib/cloud-agent/session-sync-summaries')
+    .getHostedSessionSummaries.mockResolvedValueOnce({ ok: true, value: [...summaries] });
+}
 
 type WorktreeCaller = ReturnType<typeof cliSessionsV2Router.createCaller>;
 let createCaller: (ctx: TRPCContext) => WorktreeCaller;
@@ -284,6 +339,7 @@ beforeEach(async () => {
       )
     );
   await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.kilo_user_id, userIds));
+  await db.delete(operation_ledgers).where(inArray(operation_ledgers.kilo_user_id, userIds));
   await db
     .delete(cloud_agent_worktrees)
     .where(inArray(cloud_agent_worktrees.kilo_user_id, userIds));
@@ -514,6 +570,60 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
 
     expect(mockRuntimeDelete).not.toHaveBeenCalled();
     expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+  });
+
+  it('answers a rowless retry from the committed hosted delete ledger', async () => {
+    const { sql } = await import('drizzle-orm');
+    await db
+      .delete(cli_sessions_v2)
+      .where(
+        and(eq(cli_sessions_v2.session_id, SESSION_ID), eq(cli_sessions_v2.kilo_user_id, user.id))
+      );
+    await db.insert(operation_ledgers).values({
+      kilo_user_id: user.id,
+      domain: 'session',
+      intent: 'delete_hosted_session',
+      operation_key: `delete_hosted:${SESSION_ID}`,
+      taxonomy: 'safe-retry',
+      status: 'admitted',
+      canonical_result: { kiloSessionId: SESSION_ID, eraseCommitted: true, hostedBindings: [] },
+      lease_expires_at: sql`now() + interval '2 minutes'`,
+      expires_at: sql`now() + interval '30 days'`,
+    });
+
+    await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).resolves.toEqual({
+      success: true,
+      session_id: SESSION_ID,
+      cleanup: 'pending',
+    });
+
+    expect(mockRuntimeDelete).not.toHaveBeenCalled();
+    expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+  });
+
+  it('refuses a personal-only bearer an organization deletion from the ledger', async () => {
+    const { sql } = await import('drizzle-orm');
+    await db
+      .delete(cli_sessions_v2)
+      .where(
+        and(eq(cli_sessions_v2.session_id, SESSION_ID), eq(cli_sessions_v2.kilo_user_id, user.id))
+      );
+    await db.insert(operation_ledgers).values({
+      kilo_user_id: user.id,
+      domain: 'session',
+      intent: 'delete_hosted_session',
+      operation_key: `delete_hosted:${SESSION_ID}`,
+      organization_id: ORGANIZATION_ID,
+      taxonomy: 'safe-retry',
+      status: 'completed',
+      canonical_result: { kiloSessionId: SESSION_ID, eraseCommitted: true, hostedBindings: [] },
+      lease_expires_at: sql`now() + interval '2 minutes'`,
+      expires_at: sql`now() + interval '30 days'`,
+    });
+
+    await expect(
+      createCaller({ user, userBearerFamily: 'uts' }).delete({ session_id: SESSION_ID })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('surfaces a final-root conflict before deleting the ownership row', async () => {
@@ -896,6 +1006,207 @@ describe('cliSessionsV2 latest run outcomes', () => {
     }
   );
 
+  it('returns a workspace whose chats exist only in the manifest', async () => {
+    const manifestWorktreeId = 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const manifestSessionId = 'ses_cccccccccccccccccccccccccc';
+    const manifestCloudId = 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: manifestWorktreeId,
+      kilo_user_id: user.id,
+      name: 'Manifest only workspace',
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/manifest',
+      session_manifest: [
+        {
+          sessionId: manifestSessionId,
+          cloudAgentSessionId: manifestCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [manifestWorktreeId],
+      organizationId: null,
+    });
+
+    expect(details.worktrees[manifestWorktreeId]).toMatchObject({
+      name: 'Manifest only workspace',
+      branch: 'feature/manifest',
+      sessions: [
+        expect.objectContaining({
+          sessionId: manifestSessionId,
+          sessionStatus: 'idle',
+        }),
+      ],
+    });
+  });
+
+  it('keeps a PG-only backfilled chat with its legacy status and workspace title', async () => {
+    const backfilledWorktreeId = newWorktreeId();
+    const backfilledSessionId = 'ses_dddddddddddddddddddddddddd';
+    const backfilledCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: backfilledWorktreeId,
+      kilo_user_id: user.id,
+      name: 'Backfilled workspace',
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/backfill',
+      session_manifest: [
+        {
+          sessionId: backfilledSessionId,
+          cloudAgentSessionId: backfilledCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    // The manifest names the chat but Session Sync never adopted it, so only its scoped legacy
+    // row carries the title and status the sidebar already shows.
+    await insertSession({
+      session_id: backfilledSessionId,
+      cloud_agent_session_id: backfilledCloudId,
+      cloud_agent_worktree_id: backfilledWorktreeId,
+      status: 'idle',
+      title: 'Delta legacy title',
+    });
+    // This suite registers its module mocks before it imports the router, so the mock module is
+    // read through the registry rather than a static import that would load the real one.
+    jest
+      .requireMock<{
+        getHostedSessionSummaries: jest.Mock<
+          (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+        >;
+      }>('@/lib/cloud-agent/session-sync-summaries')
+      .getHostedSessionSummaries.mockResolvedValueOnce({ ok: true, value: [] });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [backfilledWorktreeId],
+      organizationId: null,
+    });
+
+    const worktree = details.worktrees[backfilledWorktreeId];
+    expect(worktree.sessions).toEqual([
+      expect.objectContaining({ sessionId: backfilledSessionId, sessionStatus: 'idle' }),
+    ]);
+    expect(worktree.defaultTitle).toBe('Delta legacy title');
+  });
+
+  it('titles a workspace from its earliest chat, not from a later summarized one', async () => {
+    const titledWorktreeId = newWorktreeId();
+    const firstSessionId = 'ses_dddddddddddddddddddddddddd';
+    const laterSessionId = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const firstCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddd01';
+    const laterCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddd02';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: titledWorktreeId,
+      kilo_user_id: user.id,
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/title',
+      session_manifest: [
+        {
+          sessionId: firstSessionId,
+          cloudAgentSessionId: firstCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: laterSessionId,
+          cloudAgentSessionId: laterCloudId,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+    });
+    await insertSession({
+      session_id: firstSessionId,
+      cloud_agent_session_id: firstCloudId,
+      cloud_agent_worktree_id: titledWorktreeId,
+      status: 'idle',
+      title: 'First legacy title',
+    });
+    // Only the later chat has a summary; the earliest chat is still waiting for its own.
+    jest
+      .requireMock<{
+        getHostedSessionSummaries: jest.Mock<
+          (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+        >;
+      }>('@/lib/cloud-agent/session-sync-summaries')
+      .getHostedSessionSummaries.mockResolvedValueOnce({
+        ok: true,
+        value: [
+          {
+            sessionID: laterSessionId,
+            tenant: { type: 'user', id: 'user-1' },
+            title: 'Later chat title',
+            status: 'idle',
+            statusUpdatedAt: null,
+            createdAt: 2,
+            updatedAt: 3,
+            lastActivityAt: 3,
+            cloudAgentSessionId: laterCloudId,
+            createdOnPlatform: 'cloud-agent-web',
+          },
+        ],
+      });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [titledWorktreeId],
+      organizationId: null,
+    });
+
+    expect(details.worktrees[titledWorktreeId].defaultTitle).toBe('First legacy title');
+  });
+
+  it('keeps an older legacy root beside a newer manifest chat on a partially backfilled workspace', async () => {
+    const manifestWorktreeId = newWorktreeId();
+    const manifestSessionId = 'ses_cccccccccccccccccccccccccc';
+    const manifestCloudId = 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const olderSessionId = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const olderCloudId = 'workspace_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: manifestWorktreeId,
+      kilo_user_id: user.id,
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/partial',
+      session_manifest: [
+        {
+          sessionId: manifestSessionId,
+          cloudAgentSessionId: manifestCloudId,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+    });
+    // The manifest chat also has a stale legacy row; the manifest/Session Sync answer wins.
+    await insertSession({
+      session_id: manifestSessionId,
+      cloud_agent_session_id: manifestCloudId,
+      cloud_agent_worktree_id: manifestWorktreeId,
+      status: 'busy',
+      title: 'Stale legacy title',
+    });
+    await insertSession({
+      session_id: olderSessionId,
+      cloud_agent_session_id: olderCloudId,
+      cloud_agent_worktree_id: manifestWorktreeId,
+      status: 'question',
+      title: 'Older pre-manifest chat',
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [manifestWorktreeId],
+      organizationId: null,
+    });
+
+    const sessions = details.worktrees[manifestWorktreeId].sessions;
+    expect(sessions.find(session => session.sessionId === manifestSessionId)).toMatchObject({
+      sessionStatus: 'idle',
+    });
+    expect(sessions.find(session => session.sessionId === olderSessionId)).toMatchObject({
+      sessionStatus: 'question',
+    });
+    expect(sessions).toHaveLength(2);
+  });
+
   it('returns nulls without run telemetry or a cloud session and isolates sibling outcomes', async () => {
     const sibling = await insertSession({ cloud_agent_session_id: null });
     await insertRuns([{ message_id: 'msg_failed', status: 'failed', queued_at: INITIAL_TIME }]);
@@ -1266,6 +1577,9 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
       .update(cli_sessions_v2)
       .set({ title: 'New automatic first title' })
       .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+    // The rename above created the workspace manifest, so the detail read now takes its title
+    // from Session Sync; in production that summary carries the renamed chat title.
+    mockHostedSummariesOnce([hostedSummary(SESSION_ID, 'New automatic first title')]);
     const reloaded = await createCaller({ user }).worktreeDetails({
       worktreeIds: [WORKTREE_ID],
       organizationId: null,
@@ -1456,7 +1770,7 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
 
   it('enforces owner and exact personal/organization scope for worktree reads and renames', async () => {
     const orgWorktreeId = newWorktreeId();
-    await insertSession({
+    const orgSession = await insertSession({
       cloud_agent_worktree_id: orgWorktreeId,
       organization_id: ORGANIZATION_ID,
       title: 'Organization first chat',
@@ -1500,6 +1814,9 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         ],
       },
     });
+    // The rename created the organization workspace manifest; its detail title now comes from the
+    // Session Sync summary, which carries the chat title.
+    mockHostedSummariesOnce([hostedSummary(orgSession.session_id, 'Organization first chat')]);
     expect(
       (
         await caller.worktreeDetails({

@@ -1,0 +1,233 @@
+import { describe, expect, it } from 'vitest';
+import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
+import {
+  SANDBOX_V1_ROUTE_SCOPES,
+  V1_PUBLIC_ROUTE_IDS,
+  V1_ROUTES,
+  scopesForRoute,
+  type V1RouteId,
+} from './scopes.js';
+import { v1OpenApiDocument } from './openapi.js';
+
+const ALL_SCOPES = new Set<string>(Object.values(SANDBOX_V1_SCOPES));
+
+describe('the /v1 route-scope map', () => {
+  it('maps every registered route and nothing else', () => {
+    const registered = V1_ROUTES.map(route => route.id).sort();
+    const mapped = Object.keys(SANDBOX_V1_ROUTE_SCOPES).sort();
+    expect(mapped).toEqual(registered);
+    expect(new Set(registered).size).toBe(registered.length);
+  });
+
+  it('registers each method and path once', () => {
+    const pairs = V1_ROUTES.map(route => `${route.method} ${route.path}`);
+    expect(new Set(pairs).size).toBe(pairs.length);
+  });
+
+  it('names only the three sandbox capabilities, without duplicates or empty writes', () => {
+    for (const route of V1_ROUTES) {
+      const scopes = scopesForRoute(route.id);
+      expect(new Set(scopes).size).toBe(scopes.length);
+      for (const scope of scopes) expect(ALL_SCOPES.has(scope)).toBe(true);
+      if (!V1_PUBLIC_ROUTE_IDS.has(route.id)) expect(scopes.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('orders use first wherever use is admitted', () => {
+    for (const route of V1_ROUTES) {
+      const scopes = scopesForRoute(route.id);
+      if (scopes.includes(SANDBOX_V1_SCOPES.use)) {
+        expect(scopes[0]).toBe(SANDBOX_V1_SCOPES.use);
+      }
+    }
+  });
+
+  it('keeps the observer capability passive: no files, no writes, no exec, no previews', () => {
+    const read = SANDBOX_V1_SCOPES.read;
+    const use = SANDBOX_V1_SCOPES.use;
+    for (const route of V1_ROUTES) {
+      const scopes = scopesForRoute(route.id);
+      if (!scopes.includes(read)) continue;
+      // A read route runs no command and changes nothing.
+      expect(['GET']).toContain(route.method);
+      expect(route.path).not.toContain('/files');
+      expect(route.path).not.toContain('/exec');
+      expect(route.path).not.toContain('/previews');
+      expect(route.path).not.toContain('/processes');
+      expect(route.path).not.toContain('/changes/file');
+      expect(route.path).not.toContain('/start');
+      expect(route.path).not.toContain('/stop');
+      expect(route.path).not.toMatch(/\/chats\/:id\/messages$/);
+      if (route.path.startsWith('/v1/sandboxes/:id')) {
+        // Nothing under a sandbox is an observer write.
+        expect(scopes).toEqual([use, read]);
+      }
+    }
+  });
+
+  it('keeps the config capability out of every sandbox, file, exec and chat route', () => {
+    for (const route of V1_ROUTES) {
+      if (route.id === 'GET /v1/me') {
+        expect(scopesForRoute(route.id)).toContain(SANDBOX_V1_SCOPES.config);
+        continue;
+      }
+      expect(scopesForRoute(route.id)).not.toContain(SANDBOX_V1_SCOPES.config);
+    }
+  });
+
+  it('admits use alone for writes, exec, previews and chat turns', () => {
+    const writes: V1RouteId[] = [
+      'POST /v1/sandboxes',
+      'PATCH /v1/sandboxes/:id',
+      'DELETE /v1/sandboxes/:id',
+      'POST /v1/sandboxes/:id/start',
+      'POST /v1/sandboxes/:id/stop',
+      'POST /v1/sandboxes/:id/previews',
+      'POST /v1/sandboxes/:id/processes',
+      'POST /v1/sandboxes/:id/processes/:pid/signal',
+      'POST /v1/sandboxes/:id/exec',
+      'PUT /v1/sandboxes/:id/files',
+      'DELETE /v1/sandboxes/:id/files',
+      'POST /v1/sandboxes/:id/chats',
+      'DELETE /v1/chats/:id',
+      'POST /v1/chats/:id/messages',
+      'POST /v1/chats/:id/interactions/:iid/reply',
+      'POST /v1/chats/:id/interactions/:iid/reject',
+      'POST /v1/chats/:id/interrupt',
+      'POST /v1/chats/:id/stop',
+    ];
+    for (const route of writes) {
+      expect(scopesForRoute(route)).toEqual([SANDBOX_V1_SCOPES.use]);
+    }
+  });
+
+  it('keeps full workspace file contents out of the observer capability', () => {
+    expect(scopesForRoute('GET /v1/sandboxes/:id/changes/file')).toEqual([SANDBOX_V1_SCOPES.use]);
+    expect(scopesForRoute('GET /v1/sandboxes/:id/files')).toEqual([SANDBOX_V1_SCOPES.use]);
+    expect(scopesForRoute('GET /v1/sandboxes/:id/files/list')).toEqual([SANDBOX_V1_SCOPES.use]);
+    expect(scopesForRoute('GET /v1/sandboxes/:id/changes')).toEqual([
+      SANDBOX_V1_SCOPES.use,
+      SANDBOX_V1_SCOPES.read,
+    ]);
+  });
+
+  it('publishes an OpenAPI 3.1 document with one operation per route', () => {
+    const document = v1OpenApiDocument() as {
+      openapi: string;
+      paths: Record<string, Record<string, unknown>>;
+    };
+    expect(document.openapi).toBe('3.1.0');
+    const operations = Object.values(document.paths)
+      .flatMap(path => Object.keys(path))
+      .sort();
+    expect(operations).toEqual(V1_ROUTES.map(route => route.method.toLowerCase()).sort());
+    expect(Object.keys(document.paths).sort()).toEqual(
+      [
+        ...new Set(
+          V1_ROUTES.map(route => route.path.replaceAll(/:([a-zA-Z][a-zA-Z0-9]*)/g, '{$1}'))
+        ),
+      ].sort()
+    );
+  });
+  it('documents the actual sandbox page and workspace chat shapes', () => {
+    const document = v1OpenApiDocument();
+    expect(document).toMatchObject({
+      paths: {
+        '/v1/sandboxes': {
+          get: {
+            parameters: [
+              { name: 'X-Kilocode-OrganizationId', in: 'header', required: false },
+              { name: 'limit', in: 'query' },
+              { name: 'cursor', in: 'query' },
+            ],
+            responses: {
+              '200': {
+                content: {
+                  'application/json': {
+                    schema: {
+                      properties: {
+                        items: {
+                          items: {
+                            properties: {
+                              provider: expect.any(Object),
+                              workspaceMode: expect.any(Object),
+                              label: expect.any(Object),
+                              idleTimeoutSeconds: expect.any(Object),
+                              environmentId: expect.any(Object),
+                              profileId: expect.any(Object),
+                              status: expect.any(Object),
+                            },
+                          },
+                        },
+                        nextCursor: expect.any(Object),
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        '/v1/sandboxes/{id}/chats': {
+          get: {
+            responses: {
+              '200': {
+                content: {
+                  'application/json': {
+                    schema: {
+                      properties: {
+                        items: { items: { required: ['id', 'kiloSessionId', 'status'] } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it('documents the captured change list and the exact file tuple', () => {
+    const document = v1OpenApiDocument();
+    expect(document).toMatchObject({
+      paths: {
+        '/v1/sandboxes/{id}/changes': {
+          get: {
+            responses: {
+              '200': {
+                content: {
+                  'application/json': {
+                    schema: {
+                      properties: {
+                        revision: {},
+                        truncated: {},
+                        files: {
+                          type: 'array',
+                          items: {
+                            required: ['path', 'revision'],
+                            properties: { path: {}, scope: {}, revision: {} },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        '/v1/sandboxes/{id}/changes/file': {
+          get: {
+            parameters: expect.arrayContaining([
+              expect.objectContaining({ name: 'path', in: 'query', required: true }),
+              expect.objectContaining({ name: 'scope', in: 'query', required: false }),
+              expect.objectContaining({ name: 'revision', in: 'query', required: true }),
+            ]),
+          },
+        },
+      },
+    });
+  });
+});

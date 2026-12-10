@@ -5,7 +5,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
   // The fetch handler runs next to the identity store's primary in Frankfurt (AWS eu-central-1).
@@ -50,11 +50,11 @@
     // armed only by a reviewed deploy that names its operators. The web workload's STS token alone
     // can never remove a key; the operator's own stepped-up browser session must approve too.
     "UTS_STAFF_ACCOUNT_IDS": "bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-23735f0a0591,60451e07-3108-4946-9194-a77a601d0048",
-    // Login rotation stays off. Its STS bundle policy exists (services/sts/policy/
-    // uts-login-rotation.yaml), but production and staging pin no origin yet (ORIGIN_PINS,
-    // src/rotation/config.ts), so the job would only report misconfigured; the README's other
-    // preconditions (a Worker TLS handshake to the direct host, a real staging Hyperdrive PATCH
-    // under load, the switch-token check) are not verified either.
+    // Login rotation stays off. Neither its STS bundle policy nor its `STS_ROTATION` binding is
+    // deployed, and production and staging pin no origin yet (ORIGIN_PINS, src/rotation/config.ts),
+    // so the job would only report misconfigured; the README's other preconditions (a Worker TLS
+    // handshake to the direct host, a real staging Hyperdrive PATCH under load, the switch-token
+    // check) are not verified either.
     "LOGIN_ROTATION": "off",
     // The app's email sign-in. A start sends mail with no Turnstile, so it is admitted only with a
     // verified device attestation over a single-use `email` challenge and the identity store's
@@ -66,8 +66,11 @@
     // organization's model catalog, the two operations the Watch receivers admit. Removing the
     // Watch entry stops new Watch tokens only. Every per-job CI bot (GATEWAY_CI_BOTS) runs as its
     // own `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone;
-    // the bench workloads keep the full hour their sandbox build needs.
-    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600},{\"workload\":\"bouncer-watch\",\"account\":\"bot-internal-bouncer-watch\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:bouncer-watch-catalog.read\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-docs-sync\",\"account\":\"bot-internal-ci-kilocode-docs-sync\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-v2-port-tracker\",\"account\":\"bot-internal-ci-kilocode-v2-port-tracker\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-landing-review-bot\",\"account\":\"bot-internal-ci-kilocode-landing-review\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-publish-version\",\"account\":\"bot-internal-ci-kilocode-publish-version\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilo-bench-eval\",\"account\":\"bot-internal-ci-kilo-bench-eval\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-deepswe\",\"account\":\"bot-internal-ci-kilo-bench-deepswe\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-frontier\",\"account\":\"bot-internal-ci-kilo-bench-frontier\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-smoke\",\"account\":\"bot-internal-ci-kilo-bench-smoke\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-handbook-weekly-digest\",\"account\":\"bot-internal-ci-handbook-weekly-digest\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-handbook-kilo-review\",\"account\":\"bot-internal-ci-handbook-kilo-review\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600}]",
+    // the bench workloads keep the full hour their sandbox build needs. The eight KWF bot
+    // accounts share the `kwf-bot-token-refresh` workload: all eight get 3600s Gateway inference
+    // and 600s-capped self usage reads, and only `bot-internal-kwf-factory-control` also gets
+    // 600s-capped code-review dispatch.
+    "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600},{\"workload\":\"bouncer-watch\",\"account\":\"bot-internal-bouncer-watch\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:bouncer-watch-catalog.read\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-docs-sync\",\"account\":\"bot-internal-ci-kilocode-docs-sync\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-v2-port-tracker\",\"account\":\"bot-internal-ci-kilocode-v2-port-tracker\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-landing-review-bot\",\"account\":\"bot-internal-ci-kilocode-landing-review\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilocode-publish-version\",\"account\":\"bot-internal-ci-kilocode-publish-version\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-kilo-bench-eval\",\"account\":\"bot-internal-ci-kilo-bench-eval\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-deepswe\",\"account\":\"bot-internal-ci-kilo-bench-deepswe\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-frontier\",\"account\":\"bot-internal-ci-kilo-bench-frontier\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-kilo-bench-smoke\",\"account\":\"bot-internal-ci-kilo-bench-smoke\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":3600},{\"workload\":\"ci-handbook-weekly-digest\",\"account\":\"bot-internal-ci-handbook-weekly-digest\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"ci-handbook-kilo-review\",\"account\":\"bot-internal-ci-handbook-kilo-review\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\"],\"lifetimeSeconds\":600},{\"workload\":\"kwf-bot-token-refresh\",\"account\":\"bot-internal-kwf-security-janitors\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:usage-analytics.self.read\"],\"lifetimeSeconds\":3600},{\"workload\":\"kwf-bot-token-refresh\",\"account\":\"bot-internal-kwf-other-janitors\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:usage-analytics.self.read\"],\"lifetimeSeconds\":3600},{\"workload\":\"kwf-bot-token-refresh\",\"account\":\"bot-internal-kwf-endless-e2e\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:usage-analytics.self.read\"],\"lifetimeSeconds\":3600},{\"workload\":\"kwf-bot-token-refresh\",\"account\":\"bot-internal-kwf-factory-control\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:usage-analytics.self.read\",\"kilo-api:code-reviews.dispatch\"],\"lifetimeSeconds\":3600},{\"workload\":\"kwf-bot-token-refresh\",\"account\":\"bot-internal-kwf-factory-work-items\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:usage-analytics.self.read\"],\"lifetimeSeconds\":3600},{\"workload\":\"kwf-bot-token-refresh\",\"account\":\"bot-internal-kwf-experiment-a\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:usage-analytics.self.read\"],\"lifetimeSeconds\":3600},{\"workload\":\"kwf-bot-token-refresh\",\"account\":\"bot-internal-kwf-experiment-b\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:usage-analytics.self.read\"],\"lifetimeSeconds\":3600},{\"workload\":\"kwf-bot-token-refresh\",\"account\":\"bot-internal-kwf-igor-review\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-api:usage-analytics.self.read\"],\"lifetimeSeconds\":3600}]",
     // The shared `git-forge` cutover: the Web workload mints, from the durable grant its user gave
     // in the browser, the live forge reads the integrations need: the GitLab project credential,
     // the GitHub user credential, the Bitbucket workspace token and the three Bitbucket Code
@@ -145,19 +148,14 @@
   // services/audit-relay consumes; only UTS produces to it, so the consumer accepts only UTS
   // streams from it (design 8.1).
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts" }] },
-  // Runtime secrets and the login rotation job use separate STS callers and bundles.
+  // Runtime secrets use separate STS callers and bundles; the login rotation job's
+  // `uts-login-rotation` binding is added only when rotation is enabled.
   "services": [
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "uts" },
-    },
-    {
-      "binding": "STS_ROTATION",
-      "service": "sts",
-      "entrypoint": "SecretsBroker",
-      "props": { "caller": "uts-login-rotation" },
     },
     {
       "binding": "WEBHOOK_RUNTIME_ADMISSION",
@@ -186,6 +184,7 @@
       "logpush": true,
       "workers_dev": false,
       "placement": { "region": "aws:eu-central-1" },
+      "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
       "routes": [
         {
           "pattern": "uts-staging.kiloapps.io",

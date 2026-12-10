@@ -17,7 +17,8 @@ import {
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
-import type { DeviceContext, ProofBinding } from '../grants/store';
+import type { DeviceContext } from '../grants/store';
+import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import type { ScopeRegistry } from '../scopes/policy';
 import type { SsoAuthority } from '../sso-authority/ports';
@@ -314,6 +315,8 @@ export type DeviceDecision =
   | 'no_session'
   | 'unknown_code'
   | 'too_many_attempts'
+  | 'rate_limited'
+  | 'grant_limit'
   | 'consent_required'
   | 'org_denied'
   | 'client_denied'
@@ -325,7 +328,7 @@ export type DeviceExchangeInput = {
   clientId: string;
   firstParty?: {
     clientClass: 'desktop' | 'mobile';
-    proof: ProofBinding;
+    proof: DpopProof;
     grantId: string;
     device: DeviceContext;
   };
@@ -358,12 +361,14 @@ export type DeviceExchangeResult =
         | 'authorization_pending'
         | 'slow_down'
         | 'access_denied'
+        | 'grant_limit'
         | 'expired_token'
         | 'invalid_grant'
         | 'invalid_scope'
         | 'invalid_target'
         | 'dpop_replay';
       feedEntries: FeedEntry[];
+      deniedAudited?: true;
     };
 
 export type SignInStore = {
@@ -390,10 +395,8 @@ export type SignInStore = {
    */
   countEmailNetworkStart(clientIp: string | null): Promise<EmailNetworkStartCount>;
   /**
-   * Counts one device-proof attempt of the unauthenticated native email start's network; refused
-   * once the network attempted 30 this hour already (migration
-   * `network_email_start_attestations`). Its own window, so a failed proof never spends a send a
-   * verified start or the browser sign-in shares.
+   * Reserves one of a network's six native email device proofs per hour. Its own window, so a failed
+   * proof never spends a send that a verified start or the browser sign-in shares.
    */
   countEmailStartAttestationAttempt(clientIp: string | null): Promise<EmailNetworkStartCount>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;

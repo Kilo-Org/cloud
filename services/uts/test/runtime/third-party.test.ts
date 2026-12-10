@@ -322,6 +322,47 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(1);
   });
 
+  it('reserves revalidation capacity but never serves expired metadata when capped', async () => {
+    const newIds = ['one', 'two', 'three'].map(host => `https://${host}.example.com/client.json`);
+    const newClient = 'https://four.example.com/client.json';
+    const recentlyStale = activeClient(false);
+    const store = fakeStore({
+      readClient: async id => {
+        if (id === CLIENT_ID || id.includes('standby.')) return recentlyStale;
+        if (id.includes('blocked.')) return { status: 'blocked' };
+        return null;
+      },
+      extendClient: async () => activeClient(true),
+    });
+    const fetched: string[] = [];
+    const resolve = thirdPartyClients(
+      resolverDeps(
+        store.access,
+        async url => {
+          fetched.push(url);
+          return new Response(null, { status: url === CLIENT_ID ? 304 : 404 });
+        },
+        undefined,
+        undefined,
+        clientMetadataFetchBudget(4)
+      )
+    );
+    for (const id of newIds) {
+      expect((await resolve(id, ADDRESS)).kind).toBe('refused');
+    }
+    expect((await resolve(newClient, ADDRESS)).kind).toBe('rate_limited');
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    expect(await resolve('https://standby.example.com/client.json', ADDRESS)).toEqual({
+      kind: 'rate_limited',
+      retryAfterSeconds: 60,
+    });
+    expect(await resolve('https://blocked.example.com/client.json', ADDRESS)).toEqual({
+      kind: 'refused',
+      reason: 'blocked',
+    });
+    expect(fetched).toEqual([...newIds, CLIENT_ID]);
+  });
+
   it('a spent shared budget refuses before counting against the requesting network', async () => {
     const asked: (string | null)[] = [];
     const store = fakeStore({
@@ -346,6 +387,28 @@ describe('the third-party client resolver', () => {
     const other = await resolve('https://other.example.com/oauth/client.json', '198.51.100.99');
     expect(other).toEqual({ kind: 'rate_limited', retryAfterSeconds: 60 });
     expect(asked).toEqual([ADDRESS]);
+  });
+
+  it('does not fetch when the budget refuses its final reservation', async () => {
+    const now = () => 1_000_000;
+    const budget = clientMetadataFetchBudget(1);
+    const store = fakeStore({ readClient: async () => null });
+    const resolve = thirdPartyClients(
+      resolverDeps(
+        store.access,
+        unusedFetch,
+        now,
+        () => {
+          budget.take(now(), false);
+          return null;
+        },
+        budget
+      )
+    );
+    expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({
+      kind: 'rate_limited',
+      retryAfterSeconds: 60,
+    });
   });
 
   it('runs one fetch for concurrent requests of one client id', async () => {
@@ -588,6 +651,12 @@ it('allows device authorization only for declared clients when enabled and discl
       sign: async () => ({ status: 'unavailable' }),
       scopes: testScopes,
       publish: recordingPublisher().publish,
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
     },
     signIn.deps.signIn,
     deps.thirdParty.clients
@@ -605,6 +674,12 @@ it('allows device authorization only for declared clients when enabled and discl
       sign: signerAccess(env, config),
       scopes: testScopes,
       publish: recordingPublisher().publish,
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
     },
     signIn.deps.signIn,
     deps.thirdParty.clients

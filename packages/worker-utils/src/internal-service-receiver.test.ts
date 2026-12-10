@@ -11,12 +11,13 @@ import {
   internalCredentialAcceptance,
   type InternalReceiverEnv,
   type InternalRouteContract,
+  type LegacyInternalRouteContract,
 } from './internal-service-receiver';
 
 const ISSUER = STS_ISSUERS.staging;
 const ORIGIN = 'https://notifications.test';
 const SECRET = 'legacy-shared-secret-value';
-const ROUTE: InternalRouteContract = {
+const ROUTE: LegacyInternalRouteContract = {
   label: 'dispatch',
   scope: STS_NOTIFICATIONS_INTERNAL_CALL.scope,
   workloads: ['web'],
@@ -307,7 +308,7 @@ describe('sts-only', () => {
       }
       return new Response(null, { status: 404 });
     });
-    const route: InternalRouteContract = {
+    const route: LegacyInternalRouteContract = {
       ...ROUTE,
       workloads: ['web'],
       localWorkloads: ['dev-stack'],
@@ -631,6 +632,24 @@ describe('protected-resource metadata', () => {
     const refused = request({ [ROUTE.legacyHeader]: SECRET });
     expect(await r.admit(refused, disabled, ROUTE, legacyFor(refused), options)).toMatchObject({
       status: 401,
+    });
+  });
+
+  describe('routes without a legacy header', () => {
+    const stsOnlyRoute: InternalRouteContract = {
+      label: 'sts_only',
+      scope: ROUTE.scope,
+      workloads: ['web'],
+    };
+
+    it('admitSts() admits a scoped token with no legacy header configured', async () => {
+      const r = createInternalServiceReceiver({
+        receiver: 'notifications',
+        audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+        routes: [stsOnlyRoute],
+      });
+      const req = request({ authorization: `Bearer ${await token()}` });
+      expect(await r.admitSts(req, env(), stsOnlyRoute, options)).toBeNull();
     });
   });
 });

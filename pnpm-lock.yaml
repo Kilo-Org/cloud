@@ -443,6 +443,9 @@ importers:
       '@fontsource-variable/roboto-mono':
         specifier: ^5.3.0
         version: 5.3.0
+      '@kilocode/app-shared':
+        specifier: workspace:*
+        version: link:../../packages/app-shared
       '@kilocode/cloud-agent-sdk':
         specifier: workspace:*
         version: link:../../packages/cloud-agent-sdk
@@ -2719,6 +2722,9 @@ importers:
       '@cloudflare/containers':
         specifier: 0.1.1
         version: 0.1.1
+      '@kilocode/app-shared':
+        specifier: workspace:*
+        version: link:../../packages/app-shared
       '@kilocode/auto-routing-contracts':
         specifier: workspace:*
         version: link:../../packages/auto-routing-contracts
@@ -4030,6 +4036,9 @@ importers:
       '@kilocode/app-shared':
         specifier: workspace:*
         version: link:../../packages/app-shared
+      '@kilocode/cloud-agent-sdk':
+        specifier: workspace:*
+        version: link:../../packages/cloud-agent-sdk
       '@kilocode/db':
         specifier: workspace:*
         version: link:../../packages/db

@@ -3,7 +3,11 @@ import type { Env } from './env';
 import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
 import { AxiomDeliveryError, deliverBatch } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
-import { isCredentialIssuanceDelivery, streamRefusal } from './relay/stream-producer';
+import {
+  isCredentialIssuanceDelivery,
+  isInternalReadProxyDelivery,
+  streamRefusal,
+} from './relay/stream-producer';
 
 const DLQ_SUFFIX = '-dlq';
 /**
@@ -71,7 +75,7 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       null,
       'undecodable',
       env,
-      isCredentialIssuanceDelivery(queue, decoded)
+      isCredentialIssuanceDelivery(queue, decoded) || isInternalReadProxyDelivery(queue, decoded)
     );
     return;
   }
@@ -85,7 +89,8 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       auditBatch,
       `refused_${refusal}`,
       env,
-      isCredentialIssuanceDelivery(queue, auditBatch)
+      isCredentialIssuanceDelivery(queue, auditBatch) ||
+        isInternalReadProxyDelivery(queue, auditBatch)
     );
     return;
   }

@@ -8,14 +8,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { inArray } from 'drizzle-orm';
 import { microdollar_usage } from '@kilocode/db/schema';
-import { timingSafeEqual } from '@kilocode/encryption';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 
 /**
  * The authenticated read that turns a deferred usage id into an actual charge.
@@ -96,26 +89,4 @@ export async function handleBenchmarkUsageReceipts(
   });
 
   return Response.json({ receipts });
-}
-
-/**
- * The receipts route's legacy credential: the internal API secret in `x-internal-api-key` or
- * `x-internal-secret`.
- */
-export async function authorizeBenchmarkUsageReceiptsLegacy(
-  request: Request
-): Promise<Response | null> {
-  const presented =
-    request.headers.get('x-internal-api-key') ?? request.headers.get('x-internal-secret');
-  const expected = presented ? await readInternalApiSecret() : '';
-  if (!expected || !presented || !timingSafeEqual(presented, expected)) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  observeInternalAuth(
-    'web',
-    'benchmark_usage_receipts',
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
-  return null;
 }

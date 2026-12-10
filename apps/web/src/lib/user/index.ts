@@ -835,8 +835,14 @@ export async function createOrUpdateUser(
     return successResult({ user: existingUser, isNew: false });
   }
 
-  // check to see if we have a user with the same email
-  const userByEmail = await findUserByEmail(args.google_user_email);
+  // check to see if we have a user with the same email. An identity provider may
+  // send a different casing than the stored address; missing the account here
+  // would fall through to signup and be refused as EMAIL-ALREADY-USED.
+  const userByEmail =
+    (await findUserByEmail(args.google_user_email)) ??
+    (args.provider === 'workos'
+      ? await findUserBySignInCodeEmail(args.google_user_email)
+      : undefined);
   if (userByEmail) {
     if (options.newAccountOnly) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
@@ -1711,6 +1717,7 @@ export async function anonymizeCloudUserData(
       can_view_sessions: false,
       can_manage_credits: false,
       can_export_api_request_logs: false,
+      can_export_org_usage: false,
       customer_source: null,
       signup_ip: null,
       external_id: null,

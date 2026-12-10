@@ -744,6 +744,7 @@ an eligible work source.
 Web can also revoke a Security Analysis or Code Review root or a bot installation grant when Web
 has durably marked that exact grant and target for retirement. Web cannot revoke a job child on
 this route.
+The derive and revoke routes return `413 invalid_request` for bodies over 4 KiB.
 A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
 use the existing device-revoke route. Enrollment, mint and this revoke route are always served.
 Security Analysis grant issuance additionally needs the alert request itself to supply
@@ -838,15 +839,12 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   `test/db/bot-token.test.ts` proves the block's entries.
 - **Audit and cost.** Refusals before the statement (caller, body, account, scope) write a
   `uts.bot_token.refused` or `uts.internal.workload_refused` log line and cost no statement.
-  Otherwise one statement, `uts.mint_bot_token` (migration 0026; migration 0038 widened its
-  account-id check to the product bot), reads the account and its membership (two primary-key
-  probes) and writes `ai.kilo.uts.bot_token.issued` (with the token
-  id, organization, role, scope and lifetime) or `ai.kilo.uts.bot_token.denied`
-  (`account_inactive`, or `membership_denied` for anything but an active `owner` or `member`), with
-  the calling workload as actor; then one `signMany` call signs the token in the signer its `jti`
-  picks. The bot account and its membership must be in the identity store (import through
-  `/internal/accounts/import` and the membership sync); no SSO rule applies, since a bot never
-  signs in.
+  UTS requires an active bot account and checks its live organization role in Web. The role must
+  be `owner` or `member` and allow the requested scope. Gateway CI jobs instead have the `member`
+  role only for their own registered bot and the CI payer organization. Bots do not sign in with
+  SSO. UTS records `ai.kilo.uts.bot_token.issued` with the token ID, organization, role, scope and
+  lifetime, or `ai.kilo.uts.bot_token.denied` with the refusal reason. The calling workload is
+  the actor.
 - **STS side.** `uts:bot-token.mint` must be registered under audience `uts` in the STS scope
   registry and granted to each minting workload's STS policy; STS and its policy files are owned
   outside this service.
@@ -881,6 +879,10 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
   the grant account, `sid` = the grant, `org` = the grant organization, `client_id` and `req` =
   `cloud-agent-next`, and `act: { sub: "cloud-agent-next" }`; no refresh token. Renewal mints
   again.
+- **Audit.** UTS records each grant creation and each broker mint with the calling workload as
+  actor. Grant records carry SHA-256 references for the session, authorization and allocation.
+  Mint records carry the grant ID, token ID, scope, audience and absolute expiry. A retry of an
+  already-created grant does not duplicate its creation event.
 - **End.** `DELETE /internal/sandbox-grants` with the issue scope and `{ "session_id",
   "authorization_id", "allocation_id" }` retires the reserved session key and answers `204`,
   ending its grant if one was issued. The key stays retired even when no grant exists yet, so a
@@ -2342,11 +2344,14 @@ When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_S
 `UTS_DB_LOGIN_SEED_APP_B`, `UTS_DB_LOGIN_SEED_PAT_A`, `UTS_DB_LOGIN_SEED_PAT_B`,
 `UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
 `UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
-`STS_ROTATION` is a Worker-wide binding: the UTS Worker can read the bundle as `uts-login-rotation`.
-Only the rotation object uses that binding in code; the `uts` runtime bundle does not grant these
-credentials. This separates the STS policies, not the rotation object from the rest of the Worker.
-Rotation remains off. The manager login only submits rotation copies and checks their approval
-without reading back a value.
+That bundle comes from `services/sts/policy/uts-login-rotation.yaml`, which provisioning must
+restore, register in `services/sts/src/policy/index.ts`, and have STS deploy before it is read:
+the policy is not shipped while rotation is off.
+`STS_ROTATION` is not bound in a deployed config: add a Worker-wide binding that reads the bundle
+as `uts-login-rotation` when rotation is enabled. Only the rotation object uses that binding in
+code; the `uts` runtime bundle does not grant these credentials. This separates the STS policies,
+not the rotation object from the rest of the Worker. Rotation remains off. The manager login only
+submits rotation copies and checks their approval without reading back a value.
 
 The object reads a login's seed only when it holds no password for that login, or for a `lost`
 login. A secret admin deletes each seed once the job has rotated that login (the
@@ -2369,8 +2374,10 @@ rotated that login.
    config under load, with no failed query, must pass first (design trial check 4).
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
-   which is why the origins are pinned. Check that `STS_ROTATION` can read the provisioned names
-   and that the normal `uts` bundle cannot read them. Never log the returned values.
+   which is why the origins are pinned. Restore `services/sts/policy/uts-login-rotation.yaml`,
+   register it in `services/sts/src/policy/index.ts`, and deploy STS, then add the `STS_ROTATION`
+   binding and check that it can read the provisioned names and that the normal `uts` bundle
+   cannot read them. Never log the returned values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in
    `ORIGIN_PINS`.
 

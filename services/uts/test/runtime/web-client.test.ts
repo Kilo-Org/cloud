@@ -10,6 +10,7 @@ import {
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_RECOVERY_CLEAR_SCOPE,
   resourceOriginOf,
@@ -36,6 +37,7 @@ import { authorizationServerMetadata } from '../../src/metadata/authorization-se
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
+import { signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
 import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
 import {
   errorOf,
@@ -1282,6 +1284,53 @@ describe('browser-session API', () => {
       status: 'ended',
       ended: 3,
     });
+    expect(response.headers.has(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe(false);
+  });
+
+  it('confirms an end-all replay only after publishing the committed batch', async () => {
+    const entry = {
+      kind: 'session' as const,
+      id: SESSION_ID,
+      revokedBefore: null,
+      revokedAt: Date.now(),
+      expiresAt: Date.now() + 1_200_000,
+    };
+    const sessions = fakeSessions({
+      endAll: async () => ({ outcome: 'ended', ended: 0, replayed: true, feedEntries: [entry] }),
+    });
+    const down = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions, { publish: recordingPublisher('unpublished').publish })
+    );
+    expect(down.status).toBe(503);
+    expect(down.headers.has(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe(false);
+
+    const publisher = recordingPublisher();
+    const replay = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions, { publish: publisher.publish })
+    );
+    expect(replay.status).toBe(200);
+    expect(BrowserSessionEndAllSchema.parse(await replay.json())).toEqual({
+      status: 'ended',
+      ended: 0,
+    });
+    expect(replay.headers.get(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER)).toBe('1');
+    expect(publisher.batches).toEqual([[entry]]);
+  });
+
+  it.each([
+    { outcome: 'temporarily_unavailable' as const, status: 503, error: 'account_held', retry: '2' },
+    { outcome: 'invalid_session' as const, status: 401, error: 'invalid_session', retry: null },
+  ])('refuses end-all with $error', async ({ outcome, status, error, retry }) => {
+    const sessions = fakeSessions({ endAll: async () => ({ outcome }) });
+    const response = await call(
+      formRequest(path('end-all'), await fields('end-all')),
+      webDeps(sessions)
+    );
+    expect(response.status).toBe(status);
+    expect(await errorOf(response)).toBe(error);
+    expect(response.headers.get('Retry-After')).toBe(retry);
   });
 
   it('revokes one device by sid and refuses a malformed sid', async () => {
@@ -1433,6 +1482,43 @@ describe('authorize for kilo-web', () => {
     expect(tampered?.headers.get('Location')).toBeNull();
     expect(handoff).toHaveBeenCalledTimes(1);
     expect(signIn.calls).toEqual([]);
+  });
+
+  it('binds only a valid Web authorization GET that hands off to sign-in', async () => {
+    const signIn = fakeSignIn();
+    const bind = vi.fn(async (_txHash: Uint8Array, _binderHash: Uint8Array) => true);
+    const deps = oauthDeps(fakeGrants().access, {
+      config: cutover,
+      web: webDeps(fakeSessions()),
+      handoff: signInHandoff(
+        {
+          ...signIn.deps,
+          methods: { ...signIn.deps.methods, signupJa4: { bind, read: async () => undefined } },
+        },
+        null
+      ),
+    });
+    const url = new URL(authorizeUrl({ state: randomCredential() }));
+    const invalid = new URL(url);
+    invalid.searchParams.set('redirect_uri', 'https://other.invalid/api/auth/uts/callback');
+    expect((await handleOAuthRequest(new Request(invalid), '/authorize', deps))?.status).toBe(400);
+    const post = await handleOAuthRequest(new Request(url, { method: 'POST' }), '/authorize', deps);
+    expect(post?.headers.get('Set-Cookie')).toBeNull();
+    expect(bind).not.toHaveBeenCalled();
+
+    const shown = await handleOAuthRequest(new Request(url), '/authorize', deps);
+    expect(shown?.status).toBe(200);
+    expect(shown?.headers.get('Set-Cookie')).toMatch(
+      /^__Host-uts_sja4_[0-9a-f]{32}=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=None$/
+    );
+    expect(bind).toHaveBeenCalledExactlyOnceWith(
+      await signupJa4HashOfReturn(config, `/authorize${url.search}`),
+      expect.any(Uint8Array)
+    );
+    bind.mockResolvedValue(false);
+    const reloaded = await handleOAuthRequest(new Request(url), '/authorize', deps);
+    expect(reloaded?.status).toBe(200);
+    expect(reloaded?.headers.get('Set-Cookie')).toBeNull();
   });
 
   it.each([

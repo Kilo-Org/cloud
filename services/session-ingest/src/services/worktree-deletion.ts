@@ -50,6 +50,7 @@ import {
   appendWorktreeSessionManifestEntry,
   readWorktreeSessionManifest,
 } from './worktree-session-manifest';
+import { revokeSessionShareGenerations } from './session-share-token';
 
 type WorktreeDb = Pick<
   WorkerDb,
@@ -256,7 +257,7 @@ export async function appendCloudAgentWorktreeSession(
 export async function registerCloudAgentWorktree(
   db: WorktreeDb,
   params: CreateSessionForCloudAgentParams
-): Promise<void> {
+): Promise<CloudAgentWorktree | undefined> {
   if (!params.cloudAgentWorktreeId) return;
   const worktreeId = params.cloudAgentWorktreeId;
   // Match legacy checkout reports: the base branch is not the workspace's work.
@@ -264,7 +265,7 @@ export async function registerCloudAgentWorktree(
     params.gitUrl && params.gitBranch && params.gitBranch !== params.baseBranch
       ? { git_url: normalizeGitUrl(params.gitUrl), git_branch: params.gitBranch }
       : undefined;
-  await db.transaction(async tx => {
+  return db.transaction(async tx => {
     await assertStackParent(tx, params, worktreeId);
     await tx
       .insert(cloud_agent_worktrees)
@@ -307,6 +308,7 @@ export async function registerCloudAgentWorktree(
           .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
       }
     }
+    return row;
   });
 }
 
@@ -422,7 +424,31 @@ async function discoverMembers(db: WorktreeDb, params: CloudAgentWorktreeDeletio
     WHERE kilo_user_id = ${params.kiloUserId} AND cloud_agent_worktree_id = ${params.worktreeId}
     ORDER BY session_id
   `);
-  const rows = z.array(memberSchema).parse(result.rows);
+  const legacyRows = z.array(memberSchema).parse(result.rows);
+
+  // A chat can exist only in the workspace manifest and Session Sync. The manifest is the
+  // membership authority, so every member it names joins the deletion journal even without a
+  // legacy row; the worktree row's owner and tenant were already authorized for this deletion.
+  const [worktree] = await db
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId))
+    .limit(1);
+  const members = new Map(legacyRows.map(row => [row.sessionId, row] as const));
+  for (const entry of readWorktreeSessionManifest(worktree?.sessionManifest).entries) {
+    if (members.has(entry.sessionId)) continue;
+    members.set(entry.sessionId, {
+      sessionId: entry.sessionId,
+      cloudAgentSessionId: entry.cloudAgentSessionId,
+      userId: params.kiloUserId,
+      organizationId: params.organizationId ?? null,
+      worktreeId: params.worktreeId,
+      cloudAgentSessionScopeId: entry.cloudAgentSessionId,
+    });
+  }
+  const rows = [...members.values()].sort((left, right) =>
+    left.sessionId.localeCompare(right.sessionId)
+  );
   const rootScopes = new Set<string>(
     rows.flatMap(row =>
       row.worktreeId === params.worktreeId && row.cloudAgentSessionId
@@ -907,7 +933,18 @@ export async function canDestroyWorktreeSandbox(
       )
       .map(item => item.worktree_id)
   );
-  const roots = await db
+  // A workspace chat's identity is its workspace manifest entry. A standalone chat (no workspace)
+  // is not in any manifest, so its retired row remains its only identity and must stay in this
+  // safety check: dropping it could destroy a sandbox another live chat is using.
+  const manifestRoots = worktrees.flatMap(item =>
+    readWorktreeSessionManifest(item.session_manifest).entries.map(entry => ({
+      sessionId: entry.sessionId,
+      cloudAgentSessionId: entry.cloudAgentSessionId,
+      worktreeId: item.worktree_id,
+      organizationId: item.organization_id,
+    }))
+  );
+  const standaloneRoots = await db
     .select({
       sessionId: cli_sessions_v2.session_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
@@ -919,9 +956,11 @@ export async function canDestroyWorktreeSandbox(
       and(
         eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
         isNull(cli_sessions_v2.parent_session_id),
-        isNotNull(cli_sessions_v2.cloud_agent_session_id)
+        isNotNull(cli_sessions_v2.cloud_agent_session_id),
+        isNull(cli_sessions_v2.cloud_agent_worktree_id)
       )
     );
+  const roots = [...manifestRoots, ...standaloneRoots];
   const owners = new Map<
     string,
     { owner: UnresolvedCloudAgentSandboxOwner; locations: CloudAgentWorktreeLocation[] }
@@ -1084,6 +1123,10 @@ async function deleteWorktreeContentCore(
               createdOnPlatform: cli_sessions_v2.created_on_platform,
             })
         : [];
+    await revokeSessionShareGenerations(tx, {
+      kiloUserId: params.kiloUserId,
+      sessionIds,
+    });
     await tx
       .update(cloud_agent_worktrees)
       .set({

@@ -5,7 +5,7 @@
   "scripts": {
     "deploy:prod": "wrangler deploy",
     "deploy:dev": "wrangler deploy --env dev",
-    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/model-eval-ingest/src",
     "types": "wrangler types --env-interface CloudflareEnv worker-configuration.d.ts",

@@ -24,24 +24,31 @@ export function rootBranchMode(
 /**
  * The shared checkout layout for route preparation and worktree capture.
  */
-export function sessionWorkspaceLayout(
-  metadata: SessionMetadata,
-  sessionDirectory = getControlPlaneSessionDirectory({
-    workspacePath: metadata.workspace?.workspacePath,
-    sandboxId: metadata.workspace?.sandboxId,
-    sandboxKind: metadata.workspace?.sandboxKind,
-    orgId: metadata.identity.orgId,
-    userId: metadata.identity.userId,
-    sessionId: metadata.identity.sessionId,
-  })
-) {
+export function sessionWorkspaceLayout(metadata: SessionMetadata, sessionDirectory?: string) {
+  // Sandbox v1 prepares the worktree before any chat registers. Use the directory
+  // recorded at adoption even when the sandbox key has a standalone session prefix.
+  const adoptedDirectory =
+    metadata.identity.createdOnPlatform === 'sandbox-v1' && metadata.workspace?.worktreeId
+      ? metadata.workspace.workspacePath
+      : undefined;
+  const directory =
+    sessionDirectory ??
+    adoptedDirectory ??
+    getControlPlaneSessionDirectory({
+      workspacePath: metadata.workspace?.workspacePath,
+      sandboxId: metadata.workspace?.sandboxId,
+      sandboxKind: metadata.workspace?.sandboxKind,
+      orgId: metadata.identity.orgId,
+      userId: metadata.identity.userId,
+      sessionId: metadata.identity.sessionId,
+    });
   const hosted = metadata.hostedGitHubRepositories;
   if (hosted) {
     const generatedBranch = metadata.workspace?.generatedBranchName;
     if (generatedBranch === undefined)
       throw new Error('Hosted workspace is missing its generated branch');
     return environmentWorkspace({
-      sessionDirectory,
+      sessionDirectory: directory,
       environment: {
         repositories: [hosted.primary, ...hosted.additional].map(({ id, fullName }) => ({
           id,
@@ -62,7 +69,7 @@ export function sessionWorkspaceLayout(
   const launch =
     metadata.repository === undefined ? undefined : launchRepositoryIdentity(metadata.repository);
   return environmentWorkspace({
-    sessionDirectory,
+    sessionDirectory: directory,
     environment: metadata.environment,
     isLaunch: member => launch !== undefined && sameRepositoryIdentity(member.identity, launch),
   });

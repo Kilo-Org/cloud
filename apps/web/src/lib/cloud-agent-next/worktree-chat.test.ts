@@ -1,7 +1,8 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { User } from '@kilocode/db/schema';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { TRPCClientError } from '@trpc/client';
+import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
@@ -27,8 +28,20 @@ const mockLeftJoin = jest.fn((_table: unknown, condition: SQL | undefined) => ({
   where: mockWhere,
   condition,
 }));
-const mockFrom = jest.fn(() => ({ leftJoin: mockLeftJoin }));
-const mockSelect = jest.fn(() => ({ from: mockFrom }));
+/** The workspace-manifest reads answer no workspace by default, so the legacy source query runs. */
+const mockManifestLimit = jest.fn(async (_limit: number) => [] as SourceSession[]);
+const mockSelect = jest.fn(() => ({
+  from: (table?: unknown) => {
+    const workspaceRead = table === cloud_agent_worktrees;
+    return {
+      leftJoin: mockLeftJoin,
+      where: (condition: SQL | undefined) => {
+        if (workspaceRead) return { limit: mockManifestLimit };
+        return mockWhere(condition);
+      },
+    };
+  },
+}));
 const mockWorkerCreateWorktreeChat =
   jest.fn<(input: CreateWorktreeChatInput) => Promise<CreateWorktreeChatOutput>>();
 const mockCreateCloudAgentNextClient = jest.fn(
@@ -108,7 +121,7 @@ describe('createWorktreeChat', () => {
       })
     ).resolves.toEqual(result);
 
-    const where = compileCondition(mockWhere.mock.calls[0]?.[0]);
+    const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
     expect(where.sql).toContain('"organization_id" is null');
     expect(where.params).toEqual([SOURCE_KILO_SESSION_ID, user.id]);
     expect(mockWorkerCreateWorktreeChat).toHaveBeenCalledWith({
@@ -131,7 +144,7 @@ describe('createWorktreeChat', () => {
 
     const membership = compileCondition(mockLeftJoin.mock.calls[0]?.[1]);
     const organization = compileCondition(mockLeftJoin.mock.calls[1]?.[1]);
-    const where = compileCondition(mockWhere.mock.calls[0]?.[0]);
+    const where = compileCondition(mockWhere.mock.calls.at(-1)?.[0]);
     expect(mockLeftJoin).toHaveBeenCalledTimes(2);
     expect(membership.sql).toContain('"organization_memberships"."organization_id"');
     expect(membership.params).toEqual([user.id]);
@@ -378,7 +391,6 @@ describe('createWorktreeChat UTS browser admission', () => {
     webSessionId: '8f6b2f2e-8a9a-4c60-9c05-1f6f7a1e6b11',
     webSessionPepper: 'browser-session-pepper',
   };
-  const originalFlag = process.env.WORKTREE_CHAT_TOKEN_ISSUER;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -397,14 +409,7 @@ describe('createWorktreeChat UTS browser admission', () => {
     });
   });
 
-  afterEach(() => {
-    if (originalFlag === undefined) delete process.env.WORKTREE_CHAT_TOKEN_ISSUER;
-    else process.env.WORKTREE_CHAT_TOKEN_ISSUER = originalFlag;
-  });
-
   it('mints the exact personal worktree-chat scope and no legacy control token', async () => {
-    process.env.WORKTREE_CHAT_TOKEN_ISSUER = 'uts';
-
     await expect(
       createWorktreeChat({
         user,
@@ -431,8 +436,6 @@ describe('createWorktreeChat UTS browser admission', () => {
   });
 
   it('binds the organization on the admission and the Worker request', async () => {
-    process.env.WORKTREE_CHAT_TOKEN_ISSUER = 'uts';
-
     await expect(
       createWorktreeChat({
         user,
@@ -456,8 +459,6 @@ describe('createWorktreeChat UTS browser admission', () => {
   });
 
   it('keeps the previous issuer for a caller that is not a current browser session', async () => {
-    process.env.WORKTREE_CHAT_TOKEN_ISSUER = 'uts';
-
     await expect(
       createWorktreeChat({
         user,
@@ -477,7 +478,6 @@ describe('createWorktreeChat UTS browser admission', () => {
   });
 
   it('never falls back to the legacy mint when the browser admission is refused', async () => {
-    process.env.WORKTREE_CHAT_TOKEN_ISSUER = 'uts';
     const stale = Object.assign(new Error('Browser session is no longer current'), {
       code: 'UNAUTHORIZED',
     });

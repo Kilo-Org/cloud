@@ -134,6 +134,7 @@ import {
   registerVercelEgressRoute,
 } from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
+import { registerV1Routes } from './v1/routes.js';
 const app = new Hono<HonoContext>();
 
 const SnapshotBuildOwnerSchema = byocVercelOwnerSchema;
@@ -328,6 +329,7 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
 
 registerVercelEgressRoute(app);
 registerAwsStackProxyRoute(app);
+registerV1Routes(app);
 
 // RFC 9728 metadata of the STS service-token resource; 404 unless some guard admits STS.
 app.get(

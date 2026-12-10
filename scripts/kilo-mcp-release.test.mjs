@@ -622,10 +622,6 @@ test('the release key policy pins the workflow, environment and events', () => {
       },
     ],
   });
-  assert.match(
-    readFileSync(join(HERE, '..', 'services', 'sts', 'src', 'policy', 'registry.ts'), 'utf8'),
-    /'ci-kilo-mcp-release\.yaml'/
-  );
 });
 
 test('deploy-production lets the called release request the OIDC token', () => {

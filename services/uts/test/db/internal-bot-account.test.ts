@@ -4,6 +4,7 @@ import {
   GATEWAY_CI_BOTS,
   InternalBotAccountResponseSchema,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KWF_INTERNAL_BOT_SLUGS,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   type EnsurableInternalBot,
 } from '@kilocode/uts-contracts';
@@ -14,11 +15,8 @@ import { ensureInternalBotAccount, handleInternalBotAccount } from '../../src/bo
 import { TestDatabase } from './harness';
 
 /**
- * The internal bot ensure (`src/bot-token/ci-account.ts`) run as the app login: only the fixed
- * bots (the two internal bots and the ten per-job CI bots), the account alone (PR 2a removed the
- * membership write, and UTS no longer mirrors one), no change to a conflicting account row, and
- * one audit event per call. The RLS policies admit only those exact identities, so this also
- * proves the custom migration.
+ * The insert policy admits only the exact fixed and CI identities.
+ * The app login writes no membership, leaves conflicting rows alone, and audits each decision.
  */
 
 let db: TestDatabase;
@@ -36,6 +34,11 @@ const BENCHMARK = {
   userId: 'bot-internal-benchmark',
   organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
 } as const;
+const KWF = {
+  bot: 'kwf-factory-control',
+  userId: 'bot-internal-kwf-factory-control',
+  email: 'kwf-factory-control-internal-bot@kilocode.internal',
+} as const;
 const BOTS: ReadonlyArray<{
   bot: EnsurableInternalBot;
   userId: string;
@@ -48,9 +51,14 @@ const BOTS: ReadonlyArray<{
     userId: bot.accountId,
     organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   })),
+  ...KWF_INTERNAL_BOT_SLUGS.map(bot => ({
+    bot,
+    userId: `bot-internal-${bot}`,
+    organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+  })),
 ];
 
-async function ensure(bot: EnsurableInternalBot) {
+async function ensure(bot: string, workload = 'web') {
   const pending: Promise<unknown>[] = [];
   const context = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) };
   const response = await handleInternalBotAccount(
@@ -58,7 +66,7 @@ async function ensure(bot: EnsurableInternalBot) {
       method: 'POST',
       body: JSON.stringify({ bot }),
     }),
-    async () => ({ status: 'verified', workload: 'web' }),
+    async () => ({ status: 'verified', workload }),
     key => ensureInternalBotAccount(db.url('uts_app_a'), context, 'development', key)
   );
   await Promise.all(pending);
@@ -131,16 +139,16 @@ describe('uts.ensure_internal_bot_account', () => {
     ],
     ['another email', 'UPDATE uts.accounts SET primary_email = $2 WHERE id = $1', 'x@example.com'],
   ])('refuses %s without changing it', async (_name, change, value) => {
-    expect((await ensure(WATCH.bot)).status).toBe(200);
-    await owner.query(change, [WATCH.userId, value]);
+    expect((await ensure(KWF.bot)).status).toBe(200);
+    await owner.query(change, [KWF.userId, value]);
     const state = () =>
-      owner.query('SELECT status, primary_email FROM uts.accounts WHERE id = $1', [WATCH.userId]);
+      owner.query('SELECT status, primary_email FROM uts.accounts WHERE id = $1', [KWF.userId]);
     const before = await state();
-    const response = await ensure(WATCH.bot);
+    const response = await ensure(KWF.bot);
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'account_unusable' });
     expect((await state()).rows).toEqual(before.rows);
-    expect((await auditTypes(WATCH.userId)).at(-1)).toBe('ai.kilo.uts.internal_bot_account.denied');
+    expect((await auditTypes(KWF.userId)).at(-1)).toBe('ai.kilo.uts.internal_bot_account.denied');
   });
 
   it.each([
@@ -155,11 +163,40 @@ describe('uts.ensure_internal_bot_account', () => {
        VALUES ('subject', $1, now(), now() + interval '10 minutes')`,
     ],
   ])('does not create an account with %s', async (_name, insert) => {
-    await owner.query(insert, [BENCHMARK.userId]);
-    expect((await ensure(BENCHMARK.bot)).status).toBe(409);
+    await owner.query(insert, [KWF.userId]);
+    expect((await ensure(KWF.bot)).status).toBe(409);
     expect(
-      (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [BENCHMARK.userId])).rows
+      (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [KWF.userId])).rows
     ).toEqual([]);
+  });
+
+  it('refuses a canonical email that belongs to a different account', async () => {
+    const otherSubject = 'fixture-other-account';
+    const priorAudit = await auditTypes(KWF.userId);
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      otherSubject,
+      KWF.email,
+    ]);
+    try {
+      expect((await ensure(KWF.bot)).status).toBe(409);
+      expect(
+        (await owner.query('SELECT id FROM uts.accounts WHERE primary_email = $1', [KWF.email]))
+          .rows
+      ).toEqual([{ id: otherSubject }]);
+      expect(await auditTypes(KWF.userId)).toEqual([
+        ...priorAudit,
+        'ai.kilo.uts.internal_bot_account.denied',
+      ]);
+    } finally {
+      await owner.query('DELETE FROM uts.accounts WHERE id = $1', [otherSubject]);
+    }
+  });
+
+  it('refuses an unlisted slug and a non-Web workload without provisioning', async () => {
+    const priorAudit = await auditTypes(KWF.userId);
+    expect((await ensure('kwf-unlisted')).status).toBe(400);
+    expect((await ensure(KWF.bot, 'kwf-bot-token-refresh')).status).toBe(403);
+    expect(await auditTypes(KWF.userId)).toEqual(priorAudit);
   });
 });
 
@@ -185,6 +222,12 @@ describe('reserved bot identities', () => {
         'bot-internal-ci-kilo-bench-unknown',
         'ci-kilo-bench-unknown-internal-bot@kilocode.internal'
       )
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure('bot-internal-kwf-unlisted', 'kwf-unlisted-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure(KWF.userId, 'kwf-experiment-a-internal-bot@kilocode.internal')
     ).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, 'wrong@example.test')).rejects.toMatchObject({ code: '42501' });
     await expect(ensure(bot, ciBot.email)).resolves.toMatchObject({ rowCount: 1 });

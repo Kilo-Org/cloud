@@ -7,6 +7,7 @@ const mockSupportCard = jest.fn(() => null);
 const mockCustomRoutersCard = jest.fn(() => null);
 const mockAccountCredentialsCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
+const mockSandboxV1Enabled = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -15,6 +16,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
   getCredentialCardReference: mockGetCredentialCardReference,
+  sandboxV1Enabled: mockSandboxV1Enabled,
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: mockGenerateApiToken,
@@ -85,6 +87,7 @@ jest.mock('@/lib/contributor-champions/service', () => ({
 describe('ProfilePage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSandboxV1Enabled.mockReturnValue(false);
   });
 
   it('does not issue an API token when the session credential guard redirects', async () => {
@@ -141,6 +144,7 @@ describe('ProfilePage', () => {
         {
           canSignIn: true,
           utsSetupAllowed: true,
+          sandboxScopesAllowed: false,
           freshSetupPath: '/api/auth/uts/start',
           sessionRef: null,
         },
@@ -158,6 +162,7 @@ describe('ProfilePage', () => {
       const user = { id: 'profile-user' };
       mockGetUserForCredentialIssuance.mockResolvedValue(user);
       mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
+      mockSandboxV1Enabled.mockReturnValue(true);
       mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
       mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       // Load the server page after its eager module mocks are installed.
@@ -176,10 +181,12 @@ describe('ProfilePage', () => {
       }
       collect(page);
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id);
+      expect(mockSandboxV1Enabled).toHaveBeenCalledWith(user.id);
       expect(cards).toEqual([
         {
           canSignIn: true,
           utsSetupAllowed: true,
+          sandboxScopesAllowed: true,
           freshSetupPath: '/api/auth/uts/start',
           sessionRef: 'render-session-reference',
         },

@@ -215,11 +215,7 @@ import type {
   StripeSubscriptionStatus,
   ContributorChampionTier,
 } from './schema-types';
-import type {
-  AbuseClassification,
-  GatewayApiKind,
-  RoutingCandidate,
-} from '@kilocode/usage-contracts';
+import type { GatewayApiKind, RoutingCandidate } from '@kilocode/usage-contracts';
 import type { CodeReviewThreadResolutionBinding } from './schema-types';
 import type { AuditDetail } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
@@ -548,6 +544,7 @@ export const kilocode_users = pgTable(
     can_view_sessions: boolean().default(false).notNull(),
     can_manage_credits: boolean().default(false).notNull(),
     can_export_api_request_logs: boolean().default(false).notNull(),
+    can_export_org_usage: boolean().default(false).notNull(),
     total_microdollars_acquired: bigint({ mode: 'number' })
       .default(sql`'0'`)
       .notNull(),
@@ -623,6 +620,13 @@ export const kilocode_users = pgTable(
     user_numeric_id: integer()
       .notNull()
       .default(sql`nextval('kilocode_users_user_numeric_id_seq')`),
+
+    /**
+     * True once the usage writer has checked this user for prior personal usage, so it no longer
+     * probes `microdollar_usage` on every free request. False means not checked yet, not "no
+     * usage": accounts that predate the column start false even when they have usage.
+     */
+    has_usage: boolean().default(false).notNull(),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
@@ -2943,18 +2947,7 @@ export const microdollar_usage = pgTable(
     provider: text(),
     model: text(),
     requested_model: text(),
-    /**
-     * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
-     * reads or writes it. Drop it in a later migration.
-     */
-    cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
-    /**
-     * OBSOLETE: the abuse classification (positive = abuse, negative = not abuse, 0 = not yet
-     * classified). Nothing has set it since early 2026, and nothing reads or writes it; new rows
-     * get the default 0. Drop it in a later migration, together with its indexes.
-     */
-    abuse_classification: smallint().default(0).notNull().$type<AbuseClassification>(),
     organization_id: uuid(),
     inference_provider: text(),
     project_id: text(),
@@ -2973,11 +2966,15 @@ export const microdollar_usage = pgTable(
     index('idx_microdollar_usage_created_at_rollup')
       .on(table.created_at, table.kilo_user_id, table.organization_id, table.cost)
       .concurrently(),
-    index('idx_abuse_classification').on(table.abuse_classification),
+    // Also serves the usage writer's first-usage probe index-only (`created_at` is in the key).
     index('idx_kilo_user_id_created_at2').on(table.kilo_user_id, table.created_at),
     index('idx_microdollar_usage_organization_id')
       .on(table.organization_id)
       .where(isNotNull(table.organization_id)),
+    index('idx_microdollar_usage_org_created_at')
+      .on(table.organization_id, table.created_at)
+      .where(isNotNull(table.organization_id))
+      .concurrently(),
   ]
 );
 
@@ -3556,12 +3553,8 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   requested_model: text(),
   system_prompt_length: integer(),
   http_user_agent: text(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
   has_error: boolean().notNull(),
-  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
-  abuse_classification: smallint().notNull().$type<AbuseClassification>(),
   organization_id: uuid(),
   inference_provider: text(),
   project_id: text(),
@@ -3606,10 +3599,8 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     mu.requested_model,
     meta.system_prompt_length,
     ua.http_user_agent,
-    mu.cache_discount,
     meta.max_tokens,
     mu.has_error,
-    mu.abuse_classification,
     mu.organization_id,
     mu.inference_provider,
     mu.project_id,

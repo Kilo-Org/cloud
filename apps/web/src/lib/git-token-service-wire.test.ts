@@ -300,9 +300,6 @@ beforeEach(() => {
   process.env = { ...savedEnv };
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
-  delete process.env.GITHUB_DISCONNECT_TOKEN_ISSUER;
-  delete process.env.GITHUB_USER_TOKEN_ISSUER;
-  delete process.env.GIT_FORGE_TOKEN_ISSUER;
   mockServingEnvironment = null;
 });
 afterEach(async () => {
@@ -524,7 +521,6 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
 
 it('requires both scoped STS workload and a live UTS browser actor before disconnect dispatch', async () => {
   process.env[senderFlag] = 'sts';
-  process.env.GITHUB_DISCONNECT_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
   const uts = await utsFixture();
   const browserScope = 'git-token-service:github-user-authorizations.disconnect';
@@ -625,7 +621,6 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   const listScope = 'git-token-service:bitbucket.repositories.read';
   const disconnectScope = 'git-token-service:github-user-authorizations.disconnect';
   process.env[senderFlag] = 'sts';
-  process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
   const uts = await utsFixture();
   const sid = crypto.randomUUID();
@@ -748,8 +743,6 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   ).resolves.toEqual({ status: 'not_connected' });
   expect(sent).toHaveLength(before);
 
-  // There is no selector to turn the UTS arm off: the same browser session always mints.
-  delete process.env.GIT_FORGE_TOKEN_ISSUER;
   mockReadSecret.mockClear();
   await expect(
     fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
@@ -917,7 +910,6 @@ it('refuses an assertion that expires while its matching request body is read', 
 
 it('releases the GitHub credential to a git-forge workflow token and never falls back', async () => {
   process.env[senderFlag] = 'sts';
-  process.env.GITHUB_USER_TOKEN_ISSUER = 'uts';
   const { env, sent, nextAuthGet } = await fixture('legacy-and-sts');
   const uts = await utsFixture();
   const scope = 'git-token-service:github-user-authorizations.read';

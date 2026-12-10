@@ -4,6 +4,7 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { expect, inject, vi } from 'vitest';
 import { IdentityStore, identityStoreTypes } from '../../src/db/client';
+import type { DpopProof } from '../../src/oauth/dpop';
 import { renewReadiness } from '../../src/subjects/readiness-store';
 import {
   type LoginRole,
@@ -163,6 +164,10 @@ export async function insertAudit(client: pg.Client, event: AuditEvent = auditEv
   return result.rows[0];
 }
 
+export function proofOf(jkt: Uint8Array, jti: string = randomUUID()): DpopProof {
+  return { jkt, jti, iat: Math.floor(Date.now() / 1000) };
+}
+
 export async function insertAccount(client: pg.Client): Promise<string> {
   const id = `oauth/test-${randomUUID()}`;
   await client.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
@@ -232,6 +237,22 @@ export async function insertGatePass(
     ]
   );
   return result.rows[0].id;
+}
+
+export async function insertBotKey(client: pg.Client, accountId: string, sessionId?: string) {
+  const { rows } = await client.query<{ id: string }>(
+    `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
+       scope, gate_pass_id, expires_at)
+     VALUES ($1, $2, 'bot', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() + interval '30 days')
+     RETURNING id`,
+    [
+      randomUUID(),
+      accountId,
+      randomHash(),
+      await insertGatePass(client, accountId, 'bot_key_create', sessionId),
+    ]
+  );
+  return rows[0].id;
 }
 
 declare module 'vitest' {

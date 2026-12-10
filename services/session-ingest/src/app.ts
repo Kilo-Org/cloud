@@ -8,7 +8,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
@@ -32,6 +32,11 @@ import {
 import { accountErasureApi, api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { readHostedShareTranscript } from './services/hosted-share';
+import {
+  resolveSessionShareToken,
+  ShareLookupUnavailableError,
+} from './services/session-share-token';
 import { tenantRosterApi } from './routes/tenant-roster';
 import { tenantInterruptApi } from './routes/tenant-interrupt';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
@@ -40,7 +45,6 @@ import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getWorkerDb } from '@kilocode/db/client';
 import { clearLiveRosterOrganizationClaims, liveRosterEnabled } from './services/live-roster';
 import { getSessionExport } from './services/session-export';
-import { resolveSessionShareToken } from './services/session-share-token';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
@@ -238,19 +242,71 @@ app.use(
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
 app.route('/', securityAnalysisResultApi);
 
+/**
+ * Resolve a public share token for a request. A database failure is answered as an unavailable
+ * lookup with one fixed structured event; the caught error, its message and every identifier stay
+ * out of the log. A canceled request keeps its own abort.
+ */
+async function resolveSharedSessionForRequest(
+  c: Context<AppEnv>,
+  shareToken: string
+): Promise<Awaited<ReturnType<typeof resolveSessionShareToken>> | Response> {
+  try {
+    return await resolveSessionShareToken(c.env, shareToken, undefined, requestContext(c));
+  } catch (error) {
+    if (c.req.raw.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw error;
+    }
+    if (!(error instanceof ShareLookupUnavailableError)) throw error;
+    console.warn(JSON.stringify({ event: 'share_lookup_unavailable', reason: 'database_error' }));
+    return c.json({ success: false, error: 'share_lookup_unavailable' }, 503, {
+      'cache-control': 'no-store',
+    });
+  }
+}
+
 // Public session endpoint: resolve the purpose-bound share token, then return
 // the public transcript for the current session generation.
 app.get('/session/:shareToken', async c => {
-  const sharedSession = await resolveSessionShareToken(
-    c.env,
-    c.req.param('shareToken'),
-    undefined,
-    requestContext(c)
-  );
+  const sharedSession = await resolveSharedSessionForRequest(c, c.req.param('shareToken'));
+  if (sharedSession instanceof Response) return sharedSession;
   if (!sharedSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',
     });
+  }
+
+  // A native hosted publication lives in Session Sync and only there, so an unavailable read fails
+  // closed. A pre-cutover link has no native marker: its live stream or frozen snapshot stays in
+  // the ingest object, which is the path below.
+  const readsSessionSync = sharedSession.hosted && sharedSession.nativePublication;
+  if (readsSessionSync) {
+    const transcript = await readHostedShareTranscript(
+      c.env,
+      {
+        sessionId: sharedSession.sessionId,
+        userId: sharedSession.kiloUserId,
+        organizationId: sharedSession.organizationId,
+        includeNewMessages: sharedSession.includeNewMessages,
+        syncRevision: sharedSession.syncRevision,
+        title: sharedSession.title,
+        createdAt: sharedSession.createdAt,
+        sharedAtMs: sharedSession.sharedAtMs,
+      },
+      requestContext(c),
+      c.req.raw.signal
+    );
+    if (transcript.kind === 'snapshot') {
+      return c.body(transcript.body, 200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+    }
+    return c.json(
+      { success: false, error: 'transcript_unavailable', reason: transcript.reason },
+      503,
+      { 'cache-control': 'no-store' }
+    );
   }
 
   const session = getSessionIngestDO(c.env, {
@@ -272,12 +328,8 @@ app.get('/session/:shareToken', async c => {
 });
 
 app.get('/session/:shareToken/metadata', async c => {
-  const sharedSession = await resolveSessionShareToken(
-    c.env,
-    c.req.param('shareToken'),
-    undefined,
-    requestContext(c)
-  );
+  const sharedSession = await resolveSharedSessionForRequest(c, c.req.param('shareToken'));
+  if (sharedSession instanceof Response) return sharedSession;
   if (!sharedSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',

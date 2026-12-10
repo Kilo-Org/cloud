@@ -1,11 +1,15 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import type { CanGenerateTitleForCloudAgentParams } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import { logger } from '../logger.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
+import {
+  updateHostedSessionMetadata,
+  type HostedLifecycleEnv,
+} from '../session-sync-hosted-lifecycle.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { Env } from '../types.js';
-
 const TITLE_MODEL = '@cf/zai-org/glm-4.7-flash';
 const titleResponseSchema = z.union([
   z.object({ response: z.string() }),
@@ -46,9 +50,10 @@ function readTitleResponse(output: unknown): string {
 }
 
 export async function generateSessionTitle(
-  env: Pick<Env, 'AI' | 'SESSION_INGEST'>,
+  env: Pick<Env, 'AI' | 'SESSION_INGEST'> & HostedLifecycleEnv,
   metadata: Pick<SessionMetadata, 'identity' | 'auth'>,
-  turn: ControlPlanePromptPayload['turn']
+  turn: ControlPlanePromptPayload['turn'],
+  ctx?: SecretsExecutionContext
 ): Promise<void> {
   const sessionId = metadata.auth.kiloSessionId;
   if (!env.AI || !sessionId) return;
@@ -154,6 +159,32 @@ export async function generateSessionTitle(
     }
   }
   if (title === undefined) return;
+
+  // Write to Session Sync first so the hosted summary index already has the generated title when
+  // `setGeneratedTitleForCloudAgent` triggers the sidebar's live workspace refresh below.
+  if (env.SESSION_SYNC !== undefined && env.STS !== undefined) {
+    try {
+      await withTimeout(
+        updateHostedSessionMetadata(env, ctx, {
+          kiloSessionId: sessionId,
+          cloudAgentSessionId: metadata.identity.sessionId,
+          userId: metadata.identity.userId,
+          organizationId: metadata.identity.orgId ?? null,
+          generatedTitle: title,
+          timeoutMs: 5000,
+        }),
+        5000,
+        'Session Sync title persistence timed out'
+      );
+    } catch (error) {
+      log
+        .withFields({
+          timedOut:
+            error instanceof Error && error.message === 'Session Sync title persistence timed out',
+        })
+        .warn('Session Sync title persistence failed');
+    }
+  }
 
   try {
     await withTimeout(

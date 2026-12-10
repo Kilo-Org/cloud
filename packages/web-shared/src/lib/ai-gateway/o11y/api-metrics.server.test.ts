@@ -18,7 +18,6 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   O11Y_SERVICE_URL: 'https://o11y.kiloapps.io',
-  O11Y_API_METRICS_SENDER_AUTH: 'sts',
   STS_URL: '',
 }));
 jest.mock('./api-metrics-sender', () => {
@@ -32,7 +31,7 @@ jest.mock('./api-metrics-sender', () => {
       }),
   };
 });
-jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
+jest.mock('@kilocode/web-shared/lib/sts-deployment', () => ({
   stsIssuerOfDeployment: () => 'https://sts.kiloapps.io',
 }));
 // The sender reads only a held STS token; these tests exercise the metric body, not the mint.
@@ -382,7 +381,6 @@ describe('emitApiMetricsForResponse', () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
       O11Y_SERVICE_URL: 'http://o11y.example.test',
-      O11Y_API_METRICS_SENDER_AUTH: 'sts',
       STS_URL: '',
     }));
     // The endpoint is read when the module loads, so the check needs a second module instance.

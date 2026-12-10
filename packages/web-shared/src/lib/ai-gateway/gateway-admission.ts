@@ -130,7 +130,8 @@ export async function gatewayAccountRateLimitRejection(
       gatewayBearer?.kind === 'uts-cimd' ||
       gatewayBearer?.kind === 'uts-watch' ||
       gatewayBearer?.kind === 'uts-ci-bot' ||
-      gatewayBearer?.kind === 'uts-benchmark'
+      gatewayBearer?.kind === 'uts-benchmark' ||
+      gatewayBearer?.kind === 'uts-internal-bot'
     ) {
       accountKey = gatewayBearer.subject;
     } else if (

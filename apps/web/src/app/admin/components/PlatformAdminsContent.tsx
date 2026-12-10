@@ -49,6 +49,7 @@ type PermissionValues = {
   canViewSessions: boolean;
   canManageCredits: boolean;
   canExportApiRequestLogs: boolean;
+  canExportOrgUsage: boolean;
 };
 
 function AccountStatusBadge({ user }: { user: PlatformAdminUser }) {
@@ -194,6 +195,7 @@ export function PlatformAdminsContent() {
       canViewSessions: user.can_view_sessions,
       canManageCredits: user.can_manage_credits,
       canExportApiRequestLogs: user.can_export_api_request_logs,
+      canExportOrgUsage: user.can_export_org_usage,
     });
     setSuperadminAcknowledged(false);
   }
@@ -218,6 +220,9 @@ export function PlatformAdminsContent() {
       ...(permissionValues.canExportApiRequestLogs !==
         permissionTarget.can_export_api_request_logs && {
         canExportApiRequestLogs: permissionValues.canExportApiRequestLogs,
+      }),
+      ...(permissionValues.canExportOrgUsage !== permissionTarget.can_export_org_usage && {
+        canExportOrgUsage: permissionValues.canExportOrgUsage,
       }),
     };
 
@@ -303,10 +308,14 @@ export function PlatformAdminsContent() {
                           {admin.can_export_api_request_logs && (
                             <Badge variant="secondary">API request log exporter</Badge>
                           )}
+                          {admin.can_export_org_usage && (
+                            <Badge variant="secondary">Organization usage exporter</Badge>
+                          )}
                           {!admin.is_super_admin &&
                             !admin.can_view_sessions &&
                             !admin.can_manage_credits &&
-                            !admin.can_export_api_request_logs && (
+                            !admin.can_export_api_request_logs &&
+                            !admin.can_export_org_usage && (
                               <span className="text-muted-foreground text-sm">None</span>
                             )}
                         </div>
@@ -481,8 +490,8 @@ export function PlatformAdminsContent() {
                   Are you sure you want to grant platform admin access to{' '}
                   <span className="font-medium">{confirmAction.user.google_user_email}</span>? This
                   grants Base admin access to the admin console and no superadmin, session-viewer,
-                  credit-manager, or API request log exporter permissions. Their current credentials
-                  will be rotated.
+                  credit-manager, API request log exporter, or organization usage exporter
+                  permissions. Their current credentials will be rotated.
                 </>
               ) : confirmAction ? (
                 <>
@@ -639,6 +648,33 @@ export function PlatformAdminsContent() {
                       setPermissionValues(
                         values => values && { ...values, canExportApiRequestLogs }
                       )
+                    }
+                  />
+                </Label>
+              </div>
+
+              <div className="flex min-h-11 items-center justify-between gap-4">
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="permission-org-usage-exporter">Organization usage export</Label>
+                  <p
+                    id="permission-org-usage-exporter-help"
+                    className="text-muted-foreground text-sm"
+                  >
+                    Allows exporting organization usage spend for Sales: monthly spend of any
+                    organization and its sub-organizations.
+                  </p>
+                </div>
+                <Label
+                  htmlFor="permission-org-usage-exporter"
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center"
+                >
+                  <Switch
+                    id="permission-org-usage-exporter"
+                    aria-describedby="permission-org-usage-exporter-help"
+                    checked={permissionValues.canExportOrgUsage}
+                    disabled={setPermissionsMutation.isPending}
+                    onCheckedChange={canExportOrgUsage =>
+                      setPermissionValues(values => values && { ...values, canExportOrgUsage })
                     }
                   />
                 </Label>

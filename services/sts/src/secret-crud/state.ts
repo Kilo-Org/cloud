@@ -192,14 +192,17 @@ export function applyOpenSlot(
 }
 
 /**
- * Atomically claims the blind-write slot for execution: exact hash, requester-bound,
- * unexpired, never reused. The row moves to `executing` in the same transition, before any
- * Infisical call, so no second slot can open while the write is in flight.
+ * Atomically claims the blind-write slot for execution: requester-bound, unexpired,
+ * never reused. When `slotTokenHash` is given (legacy slot clients) the exact hash is
+ * verified; when it is `undefined` (direct claim) the same requester/state/expiry and
+ * single-use checks apply without a token, exactly like `applyClaimDelete`. The row
+ * moves to `executing` in the same transition, before any Infisical call, so no second
+ * write can start while this one is in flight.
  */
 export function applyConsumeSlot(
   input: SecretChangeRow,
   sub: string,
-  slotTokenHash: string,
+  slotTokenHash: string | undefined,
   now: number,
   superAdmins: readonly string[]
 ): Transition {
@@ -210,7 +213,10 @@ export function applyConsumeSlot(
   if (row.status !== 'approved_awaiting_write') return refused('request_not_awaiting_write');
   if (!approversStillAllowed(row, superAdmins)) return refused('approver_revoked');
   if (sub !== row.requesterSub) return refused('not_requester');
-  if (row.slotTokenHash === null || row.slotTokenHash !== slotTokenHash) {
+  if (
+    slotTokenHash !== undefined &&
+    (row.slotTokenHash === null || row.slotTokenHash !== slotTokenHash)
+  ) {
     return refused('slot_invalid');
   }
   if (row.slotConsumedAt !== null) return refused('slot_consumed');
@@ -304,7 +310,10 @@ export function applyFailed(
   return { ...row, status: 'failed', slotTokenHash: null, failureCode, updatedAt: now };
 }
 
-export function toView(row: SecretChangeRow): SecretChangeRequestView {
+export function toView(
+  row: SecretChangeRow,
+  options?: { includeRejectedBy?: boolean }
+): SecretChangeRequestView {
   return {
     id: row.id,
     operation: row.operation,
@@ -316,6 +325,7 @@ export function toView(row: SecretChangeRow): SecretChangeRequestView {
     status: row.status,
     approver1Sub: row.approver1Sub,
     approver2Sub: row.approver2Sub,
+    ...(options?.includeRejectedBy === true ? { rejectedBySub: row.rejectedBySub } : {}),
     approvals: (row.approver1Sub === null ? 0 : 1) + (row.approver2Sub === null ? 0 : 1),
     slotExpiresAt: row.slotExpiresAt === null ? null : new Date(row.slotExpiresAt).toISOString(),
     infisicalVersion: row.infisicalVersion,

@@ -3,6 +3,7 @@ import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
   AUTO_ROUTING_UTS_AUDIENCE,
   KILO_API_AUDIENCE,
+  INTERNAL_READ_PROXY_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   KILO_MCP_AUDIENCE,
   UTS_ACCOUNT_AUDIENCE,
@@ -88,6 +89,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://pages-dev.kiloapps.io': 'pages-dev',
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
     'https://sts.kiloapps.io': 'sts',
+    'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,
   },
   staging: {
     'https://staging-app.kilo.ai': KILO_API_AUDIENCE,
@@ -112,6 +114,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:8794': 'cloud-agent-next',
     'http://localhost:8815/mcp': KILO_MCP_AUDIENCE,
     'http://localhost:8825': 'sts',
+    'http://localhost:8828': INTERNAL_READ_PROXY_AUDIENCE,
   },
 };
 

@@ -1,9 +1,6 @@
 import { after } from 'next/server';
-import {
-  O11Y_API_METRICS_SENDER_AUTH,
-  O11Y_SERVICE_URL,
-  STS_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { O11Y_SERVICE_URL, STS_URL } from '@kilocode/web-shared/lib/config.server';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
@@ -146,7 +143,6 @@ export function getToolsUsed(request: GatewayRequest): string[] {
 const apiMetricsSender = (() => {
   const baseUrl = parseInternalServiceUrl(O11Y_SERVICE_URL);
   return resolveApiMetricsSender({
-    auth: O11Y_API_METRICS_SENDER_AUTH,
     url: baseUrl ? new URL('/ingest/api-metrics', baseUrl) : null,
     runtime: process.env,
   });
@@ -229,12 +225,9 @@ async function stsAuthorization(
 ): Promise<{ authorization: string } | null> {
   let read: ApiMetricsTokenRead;
   try {
-    // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client or the
-    // Vercel OIDC exchange.
-    const [{ apiMetricsToken }, { stsIssuerOfDeployment }] = await Promise.all([
-      import('./api-metrics-sts'),
-      import('@kilocode/web-shared/lib/sts-secret-transport'),
-    ]);
+    // Loaded only for an STS send, so a deployment that sends nothing never evaluates the token
+    // client or the Vercel OIDC exchange.
+    const { apiMetricsToken } = await import('./api-metrics-sts');
     // o11y's local origin verifies the issuer this deployment names (`sts-local`'s loopback one on
     // a local run); a deployment that names none mints from its environment's.
     read = await apiMetricsToken(

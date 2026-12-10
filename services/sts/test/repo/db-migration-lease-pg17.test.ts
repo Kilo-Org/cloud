@@ -41,7 +41,7 @@ function runPsqlFile(
   sqlFile: string,
   extraVars: Record<string, string> = {}
 ): string {
-  const args = ['-v', 'ON_ERROR_STOP=1'];
+  const args = ['-X', '-v', 'ON_ERROR_STOP=1'];
   for (const [k, v] of Object.entries(extraVars)) {
     args.push('-v', `${k}=${v}`);
   }
@@ -1145,7 +1145,9 @@ describe.skipIf(!PG17_SUPER_URL)(
       };
     }
 
-    function issuerConnection(dbName: string): DbMigrationIssuerConnection {
+    function issuerConnection(
+      dbName: string
+    ): Extract<DbMigrationIssuerConnection, { mode: 'direct' }> {
       const { host, port } = pg17Parts();
       return {
         mode: 'direct',
@@ -1344,7 +1346,7 @@ describe.skipIf(!PG17_SUPER_URL)(
       });
     }, 120_000);
 
-    it('uts target (non-superuser postgres + 0000_roles.sql INHERIT FALSE): idempotent setup, SET LOCAL ROLE uts_owner + RESET ROLE ledger write, refuses CREATE ROLE, expiry & drop preserve INHERIT FALSE on postgres', async () => {
+    it('uts target on PG 17: upgrades issuer privileges, preserves lease DDL and ledger writes, and drops expired leases', async () => {
       await ensureNonSuperPostgres(PG17_SUPER_URL!);
       const dbName = 'mig_lease_uts_supa_test';
       await withClient(PG17_SUPER_URL!, async superAdmin => {
@@ -1361,9 +1363,17 @@ describe.skipIf(!PG17_SUPER_URL)(
         await admin.query('CREATE SCHEMA IF NOT EXISTS uts AUTHORIZATION uts_owner');
       });
 
-      // Run setup-lease-issuer-uts.sql TWICE to prove idempotence.
+      // Re-running setup must also remove the privileges assigned by the old UTS setup.
       const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-uts.sql');
       runPsqlFile(nonSuperPsqlConn(dbName), setupSql);
+      const untrackedRole = newMigrationRoleName('420001', 'uts');
+      await withClient(utsPgUrl, async admin => {
+        await admin.query('ALTER ROLE kilo_lease_issuer CREATEROLE');
+        await admin.query(
+          'GRANT uts_owner TO kilo_lease_issuer WITH ADMIN TRUE, INHERIT FALSE, SET FALSE'
+        );
+        await admin.query(`CREATE ROLE ${untrackedRole} NOLOGIN`);
+      });
       runPsqlFile(nonSuperPsqlConn(dbName), setupSql);
 
       // Confirm postgres holds uts_owner with INHERIT FALSE (has_usage = false) before lease.
@@ -1377,7 +1387,55 @@ describe.skipIf(!PG17_SUPER_URL)(
       const roleName = newMigrationRoleName('420002', 'uts');
       const password = newMigrationPassword();
       const verifier = await scramVerifier(password);
-      const created = await pgClient.createLease(issuerConnection(dbName), {
+      const issuer = issuerConnection(dbName);
+      const issuerUrl = buildMigrationConnectionUrl(
+        directTarget(dbName),
+        issuer.user,
+        issuer.password
+      );
+      try {
+        await withClient(issuerUrl, async client => {
+          const membership = await client.query<{ member: boolean }>(
+            "SELECT pg_has_role(current_user, 'uts_owner', 'MEMBER') AS member"
+          );
+          expect(membership.rows).toEqual([{ member: false }]);
+          await expect(client.query('SET ROLE uts_owner')).rejects.toMatchObject({
+            code: '42501',
+          });
+          await client.query('BEGIN');
+          try {
+            await expect(
+              client.query('CREATE ROLE uts_issuer_arbitrary_test')
+            ).rejects.toMatchObject({ code: '42501' });
+          } finally {
+            await client.query('ROLLBACK');
+          }
+          await expect(
+            client.query('SELECT kilo_mig_lease.block_lease($1)', [untrackedRole])
+          ).rejects.toThrow('is not a tracked UTS migration lease');
+          await expect(
+            client.query('SELECT kilo_mig_lease.drop_lease($1)', [untrackedRole])
+          ).rejects.toThrow('is not a tracked UTS migration lease');
+
+          const create = 'SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)';
+          const inBounds = new Date(Date.now() + 60_000);
+          await expect(client.query(create, ['invalid_name', verifier, inBounds])).rejects.toThrow(
+            'invalid migration lease username'
+          );
+          await expect(
+            client.query(create, [roleName, 'not-a-verifier', inBounds])
+          ).rejects.toThrow('requires a SCRAM-SHA-256 password verifier');
+          await expect(
+            client.query(create, [roleName, verifier, new Date(Date.now() + 36 * 60_000)])
+          ).rejects.toThrow('valid_until is outside allowed migration lease bounds');
+        });
+      } finally {
+        await withClient(utsPgUrl, async admin => {
+          await admin.query(`DROP ROLE IF EXISTS ${untrackedRole}`);
+        });
+      }
+
+      const created = await pgClient.createLease(issuer, {
         roleName,
         passwordVerifier: verifier,
         validUntil: new Date(Date.now() + 3_000),

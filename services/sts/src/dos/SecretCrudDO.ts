@@ -538,6 +538,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     now: number;
     limit: number;
     activeCursor?: string;
+    includeRejectedBy?: boolean;
   }): Promise<
     | {
         requests: SecretChangeRequestView[];
@@ -629,7 +630,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     return {
       requests: [...byId.values()]
         .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
-        .map(toView),
+        .map(row => toView(row, { includeRejectedBy: params.includeRejectedBy === true })),
       activeHasMore,
       activeCursor:
         activeHasMore && lastActive !== undefined
@@ -813,6 +814,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     nonceHash: string;
     staffJti: string;
     now: number;
+    includeRejectedBy?: boolean;
   }): Promise<CrudDoResult> {
     if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
     // A removed super-admin cannot reject through a stale HTTP isolate's cached allowlist.
@@ -835,7 +837,10 @@ export class SecretCrudDO extends DurableObject<Env> {
         this.#save(result.row);
       }
     );
-    return { ok: true, request: toView(result.row) };
+    return {
+      ok: true,
+      request: toView(result.row, { includeRejectedBy: params.includeRejectedBy === true }),
+    };
   }
 
   async openSlot(params: {
@@ -865,7 +870,7 @@ export class SecretCrudDO extends DurableObject<Env> {
   async consumeSlot(params: {
     requestId: string;
     requesterSub: string;
-    slotTokenHash: string;
+    slotTokenHash?: string;
     protocolVersion?: 2;
     now: number;
   }): Promise<CrudDoResult> {

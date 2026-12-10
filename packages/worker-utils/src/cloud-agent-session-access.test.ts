@@ -10,7 +10,8 @@ import {
 
 function createCapturingDb(rows: unknown[] = []) {
   const joins: { table: unknown; condition: unknown }[] = [];
-  let whereCondition: unknown;
+  const whereConditions: unknown[] = [];
+  const orderings: unknown[] = [];
 
   const chain = {
     from: vi.fn((): unknown => chain),
@@ -19,7 +20,11 @@ function createCapturingDb(rows: unknown[] = []) {
       return chain;
     }),
     where: vi.fn((condition: unknown): unknown => {
-      whereCondition = condition;
+      whereConditions.push(condition);
+      return chain;
+    }),
+    orderBy: vi.fn((...conditions: unknown[]): unknown => {
+      orderings.push(...conditions);
       return chain;
     }),
     limit: vi.fn(async () => rows),
@@ -29,8 +34,10 @@ function createCapturingDb(rows: unknown[] = []) {
     db: { select: vi.fn(() => chain) },
     chain,
     joins,
+    whereConditions,
+    orderings,
     get whereCondition() {
-      return whereCondition;
+      return whereConditions.at(-1);
     },
   };
 }
@@ -58,6 +65,26 @@ describe('checkWorkspaceChatTarget', () => {
     expect(captured.db.select).toHaveBeenCalledWith(
       expect.objectContaining({ deletionStartedAt: cloud_agent_worktrees.deletion_started_at })
     );
+  });
+
+  it('scopes the manifest lookup to the caller tenant and orders it deterministically', async () => {
+    const captured = createCapturingDb();
+    await checkWorkspaceChatTarget(captured.db as never, {
+      cloudAgentSessionId: 'workspace-chat',
+      userId: 'usr_1',
+      organizationId: null,
+    });
+
+    const dialect = new PgDialect();
+    const manifestWhere = dialect.sqlToQuery(captured.whereConditions[0] as never);
+    // Another owner's manifest entry names a client-supplied runtime id, so it must not decide
+    // this caller's answer: the lookup is scoped to the caller and its personal tenant.
+    expect(manifestWhere.sql).toContain('"cloud_agent_worktrees"."kilo_user_id" = $1');
+    expect(manifestWhere.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
+    expect(manifestWhere.params).toEqual(expect.arrayContaining(['usr_1', 'workspace-chat']));
+    expect(
+      captured.orderings.map(ordering => dialect.sqlToQuery(ordering as never).sql).join(' ')
+    ).toContain('"cloud_agent_worktrees"."worktree_id"');
   });
 });
 

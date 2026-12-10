@@ -13,7 +13,10 @@ import {
   withIdentityStore,
 } from '../db/client';
 import { accounts } from '../db/schema';
+import { roleAllowsScopes } from '../grants/refresh-queries';
+import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
+import { lockSelectedOrgAuthority, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { botAccountRevoked } from './revocation';
 
 export type BotTokenInput = {
@@ -36,7 +39,7 @@ export type BotTokenAccess = <Result>(
   work: (store: BotTokenStore) => Promise<Result>
 ) => Promise<Result>;
 
-export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
+export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory): BotTokenStore {
   return {
     async mint(input) {
       if (
@@ -55,9 +58,18 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
           table: undefined,
           systemCode: undefined,
         });
+      const ciBot = isGatewayCiBotAccountId(input.accountId);
+      const orgId = input.orgId.toLowerCase();
+      // Gateway CI bots have no membership row: their registered workload and payer confer
+      // the member role, and neither can be chosen by the caller.
+      const ciMember =
+        ciBot &&
+        gatewayCiBotAccountId(input.workload) === input.accountId &&
+        orgId === KILO_CI_BOT_PAYER_ORGANIZATION_ID;
+      const membership = ciBot ? null : await orgMembershipOf(orgs, input.accountId, orgId);
       return store.transaction<BotTokenResult>(async tx => {
-        const ciBot = isGatewayCiBotAccountId(input.accountId);
         if (ciBot) await lockSubject(tx, input.accountId);
+        await lockSelectedOrgAuthority(tx, input.accountId, orgId);
         const [state] = await tx
           .select({
             accountStatus: accounts.status,
@@ -65,14 +77,15 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
           })
           .from(accounts)
           .where(eq(accounts.id, input.accountId));
-        const denial =
-          state?.accountStatus !== 'active' || state.ciRevoked
-            ? 'account_inactive'
-            : ciBot &&
-                (gatewayCiBotAccountId(input.workload) !== input.accountId ||
-                  input.orgId.toLowerCase() !== KILO_CI_BOT_PAYER_ORGANIZATION_ID)
-              ? 'membership_denied'
-              : null;
+        const active = state?.accountStatus === 'active' && !state.ciRevoked;
+        if (active && membership?.kind === 'unavailable') orgAuthorityUnavailable();
+        const membershipRole = membership?.kind === 'ok' ? membership.organization.role : null;
+        const role = active ? (ciMember ? 'member' : membershipRole) : null;
+        const denial = !active
+          ? 'account_inactive'
+          : (role !== 'owner' && role !== 'member') || !roleAllowsScopes([input.scope], role)
+            ? 'membership_denied'
+            : null;
         const result: BotTokenResult =
           denial === null
             ? { outcome: 'issued', tokenId: crypto.randomUUID() }
@@ -89,8 +102,8 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
           actor: { kind: 'workload', id: input.workload },
           attributes: {
             grantType: 'bot_token',
-            org: input.orgId.toLowerCase(),
-            orgRole: null,
+            org: orgId,
+            orgRole: role,
             scopes: [input.scope],
             audiences: [input.scope.slice(0, input.scope.indexOf(':'))],
             ...(issued
@@ -108,7 +121,13 @@ export function identityStoreBotTokens(store: IdentityStore): BotTokenStore {
 }
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
-export function botTokenAccess(connectionString: string, context: WaitUntil): BotTokenAccess {
+export function botTokenAccess(
+  connectionString: string,
+  context: WaitUntil,
+  orgs: OrgsDirectory
+): BotTokenAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreBotTokens(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreBotTokens(store, orgs))
+    );
 }

@@ -2821,6 +2821,13 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('rejects a search row offset beyond the bounded page window', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.search({ search_string: 'bounded', cursor: 1_000_000 })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
     it('search omits organization sessions after their creator loses membership', async () => {
       await db
         .update(cli_sessions_v2)

@@ -1,5 +1,6 @@
 import {
   apiRequestLogExporterProcedure,
+  orgUsageExporterProcedure,
   sessionViewerProcedure,
   superadminProcedure,
 } from '@/lib/trpc/admin-procedures';
@@ -15,6 +16,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   userCanExportApiRequestLogs,
+  userCanExportOrgUsage,
   userCanViewSessions,
   userIsSuperadmin,
 } from '@/lib/admin/admin-permissions';
@@ -35,6 +37,7 @@ import {
   modelStats,
   cliSessions,
   cli_sessions_v2,
+  cloud_agent_worktrees,
   credit_transactions,
   kiloclaw_subscriptions,
   kiloclaw_subscription_change_log,
@@ -47,6 +50,8 @@ import {
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
+import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
+import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
 import {
   fetchSessionIngestHistory,
   fetchSessionTranscript,
@@ -436,6 +441,7 @@ const SetAdminPermissionsSchema = z.object({
       canViewSessions: z.boolean().optional(),
       canManageCredits: z.boolean().optional(),
       canExportApiRequestLogs: z.boolean().optional(),
+      canExportOrgUsage: z.boolean().optional(),
     })
     .refine(
       permissions => Object.values(permissions).some(value => value !== undefined),
@@ -459,6 +465,7 @@ const platformAdminUserColumns = {
   can_view_sessions: kilocode_users.can_view_sessions,
   can_manage_credits: kilocode_users.can_manage_credits,
   can_export_api_request_logs: kilocode_users.can_export_api_request_logs,
+  can_export_org_usage: kilocode_users.can_export_org_usage,
   is_admin: kilocode_users.is_admin,
 };
 
@@ -478,6 +485,7 @@ function toPlatformAdminUser(user: typeof kilocode_users.$inferSelect): Platform
     can_view_sessions: user.can_view_sessions,
     can_manage_credits: user.can_manage_credits,
     can_export_api_request_logs: user.can_export_api_request_logs,
+    can_export_org_usage: user.can_export_org_usage,
     is_admin: user.is_admin,
   };
 }
@@ -596,6 +604,7 @@ function adminRoleSnapshot(user: User) {
     canViewSessions: user.can_view_sessions,
     canManageCredits: user.can_manage_credits,
     canExportApiRequestLogs: user.can_export_api_request_logs,
+    canExportOrgUsage: user.can_export_org_usage,
   };
 }
 
@@ -710,6 +719,7 @@ export const adminRouter = createTRPCRouter({
       canViewSessions: userCanViewSessions(currentUser),
       canManageCredits: userCanManageCredits(currentUser),
       canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
+      canExportOrgUsage: userCanExportOrgUsage(currentUser),
     };
   }),
   utsAccount: adminUtsAccountRouter,
@@ -2439,6 +2449,7 @@ export const adminRouter = createTRPCRouter({
                       can_view_sessions: false,
                       can_manage_credits: false,
                       can_export_api_request_logs: false,
+                      can_export_org_usage: false,
                       web_session_pepper: crypto.randomUUID(),
                       api_token_pepper: crypto.randomUUID(),
                     }
@@ -2581,6 +2592,10 @@ export const adminRouter = createTRPCRouter({
               input.permissions.canExportApiRequestLogs !== target.can_export_api_request_logs && {
                 can_export_api_request_logs: input.permissions.canExportApiRequestLogs,
               }),
+            ...(input.permissions.canExportOrgUsage !== undefined &&
+              input.permissions.canExportOrgUsage !== target.can_export_org_usage && {
+                can_export_org_usage: input.permissions.canExportOrgUsage,
+              }),
           };
 
           if (Object.keys(changes).length === 0) {
@@ -2642,6 +2657,10 @@ export const adminRouter = createTRPCRouter({
               (changes.can_export_api_request_logs
                 ? 'Granted API request log export access.'
                 : 'Revoked API request log export access.'),
+            changes.can_export_org_usage !== undefined &&
+              (changes.can_export_org_usage
+                ? 'Granted organization usage export access.'
+                : 'Revoked organization usage export access.'),
           ].filter((note): note is string => typeof note === 'string');
 
           await tx.insert(user_admin_notes).values(
@@ -3007,6 +3026,10 @@ export const adminRouter = createTRPCRouter({
     }),
   }),
 
+  orgUsageExport: createTRPCRouter({
+    checkAccess: orgUsageExporterProcedure.query(() => ({ ok: true as const })),
+  }),
+
   apiRequestLog: createTRPCRouter({
     checkAccess: apiRequestLogExporterProcedure.query(() => ({ ok: true as const })),
   }),
@@ -3159,17 +3182,64 @@ export const adminRouter = createTRPCRouter({
       .input(z.object({ session_id: sessionIdSchema, reason: sessionViewReasonSchema }))
       .query(async ({ input, ctx }) => {
         if (isNewSession(input.session_id)) {
-          const [session] = await db
+          // The workspace manifest is the authority on a hosted chat's owner and tenant; the
+          // manifest-first read keeps the retired row from choosing the transcript's tenant and
+          // source while both exist. The retired row is only the transition fallback.
+          const [placement] = await db
             .select({
-              sessionId: cli_sessions_v2.session_id,
-              userId: cli_sessions_v2.kilo_user_id,
-              organizationId: cli_sessions_v2.organization_id,
-              version: cli_sessions_v2.version,
-              cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+              userId: cloud_agent_worktrees.kilo_user_id,
+              organizationId: cloud_agent_worktrees.organization_id,
+              sessionManifest: cloud_agent_worktrees.session_manifest,
             })
-            .from(cli_sessions_v2)
-            .where(eq(cli_sessions_v2.session_id, input.session_id))
+            .from(cloud_agent_worktrees)
+            .where(
+              and(
+                isNull(cloud_agent_worktrees.deletion_started_at),
+                isNull(cloud_agent_worktrees.deletion_completed_at),
+                sql`EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+                  WHERE entry->>'sessionId' = ${input.session_id}
+                )`
+              )
+            )
             .limit(1);
+          const placementEntry =
+            placement === undefined
+              ? undefined
+              : readWorktreeSessionManifest(placement.sessionManifest).find(
+                  candidate => candidate.sessionId === input.session_id
+                );
+          let session:
+            | {
+                sessionId: string;
+                userId: string;
+                organizationId: string | null;
+                version: number;
+                cloudAgentSessionId: string | null;
+              }
+            | undefined;
+          if (placement !== undefined && placementEntry !== undefined) {
+            session = {
+              sessionId: input.session_id,
+              userId: placement.userId,
+              organizationId: placement.organizationId,
+              version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+              cloudAgentSessionId: placementEntry.cloudAgentSessionId,
+            };
+          } else {
+            const [legacy] = await db
+              .select({
+                sessionId: cli_sessions_v2.session_id,
+                userId: cli_sessions_v2.kilo_user_id,
+                organizationId: cli_sessions_v2.organization_id,
+                version: cli_sessions_v2.version,
+                cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+              })
+              .from(cli_sessions_v2)
+              .where(eq(cli_sessions_v2.session_id, input.session_id))
+              .limit(1);
+            session = legacy;
+          }
 
           if (!session) {
             throw new TRPCError({

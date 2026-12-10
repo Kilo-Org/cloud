@@ -33,7 +33,10 @@ import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCa
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
-import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
+import {
+  getCredentialCardReference,
+  sandboxV1Enabled,
+} from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
@@ -154,6 +157,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         sessionRef={sessionRef}
         canSignIn={servesUtsBrowserSignIn()}
         utsSetupAllowed
+        sandboxScopesAllowed={sandboxV1Enabled(user.id)}
         freshSetupPath="/api/auth/uts/start"
       />
 

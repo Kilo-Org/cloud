@@ -13,8 +13,7 @@
 # scoped proxy's secret read answers `not_granted` and the proxy returns 502.
 # Over the same binding it reads and writes BYOC credentials and refreshes hosted workspace pull
 # requests at the web app, and sends its callbacks: bot session, security analysis and code review
-# agent status to the web app, execution to Webhook Agent Ingest, and analysis and remediation to
-# Security Auto Analysis, one scope each.
+# agent status to the web app, and execution to Webhook Agent Ingest, one scope each.
 #
 # It also mints the GitHub egress REST service token for the hosted-workspace pull-request read,
 # only for an enrolled workspace organization. Sandbox traffic keeps its provider route; nothing in
@@ -35,13 +34,6 @@ secrets:
   - AWS_BYOC_KILO_ROLE_ARN
   - AWS_EC2_BYOC_RELEASE
   - AWS_EC2_HOST_AMI_IDS
-audiences:
-  - web
-  - webhook-agent-ingest
-  - security-auto-analysis
-  - uts
-  - github-egress-rest
-  - session-sync
 scopes:
   - web:byoc-credentials.read
   - web:byoc-credentials.write
@@ -53,13 +45,14 @@ scopes:
   - web:code-review.agent-callback
   - web:cloud-agent-automation.authorize
   - webhook-agent-ingest:execution.callback
-  - security-auto-analysis:analysis.callback
-  - security-auto-analysis:remediation.callback
   - session-sync:hosted-lifecycle.write
   - session-sync:summaries.read
   - github-egress-rest:cloud-agent-next
   - uts:runtime-handle.issue
   - uts:runtime-handle.verify
+  # The `/v1` Sandbox API resolves a sandbox PAT at UTS over its own lookup route: the three
+  # `cloud-agent-next:sandboxes.v1.*` targets only. The gateway's inference lookup stays its own.
+  - uts:sandbox-pats.lookup
   - uts:preview-session.issue
   - uts:preview-session.verify
   - uts:token-exchange

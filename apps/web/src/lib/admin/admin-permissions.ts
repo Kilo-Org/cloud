@@ -17,6 +17,10 @@ export function userCanExportApiRequestLogs(user: User): boolean {
   return user.is_admin && user.can_export_api_request_logs;
 }
 
+export function userCanExportOrgUsage(user: User): boolean {
+  return user.is_admin && user.can_export_org_usage;
+}
+
 // Permission checks read the primary so a granted or revoked permission
 // applies to a session that is already signed in.
 export async function currentUserHasPermission(
@@ -44,4 +48,8 @@ export function canCurrentUserViewSessions(kiloUserId: string): Promise<boolean>
 
 export function canCurrentUserExportApiRequestLogs(kiloUserId: string): Promise<boolean> {
   return currentUserHasPermission(kiloUserId, userCanExportApiRequestLogs);
+}
+
+export function canCurrentUserExportOrgUsage(kiloUserId: string): Promise<boolean> {
+  return currentUserHasPermission(kiloUserId, userCanExportOrgUsage);
 }

@@ -22,12 +22,14 @@ import {
 } from '../../db/schema';
 import { deviceSessionSsoOrganization } from '../../grants/codes';
 import { endGrant } from '../../grants/end';
+import { grantIssuanceAllowed } from '../../grants/limits';
 import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
 import { createThirdPartyRefresh } from '../../grants/third-party-family';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import { orgScopeRefusal } from '../../scopes/policy';
+import { lockSubjectShared } from '../../subjects/authority-locks';
 import {
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
@@ -36,7 +38,7 @@ import {
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../../subjects/selected-sso';
-import { allowsRefreshGrant, declaresDeviceGrant } from '../../third-party/store';
+import { declaresDeviceGrant } from '../../third-party/store';
 import { base64url } from '../../token/credentials';
 import { accessTokenLifetimeSeconds } from '../../token/mint';
 import { bytes, col, requireInputs } from '../identity-settlement';
@@ -51,18 +53,6 @@ const DeviceAuthoritySchema = z.object({
   authTime: z.string(),
   amr: z.array(z.string()).min(1),
 });
-
-/**
- * The shared half of the subject advisory lock a reset takes exclusively, keyed exactly as
- * `grants/codes.ts` keys it (the private helper there is not exported). Taking it before the
- * device-code row keeps the two statements in one lock order: a reset that wins never waits on
- * this statement's row, and this statement never reads a code the reset has committed past.
- */
-function lockSubjectShared(tx: UtsDb, subject: string) {
-  return tx.execute(
-    sql`select pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0))`
-  );
-}
 
 async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
   const { rows } = await tx.execute<{ locked: boolean }>(
@@ -174,8 +164,7 @@ export async function exchangeDeviceCode(
       // replayed proof cannot advance the interval or the last-poll time. A third-party poll
       // carries no DPoP proof, and an unknown or refused code spends nothing.
       if (firstParty !== undefined) {
-        const jkt = bytes(firstParty.proof.jkt);
-        if (!(await consumeProof(tx, jkt, firstParty.proof.jti)))
+        if (!(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }
       await tx
@@ -194,7 +183,14 @@ export async function exchangeDeviceCode(
     }
   }
   if (firstParty === undefined) {
-    return await exchangeThirdPartyDeviceCode(tx, input, stored.id, retry, authority);
+    return await exchangeThirdPartyDeviceCode(
+      tx,
+      input,
+      stored.id,
+      stored.accountId,
+      retry,
+      authority
+    );
   }
   const { clientClass, device, grantId, proof } = firstParty;
   const jkt = bytes(proof.jkt);
@@ -223,10 +219,11 @@ export async function exchangeDeviceCode(
     return {
       outcome: 'invalid_grant',
       feedEntries: revoked === null ? [] : await feedEntriesOfTransaction(tx),
+      ...(revoked !== null ? { deniedAudited: true as const } : {}),
     };
   }
 
-  if (!(await consumeProof(tx, jkt, proof.jti))) return { outcome: 'dpop_replay', feedEntries: [] };
+  if (!(await consumeProof(tx, proof))) return { outcome: 'dpop_replay', feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses
   // the exchange even where the reset's sweep of approved codes is not visible on this row.
@@ -275,10 +272,15 @@ export async function exchangeDeviceCode(
     ? await deviceSessionSsoOrganization(tx, grantId)
     : await gatePassSsoOrganization(tx, stored.gatePassId);
   if (!retry) {
-    await tx
+    if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
+      return { outcome: 'grant_limit', feedEntries: [] };
+    }
+    const [consumed] = await tx
       .update(code)
       .set({ status: 'consumed', consumedAt: now, grantId, dpopJkt: jkt })
-      .where(eq(code.id, stored.id));
+      .where(and(eq(code.id, stored.id), gt(code.expiresAt, sql`clock_timestamp()`)))
+      .returning({ id: code.id });
+    if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
     const s = deviceSessions;
     const {
       rows: [session],
@@ -382,13 +384,14 @@ async function exchangeThirdPartyDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
   id: string,
+  accountId: string | null,
   reused: boolean,
   authority: OrgAuthorityAnswer | null
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
-    const accountId = await endGrant(tx, 'third_party', id, 'reuse_detected');
-    if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+    const endedAccount = await endGrant(tx, 'third_party', id, 'reuse_detected');
+    if (endedAccount === null) return { outcome: 'invalid_grant', feedEntries: [] };
     await writeSignInAudit(
       tx,
       environment,
@@ -397,15 +400,22 @@ async function exchangeThirdPartyDeviceCode(
       99,
       'denied',
       'grant revoked',
-      accountId,
+      endedAccount,
       {
         clientId: await auditClientId(clientId),
         deviceCodeId: id,
         grantId: id,
       }
     );
-    return { outcome: 'invalid_grant', feedEntries: await feedEntriesOfTransaction(tx) };
+    return {
+      outcome: 'invalid_grant',
+      feedEntries: await feedEntriesOfTransaction(tx),
+      deniedAudited: true,
+    };
   }
+  if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+  // Approval can hold the issuance lock while waiting for consent withdrawal, which locks families.
+  const allowed = await grantIssuanceAllowed(tx, accountId, clientId, id);
 
   const familyTable = alias(thirdPartyGrantFamilies, 'family');
   const [family] = await tx
@@ -419,7 +429,6 @@ async function exchangeThirdPartyDeviceCode(
       connection: familyTable.selectedSsoConnection,
       organization: familyTable.selectedSsoOrganization,
       activation: thirdPartyConsents.selectedSsoActivation,
-      refreshToken: allowsRefreshGrant,
     })
     .from(familyTable)
     .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, familyTable.clientId))
@@ -427,10 +436,12 @@ async function exchangeThirdPartyDeviceCode(
     .where(
       and(
         eq(familyTable.id, id),
+        eq(familyTable.accountId, accountId),
         eq(familyTable.clientId, clientId),
         eq(familyTable.status, 'active'),
-        gt(familyTable.expiresAt, now),
+        gt(familyTable.expiresAt, sql`clock_timestamp()`),
         eq(thirdPartyClients.status, 'active'),
+        // A live metadata admission does not expire while redemption waits for quota.
         gt(thirdPartyClients.cacheExpiresAt, now),
         declaresDeviceGrant,
         eq(thirdPartyConsents.status, 'active')
@@ -438,7 +449,7 @@ async function exchangeThirdPartyDeviceCode(
     )
     .for('update', { of: familyTable });
   if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
-  const { accountId, orgId, authTime, amr } = family;
+  const { orgId, authTime, amr } = family;
   // An approval that committed after the pre-read leaves no authority for its organization. The
   // caller must roll back and resolve it: treating that as a personal grant would skip the
   // organization's live authority entirely.
@@ -494,13 +505,21 @@ async function exchangeThirdPartyDeviceCode(
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
-  await tx
+  if (!allowed) {
+    const [live] = await tx
+      .select({ id: code.id })
+      .from(code)
+      .where(and(eq(code.id, id), gt(code.expiresAt, sql`clock_timestamp()`)));
+    return { outcome: live ? 'grant_limit' : 'expired_token', feedEntries: [] };
+  }
+  const [consumed] = await tx
     .update(code)
     .set({ status: 'consumed', consumedAt: now, grantId: id })
-    .where(eq(code.id, id));
-  const deadline = family.refreshToken
-    ? await createThirdPartyRefresh(tx, id, refreshTokenHash)
-    : null;
+    .where(and(eq(code.id, id), gt(code.expiresAt, sql`clock_timestamp()`)))
+    .returning({ id: code.id });
+  if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
+  // Declaring the device grant also opts the client into refresh.
+  const deadline = await createThirdPartyRefresh(tx, id, refreshTokenHash);
   const tokenIds = chosen.scopes.map(() => crypto.randomUUID());
   await writeSignInAudit(
     tx,
@@ -537,6 +556,6 @@ async function exchangeThirdPartyDeviceCode(
     amr,
     tokenIds,
     scopes: chosen.scopes,
-    refreshExpiresAt: deadline === null ? null : new Date(deadline),
+    refreshExpiresAt: new Date(deadline),
   };
 }

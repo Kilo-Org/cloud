@@ -3,6 +3,7 @@ import {
   STS_ISSUERS,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
+  STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
   SecretCrudResultSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   type SecretCrudPath,
@@ -138,6 +139,7 @@ export async function callStsSecretCrud(
       method: 'POST',
       headers: {
         authorization: `Bearer ${workloadToken}`,
+        [STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER]: '1',
         [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${staffToken}`,
         'content-type': 'application/json',
       },

@@ -36,7 +36,7 @@ import {
 } from '../instance-url';
 import { resolveGitLabCommitStatusRef } from '../commit-status-ref';
 import { z } from 'zod';
-import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
+import { resolveMergeRequestHeadRef } from './merge-request-checkout-ref';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
@@ -374,7 +374,7 @@ export async function handleMergeRequestCodeReview(
       }
     );
 
-    const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
+    const { headRef } = resolveMergeRequestHeadRef(payload);
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
@@ -412,7 +412,7 @@ export async function handleMergeRequestCodeReview(
         integrationId: integration.id,
         projectId: project.id,
         newHeadSha: headSha,
-        checkoutRef,
+        headRef,
         reviewScope,
         gitLabLegacyReview,
         credentialActor,
@@ -520,7 +520,7 @@ export async function handleMergeRequestCodeReview(
       prTitle: mr.title,
       prAuthor: payload.user.username,
       baseRef: mr.target_branch,
-      headRef: checkoutRef,
+      headRef,
       headSha,
       platform: PLATFORM.GITLAB,
       platformProjectId: project.id,
@@ -573,7 +573,7 @@ export async function handleMergeRequestCodeReview(
             mergeRequestIid: mr.iid,
             sha: headSha,
             instanceUrl,
-            fallbackRef: checkoutRef,
+            fallbackRef: headRef,
           });
           await setCommitStatus(
             pratToken,
@@ -810,7 +810,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
   integrationId: string;
   projectId: number;
   newHeadSha: string;
-  checkoutRef: string;
+  headRef: string;
   reviewScope: ReviewScope;
   gitLabLegacyReview: GitLabLegacyReviewIdentity;
   credentialActor: GitLabCredentialActor;
@@ -898,7 +898,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         mergeRequestIid: args.reviewScope.prNumber,
         sha: args.newHeadSha,
         instanceUrl,
-        fallbackRef: args.checkoutRef,
+        fallbackRef: args.headRef,
       });
       await setCommitStatus(
         pratToken,

@@ -26,10 +26,11 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   getCachedVercelInferenceProviderIdsForModel,
-  getCachedVercelInferenceRegionsForModel,
+  getCachedVercelLanguageModelEndpointsForModel,
   getOpenRouterModelsMetadataFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
+  type VercelEndpointRoutingInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getOpenRouterAliasTarget } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { AnthropicProviderOptions } from '@ai-sdk/anthropic';
@@ -265,23 +266,35 @@ export async function isVercelModel(requestedModel: string) {
   return vercelModels.has(vercelModelId);
 }
 
+function endpointsSatisfyingPrivacy(
+  endpoints: readonly VercelEndpointRoutingInfo[],
+  provider: Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr'> | undefined
+): VercelEndpointRoutingInfo[] {
+  const requireNoTraining = provider?.data_collection === 'deny';
+  const requireZdr = provider?.zdr === true;
+  return endpoints.filter(
+    endpoint => (!requireNoTraining || endpoint.hasNoTraining) && (!requireZdr || endpoint.hasZdr)
+  );
+}
+
 /**
  * Whether Vercel can serve the model pinned to the inference region under the provider routing
- * settings: some inference provider that the settings admit must serve it in that region, since
- * Vercel fails a pinned request rather than leave the region.
+ * and privacy settings: some endpoint that the settings admit must serve it in that region and
+ * satisfy `data_collection: 'deny'` / `zdr: true` when set, since Vercel fails the request
+ * rather than relax those guarantees.
  */
 export async function canRouteToVercelInRegion(
   requestedModel: string,
   provider: OpenRouterProviderConfig | undefined,
   region: OrganizationDataRegion
 ): Promise<boolean> {
-  const regionsByProvider = await getCachedVercelInferenceRegionsForModel(
+  const endpoints = await getCachedVercelLanguageModelEndpointsForModel(
     await mapModelIdToVercel(requestedModel)
   );
-  if (!regionsByProvider) return false;
-  const providersInRegion = [...regionsByProvider]
-    .filter(([, regions]) => regions.has(region))
-    .map(([providerId]) => providerId);
+  if (!endpoints) return false;
+  const providersInRegion = endpointsSatisfyingPrivacy(endpoints, provider)
+    .filter(endpoint => endpoint.regions.has(region))
+    .map(endpoint => endpoint.providerId);
   return (
     getVercelInferenceProvidersExcludingIgnored(
       provider?.ignore ?? [],
@@ -311,11 +324,11 @@ export async function isValidVercelModelId(requestedModel: string) {
 }
 
 /**
- * Whether Vercel serves the model and can honor the provider routing settings.
- * Returns false when provider ignore lists cannot be checked because Vercel's
- * inference provider data is unavailable. `ignore` lists fail closed in that case,
- * while `only` lists fail open: the requested providers are still forwarded to
- * Vercel as `only`.
+ * Whether Vercel serves the model and can honor the provider routing and privacy settings.
+ * Returns false when `data_collection: 'deny'`, `zdr: true`, or an `ignore` list cannot be
+ * checked because Vercel's endpoint metadata is unavailable. `only` lists without privacy
+ * constraints or `ignore` fail open: the requested providers are still forwarded to Vercel as
+ * `only`.
  */
 export async function canRouteToVercel(
   requestedModel: string,
@@ -325,6 +338,32 @@ export async function canRouteToVercel(
   if (!vercelModels.has(vercelModelId)) {
     console.debug(`[shouldRouteToVercel] model not found in Vercel model list`);
     return false;
+  }
+
+  if (provider?.data_collection === 'deny' || provider?.zdr === true) {
+    const endpoints = await getCachedVercelLanguageModelEndpointsForModel(vercelModelId);
+    if (!endpoints) {
+      console.debug(
+        '[shouldRouteToVercel] not routing to Vercel because endpoint privacy data is unavailable'
+      );
+      return false;
+    }
+    const eligibleProviders = endpointsSatisfyingPrivacy(endpoints, provider).map(
+      endpoint => endpoint.providerId
+    );
+    if (
+      getVercelInferenceProvidersExcludingIgnored(
+        provider.ignore ?? [],
+        provider.only,
+        eligibleProviders
+      ).length === 0
+    ) {
+      console.debug(
+        '[shouldRouteToVercel] no Vercel inference providers satisfy the request privacy and routing settings'
+      );
+      return false;
+    }
+    return true;
   }
 
   if (provider && (provider.only || provider.ignore?.length)) {

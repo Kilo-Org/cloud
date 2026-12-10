@@ -38,6 +38,8 @@ import { cloudAgentSoleWorktreeDeleteProcedure } from '../auth';
 const ROOT_DELETION_CONCURRENCY = 8;
 const WORKTREE_IDENTITY_CONFLICT = 'worktree_identity_conflict';
 const SAFE_ERROR_CLASS = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+/** The journal outcome a caller classifies as a resumable pending deletion, not a refusal. */
+export const WORKTREE_DELETION_PENDING = 'WORKTREE_DELETION_PENDING';
 const KNOWN_DELETION_ERROR_CODES: ReadonlyArray<readonly [string, string]> = [
   [WORKTREE_UNREGISTERED_CHILD_SESSIONS, WORKTREE_UNREGISTERED_CHILD_SESSIONS],
   [WORKTREE_CHILD_LINEAGE_CONFLICT, WORKTREE_CHILD_LINEAGE_CONFLICT],
@@ -573,7 +575,7 @@ async function deleteWorktreeResourcesForOwner(
       });
     }
     outcome = 'pending';
-    errorCode = 'WORKTREE_DELETION_PENDING';
+    errorCode = WORKTREE_DELETION_PENDING;
     errorClass = safeDeletionErrorClass(error);
     sqlState = deletionSqlState(error);
     retryable = true;
@@ -581,7 +583,7 @@ async function deleteWorktreeResourcesForOwner(
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Worktree deletion is incomplete; retry the same worktree',
       cause: {
-        error: 'WORKTREE_DELETION_PENDING',
+        error: WORKTREE_DELETION_PENDING,
         message: 'Worktree deletion is incomplete; retry the same worktree',
         retryable: true,
       },

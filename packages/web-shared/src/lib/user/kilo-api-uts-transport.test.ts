@@ -128,7 +128,18 @@ describe('UTS deployment selection', () => {
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
-    if (scope === KILO_API_UTS_SCOPES.deliveryManage) {
+    if (
+      scope === KILO_API_UTS_SCOPES.codeReviewsDispatch ||
+      scope === KILO_API_UTS_SCOPES.usageAnalyticsSelfRead
+    ) {
+      expect(entry).toMatchObject({
+        issuance: 'bot_mint',
+        allowedClients: [],
+        requiresOrgClaim: true,
+        requiresSession: false,
+        patEligible: false,
+      });
+    } else if (scope === KILO_API_UTS_SCOPES.deliveryManage) {
       // A mobile-only authority: no CLI, extension or web client is named.
       expect(entry?.allowedClients).toEqual([KILO_MOBILE_CLIENT_ID]);
     } else if (scope === KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate) {

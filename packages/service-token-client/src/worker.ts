@@ -1,5 +1,6 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import { MintResultSchema, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
 import { createServiceTokens } from './client';
+import { ServiceTokenTransportError } from './errors';
 import type { ServiceTokens } from './types';
 
 /**
@@ -20,14 +21,24 @@ export type MintBinding = {
 export function createWorkerServiceTokens(binding: MintBinding): ServiceTokens {
   return createServiceTokens(
     async request => {
-      const result = await binding.mintTokens(request);
+      const raw = await binding.mintTokens(request);
       // workerd gives every object an RPC call returns a disposer. Until it runs, the call stays
       // open: the request that made it does not finish, and STS's side ends as canceled when that
       // request finally does. The result is plain data, so it stays readable after disposal.
       // https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
-      const dispose: unknown = Reflect.get(result, Symbol.dispose);
-      if (typeof dispose === 'function') Reflect.apply(dispose, result, []);
-      return result;
+      const dispose: unknown = Reflect.get(raw, Symbol.dispose);
+      if (typeof dispose === 'function') Reflect.apply(dispose, raw, []);
+      // The binding answers raw data, so this boundary validates it once; the client then
+      // consumes the validated result without parsing it a second time.
+      const parsed = MintResultSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new ServiceTokenTransportError(
+          'malformed_response',
+          'STS answered a mint result that does not match the contract',
+          { cause: parsed.error }
+        );
+      }
+      return { result: parsed.data };
     },
     { attemptTimeoutMs: WORKER_ATTEMPT_TIMEOUT_MS }
   );

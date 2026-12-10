@@ -56,6 +56,7 @@ const recorded = {
   createdAt: '2026-08-05 10:11:12.945+00',
   newMicrodollarsUsed: 1334,
   wasRedelivery: false,
+  isFirstUsage: false,
 };
 const persist = jest.mocked(saveUsageRelatedDataLocally);
 

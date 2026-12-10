@@ -15,7 +15,9 @@ import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/org
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import {
   ActiveSessionsReadError,
+  unwrapHostedCandidatesReadError,
   type ActiveSessionsReadFailure,
+  type HostedCandidatesFailureReason,
 } from '@/lib/active-sessions-read-error';
 
 const SECRET_COMPARE_HMAC_KEY = Buffer.from('glanceable-agents-snapshot-secret-compare');
@@ -66,6 +68,12 @@ type SnapshotOutcome = { status: number } & (
       stage: 'snapshot';
       reason: 'complete' | 'unexpected_failure' | 'active_sessions_budget_exhausted';
     }
+  | {
+      stage: 'snapshot';
+      reason: 'hosted_summaries_unavailable';
+      upstreamReason: HostedCandidatesFailureReason;
+      upstreamStatus?: number;
+    }
 );
 
 /**
@@ -76,6 +84,7 @@ type SnapshotOutcome = { status: number } & (
 const RETRYABLE_REASONS: ReadonlySet<SnapshotOutcome['reason']> = new Set([
   'read_deadline',
   'active_sessions_budget_exhausted',
+  'hosted_summaries_unavailable',
 ]);
 
 function logOutcome(outcome: SnapshotOutcome): void {
@@ -201,6 +210,19 @@ export async function POST(req: NextRequest) {
       logOutcome({ reason: 'active_sessions_budget_exhausted', stage: 'snapshot', status: 503 });
       return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
     } else {
+      const hostedError = unwrapHostedCandidatesReadError(error);
+      if (hostedError?.retryable) {
+        // Session Sync's summary index had a transient failure even after retry. Return a clean
+        // retryable 503 instead of a partial snapshot or an unhandled 500.
+        logOutcome({
+          reason: 'hosted_summaries_unavailable',
+          upstreamReason: hostedError.reason,
+          ...(hostedError.status !== null ? { upstreamStatus: hostedError.status } : {}),
+          stage: 'snapshot',
+          status: 503,
+        });
+        return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
+      }
       logOutcome({ reason: 'unexpected_failure', stage: 'snapshot', status: 500 });
     }
     throw error;

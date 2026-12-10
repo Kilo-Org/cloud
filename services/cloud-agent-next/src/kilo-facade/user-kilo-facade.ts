@@ -5,6 +5,7 @@ import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
   validateKiloSdkMessagesCursor,
+  type CloudAgentRootSessionsPage,
 } from '@kilocode/session-ingest-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { TRPCError } from '@trpc/server';
@@ -20,6 +21,7 @@ import type {
   SessionMessageAdmissionResult,
 } from '../execution/types.js';
 import { getPgDb } from '../db/pg.js';
+import { listHostedRootSessions } from '../session-sync-root-sessions.js';
 import type { Env } from '../types.js';
 import type { HostedTenant } from '../hosted-tenant.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -1266,10 +1268,14 @@ export async function handleKiloFacadeRequest(params: {
     if (query instanceof Response) {
       return query;
     }
-    const listParams = { ...query, kiloUserId: userId };
-    const sessions = tenant
-      ? await env.SESSION_INGEST.listTenantCloudAgentRootSessions(tenant.organizationId, listParams)
-      : await env.SESSION_INGEST.listCloudAgentRootSessions(listParams);
+    const sessions = await listHostedRootSessions(env, ctx, {
+      userId,
+      organizationId: tenant?.organizationId ?? null,
+      ...query,
+    });
+    if (sessions === null) {
+      return Response.json({ error: 'Session Sync summaries are unavailable' }, { status: 503 });
+    }
     return Response.json(sessions.items.map(projectPublicListedSession));
   }
 
@@ -1759,6 +1765,41 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
   /** Per subscriber, one live-only tail for every owned control root. */
   private readonly globalNativeTails = new Map<string, Map<string, { close(): void }>>();
   private readonly globalRefreshes = new Map<string, Promise<void>>();
+  /**
+   * One successful global root page for this facade's user, reused for one refresh window.
+   * Subscribers refresh every `GLOBAL_NATIVE_REFRESH_INTERVAL_MS`, and the page spans the personal
+   * index plus every accessible organization, so the fans-out read is shared instead of repeated
+   * per subscriber. A failed read is not cached, so the next refresh retries it.
+   */
+  private globalRootPage: {
+    userId: string;
+    readAt: number;
+    page: CloudAgentRootSessionsPage;
+  } | null = null;
+
+  private async readGlobalRootPage(
+    userId: string
+  ): Promise<{ page: CloudAgentRootSessionsPage; readAt: number } | null> {
+    const now = Date.now();
+    const cached = this.globalRootPage;
+    if (
+      cached !== null &&
+      cached.userId === userId &&
+      now - cached.readAt < GLOBAL_NATIVE_REFRESH_INTERVAL_MS
+    ) {
+      return { page: cached.page, readAt: cached.readAt };
+    }
+    const page = await listHostedRootSessions(this.env, undefined, {
+      userId,
+      // An unbound subscriber tails every root it can reach, as the retired reader did. Each
+      // bound request stays scoped to its tenant.
+      organizationId: undefined,
+      limit: 100,
+    });
+    if (page === null) return null;
+    this.globalRootPage = { userId, readAt: now, page };
+    return { page, readAt: now };
+  }
 
   async fetch(request: Request): Promise<Response> {
     const userId = request.headers.get(KILO_FACADE_USER_ID_HEADER);
@@ -2056,12 +2097,14 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     openNativeTail: KiloFacadeNativeTailOpener
   ): Promise<void> {
     if (!this.subscribers.has(subscriberId)) return;
-    const sessionIngest = this.env.SESSION_INGEST;
-    if (!sessionIngest) return;
-    const { items: roots } = await sessionIngest.listCloudAgentRootSessions({
-      kiloUserId: userId,
-      limit: 100,
-    });
+    const read = await this.readGlobalRootPage(userId);
+    // An unavailable list must not close a live tail: keep what the subscriber already has.
+    if (read === null) return;
+    // Schedule the next refresh from when this page was read, so a page served from the cache
+    // does not stretch one refresh window into two for a newly connected subscriber.
+    const subscriber = this.subscribers.get(subscriberId);
+    if (subscriber !== undefined) subscriber.globalRefreshedAt = read.readAt;
+    const roots = read.page.items;
     if (!this.subscribers.has(subscriberId)) return;
     let tails = this.globalNativeTails.get(subscriberId);
     if (tails === undefined) {

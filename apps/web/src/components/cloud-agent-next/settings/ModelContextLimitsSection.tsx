@@ -1,5 +1,6 @@
 'use client';
 
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { RotateCcw } from 'lucide-react';
@@ -71,7 +72,7 @@ export function ModelContextLimitsSection({
           isFree: model.isFree,
           mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
           hasUserByokAvailable: model.hasUserByokAvailable,
-          variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+          variants: findModelVariantKeys(model.opencode),
         })),
     [catalog, limits]
   );

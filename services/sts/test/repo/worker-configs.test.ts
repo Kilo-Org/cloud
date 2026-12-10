@@ -868,19 +868,13 @@ describe('worker config rules', () => {
       entrypoint: 'SecretsBroker',
       props: { caller: 'uts' },
     });
-    const rotationBinding = (service: string) => ({
-      binding: 'STS_ROTATION',
-      service,
-      entrypoint: 'SecretsBroker',
-      props: { caller: 'uts-login-rotation' },
-    });
     const audit = (queue: string) => ({ producers: [{ binding: 'AUDIT_QUEUE', queue }] });
     const uts = (env: Record<string, unknown> = {}) =>
       parseWorkerConfig('services/uts/wrangler.jsonc', {
         name: 'uts',
         ...NO_TRACES,
         queues: audit('kilo-audit-uts'),
-        services: [utsBinding('sts'), rotationBinding('sts'), utsAdmission],
+        services: [utsBinding('sts'), utsAdmission],
         env: {
           staging: {
             name: 'uts-staging',
@@ -897,11 +891,6 @@ describe('worker config rules', () => {
     expect(workerConfigProblems([withLocal], shippedPolicies())).toEqual([
       'services/uts/wrangler.jsonc (env.local) deploys as uts-local, which only the uts-local config deploys',
     ]);
-    expect(
-      workerConfigProblems([consumer({ services: [rotationBinding('sts')] })], shippedPolicies())
-    ).toContain(
-      `${PATH} (top level): STS_ROTATION sets props.caller "uts-login-rotation"; expected the top-level name consumer`
-    );
   });
 
   it('refuses a producer on an audit queue outside its own producer and environment', () => {
@@ -965,6 +954,33 @@ describe('worker config rules', () => {
       'services/audit-relay/wrangler.jsonc (top level) consumes kilo-audit-staging; only audit-relay-staging may',
       'services/audit-relay/wrangler.jsonc (top level) dead-letters kilo-audit-staging into kilo-audit-staging-dlq; only audit-relay-staging may',
     ]);
+  });
+
+  it('refuses an internal-read-proxy audit queue or DLQ paired with the wrong queue', () => {
+    const forward = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
+      name: 'audit-relay',
+      ...NO_TRACES,
+      queues: {
+        consumers: [
+          { queue: 'kilo-audit-internal-read-proxy', dead_letter_queue: 'kilo-audit-dlq' },
+        ],
+      },
+    });
+    const reverse = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
+      name: 'audit-relay',
+      ...NO_TRACES,
+      queues: {
+        consumers: [
+          { queue: 'kilo-audit', dead_letter_queue: 'kilo-audit-internal-read-proxy-dlq' },
+        ],
+      },
+    });
+    expect(problemsOf(forward)).toContain(
+      'services/audit-relay/wrangler.jsonc (top level): kilo-audit-internal-read-proxy must use only its own internal-read-proxy dead-letter queue'
+    );
+    expect(problemsOf(reverse)).toContain(
+      'services/audit-relay/wrangler.jsonc (top level): kilo-audit must use only its own internal-read-proxy dead-letter queue'
+    );
   });
 
   it('refuses another config deploying under an STS or relay name', () => {

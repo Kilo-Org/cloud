@@ -388,7 +388,11 @@ environmentGrants:
       installManager({ secrets: [], loginStatus: 500 });
       const stub = getBundleStub(env, config, 'o11y');
       const legacyDigest = await sha256Base64Url(
-        JSON.stringify({ bundlePolicyVersion: 2, workload: 'o11y', secrets: [...O11Y_GRANTS].sort() })
+        JSON.stringify({
+          bundlePolicyVersion: 2,
+          workload: 'o11y',
+          secrets: [...O11Y_GRANTS].sort(),
+        })
       );
       const stored = await putBundle(
         stub,

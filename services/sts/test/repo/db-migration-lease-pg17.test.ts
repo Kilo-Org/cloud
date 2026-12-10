@@ -1145,7 +1145,9 @@ describe.skipIf(!PG17_SUPER_URL)(
       };
     }
 
-    function issuerConnection(dbName: string): DbMigrationIssuerConnection {
+    function issuerConnection(
+      dbName: string
+    ): Extract<DbMigrationIssuerConnection, { mode: 'direct' }> {
       const { host, port } = pg17Parts();
       return {
         mode: 'direct',
@@ -1402,9 +1404,9 @@ describe.skipIf(!PG17_SUPER_URL)(
           });
           await client.query('BEGIN');
           try {
-            await expect(client.query('CREATE ROLE uts_issuer_arbitrary_test')).rejects.toMatchObject(
-              { code: '42501' }
-            );
+            await expect(
+              client.query('CREATE ROLE uts_issuer_arbitrary_test')
+            ).rejects.toMatchObject({ code: '42501' });
           } finally {
             await client.query('ROLLBACK');
           }
@@ -1420,9 +1422,9 @@ describe.skipIf(!PG17_SUPER_URL)(
           await expect(client.query(create, ['invalid_name', verifier, inBounds])).rejects.toThrow(
             'invalid migration lease username'
           );
-          await expect(client.query(create, [roleName, 'not-a-verifier', inBounds])).rejects.toThrow(
-            'requires a SCRAM-SHA-256 password verifier'
-          );
+          await expect(
+            client.query(create, [roleName, 'not-a-verifier', inBounds])
+          ).rejects.toThrow('requires a SCRAM-SHA-256 password verifier');
           await expect(
             client.query(create, [roleName, verifier, new Date(Date.now() + 36 * 60_000)])
           ).rejects.toThrow('valid_until is outside allowed migration lease bounds');

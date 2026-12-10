@@ -8556,6 +8556,55 @@ describe('custom LLM requests', () => {
     );
   });
 
+  function authenticatedCustomLlm(publicId: string): CustomLlm {
+    const base = customLlm(publicId, true);
+    return {
+      ...base,
+      definition: {
+        ...base.definition,
+        public: {
+          inference_providers: ['acme'],
+          description: 'Public model',
+          require_authentication: true,
+        },
+      },
+    };
+  }
+
+  it('requires an anonymous caller to sign in for a free public custom LLM that requires authentication', async () => {
+    setAnonymousAuth();
+    mockedIsFreeModelRateLimited.mockClear();
+    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      error_type: 'paid_model_auth_required',
+    });
+    expect(mockedIsFreeModelRateLimited).not.toHaveBeenCalled();
+    expect(mockedGetProvider).not.toHaveBeenCalled();
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('serves a free public custom LLM that requires authentication to a signed-in caller under free model rate limits', async () => {
+    mockedIsFreeModelRateLimited.mockResolvedValue(false);
+    mockedIsFreeModelRateLimited.mockClear();
+    mockedGetCustomLlmDataConsentDate.mockClear();
+    mockCustomLlm(authenticatedCustomLlm('acme/public-model-free'));
+
+    const response = await handleLlmProxyRequest(
+      makeRequest(makeBody('acme/public-model-free')) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedIsFreeModelRateLimited).toHaveBeenCalled();
+    expect(mockedGetProvider).toHaveBeenCalled();
+    expect(mockedGetCustomLlmDataConsentDate).not.toHaveBeenCalled();
+  });
+
   function consentRequiredCustomLlm(publicId: string): CustomLlm {
     const base = customLlm(publicId, true);
     return {

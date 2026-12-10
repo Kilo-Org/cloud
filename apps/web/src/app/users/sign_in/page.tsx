@@ -232,14 +232,14 @@ export default async function SignInPage({
         <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">
           <LocalSignOutNotice />
           <h1 className="text-foreground mb-2 text-3xl font-bold tracking-tight">
-            The sign-in did not finish.
+            Sign in to Kilo.
           </h1>
           <p className="text-muted-foreground mb-6 text-sm">
-            Your account is unchanged. Start the sign-in again to continue.
+            Continue to sign in again.
           </p>
           <div className="flex flex-col items-center gap-3">
             <Button asChild>
-              <Link href={startPath}>Try again</Link>
+              <Link href={startPath}>Continue to Kilo</Link>
             </Button>
             <Link className="underline" href="/">
               Return to Kilo

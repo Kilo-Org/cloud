@@ -243,14 +243,7 @@ describe('StepUpDialog', () => {
   });
 
   it('passes revokeAllBrowsers=true for SESSION_UNBOUND security recovery', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 401,
-      json: async () => ({ error: 'SESSION_UNBOUND' }),
-    });
-    mount();
-
-    act(() => button('Verify with passkey')?.click());
+    mount({ requirement: { code: 'SESSION_UNBOUND' } });
     await flush();
 
     expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(

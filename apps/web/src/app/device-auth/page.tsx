@@ -32,8 +32,7 @@ const deviceAuthSearchParamsSchema = z.object({
 
 /**
  * The terminal answer for a code that can no longer be approved: unknown,
- * expired, or no longer pending. It renders before any sign-in round trip, so
- * a dead code never bounces an approver through sign-in only to fail.
+ * expired, or already settled.
  */
 function InvalidDeviceAuthCodeCard({
   status,
@@ -61,8 +60,8 @@ function InvalidDeviceAuthCodeCard({
               ? 'This sign-in was already denied. Start again on your device.'
               : 'This sign-in code is invalid or expired — start again on your device.'}
         </p>
+        {isAppMode ? <DeviceAuthAppReturn /> : null}
       </div>
-      {isAppMode ? <DeviceAuthAppReturn /> : null}
     </main>
   );
 }

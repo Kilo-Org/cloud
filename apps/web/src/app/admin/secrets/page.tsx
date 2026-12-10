@@ -670,12 +670,22 @@ function ProdTab({
     },
   });
   const submitDone = onDone('Request submitted (0/1 approval)');
+  const draftTargetRef = useRef({ operation, folder, key });
+  useEffect(() => {
+    draftTargetRef.current = { operation, folder, key };
+  }, [operation, folder, key]);
   const submit = useMutation(
     trpc.admin.secrets.submitRequest.mutationOptions({
       ...submitDone,
-      onSuccess: () => {
+      onSuccess: (_data, variables) => {
         submitDone.onSuccess();
-        setAttestation([false, false, false]);
+        if (
+          draftTargetRef.current.operation === variables.operation &&
+          draftTargetRef.current.folder === variables.folder &&
+          draftTargetRef.current.key === variables.key
+        ) {
+          setAttestation([false, false, false]);
+        }
       },
       onError: (error, variables) => {
         if (isStepUpRequired(error)) onReauthRequired();

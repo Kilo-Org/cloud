@@ -3971,7 +3971,9 @@ describe('email routes', () => {
         new URLSearchParams({
           email: `form-action-${returnTo.length}-${formAction.length}@example.com`,
           return_to: returnTo,
-        }).toString()
+        }).toString(),
+        ISSUER,
+        `198.51.100.${10 + returnTo.length}`
       ),
       '/signin/email/start',
       methods
@@ -3994,22 +3996,31 @@ describe('email routes', () => {
     'gives the code entry after a wrong code for %s the form-action %s',
     async (_name, returnTo, formAction) => {
       const { methods } = methodsWith({
-        verifyEmailCode: async () => ({ outcome: 'invalid_code', entriesLeft: 2, returnTo }),
+        verifyEmailCode: async () => ({
+          outcome: 'invalid_code',
+          entriesLeft: 2,
+          returnTo: '/authorize?client_id=other-browser&state=leaked-state',
+        }),
       });
+      const body = new URLSearchParams({
+        email: 'a@example.com',
+        code: '000000',
+        ...(returnTo === null ? {} : { return_to: returnTo }),
+      }).toString();
       const response = await handleEmailRequest(
-        post('/signin/email/code', 'email=a%40example.com&code=000000'),
+        post('/signin/email/code', body),
         '/signin/email/code',
         methods
       );
       expect(response?.status).toBe(400);
       expect(response?.headers.get('Content-Security-Policy')).toBe(pagePolicy(formAction));
       const html = (await response?.text()) ?? '';
+      expect(html).not.toContain('leaked-state');
       if (returnTo === null) {
         expect(html).not.toContain('Use another email or sign-in method');
       } else {
-        expect(html).toContain(
-          `<a href="${returnTo.replaceAll('&', '&amp;')}" class="back-link">Use another email or sign-in method</a>`
-        );
+        expect(html).toContain('choose_method=1');
+        expect(html).toContain('class="back-link">Use another email or sign-in method</a>');
         expect(html).toContain(
           `<input type="hidden" name="return_to" value="${returnTo.replaceAll('&', '&amp;')}">`
         );

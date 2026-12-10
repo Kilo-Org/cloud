@@ -185,11 +185,7 @@ async function startOrganizationSso(
       source: 'typed',
       deviceCodeId: read.deviceCodeId,
     });
-    const encoder = new TextEncoder();
-    const typed =
-      binding.status === 'present' &&
-      binding.value.length === expected.length &&
-      timingSafeEqual(encoder.encode(binding.value), encoder.encode(expected));
+    const typed = binding.status === 'present' && matchesBinding(binding.value, expected);
     const source: UserCodeSource = typed ? 'typed' : 'link';
     const continuation =
       source === 'typed'
@@ -380,7 +376,7 @@ async function startStaleSsoPreservingCode(
     accountId,
     sessionId,
     cookie,
-    null,
+    UTS_DEVICE_VERIFICATION_PATH,
     continuation.location
   );
   if (started.status === 200) started.headers.append('Set-Cookie', continuation.cookie);
@@ -537,7 +533,9 @@ async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Respon
     ) {
       return ended(
         deviceCodeEntryPage(
-          'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.',
+          handoff !== null
+            ? 'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.'
+            : null,
           null,
           true
         )
@@ -898,13 +896,7 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       );
     }
     const consent = thirdParty ?? { binding: body.approval_binding ?? '' };
-    const encoder = new TextEncoder();
-    // A missing or wrongly shaped proof never reaches the constant-time compare, which refuses
-    // different lengths.
-    if (
-      consent.binding.length !== expected.length ||
-      !timingSafeEqual(encoder.encode(consent.binding), encoder.encode(expected))
-    ) {
+    if (!matchesBinding(consent.binding, expected)) {
       return jsonResponse({ error: 'client_denied' }, 404);
     }
     const sessionHash = await sha256(cookie);
@@ -940,4 +932,15 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       retryable ? { 'Retry-After': '2' } : {}
     );
   }
+}
+
+/** Constant-time string comparison by UTF-8 byte length so malformed non-ASCII never throws. */
+function matchesBinding(actual: string, expected: string): boolean {
+  const encoder = new TextEncoder();
+  const actualBytes = encoder.encode(actual);
+  const expectedBytes = encoder.encode(expected);
+  return (
+    actualBytes.byteLength === expectedBytes.byteLength &&
+    timingSafeEqual(actualBytes, expectedBytes)
+  );
 }

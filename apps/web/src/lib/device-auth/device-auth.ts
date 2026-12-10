@@ -66,11 +66,7 @@ export async function getDeviceAuthPendingLink(
 /** The live pending link an already-loaded request row carries, without a second request read. */
 export async function getDeviceAuthPendingLinkForRequest(
   request:
-    | {
-        status: string;
-        expires_at: string;
-        pending_link_secret_hash: string | null;
-      }
+    | Pick<DeviceAuthRequest, 'status' | 'expires_at' | 'pending_link_secret_hash'>
     | null
     | undefined
 ): Promise<DeviceAuthPendingLink | null> {

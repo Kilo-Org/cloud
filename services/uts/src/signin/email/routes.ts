@@ -1,7 +1,9 @@
 import {
+  UTS_AUTHORIZE_PATH,
   UTS_EMAIL_CODE_PATH,
   UTS_EMAIL_LINK_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_SIGNIN_CHOICE_PARAM,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
@@ -367,14 +369,15 @@ export async function handleEmailRequest(
       console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
       return upstreamFailurePage(sent === 'retryable', returnTo);
     }
+    const plainReturn = plainReturnPath(returnTo);
     const response = codeEntryPage(
       email,
       stored.withCode,
       clientReturnOrigin(returnTo, environment),
       null,
       200,
-      plainReturnPath(returnTo),
-      plainReturnPath(returnTo)
+      changeMethodHref(plainReturn),
+      plainReturn
     );
     // Ties the email to this browser: its link signs in here without the other-browser warning.
     response.headers.append(
@@ -402,14 +405,15 @@ export async function handleEmailRequest(
       // A malformed code keeps the user on this screen to fix it, not back at a fresh sign-in:
       // the form's validated return path keeps its client origin and its way back.
       const returnTo = returnPathOf(form.get('return_to'));
+      const plainReturn = plainReturnPath(returnTo);
       return codeEntryPage(
         email,
         true,
         clientReturnOrigin(returnTo, environment),
         'Enter the six-digit code from the email.',
         400,
-        plainReturnPath(returnTo),
-        plainReturnPath(returnTo)
+        changeMethodHref(plainReturn),
+        plainReturn
       );
     }
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
@@ -457,6 +461,13 @@ export async function handleEmailRequest(
       return refusalPage('link_required', plainReturnPath(result.returnTo));
     await logSignInOutcome(request, 'email_code', null, result.outcome, methods.clientGeoHashKey);
     if (result.outcome === 'invalid_code') {
+      // Use only the submitting form's own validated return path on a wrong guess so a bad code
+      // can never leak another browser's stored OAuth authorization URL or state.
+      const rawFormReturn = form.get('return_to');
+      const formReturn =
+        rawFormReturn === null || rawFormReturn === ''
+          ? null
+          : plainReturnPath(returnPathOf(rawFormReturn));
       const message =
         result.entriesLeft > 0
           ? `That code is not right. ${result.entriesLeft} tries left.`
@@ -464,20 +475,17 @@ export async function handleEmailRequest(
       return codeEntryPage(
         email,
         result.entriesLeft > 0,
-        clientReturnOrigin(
-          result.returnTo === null ? null : plainReturnPath(result.returnTo),
-          environment
-        ),
+        clientReturnOrigin(formReturn, environment),
         message,
         400,
         result.entriesLeft > 0
-          ? result.returnTo === null
+          ? formReturn === null
             ? null
-            : plainReturnPath(result.returnTo)
-          : result.returnTo === null
+            : changeMethodHref(formReturn)
+          : formReturn === null
             ? appSignInHref(environment)
-            : plainReturnPath(result.returnTo),
-        result.returnTo === null ? null : plainReturnPath(result.returnTo)
+            : changeMethodHref(formReturn),
+        formReturn
       );
     }
     if (result.outcome === 'codes_stopped')
@@ -700,4 +708,12 @@ async function completeRedeemedEmail(
       plainReturnPath(proof.returnTo)
     );
   }
+}
+
+/** For an `/authorize` return path, keep `choose_method=1` on the change-method Back link only. */
+function changeMethodHref(returnPath: string): string {
+  if (!returnPath.startsWith(`${UTS_AUTHORIZE_PATH}?`)) return returnPath;
+  const parsed = new URL(returnPath, 'https://issuer.invalid');
+  parsed.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
+  return `${parsed.pathname}${parsed.search}`;
 }

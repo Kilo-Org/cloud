@@ -23,11 +23,11 @@ import type { DeviceAuthPendingLink } from '@/lib/device-auth/device-auth';
 import { getProviderById } from '@/lib/auth/provider-metadata';
 import {
   SignInMethodCodeDialog,
+  SignInMethodCodeStepError,
   type SignInMethodChallenge,
 } from '@/components/profile/SignInMethodCodeDialog';
 import {
   SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
-  SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
   SignInMethodChangeRefusedError,
   isSignInMethodChangeRefusalCode,
 } from '@/lib/auth/sign-in-method-change-codes';
@@ -224,10 +224,9 @@ export function DeviceAuthClient({
     try {
       result = await postApproval({ code: emailedCode, challengeId }, true);
     } catch {
-      // Keep the dialog open with the still-valid emailed code for a retry: a
-      // transport failure maps to the in-dialog send-failed step error, which the
-      // dialog shows without closing or clearing the entered code.
-      throw new SignInMethodChangeRefusedError(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.codeSendFailed);
+      // Keep the dialog open with the still-valid emailed code and a transport message
+      // so the user can retry Confirm without requesting another email.
+      throw new SignInMethodCodeStepError(DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE);
     }
     // A code refusal goes back to the dialog, which shows it there.
     const refusalCode = result.ok ? undefined : result.refusal.code;

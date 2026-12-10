@@ -276,7 +276,7 @@ const SCRIPT = `'use strict';
     account_managed_by_web:
       'This account is managed in your Kilo account settings, so a passkey cannot be added here.',
     gate_required: 'Passkey enrollment must be started from your account settings.',
-    wrong_account: 'This passkey belongs to another account. Sign in as that account and try again.',
+    wrong_account: 'This approval was started by another account.',
     no_passkey: 'This account has no passkey. Sign in another way.',
     no_session: 'Your sign-in ended. Start again.',
     unknown_challenge: 'That passkey check expired. Try again.',
@@ -841,12 +841,16 @@ const SCRIPT = `'use strict';
   const dropLinkCode =
     document.getElementById('device-code-form')?.dataset.dropLinkCode === '1';
   // A fragment with \`user_code\` leaves the address bar and the history entry once its code is kept.
+  const LINK_DROP_NOTICE =
+    'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.';
+  // A fragment with \`user_code\` leaves the address bar and the history entry once its code is kept.
   const takeDeviceFragment = () => {
     const code = new URLSearchParams(window.location.hash.slice(1)).get('user_code');
     if (code === null) return false;
     if (dropLinkCode) {
       keepDeviceCode(null);
       window.history.replaceState(null, '', DEVICE + window.location.search);
+      status(LINK_DROP_NOTICE);
       return false;
     }
     keepDeviceCode(code);
@@ -854,7 +858,11 @@ const SCRIPT = `'use strict';
     return true;
   };
   if (window.location.pathname === DEVICE) {
-    if (dropLinkCode) keepDeviceCode(null);
+    if (dropLinkCode) {
+      const hadKept = deviceCode() !== null;
+      keepDeviceCode(null);
+      if (hadKept) status(LINK_DROP_NOTICE);
+    }
     takeDeviceFragment();
     const handoff = document.getElementById('device-code-handoff');
     if (handoff) {

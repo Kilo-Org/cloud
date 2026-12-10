@@ -1439,8 +1439,8 @@ export function consentPage(view: ConsentView): Response {
   const bothActions = view.stepUpBlocked === true && view.signInAgainHref !== undefined;
   const stepUpBlocked = bothActions && initialNeedsStepUp;
   const notices = {
-    ask: stepUpBlocked
-      ? `<p id="consent-step-up-notice" class="notice" role="status">You signed in more than 10 minutes ago, and this account has no passkey. Sign in again to allow this app.</p>\n`
+    ask: bothActions
+      ? `<p id="consent-step-up-notice" class="notice" role="status"${initialNeedsStepUp ? '' : ' hidden'}>You signed in more than 10 minutes ago, and this account has no passkey. Sign in again to allow this app.</p>\n`
       : requiresStepUp
         ? `<p id="consent-step-up-notice" class="notice" role="status"${initialNeedsStepUp ? ' data-passkey' : ' hidden'}>You signed in more than 10 minutes ago. Confirm with your passkey to allow this app.</p>\n`
         : '',

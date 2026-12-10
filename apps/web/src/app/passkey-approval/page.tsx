@@ -259,13 +259,12 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
   // SSO required) lands here with its error param: the freshly evaluated state renders
   // its real recovery action for the matching status, so none of them may stop at
   // this generic dead end.
-  const recoverableError =
-    (errorParam === 'stale' || errorParam === 'sso_required') &&
-    (state.status === 'stale' || state.status === 'sso_required');
-  const recoverableAccountError =
-    (errorParam === 'wrong_account' && state.status === 'wrong_account') ||
-    (errorParam === 'sign_in' && state.status === 'sign_in');
-  if (errorHeading && state.status !== 'ready' && !recoverableError && !recoverableAccountError) {
+  const recoverableState =
+    state.status === 'stale' ||
+    state.status === 'sso_required' ||
+    state.status === 'wrong_account' ||
+    state.status === 'sign_in';
+  if (errorHeading && state.status !== 'ready' && !recoverableState) {
     return (
       <Frame>
         <Heading>{errorHeading}</Heading>

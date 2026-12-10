@@ -218,7 +218,7 @@ describe('SignInPage', () => {
     expect(html).toContain(
       'Signed out of this browser. Sign-out on other browsers was not confirmed.'
     );
-    expect(html).toContain('>Try again<');
+    expect(html).toContain('>Continue to Kilo<');
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 

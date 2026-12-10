@@ -238,12 +238,6 @@ export async function POST(request: Request) {
         }
         return revokedBrowserSessionResponse(cookie);
       }
-      if (localOnly) {
-        // No live session names the expected account, so this browser's cookies are not
-        // proved to be that account's: refuse without touching them.
-        attempt.failureReason = 'session_changed';
-        return NextResponse.json({ error: 'session_changed' }, { status: 409 });
-      }
       // No live session existed to revoke; answer `revoked: false` so callers distinguish an empty
       // revocation from a confirmed global sign-out.
       attempt.failureReason = 'no_session';

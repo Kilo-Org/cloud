@@ -165,6 +165,8 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'cloudflare-session-ingest',
       'cloudflare-git-token-service',
       'cloudflare-session-sync',
+      'sts',
+      'uts-feed',
       'container-usage-meter',
       'notifications',
     ],

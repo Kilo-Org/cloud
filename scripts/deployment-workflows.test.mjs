@@ -4501,10 +4501,18 @@ function stsBlocks(config) {
 /**
  * The STS deployment a block binds: the top level of `wrangler.jsonc` is the production `sts`, a
  * named environment block is `sts-<env>`, and another config file (`wrangler.dev.jsonc` and the
- * other variants) runs against the local `sts-local`, as worker-configs.ts models it.
+ * other variants) runs against the local `sts-local`. Cloud Agent also uses its named dev block
+ * for the local issuer, as worker-configs.ts models it.
  */
-function expectedStsTarget(file, env) {
-  if (env !== null) return `sts-${env}`;
+function expectedStsTarget(file, path, block) {
+  if (
+    path === 'services/cloud-agent-next/wrangler.jsonc' &&
+    block.env === 'dev' &&
+    block.raw.vars?.STS_ISSUER === 'http://localhost:8825'
+  ) {
+    return 'sts-local';
+  }
+  if (block.env !== null) return `sts-${block.env}`;
   return file === 'wrangler.jsonc' ? 'sts' : 'sts-local';
 }
 
@@ -4569,7 +4577,7 @@ test('every STS SecretsBroker binding names a caller its own service directory o
           !block.preview,
           `${where} binds ${binding.service} in a preview block; a preview runs unreviewed code and binds no STS`
         );
-        const expected = expectedStsTarget(file, block.env);
+        const expected = expectedStsTarget(file, path, block);
         assert.ok(STS_TARGETS.has(expected), `${where} has no STS deployment for ${block.where}`);
         assert.equal(binding.service, expected, `${where} must bind ${expected}`);
         assert.equal(

@@ -368,6 +368,7 @@ export const createSessionForCloudAgentSchema = z.object({
   sessionId: sessionIdSchema,
   kiloUserId: z.string().min(1),
   cloudAgentSessionId: persistedCloudAgentSessionIdSchema,
+  preferWorkspaceAnchor: z.boolean().optional(),
   cloudAgentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   cloudAgentWorktreeLocation: cloudAgentWorktreeLocationSchema.optional(),
   /**
@@ -441,7 +442,11 @@ export type SessionCloneAcknowledgement = {
  * still returns `undefined`) as service-unavailable.
  */
 export type CreateSessionForCloudAgentResult =
-  | { status: 'ready'; clone: SessionCloneAcknowledgement }
+  | {
+      status: 'ready';
+      clone: SessionCloneAcknowledgement;
+      cloudAgentSessionId?: string;
+    }
   | { status: 'in_progress' }
   | { status: 'rejected'; code: SessionCloneRejectionCode };
 
@@ -867,6 +872,7 @@ export type CloudAgentWorkspaceSummary = {
   created: number;
   updated: number;
   lastActivity: number;
+  sandboxV1?: true;
   sessions: CloudAgentRootSessionSummary[];
   nextSessionCursor: string | null;
 };

@@ -721,6 +721,13 @@ export type Env = {
   /** Comma-separated user or org IDs allowed to pick a sandbox destination. `*` includes personal. */
   SANDBOX_SELECTION_IDS?: string;
   /**
+   * Comma-separated user or org ids (or `*`) that may use the `/v1` Sandbox API and its compute.
+   * Empty or absent keeps the API off. A plain Worker secret, never a dashboard variable.
+   */
+  SANDBOX_V1_ENABLED_IDS?: string;
+  /** Comma-separated ids (or `*`) allowed managed containers compute without a paid record. */
+  SANDBOX_V1_MANAGED_COMPUTE_IDS?: string;
+  /**
    * Wrapper-side tool/server memory cgroup partition configuration. See
    * MEMORY_CGROUPS_PLAN.md (W4).
    */

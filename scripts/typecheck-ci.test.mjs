@@ -1626,6 +1626,7 @@ const cloudAgentNextInstall = [
   "--filter 'notifications...'",
   "--filter 'cloudflare-git-token-service...'",
   "--filter 'web...'",
+  "--filter 'cloudflare-session-ingest...'",
   '--filter kilocode-monorepo',
 ].join(' ');
 

@@ -275,6 +275,7 @@ export type RecordCheckResult =
         | 'invalid_record'
         | 'revoked_session'
         | 'revoked_key'
+        | 'revoked_pat'
         | 'account_blocked';
     }
   | { ok: false; status: 503; reason: 'revocation_unavailable'; retryAfterSeconds?: number };
@@ -317,6 +318,11 @@ export type Verifier<RequireAddress extends boolean = true> = {
   checkUtsTokenRecord(
     record: UtsTokenRecord,
     ctx: BrowserSessionCheckContext
+  ): Promise<RecordCheckResult>;
+  /** Checks a previously authenticated PAT identifier without its bearer secret. */
+  checkUtsPatRecord(
+    record: { sub: string; patId: string },
+    ctx: { waitUntil: WaitUntil; feed?: 'refresh' }
   ): Promise<RecordCheckResult>;
 };
 
@@ -1018,6 +1024,26 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       const parsed = BrowserSessionRecordSchema.safeParse(record);
       if (!parsed.success) return refused('invalid_session_record');
       return await checkRecord(issuer, parsed.data, null, ctx);
+    },
+    async checkUtsPatRecord(record, ctx) {
+      const issuer = recordIssuer();
+      const scope = newCallScope();
+      try {
+        const read = await recordFeed(issuer, scope, ctx.feed === 'refresh');
+        if (read.status === 'unavailable') {
+          return {
+            ok: false,
+            status: 503,
+            reason: 'revocation_unavailable',
+            retryAfterSeconds: read.retryAfterSeconds,
+          };
+        }
+        if (read.list.revokedPatIds.has(record.patId)) return refused('revoked_pat');
+        if (read.list.blockedAccounts.has(record.sub)) return refused('account_blocked');
+        return { ok: true };
+      } finally {
+        handOff(scope, ctx.waitUntil);
+      }
     },
     async checkUtsTokenRecord(record, ctx) {
       const issuer = recordIssuer();

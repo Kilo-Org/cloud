@@ -11,6 +11,7 @@ import {
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
+  STS_UTS_SIGNUP_JA4_WRITE,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -49,6 +50,7 @@ const WEB_STAGING_UTS_SCOPES = [
   'uts:subjects.revoke',
   'uts:device-sessions.end',
   'uts:api-credentials.revoke',
+  STS_UTS_SIGNUP_JA4_WRITE.scope,
 ];
 const WEB_STAGING_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -300,6 +302,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:device-sessions.end',
   'uts:api-credentials.revoke',
   'uts:discord-stream.issue',
+  STS_UTS_SIGNUP_JA4_WRITE.scope,
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -2181,6 +2184,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:workflow-grant.migrate-git-forge': 'UTS',
     'uts:keys.revoke-kid': 'UTS',
     'uts:recovery.clear': 'UTS credential-recovery clear',
+    [STS_UTS_SIGNUP_JA4_WRITE.scope]: 'UTS Web sign-up JA4 registration',
     'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
     'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
@@ -2462,6 +2466,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:device-sessions.end',
       'uts:api-credentials.revoke',
       'uts:discord-stream.issue',
+      STS_UTS_SIGNUP_JA4_WRITE.scope,
     ]);
   });
 
@@ -2498,13 +2503,24 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants the copy and lifecycle scopes, but no other UTS scopes, in custom staging', () => {
+  it('grants only the declared UTS scopes in custom staging', () => {
     const staging = policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b');
     expect(staging?.audiences).toContain('uts');
     expect(staging?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(
       WEB_STAGING_UTS_SCOPES
     );
     expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
+  });
+
+  it('grants Web sign-up JA4 only in custom staging and production, not in previews', () => {
+    const { audience, scope } = STS_UTS_SIGNUP_JA4_WRITE;
+    expect(STS_SCOPE_REGISTRY[audience].scopes).toContain(scope);
+    expect(
+      policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b')?.scopes
+    ).toContain(scope);
+    expect(policyIndex.get('production', 'web')?.scopes).toContain(scope);
+    expect(policyIndex.get('staging', 'web', 'preview')?.scopes ?? []).not.toContain(scope);
+    expect(policyIndex.get('production', 'web', 'preview')?.scopes ?? []).not.toContain(scope);
   });
 });
 

@@ -42,6 +42,7 @@ const ALLOWANCES = {
   sso_connection_confirm: 60,
   passkey: 60,
   passkey_autofill: 30,
+  signup_ja4_bind: 20,
   signup_create: 30,
   client_metadata: 2,
   token_revoke: 60,
@@ -65,6 +66,7 @@ export type AnonymousWrite =
   | 'sso_connection_lookup'
   | 'sso_connection_confirm'
   | 'email_sign_in_start'
+  | 'signup_ja4_bind'
   | 'signup_create'
   | 'client_metadata_fetch'
   | 'token_revoke'
@@ -81,6 +83,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   sso_connection_lookup: 'sso_connection_lookup',
   sso_connection_confirm: 'sso_connection_confirm',
   email_sign_in_start: 'shared',
+  signup_ja4_bind: 'signup_ja4_bind',
   signup_create: 'signup_create',
   client_metadata_fetch: 'client_metadata',
   token_revoke: 'token_revoke',

@@ -892,6 +892,15 @@ export const STS_UTS_RECOVERY_CLEAR = {
   audience: 'uts',
   scope: 'uts:recovery.clear',
 } as const;
+/**
+ * The web app registers the browser's Vercel JA4 fingerprint for one `kilo-web` authorization
+ * transaction (`POST /internal/signup-ja4`, `UTS_SIGNUP_JA4_SCOPE`) before redirecting to UTS.
+ * Only the exact production and custom staging `web` deployments hold this grant.
+ */
+export const STS_UTS_SIGNUP_JA4_WRITE = {
+  audience: 'uts',
+  scope: 'uts:signup-ja4.write',
+} as const;
 
 /** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
 export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
@@ -1071,6 +1080,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_UTS_PAT_LOOKUP,
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
+  STS_UTS_SIGNUP_JA4_WRITE,
   STS_SECURE_PROXY_FORWARD,
   STS_BYOK_KMS_CREATE,
   STS_BYOK_KMS_DECRYPT,

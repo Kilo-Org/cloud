@@ -19,6 +19,7 @@ import {
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 
 /**
  * The WorkOS IdP-initiated sign-in (the application's Initiate Login URI): an employee clicks the
@@ -174,6 +175,8 @@ export async function GET(request: NextRequest): Promise<Response> {
       // The callback consumes this continuation and publishes the browser session under it.
       await storeBrowserContinuation(startState, selected.authority, { kind: 'uts_start' }, 600);
     }
+    // The final handoff to UTS only: register this request's JA4, fail-open, location unchanged.
+    await registerSignupJa4(request, started.location, setup);
     return browserSessionResponse({
       status: 303,
       location: started.location,

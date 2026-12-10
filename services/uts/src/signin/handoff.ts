@@ -18,7 +18,7 @@ import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from './cli-org-continuation';
-import { beginConnectionFlow, returnPathOf, signInChoices } from './flows';
+import { beginConnectionFlow, cookieHeaderBinder, returnPathOf, signInChoices } from './flows';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
 import {
@@ -34,6 +34,7 @@ import type { SsoConfig } from './providers/config';
 import type { SsoConnectionCard } from './providers/flow-store';
 import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
+import { bindSignupJa4Cookie } from './signup/ja4';
 import type { BrowserSession } from './store';
 
 /** The browser session the request's cookie names, or null. */
@@ -309,6 +310,32 @@ async function cliOrgHandoff(
   }
 }
 
+async function signInInteraction(
+  request: Request,
+  pending: PendingAuthorization,
+  deps: SignInDeps,
+  returnTo: string,
+  response: Response
+): Promise<HandoffResult> {
+  const store = deps.methods.signupJa4;
+  if (
+    request.method === 'GET' &&
+    pending.client.kind === 'confidential_web' &&
+    store !== undefined &&
+    anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'signup_ja4_bind') === null
+  ) {
+    const cookies = request.headers.get('Cookie');
+    const cookie = await bindSignupJa4Cookie(
+      store,
+      deps.config,
+      returnTo,
+      cookies === null ? undefined : name => cookieHeaderBinder(cookies, name)
+    );
+    if (cookie !== undefined) response.headers.append('Set-Cookie', cookie);
+  }
+  return { status: 'interaction', response };
+}
+
 /**
  * The authorization hand-off of the sign-in pages. Without a session the user sees the sign-in
  * page at the authorization URL, which reloads it once the user signed in. A first-party client is
@@ -499,7 +526,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         if (returnTo !== requested)
           return tooLongSignInRequest(appSignInHref(deps.config.environment));
         const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
-        if (response !== null) return { status: 'interaction', response };
+        if (response !== null) return signInInteraction(request, pending, deps, returnTo, response);
       }
       // The ordinary page's own return target is this request without the connection hint, the
       // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
@@ -525,7 +552,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         signUpMode ? 'signup' : undefined,
         hintedReturnTo
       );
-      return { status: 'interaction', response: signInPage(choices) };
+      return signInInteraction(request, pending, deps, returnTo, signInPage(choices));
     }
     if (pending.client.kind === 'third_party') {
       return consent === null ? { status: 'denied' } : await consent(request, pending, session);

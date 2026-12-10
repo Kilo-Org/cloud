@@ -47,6 +47,7 @@ import {
   UTS_INTROSPECT_PATH,
   UTS_REVOKE_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
+  UTS_SIGNUP_JA4_PATH,
   UTS_TICKETS_PATH,
   UTS_TOKEN_PATH,
   resourceOriginOf,
@@ -160,6 +161,8 @@ import { prefersHtml } from './http-negotiation';
 import { appOriginOf, escapeHtml, page } from './signin/pages';
 import { signInScript } from './signin/script';
 import { SIGNIN_STYLE_PATH, signInStyle } from './signin/style';
+import { signupJa4Access } from './signin/signup/ja4';
+import { handleSignupJa4Registration } from './signin/signup/ja4-route';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -545,6 +548,15 @@ export async function handleRequest(
     scopes: utsScopeEntry,
     ...deployedStsCallers(config, ctx),
   };
+  if (pathname === UTS_SIGNUP_JA4_PATH) {
+    const binding = identityStoreBinding(env);
+    return await handleSignupJa4Registration(
+      request,
+      config,
+      mint.serviceTokens,
+      binding.kind === 'ready' ? signupJa4Access(binding.connectionString, ctx).register : null
+    );
+  }
   if (pathname === MANAGER_JWKS_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });

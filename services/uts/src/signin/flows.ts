@@ -60,6 +60,7 @@ import type {
 import { type LastMethod, lastMethodCookie, lastMethodOf } from './last-method';
 import { sessionCookie, sessionCookieValue } from './session';
 import { signUpCookie } from './signup/cookie';
+import { type SignupJa4BrowserAccess, signupJa4ForProof } from './signup/ja4';
 
 /**
  * The provider, SSO and email sign-in of one environment: its configuration, its statements and
@@ -79,6 +80,7 @@ export type SignInMethods = {
   ssoStartAvailable?: (domain: string) => Promise<boolean>;
   /** The Web create a new account's card calls; absent where the Web API is unreachable. */
   create?: SignInCreator;
+  signupJa4?: SignupJa4BrowserAccess;
   /** The create card's Turnstile check; absent where the mail settings are off. */
   turnstile?: TurnstileCheck;
   /**
@@ -291,6 +293,18 @@ export function clearedFlowCookie(name: string): string {
 /** The binder the request carries for this flow, or null. A repeated cookie is refused. */
 export function flowBinder(request: Request, name: string, allowCliOrgSso = false): string | null {
   return cookieHeaderBinder(request.headers.get('Cookie') ?? '', name, allowCliOrgSso);
+}
+
+export async function provedSignupJa4(
+  request: Request,
+  methods: SignInMethods,
+  returnTo: string
+): Promise<string | undefined> {
+  const cookies = request.headers.get('Cookie');
+  if (cookies === null) return undefined;
+  return signupJa4ForProof(methods.signupJa4, methods.config, returnTo, name =>
+    cookieHeaderBinder(cookies, name)
+  );
 }
 
 /**
@@ -1186,6 +1200,7 @@ export async function finishFlow(
             profile.clientId.length > 0 &&
             methods.turnstile !== undefined
           ) {
+            const vercelJa4 = await provedSignupJa4(request, methods, storedReturnTo);
             const pending = await methods.store(store =>
               store.beginSignUp({
                 environment: methods.config.environment,
@@ -1201,6 +1216,7 @@ export async function finishFlow(
                 hostedDomain: provider === 'google' ? (profile.hostedDomain ?? null) : null,
                 name: profile.name ?? null,
                 imageUrl: profile.imageUrl ?? null,
+                ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
               })
             );
             return withCleared(signUpRedirect(pending));

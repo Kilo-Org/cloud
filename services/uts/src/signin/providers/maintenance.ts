@@ -9,6 +9,7 @@ import {
   networkEmailStartAttestations,
   signInFlows,
   signInPendingSignups,
+  signInSignupJa4,
 } from '../../db/schema';
 
 export async function maintainProviderSignInRows(tx: UtsDb) {
@@ -90,6 +91,16 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
     .where(
       inArray(s.id, tx.select({ id: s.id }).from(s).where(lt(s.expiresAt, hourAgo)).limit(batch))
     );
+  const j = signInSignupJa4;
+  const now = sql<string>`now()`;
+  const signupJa4 = await tx
+    .delete(j)
+    .where(
+      inArray(
+        j.txHash,
+        tx.select({ hash: j.txHash }).from(j).where(lte(j.expiresAt, now)).limit(batch)
+      )
+    );
   const a = networkEmailStartAttestations;
   const attestations = await tx
     .delete(a)
@@ -119,5 +130,6 @@ export async function maintainProviderSignInRows(tx: UtsDb) {
     { kind: 'network_email_start_attestations', deleted: attestations.rowCount ?? 0 },
     { kind: 'email_start_play_decode_budget', deleted: budget.rowCount ?? 0 },
     { kind: 'sign_in_pending_signups', deleted: pending.rowCount ?? 0 },
+    { kind: 'sign_in_signup_ja4', deleted: signupJa4.rowCount ?? 0 },
   ];
 }

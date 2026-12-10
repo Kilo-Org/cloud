@@ -241,7 +241,7 @@ function streamRequest(ticket: string): Request {
   );
 }
 
-function signTerminalTicket(overrides: Record<string, unknown> = {}): string {
+function signLegacyTerminalTicket(): string {
   return jwt.sign(
     {
       type: 'stream_ticket',
@@ -250,14 +250,16 @@ function signTerminalTicket(overrides: Record<string, unknown> = {}): string {
       cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
       ptyId: 'pty-1',
       nonce: 'nonce-1',
-      ...overrides,
     },
     secret,
     { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
   );
 }
 
-function terminalRequest(ticket: string, sessionId = 'session-1'): Request {
+function terminalRequest(
+  ticket: string,
+  sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+): Request {
   return new Request(
     `http://worker.test/terminal?cloudAgentSessionId=${encodeURIComponent(sessionId)}&ptyId=pty-1&ticket=${encodeURIComponent(ticket)}`,
     { headers: { Upgrade: 'websocket' } }
@@ -284,8 +286,10 @@ describe('server /stream ticket nonce consume', () => {
     expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
   });
 
-  it('refuses an otherwise live mobile grant when its subject was revoked after issuance', async () => {
+  it('refuses an otherwise live mobile grant when its subject or signing key was revoked', async () => {
     const fixture = await createUtsFixture();
+    const kid = 'uts-token-00-revoked-fixture-key';
+    await fixture.setRevokedKids([kid]);
     const env = { ...createEnv(), ENVIRONMENT: 'development', UTS_FEED: fixture.feed };
     const now = Math.floor(Date.now() / 1000);
     const ticket = signStreamTicket({
@@ -297,6 +301,30 @@ describe('server /stream ticket nonce consume', () => {
     expect((await fetchWorker(streamRequest(ticket), env)).status).toBe(401);
     expect(fixture.calls.bootstrap).toBeGreaterThan(0);
     expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+    const used = installNonceStore(env);
+    const fetch = vi.fn().mockResolvedValue(new Response('upgraded'));
+    env.SANDBOX_SESSION.get.mockReturnValue({ fetch });
+    const claims = {
+      utsGrantId: FIXTURE_SESSION,
+      utsGrantIssuedAt: now - 60,
+      utsGrantExpiresAt: now + 60,
+    };
+
+    const revoked = await fetchWorker(
+      streamRequest(signStreamTicket({ ...claims, utsGrantKid: kid })),
+      env
+    );
+    expect(revoked.status).toBe(401);
+    expect(used.size).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+
+    const activeKid = 'uts-token-00-live-fixture-key';
+    const live = await fetchWorker(
+      streamRequest(signStreamTicket({ ...claims, utsGrantKid: activeKid })),
+      env
+    );
+    expect(live.status).toBe(200);
+    expect(fetch.mock.calls[0]?.[0].headers.get('x-kilo-uts-kid')).toBe(activeKid);
   });
 
   it('preserves current organization authorization and one-use tickets for status subscriptions', async () => {
@@ -440,7 +468,7 @@ describe('server /stream ticket nonce consume', () => {
     const ticket = jwt.sign(
       {
         type: 'stream_ticket',
-        purpose: 'terminal',
+        purpose: 'stream',
         userId: 'user-1',
         cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
         nonce: 'nonce-1',
@@ -474,74 +502,18 @@ describe('server /stream ticket nonce consume', () => {
   });
 });
 
-describe('server /terminal ticket nonce consume', () => {
-  it('consumes a control-plane terminal nonce exactly once before forwarding the browser upgrade', async () => {
-    const sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+describe('server /terminal ticket rejection', () => {
+  it('refuses a formerly valid HS256 terminal ticket before consuming a nonce or forwarding', async () => {
     const env = createEnv();
-    const consumedNonces = installNonceStore(env);
-    const sessionFetch = vi.fn().mockResolvedValue(new Response('bridged', { status: 200 }));
-    env.SANDBOX_SESSION.idFromName.mockReturnValue('sandbox-session-do-id');
-    env.SANDBOX_SESSION.get.mockReturnValue({
-      fetch: sessionFetch,
-      isRuntimeAuthorizationRecoveryInProgress: vi.fn().mockResolvedValue(false),
-    });
-    const ticket = signTerminalTicket({ cloudAgentSessionId: sessionId });
-
-    const first = await fetchWorker(terminalRequest(ticket, sessionId), env);
-
-    expect(first.status).toBe(200);
-    expect(consumedNonces).toEqual(new Set(['nonce-1']));
-    expect(env.SANDBOX_SESSION.idFromName).toHaveBeenCalledWith(`user-1:${sessionId}`);
-    expect(sessionFetch).toHaveBeenCalledOnce();
-    const forwarded = sessionFetch.mock.calls[0]?.[0] as Request;
-    expect(new URL(forwarded.url).search).toBe('?ptyId=pty-1');
-
-    const replay = await fetchWorker(terminalRequest(ticket, sessionId), env);
-
-    expect(replay.status).toBe(401);
-    await expect(replay.text()).resolves.toBe('Ticket nonce already used');
-    expect(consumedNonces).toEqual(new Set(['nonce-1']));
-    expect(sessionFetch).toHaveBeenCalledOnce();
-  });
-
-  it('does not consume a control-plane terminal nonce when current session access is denied', async () => {
-    const sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const env = createEnv();
-    const consumedNonces = installNonceStore(env);
-    const sessionFetch = vi.fn().mockResolvedValue(new Response('bridged', { status: 200 }));
-    env.SANDBOX_SESSION.idFromName.mockReturnValue('sandbox-session-do-id');
-    env.SANDBOX_SESSION.get.mockReturnValue({
-      fetch: sessionFetch,
-      isRuntimeAuthorizationRecoveryInProgress: vi.fn().mockResolvedValue(false),
-    });
-    requireCurrentSessionAccessMock.mockRejectedValueOnce(
-      Object.assign(new Error('Session access denied'), { code: 'FORBIDDEN' })
-    );
-    const ticket = signTerminalTicket({ cloudAgentSessionId: sessionId });
-
-    const denied = await fetchWorker(terminalRequest(ticket, sessionId), env);
-
-    expect(denied.status).toBe(403);
-    expect(consumedNonces.size).toBe(0);
-    expect(env.STREAM_TICKET_NONCE_DO.idFromName).not.toHaveBeenCalled();
-    expect(sessionFetch).not.toHaveBeenCalled();
-
-    const authorized = await fetchWorker(terminalRequest(ticket, sessionId), env);
-
-    expect(authorized.status).toBe(200);
-    expect(consumedNonces).toEqual(new Set(['nonce-1']));
-    expect(sessionFetch).toHaveBeenCalledOnce();
+    const response = await fetchWorker(terminalRequest(signLegacyTerminalTicket()), env);
+    expect(response.status).toBe(401);
+    expect(env.STREAM_TICKET_NONCE_DO.get).not.toHaveBeenCalled();
+    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
   });
 });
 
-describe.each([
-  { route: '/stream', request: () => streamRequest(signStreamTicket()) },
-  {
-    route: '/terminal',
-    request: () =>
-      terminalRequest(signTerminalTicket(), 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
-  },
-])('$route WebSocket handshake', ({ route, request }) => {
+describe('/stream WebSocket handshake', () => {
+  const request = () => streamRequest(signStreamTicket());
   it('returns 503 when nonce consumption is interrupted, without consuming again or forwarding', async () => {
     const env = createEnv();
     const consume = vi
@@ -596,13 +568,7 @@ describe.each([
     const error = new Error('Upgrade implementation failed');
     env.SANDBOX_SESSION.get.mockReturnValue({ fetch: vi.fn().mockRejectedValue(error) });
 
-    const result = fetchWorker(request(), env);
-
-    if (route === '/terminal') {
-      await expect(result).rejects.toBe(error);
-    } else {
-      expect((await result).status).toBe(500);
-    }
+    expect((await fetchWorker(request(), env)).status).toBe(500);
   });
 });
 

@@ -19,6 +19,8 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'activeSessions.getToken': true,
   'activeSessions.widgetCredential': true,
   'appShell.mintHandoff': true,
+  'cliSessions.share': true,
+  'cliSessionsV2.share': true,
   'dolthub.getInstallationCredentials': true,
   'gitlab.regenerateWebhookSecret': true,
   'kiloChat.getToken': true,

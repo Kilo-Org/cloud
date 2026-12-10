@@ -427,4 +427,36 @@ describe('V2 control-plane terminals projection', () => {
       utsRevocationCheckedAt: expect.any(Number),
     });
   });
+
+  it.each([
+    ['expired', 1008],
+    ['stale', 1013],
+  ] as const)('does not relay wrapper output to an %s terminal', async (state, code) => {
+    const now = Date.now();
+    const generation = {
+      ptyId: 'pty_1',
+      bridgeGeneration: BRIDGE_GENERATION,
+      wrapperInstanceId: CURRENT_WRAPPER,
+    };
+    const browser = socket(['terminal', 'terminal:browser:pty_1'], {
+      ...generation,
+      role: 'browser',
+      utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsSub: 'user_1',
+      utsIssuedAt: Math.floor(now / 1000) - 1800,
+      utsAuthorizedAt: now - 1800_000,
+      utsExpiresAt: Math.floor(now / 1000) + (state === 'expired' ? -1 : 60),
+      utsRevocationCheckedAt: now - (state === 'stale' ? 21 * 60_000 : 1000),
+    });
+    const wrapper = socket(['terminal', 'terminal:wrapper:pty_1'], {
+      ...generation,
+      role: 'wrapper',
+    });
+    const checkUtsRevoked = vi.fn(async () => 'live' as const);
+    const { terminals } = fixture({ sockets: [browser, wrapper], checkUtsRevoked });
+    await terminals.handleMessage(wrapper as unknown as WebSocket, 'must not relay');
+    expect(browser.send).not.toHaveBeenCalled();
+    expect(browser.close).toHaveBeenCalledWith(code, expect.any(String));
+    expect(checkUtsRevoked).not.toHaveBeenCalled();
+  });
 });

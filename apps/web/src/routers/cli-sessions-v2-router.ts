@@ -594,11 +594,28 @@ function sessionNotFound() {
   return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
 }
 
+type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0];
+
+async function assertCliSessionTenant(
+  ctx: CliSessionTenantContext,
+  organizationId: string | null
+): Promise<void> {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+  if (organizationId === null) return;
+  // A first-party UTS history grant without a signed organization is personal.
+  if (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+  await ensureOrganizationAccess(ctx, organizationId);
+}
+
+async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+  if (organizationId !== null) await ensureOrganizationAccess(ctx, organizationId);
+}
+
 /** Verify the user owns the session and still has access to its organization. */
-async function findSessionWithAccessCheck(
-  sessionId: string,
-  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' }
-) {
+async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
   const [session] = await db
     .select()
     .from(cli_sessions_v2)
@@ -607,24 +624,12 @@ async function findSessionWithAccessCheck(
     )
     .limit(1);
 
-  // A UTS bearer reads only the caller's personal sessions. An owned row that
-  // belongs to an organization is refused here, before any organization access
-  // check or upstream read, because the mobile history grant is personal.
-  if (session?.organization_id && ctx.userBearerFamily === 'uts') {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-  }
-
-  if (session?.organization_id) {
-    await ensureOrganizationAccess(ctx, session.organization_id);
-  }
+  if (session) await assertCliSessionTenant(ctx, session.organization_id);
 
   return session;
 }
 
-async function getSessionWithAccessCheck(
-  sessionId: string,
-  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' }
-) {
+async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
   const session = await findSessionWithAccessCheck(sessionId, ctx);
   if (!session) throw sessionNotFound();
   return session;
@@ -814,13 +819,17 @@ function addGitUrlConditions(whereConditions: SQL[], gitUrl: string | string[] |
 
 async function addOrganizationCondition(
   whereConditions: SQL[],
-  ctx: Parameters<typeof ensureOrganizationAccess>[0] & { userBearerFamily?: 'uts' },
+  ctx: CliSessionTenantContext,
   organizationId: string | null | undefined
 ): Promise<void> {
-  // A UTS bearer lists and searches only personal rows. The mobile history
-  // grant is personal, so an explicit organization is refused and an omitted
-  // one never widens to the organizations the user belongs to.
-  if (ctx.userBearerFamily === 'uts') {
+  const scopedOrganizationId =
+    organizationId === undefined ? ctx.signedOrganizationId : organizationId;
+  assertSignedOrganizationScope(ctx, scopedOrganizationId ?? undefined);
+  // Personal UTS history grants never list sessions in any organization.
+  if (
+    ctx.utsPersonalScopeOnly === true ||
+    (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined)
+  ) {
     if (organizationId !== undefined && organizationId !== null) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
@@ -828,7 +837,7 @@ async function addOrganizationCondition(
     return;
   }
 
-  if (organizationId === undefined) {
+  if (scopedOrganizationId === undefined) {
     // Staff included: a session in an organization the caller does not belong
     // to is listed only through an explicit `organizationId`, which the
     // organization access check admits.
@@ -836,13 +845,13 @@ async function addOrganizationCondition(
     return;
   }
 
-  if (organizationId === null) {
+  if (scopedOrganizationId === null) {
     whereConditions.push(isNull(cli_sessions_v2.organization_id));
     return;
   }
 
-  await ensureOrganizationAccess(ctx, organizationId);
-  whereConditions.push(eq(cli_sessions_v2.organization_id, organizationId));
+  await ensureOrganizationAccess(ctx, scopedOrganizationId);
+  whereConditions.push(eq(cli_sessions_v2.organization_id, scopedOrganizationId));
 }
 
 /**
@@ -962,6 +971,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(watchPrMutationSchema)
     .mutation(({ ctx, input }) => recheckWatchPr(ctx, input)),
   worktreeDetails: baseProcedure.input(WorktreeDetailsInputSchema).query(async ({ ctx, input }) => {
+    await assertWorktreeScope(ctx, input.organizationId);
     const worktrees: Record<string, WorktreeDetail> = {};
     if (input.worktreeIds.length === 0) {
       return { worktrees };
@@ -1121,9 +1131,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   }),
 
   worktreeParent: baseProcedure.input(WorktreeInputSchema).query(async ({ ctx, input }) => {
-    if (input.organizationId !== null) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-    }
+    await assertWorktreeScope(ctx, input.organizationId);
 
     const anchorSessionId = workspaceAnchorSessionId(input.worktreeId);
     const organizationCondition =
@@ -1227,7 +1235,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   }),
 
   listWorkspaces: baseProcedure.input(WorkspaceListInputSchema).query(async ({ ctx, input }) => {
-    if (input.organizationId !== null) await ensureOrganizationAccess(ctx, input.organizationId);
+    await assertWorktreeScope(ctx, input.organizationId);
     return listWorkspaceSummaries(
       { userId: ctx.user.id, organizationId: input.organizationId },
       input
@@ -1237,7 +1245,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   workspaceSummaries: baseProcedure
     .input(WorkspaceSummariesInputSchema)
     .query(async ({ ctx, input }) => {
-      if (input.organizationId !== null) await ensureOrganizationAccess(ctx, input.organizationId);
+      await assertWorktreeScope(ctx, input.organizationId);
       return readWorkspaceSummaries(
         { userId: ctx.user.id, organizationId: input.organizationId },
         input
@@ -1254,7 +1262,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       return result;
     })
     .query(async ({ ctx, input }) => {
-      if (input.organizationId !== null) await ensureOrganizationAccess(ctx, input.organizationId);
+      await assertWorktreeScope(ctx, input.organizationId);
       return readWorkspaceChatPage(
         { userId: ctx.user.id, organizationId: input.organizationId },
         input
@@ -1264,6 +1272,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   renameWorktree: baseProcedure
     .input(WorktreeInputSchema.extend({ name: z.string().trim().min(1).max(200) }))
     .mutation(async ({ ctx, input }) => {
+      await assertWorktreeScope(ctx, input.organizationId);
       const result = await db.transaction(async tx => {
         const membershipCondition = worktreeMembershipCondition(ctx.user.id, input.organizationId);
         const [session] = await tx
@@ -1345,6 +1354,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const { organizationId, worktreeId, onlyIfSoleSessionId } = input;
+      await assertWorktreeScope(ctx, organizationId);
       try {
         if (
           ctx.scopedUtsBrowserSession === true &&
@@ -1685,12 +1695,6 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
 
-      // A UTS bearer reads only the caller's personal sessions; an owned row that
-      // belongs to an organization is refused before any organization check.
-      if (session?.organization_id && ctx.userBearerFamily === 'uts') {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-      }
-
       if (!session) {
         throw new TRPCError(
           sessions.length > 0
@@ -1705,9 +1709,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      if (session.organization_id) {
-        await ensureOrganizationAccess(ctx, session.organization_id);
-      }
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
     }),
@@ -2031,12 +2033,6 @@ export const cliSessionsV2Router = createTRPCRouter({
         )
         .limit(1);
 
-      // The UTS grant is personal: refuse an owned organization row before any
-      // runtime-state read or organization check.
-      if (row?.session.organization_id && ctx.userBearerFamily === 'uts') {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-      }
-
       if (!row) {
         throw new TRPCError({
           code: 'NOT_FOUND',
@@ -2050,9 +2046,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // A `cli_sessions_v2` row with our `kilo_user_id` is not proof of current
       // access — for org-scoped sessions, a removed member must not receive
       // cached PR metadata via the stale session row.
-      if (session.organization_id) {
-        await ensureOrganizationAccess(ctx, session.organization_id);
-      }
+      await assertCliSessionTenant(ctx, session.organization_id);
 
       // 2. If session has cloud_agent_session_id, fetch runtime state from DO
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;

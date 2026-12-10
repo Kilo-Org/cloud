@@ -73,14 +73,14 @@ const INFISICAL_AUDIT_CURSOR = 'infisical-audit:cursor';
  */
 const MAX_AHEAD_RANGES = 64;
 
-/** The 720 h delete-proof window a rollout baseline must outlive before it is trusted. */
-export const ROLLOUT_BASELINE_WARMUP_MS = 720 * 60 * 60 * 1000;
+/** The 744 h delete-proof window a rollout baseline must outlive before it is trusted. */
+export const ROLLOUT_BASELINE_WARMUP_MS = 744 * 60 * 60 * 1000;
 
 /**
  * Per-stream Axiom ingestion watermark: contiguous `through`, plus ahead ranges.
  * `baselineSeq`/`baselineAt` record a one-time rollout seed for a pre-existing stream:
  * sequences at or below the baseline predate ack tracking, so they are trusted only
- * once the baseline is a full 720 h old (by then every pre-rollout batch has aged out
+ * once the baseline is a full 744 h old (by then every pre-rollout batch has aged out
  * of the delete-proof window and everything inside it carries an ack receipt).
  */
 type AxiomAckState = {
@@ -404,7 +404,7 @@ export class RegistryDO extends DurableObject<Env> {
             });
         const baselineSeq = ackState.baselineSeeded ? ackState.baselineSeq : holes.legacyFloor;
         const baselineAt = ackState.baselineSeeded ? ackState.baselineAt : 0;
-        // The baseline counts as covered only once it has aged out of the 720 h proof
+        // The baseline counts as covered only once it has aged out of the 744 h proof
         // window; until then only real receipts (which clear it on reaching it) count.
         const baselineWarming =
           baselineSeq > holes.legacyFloor &&

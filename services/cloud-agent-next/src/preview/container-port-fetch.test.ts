@@ -58,7 +58,13 @@ describe('fetchPreviewPort upstream', () => {
     const response = await fetchPreviewPort(
       container,
       5173,
-      request({ 'x-kilo-preview-port': '5173', 'x-kilo-preview-allocation': 'ref' }),
+      request({
+        'x-kilo-preview-port': '5173',
+        'x-kilo-preview-allocation': 'ref',
+        'x-kilo-preview-parent-sub': 'fixture-user',
+        'x-kilo-preview-parent-sid': '22222222-2222-4222-8222-222222222222',
+        'x-kilo-preview-parent-issued-at': '1700000000',
+      }),
       () => false
     );
     expect(response.status).toBe(201);
@@ -67,6 +73,9 @@ describe('fetchPreviewPort upstream', () => {
     expect(url).toBe('http://localhost:5173/page?q=1');
     expect(forwarded?.headers.get('x-kilo-preview-port')).toBeNull();
     expect(forwarded?.headers.get('x-kilo-preview-allocation')).toBeNull();
+    expect(forwarded?.headers.get('x-kilo-preview-parent-sub')).toBeNull();
+    expect(forwarded?.headers.get('x-kilo-preview-parent-sid')).toBeNull();
+    expect(forwarded?.headers.get('x-kilo-preview-parent-issued-at')).toBeNull();
     expect(forwarded?.headers.get('Host')).toBe('localhost:5173');
   });
 

@@ -107,7 +107,7 @@ type ConnectionCapabilities = {
 };
 
 /** The verified grant a UTS-minted relay ticket was redeemed for, rechecked on each control frame. */
-type LiveGrant = { sub: string; sid: string; issuedAt: number; expiresAt: number };
+type LiveGrant = { sub: string; sid: string; issuedAt: number; expiresAt: number; kid?: string };
 
 type WSAttachment =
   | {
@@ -722,6 +722,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       const sessionIssuedAt = url.searchParams.get('sessionIssuedAt');
       const sessionExpiresAt = url.searchParams.get('sessionExpiresAt');
       const sessionConfirmedAt = url.searchParams.get('sessionConfirmedAt');
+      const sessionKid = url.searchParams.get('sessionKid');
       const grant =
         sessionSub !== null &&
         sessionSid !== null &&
@@ -737,6 +738,7 @@ export class UserConnectionDO extends DurableObject<Env> {
               sid: sessionSid,
               issuedAt: Number(sessionIssuedAt),
               expiresAt: Number(sessionExpiresAt),
+              ...(sessionKid !== null && { kid: sessionKid }),
             }
           : undefined;
       const grantCheckBy = grant
@@ -3717,6 +3719,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       current.kiloUserId !== expected.sub ||
       current.grant?.sub !== expected.sub ||
       current.grant.sid !== expected.sid ||
+      current.grant.kid !== expected.kid ||
       current.grant.issuedAt !== expected.issuedAt ||
       current.grant.expiresAt !== expected.expiresAt
     )
@@ -3787,10 +3790,9 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     const backingOff = now < (current.grantRetryAt ?? 0);
     const requireFresh = now >= this.webGrantRefreshAt(current);
-    const { sub, sid, issuedAt } = grant;
     const result = await checkUtsSession(
       this.env,
-      { sub, sid, issuedAt },
+      grant,
       promise => this.ctx.waitUntil(promise),
       backingOff ? 'held-only' : requireFresh ? 'refresh' : undefined
     );

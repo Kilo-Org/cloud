@@ -178,6 +178,7 @@ async function postStreamTicketHandler(request: Request) {
                   utsGrantId: auth.utsGrant.sid,
                   utsGrantIssuedAt: auth.utsGrant.issuedAt,
                   utsGrantExpiresAt: auth.utsGrant.expiresAt,
+                  utsGrantKid: auth.utsGrant.kid,
                 }),
           })
         );

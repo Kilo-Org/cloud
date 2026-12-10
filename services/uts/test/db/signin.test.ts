@@ -2296,6 +2296,14 @@ describe('one-time tickets', () => {
       tickets.redeem(environment, hash, audience, 'terminal', null);
     expect(await redeem(sha256(ticket), 'kilo-chat')).toEqual({ outcome: 'unknown' });
     expect(await redeem(sha256(ticket), 'kilo-chat')).toEqual({ outcome: 'unknown' });
+    const grantExpiry = Math.floor(Date.now() / 1000) + 120;
+    await owner.query(
+      `UPDATE uts.refresh_grants
+       SET expires_at = to_timestamp($2::double precision + 60),
+           idle_expires_at = to_timestamp($2::double precision)
+       WHERE id = $1`,
+      [grant.grantId, grantExpiry]
+    );
     expect(await redeem(sha256(ticket), 'gateway')).toEqual({
       outcome: 'redeemed',
       accountId,
@@ -2304,6 +2312,7 @@ describe('one-time tickets', () => {
       orgId: null,
       grantId: grant.grantId,
       clientId: 'kilo-cli',
+      sourceExpiresAt: grantExpiry,
     });
     expect(await redeem(sha256(ticket), 'gateway')).toEqual({ outcome: 'unknown' });
     expect(await redeem(sha256(ticket), 'gateway')).toEqual({ outcome: 'unknown' });

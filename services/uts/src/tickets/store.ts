@@ -40,6 +40,7 @@ export type RedeemedTicket = {
   orgId: string | null;
   grantId: string;
   clientId: string;
+  sourceExpiresAt?: number;
 };
 
 export type RedeemTicketResult =

@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
+import { readPreviewParentMarkers } from '../preview/socket-auth.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -34,6 +35,12 @@ import {
   sendableCloseReason,
 } from '../shared/websocket-close.js';
 import type { Env } from '../types.js';
+import {
+  checkUtsSocketRevocation,
+  nextUtsSocketAlarm,
+  readUtsSocketLiveness,
+  revalidateUtsSocket,
+} from '../uts-socket-revocation.js';
 import {
   BROWSER_TAG,
   TUNNEL_TAG,
@@ -119,13 +126,11 @@ function sendQuietly(socket: WebSocket, data: string | Uint8Array): void {
 /**
  * The preview tunnel of one allocation, named `<sandboxId>:<allocationId>`.
  * The wrapper connects one binary WebSocket after the Worker admits it; each
- * browser request becomes a stream on that socket. The DO keeps no storage: an
- * HTTP stream lives in memory and keeps the DO awake, and a browser WebSocket
- * lives in its socket tags, so an idle HMR session can hibernate.
+ * browser request becomes a stream on that socket. HTTP streams live in
+ * memory; browser tags and attachments hold WebSocket state across hibernation.
  *
  * The wrapper is untrusted. A frame that breaks the protocol closes the
- * tunnel, and no tunnel byte reaches a control path: the only call out is the
- * demand to the Sandbox DO, which carries no tunnel data.
+ * tunnel, and no tunnel byte reaches a control path.
  */
 export class PreviewTunnel extends DurableObject<Env> {
   /** Integration tests shorten these. */
@@ -161,11 +166,11 @@ export class PreviewTunnel extends DurableObject<Env> {
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const tags = this.ctx.getTags(socket);
     if (tags.includes(TUNNEL_TAG)) {
-      this.onTunnelMessage(socket, message);
+      await this.onTunnelMessage(socket, message);
       return;
     }
     const id = browserStreamId(tags);
-    if (id !== null) this.onBrowserMessage(socket, id, message);
+    if (id !== null) await this.onBrowserMessage(socket, id, message);
   }
 
   async webSocketClose(socket: WebSocket, code: number, reason: string): Promise<void> {
@@ -177,20 +182,23 @@ export class PreviewTunnel extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    const now = Date.now();
-    for (const socket of this.ctx.getWebSockets(BROWSER_TAG)) {
-      this.expireBrowser(socket, now);
-    }
-    await this.armBrowserExpiry();
+    await Promise.all(
+      this.ctx.getWebSockets(BROWSER_TAG).map(socket => this.browserMayRelay(socket))
+    );
+    await this.armBrowserAlarm();
   }
 
-  private async armBrowserExpiry(): Promise<void> {
-    let next = Infinity;
-    for (const socket of this.ctx.getWebSockets(BROWSER_TAG)) {
+  private async armBrowserAlarm(): Promise<void> {
+    const browsers = this.ctx.getWebSockets(BROWSER_TAG);
+    let next = nextUtsSocketAlarm(browsers) ?? Infinity;
+    for (const socket of browsers) {
       if (socket.readyState !== WebSocket.OPEN || this.releasedBrowsers.has(socket)) continue;
       next = Math.min(next, readBrowserExpiry(socket) ?? Infinity);
     }
-    if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
+    if (Number.isFinite(next)) {
+      const existing = await this.ctx.storage.getAlarm();
+      if (existing === null || next < existing) await this.ctx.storage.setAlarm(next);
+    }
   }
 
   private expireBrowser(socket: WebSocket, now = Date.now()): boolean {
@@ -198,6 +206,23 @@ export class PreviewTunnel extends DurableObject<Env> {
     if (expiry === undefined || expiry > now) return false;
     this.onSocketClosed(socket, 1008, 'Preview session expired');
     return true;
+  }
+
+  private async browserMayRelay(socket: WebSocket): Promise<boolean> {
+    if (
+      socket.readyState !== WebSocket.OPEN ||
+      this.releasedBrowsers.has(socket) ||
+      this.expireBrowser(socket)
+    )
+      return false;
+    const state = readUtsSocketLiveness(socket);
+    if (state?.utsSid === undefined) return true;
+    return revalidateUtsSocket(
+      socket,
+      state,
+      record => checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record),
+      (code, reason) => this.onSocketClosed(socket, code, reason)
+    );
   }
 
   /** Socket tags and attachments are the only state that survives hibernation. */
@@ -304,6 +329,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   private async proxyWebSocket(request: Request, target: OpenTarget): Promise<Response> {
     const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
     const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+    const parent = readPreviewParentMarkers(request.headers);
     if (
       expiresAtMs !== undefined &&
       (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
@@ -333,7 +359,7 @@ export class PreviewTunnel extends DurableObject<Env> {
             release = null;
             closeAcceptedBrowser = (code = 1011, reason = 'Preview upgrade failed') =>
               this.onSocketClosed(socket, code, reason);
-            writeTunnelSeq(socket, tunnel.seq, expiresAtMs);
+            writeTunnelSeq(socket, tunnel.seq, expiresAtMs, parent);
             const headers = new Headers();
             if (protocol !== '') headers.set('Sec-WebSocket-Protocol', protocol);
             return new Response(null, { status: 101, webSocket: pair[0], headers });
@@ -347,21 +373,21 @@ export class PreviewTunnel extends DurableObject<Env> {
         closeAcceptedBrowser?.();
         return previewTunnelFailureResponse(result.failure);
       }
-      if (expiresAtMs !== undefined) {
-        if (expiresAtMs <= Date.now()) {
+      if (expiresAtMs !== undefined || parent !== null) {
+        if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
           closeAcceptedBrowser?.(1008, 'Preview session expired');
           return new Response('Preview session expired', { status: 401 });
         }
         try {
-          await this.armBrowserExpiry();
+          await this.armBrowserAlarm();
         } catch (error) {
           closeAcceptedBrowser?.();
           logger
             .withFields({ error: error instanceof Error ? error.name : typeof error })
-            .error('Failed to arm the preview browser expiry alarm');
+            .error('Failed to arm the preview browser liveness alarm');
           return previewTunnelFailureResponse('unavailable');
         }
-        if (expiresAtMs <= Date.now()) {
+        if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
           closeAcceptedBrowser?.(1008, 'Preview session expired');
           return new Response('Preview session expired', { status: 401 });
         }
@@ -434,7 +460,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     return tunnel !== null && readTunnelSeq(socket) === tunnel.seq ? tunnel : null;
   }
 
-  private onTunnelMessage(socket: WebSocket, message: string | ArrayBuffer): void {
+  private async onTunnelMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     // A replaced tunnel's streams already ended, so its late frames are dropped.
     const tunnel = this.currentTunnelOf(socket);
     if (tunnel === null) return;
@@ -451,13 +477,17 @@ export class PreviewTunnel extends DurableObject<Env> {
       return;
     }
     tunnel.framesReceived += 1;
-    const violation = this.dispatch(tunnel, decoded.frame);
-    if (violation !== null) {
+    const dispatched = this.dispatch(tunnel, decoded.frame);
+    const violation = dispatched instanceof Promise ? await dispatched : dispatched;
+    if (violation !== null && this.tunnel === tunnel) {
       this.dropTunnel(tunnel, { code: PREVIEW_TUNNEL_CLOSE.violation, reason: violation });
     }
   }
 
-  private dispatch(tunnel: TunnelState, frame: PreviewTunnelFrame): string | null {
+  private dispatch(
+    tunnel: TunnelState,
+    frame: PreviewTunnelFrame
+  ): string | null | Promise<string | null> {
     const stream = tunnel.streams.get(frame.stream);
     if (stream !== undefined) return stream.onFrame(frame);
     if (tunnel.recent.has(frame.stream)) return null;
@@ -470,12 +500,17 @@ export class PreviewTunnel extends DurableObject<Env> {
     return 'Preview tunnel frame names a stream that is not open';
   }
 
-  private relayToBrowser(
+  private async relayToBrowser(
     tunnel: TunnelState,
     browser: WebSocket,
     frame: PreviewTunnelFrame
-  ): string | null {
-    if (this.expireBrowser(browser)) return null;
+  ): Promise<string | null> {
+    if (
+      !(await this.browserMayRelay(browser)) ||
+      this.tunnel !== tunnel ||
+      this.releasedBrowsers.has(browser)
+    )
+      return null;
     switch (frame.type) {
       case 'ws_text':
         sendQuietly(browser, frame.text);
@@ -494,8 +529,12 @@ export class PreviewTunnel extends DurableObject<Env> {
     }
   }
 
-  private onBrowserMessage(socket: WebSocket, id: number, message: string | ArrayBuffer): void {
-    if (this.expireBrowser(socket)) return;
+  private async onBrowserMessage(
+    socket: WebSocket,
+    id: number,
+    message: string | ArrayBuffer
+  ): Promise<void> {
+    if (!(await this.browserMayRelay(socket)) || this.releasedBrowsers.has(socket)) return;
     const tunnel = this.currentTunnelOf(socket);
     if (tunnel === null) {
       this.closeBrowser(socket, 1011, TUNNEL_CLOSED_REASON);

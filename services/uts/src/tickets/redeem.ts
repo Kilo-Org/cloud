@@ -14,13 +14,14 @@ import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
 
-async function sourceIsLive(tx: UtsDb, ticket: Ticket, authority: OrgAuthorityAnswer | null) {
+async function liveSourceExpiry(tx: UtsDb, ticket: Ticket, authority: OrgAuthorityAnswer | null) {
   if (ticket.grantId !== null) {
     const [live] = await tx
       .select({
         connection: refreshGrants.selectedSsoConnection,
         organization: refreshGrants.selectedSsoOrganization,
         activation: refreshGrants.selectedSsoActivation,
+        expiresAt: sql<number>`floor(extract(epoch FROM least(${refreshGrants.expiresAt}, ${refreshGrants.idleExpiresAt})))::double precision`,
       })
       .from(refreshGrants)
       .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
@@ -35,13 +36,14 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket, authority: OrgAuthorityAn
           eq(accounts.status, 'active')
         )
       );
-    return live !== undefined && selectedOrgAuthorityIsCurrent(authority, live);
+    return live && selectedOrgAuthorityIsCurrent(authority, live) ? live.expiresAt : null;
   }
   if (ticket.orgId !== null) await lockSelectedOrgAuthority(tx, ticket.accountId, ticket.orgId);
   const [live] = await tx
     .select({
       ssoConnectionId: browserSessions.ssoConnectionId,
       ssoOrganizationId: browserSessions.ssoOrganizationId,
+      expiresAt: sql<number>`floor(extract(epoch FROM least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})))::double precision`,
     })
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
@@ -56,7 +58,7 @@ async function sourceIsLive(tx: UtsDb, ticket: Ticket, authority: OrgAuthorityAn
         subjectNotRevoked(tx, browserSessions.accountId, browserSessions.handleIssuedAt)
       )
     );
-  return live !== undefined && browserSessionSatisfiesOrgSso(authority, live);
+  return live && browserSessionSatisfiesOrgSso(authority, live) ? live.expiresAt : null;
 }
 
 export async function redeemTicket(
@@ -133,7 +135,8 @@ export async function redeemTicket(
     if (updated) await audit('denied', mismatch);
     return { outcome: 'unknown' };
   }
-  if (!(await sourceIsLive(tx, ticket, authority))) return { outcome: 'unknown' };
+  const sourceExpiresAt = await liveSourceExpiry(tx, ticket, authority);
+  if (sourceExpiresAt === null) return { outcome: 'unknown' };
   if (grantId === null || ticket.clientId === null) throw new Error('incomplete ticket binding');
   await tx
     .update(tickets)
@@ -148,5 +151,6 @@ export async function redeemTicket(
     orgId: ticket.orgId,
     grantId,
     clientId: ticket.clientId,
+    sourceExpiresAt,
   };
 }

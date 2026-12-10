@@ -12,25 +12,24 @@ const streamTicketPayloadSchema = z.object({
   exp: z.number(),
   iat: z.number().int().positive().optional(),
   aud: z.string().optional(),
-  purpose: z.enum(['stream', 'terminal', 'preview']).optional(),
+  purpose: z.enum(['stream', 'preview']).optional(),
   userId: z.string().optional(),
   kiloSessionId: z.string().optional(),
   cloudAgentSessionId: z.string().optional(),
   sessionId: z.string().optional(),
   worktreeId: z.string().optional(),
   organizationId: z.string().optional(),
-  ptyId: z.string().optional(),
   port: z.number().optional(),
   nonce: z.string().optional(),
   utsGrantId: z.uuid().optional(),
   utsGrantIssuedAt: z.number().int().positive().optional(),
   utsGrantExpiresAt: z.number().int().positive().optional(),
+  utsGrantKid: z.string().min(1).optional(),
 });
 
 type StreamTicketPayload = z.infer<typeof streamTicketPayloadSchema>;
 
 export const STREAM_TICKET_AUDIENCE = 'cloud-agent-stream';
-export const TERMINAL_TICKET_AUDIENCE = 'cloud-agent-terminal';
 export const PREVIEW_TICKET_AUDIENCE = 'cloud-agent-preview';
 export const PREVIEW_SESSION_AUDIENCE = 'cloud-agent-preview-session';
 

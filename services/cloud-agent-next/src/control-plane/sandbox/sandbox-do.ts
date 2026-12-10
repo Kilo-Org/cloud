@@ -1,11 +1,14 @@
 import jwt from 'jsonwebtoken';
 import {
   checkUtsSocketRevocation,
-  gateUtsSocketFrame,
+  nextUtsSocketAlarm,
+  recheckUtsSockets,
+  revalidateUtsSocket,
   utsSocketAuthorizationExpired,
+  utsSocketLiveness,
+  utsSocketLivenessSchema,
   utsSocketRecheckDue,
   utsSocketRecordFromHeaders,
-  type UtsSocketLivenessState,
 } from '../../uts-socket-revocation.js';
 import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import type { AwsEgressProof } from '../../egress/aws-egress-identity.js';
@@ -1313,20 +1316,6 @@ type RouteRenewal =
   | { kind: 'failed' };
 
 const statusUtsRechecks = new WeakMap<WebSocket, Promise<unknown>>();
-
-function utsLivenessFromAttachment(attachment: Record<string, unknown>): UtsSocketLivenessState {
-  const num = (value: unknown): number | undefined =>
-    typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-  return {
-    utsSid: typeof attachment.utsSid === 'string' ? attachment.utsSid : undefined,
-    utsSub: typeof attachment.utsSub === 'string' ? attachment.utsSub : undefined,
-    utsIssuedAt: num(attachment.utsIssuedAt),
-    utsExpiresAt: num(attachment.utsExpiresAt),
-    utsAuthorizedAt: num(attachment.utsAuthorizedAt),
-    utsRevocationCheckedAt: num(attachment.utsRevocationCheckedAt),
-    utsUncertainSince: num(attachment.utsUncertainSince),
-  };
-}
 
 function safeGitHost(url: string | undefined): string | null {
   if (url === undefined) return null;
@@ -4054,16 +4043,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           kind: 'sandbox-status',
           sessionId,
           identity,
-          ...(utsSocket === null
-            ? {}
-            : {
-                utsSid: utsSocket.sid,
-                utsSub: utsSocket.sub,
-                utsIssuedAt: utsSocket.issuedAt,
-                utsExpiresAt: utsSocket.expiresAt,
-                utsAuthorizedAt: Date.now(),
-                utsRevocationCheckedAt: Date.now(),
-              }),
+          ...utsSocketLiveness(utsSocket),
         };
         if (utsSocketAuthorizationExpired(attachment, Date.now())) {
           return new Response('Session expired', { status: 401 });
@@ -4071,7 +4051,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const pair = new WebSocketPair();
         this.ctx.acceptWebSocket(pair[1], ['sandbox-status']);
         pair[1].serializeAttachment(attachment);
-        this.sendStatusSnapshot(pair[1], sessionId, allocation, identity);
+        if (utsSocket !== null) {
+          try {
+            await this.armAlarm(allocation);
+          } catch (error) {
+            closeWebSocketQuietly(pair[1], 1011, 'Sandbox status connection failed');
+            throw error;
+          }
+        }
+        if (
+          pair[1].readyState === WebSocket.OPEN &&
+          this.statusSocketMayReceive(pair[1], attachment)
+        ) {
+          this.sendStatusSnapshot(pair[1], sessionId, allocation, identity);
+        }
         return new Response(null, { status: 101, webSocket: pair[0] });
       });
     }
@@ -4211,6 +4204,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       );
       await this.enqueue(async () => {
         try {
+          await recheckUtsSockets(this.ctx.getWebSockets('sandbox-status'), record =>
+            checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record)
+          );
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets, async () =>
             this.expireUnboundSockets(Date.now())
           );
@@ -10685,42 +10681,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * periodic); a revoked or expired authorization closes the socket.
    */
   private statusSocketMayReceive(socket: WebSocket, attachment: Record<string, unknown>): boolean {
-    const state = utsLivenessFromAttachment(attachment);
+    if (!('utsSid' in attachment)) return true;
+    const parsedState = utsSocketLivenessSchema.safeParse(attachment);
+    if (!parsedState.success) {
+      closeWebSocketQuietly(socket, 1008, 'Invalid session');
+      return false;
+    }
+    const state = parsedState.data;
     if (state.utsSid === undefined) return true;
     const now = Date.now();
     if (utsSocketAuthorizationExpired(state, now)) {
-      try {
-        socket.close(1008, 'Session expired');
-      } catch {
-        // The socket is already closing.
-      }
+      closeWebSocketQuietly(socket, 1008, 'Session expired');
       return false;
     }
     if (!utsSocketRecheckDue(state, now)) return true;
     if (statusUtsRechecks.has(socket)) return false;
-    const { utsIssuedAt, utsSid, utsSub } = state;
-    const pending = gateUtsSocketFrame(
-      state,
-      () =>
-        utsSub === undefined || utsIssuedAt === undefined || utsSid === undefined
-          ? Promise.resolve('live' as const)
-          : checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), {
-              issuedAt: utsIssuedAt,
-              sid: utsSid,
-              sub: utsSub,
-            }),
-      now
-    ).then(async gate => {
-      if (Object.keys(gate.patch).length > 0) {
-        const current: unknown = socket.deserializeAttachment();
-        if (typeof current === 'object' && current !== null) {
-          socket.serializeAttachment({ ...current, ...gate.patch });
-        }
-      }
-      if (gate.action === 'close') {
-        closeWebSocketQuietly(socket, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
-        return;
-      }
+    const pending = revalidateUtsSocket(socket, state, record =>
+      checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record)
+    ).then(async allowed => {
+      if (!allowed) return;
       const sessionId = typeof attachment.sessionId === 'string' ? attachment.sessionId : undefined;
       if (sessionId !== undefined) {
         const parsed = workspaceSnapshotIdentitySchema.safeParse(
@@ -10731,7 +10710,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
           closeWebSocketQuietly(socket, 1008, 'Session expired');
           return;
         }
-        this.sendStatusSnapshot(socket, sessionId, allocation, parsed.success ? parsed.data : null);
+        if (socket.readyState === WebSocket.OPEN) {
+          this.sendStatusSnapshot(
+            socket,
+            sessionId,
+            allocation,
+            parsed.success ? parsed.data : null
+          );
+        }
       }
     });
     statusUtsRechecks.set(socket, pending);
@@ -11106,6 +11092,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant],
         at: readWorkspacePrepareGrant(this.db)?.expiresAt ?? null,
       },
+      { obligations: [], at: nextUtsSocketAlarm(this.ctx.getWebSockets('sandbox-status')) },
     ];
   }
 

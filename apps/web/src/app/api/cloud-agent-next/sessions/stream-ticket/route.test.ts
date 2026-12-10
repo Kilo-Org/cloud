@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
+import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
 import {
   verifyOrgOwnsSessionV2ByCloudAgentId,
@@ -128,6 +129,23 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
       kiloSessionId,
       cloudAgentSessionId,
     });
+  });
+
+  it('preserves the verified mobile signing key on the compatibility ticket', async () => {
+    const user = await insertTestUser();
+    const sid = randomUUID();
+    const token = await fixture.token({
+      sub: user.id,
+      sid,
+      client_id: 'kilo-mobile',
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+    const decoded = jwt.decode(token, { complete: true });
+    if (!decoded?.header.kid) throw new Error('Missing fixture signing key');
+    expect((await POST(ticketRequest({ cloudAgentSessionId }, token))).status).toBe(200);
+    expect(mockedSign).toHaveBeenCalledWith(
+      expect.objectContaining({ utsGrantId: sid, utsGrantKid: decoded.header.kid })
+    );
   });
 
   it('lets the extension personal grant request an organization ticket after the ownership check', async () => {

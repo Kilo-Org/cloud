@@ -7,6 +7,7 @@
  */
 
 import type { ExecutionId, SessionId, EventId } from '../types/ids.js';
+import type { UtsSocketLivenessState } from '../uts-socket-revocation.js';
 
 // Re-export shared protocol types for convenience (except IngestEvent which has a local definition)
 export type {
@@ -174,14 +175,7 @@ export type StoredEvent = {
  * Attachment data stored with hibernating WebSocket connections.
  * This data persists across hibernation cycles.
  */
-export type StreamAttachment = {
+export type StreamAttachment = UtsSocketLivenessState & {
   filters: StreamFilters;
   connectedAt: number;
-  utsSid?: string;
-  utsSub?: string;
-  utsIssuedAt?: number;
-  utsExpiresAt?: number;
-  utsAuthorizedAt?: number;
-  utsRevocationCheckedAt?: number;
-  utsUncertainSince?: number;
 };

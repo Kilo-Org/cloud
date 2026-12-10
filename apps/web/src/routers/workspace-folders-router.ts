@@ -8,7 +8,9 @@ import {
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
+  worktreeSessionManifestEntrySchema,
   type CloudAgentWorktreeLocation,
+  type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
 import { and, asc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
@@ -59,6 +61,7 @@ function ownedRootSessions(tx: DrizzleTransaction, scope: SidebarScope, worktree
   return tx
     .select({
       createdAt: cli_sessions_v2.created_at,
+      sessionId: cli_sessions_v2.session_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
     })
     .from(cli_sessions_v2)
@@ -70,6 +73,21 @@ function ownedRootSessions(tx: DrizzleTransaction, scope: SidebarScope, worktree
       )
     )
     .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
+}
+
+function validatedRootManifestEntries(
+  roots: { sessionId: string; cloudAgentSessionId: string | null; createdAt: string }[]
+): WorktreeSessionManifestEntry[] {
+  const entries: WorktreeSessionManifestEntry[] = [];
+  for (const root of roots) {
+    const parsed = worktreeSessionManifestEntrySchema.safeParse({
+      sessionId: root.sessionId,
+      cloudAgentSessionId: root.cloudAgentSessionId,
+      createdAt: new Date(root.createdAt).toISOString(),
+    });
+    if (parsed.success) entries.push(parsed.data);
+  }
+  return entries;
 }
 
 const worktreeRuntimeAllocationSchema = z.object({
@@ -146,6 +164,7 @@ async function lockMovableWorktree(
       .for('update');
 
   let [worktree] = await selectWorktree();
+  let inserted = false;
   if (!worktree) {
     const roots = await ownedRootSessions(tx, scope, worktreeId);
     const firstRoot = roots.find(
@@ -163,7 +182,7 @@ async function lockMovableWorktree(
       scope,
       workspaceSessionIdSchema.parse(firstRoot.cloudAgentSessionId)
     );
-    await tx
+    const [created] = await tx
       .insert(cloud_agent_worktrees)
       .values({
         worktree_id: worktreeId,
@@ -172,7 +191,9 @@ async function lockMovableWorktree(
         created_at: firstRoot.createdAt,
         runtime_locations: runtimeLocations,
       })
-      .onConflictDoNothing({ target: cloud_agent_worktrees.worktree_id });
+      .onConflictDoNothing({ target: cloud_agent_worktrees.worktree_id })
+      .returning({ worktreeId: cloud_agent_worktrees.worktree_id });
+    inserted = created !== undefined;
     [worktree] = await selectWorktree();
   }
 
@@ -190,6 +211,15 @@ async function lockMovableWorktree(
   const roots = await ownedRootSessions(tx, scope, worktreeId).for('share');
   if (!roots.some(root => workspaceSessionIdSchema.safeParse(root.cloudAgentSessionId).success)) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+  }
+  if (inserted) {
+    const entries = validatedRootManifestEntries(roots);
+    if (entries.length > 0) {
+      await tx
+        .update(cloud_agent_worktrees)
+        .set({ session_manifest: entries })
+        .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    }
   }
 }
 
@@ -542,6 +572,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
 
       const worktreeId =
         groupedWorktreeId ?? `worktree_${input.sessionId.slice('workspace_'.length)}`;
+      let sessionManifest: WorktreeSessionManifestEntry[] | undefined;
       if (groupedWorktreeId) {
         await lockMovableWorktree(ctx.sidebarDb, ctx.sidebarScope, groupedWorktreeId);
         const [lockedSession] = await readSession().for('update');
@@ -580,6 +611,7 @@ export const workspaceFoldersRouter = createTRPCRouter({
             organizationId: cloud_agent_worktrees.organization_id,
             deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
             deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
+            sessionManifest: cloud_agent_worktrees.session_manifest,
           })
           .from(cloud_agent_worktrees)
           .where(eq(cloud_agent_worktrees.worktree_id, worktreeId))
@@ -601,16 +633,26 @@ export const workspaceFoldersRouter = createTRPCRouter({
             and(
               ownerScopeCondition(cli_sessions_v2, ctx.sidebarScope),
               eq(cli_sessions_v2.cloud_agent_session_id, input.sessionId),
+              isNull(cli_sessions_v2.parent_session_id),
               isNull(cli_sessions_v2.cloud_agent_worktree_id)
             )
           )
-          .returning({ sessionId: cli_sessions_v2.session_id });
+          .returning({
+            sessionId: cli_sessions_v2.session_id,
+            cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+            createdAt: cli_sessions_v2.created_at,
+          });
         if (linked.length === 0) {
           throw new TRPCError({
             code: 'CONFLICT',
             message: 'Session moved. Refresh and try again.',
           });
         }
+        const entries = validatedRootManifestEntries(linked).filter(
+          entry =>
+            !worktree.sessionManifest.some(existing => existing.sessionId === entry.sessionId)
+        );
+        if (entries.length > 0) sessionManifest = [...worktree.sessionManifest, ...entries];
         // A standalone root's descendants carry a null worktree id. Link them
         // in the same transaction so worktree deletion, which discovers
         // members by worktree id and refuses roots with unregistered children,
@@ -629,7 +671,10 @@ export const workspaceFoldersRouter = createTRPCRouter({
 
       await ctx.sidebarDb
         .update(cloud_agent_worktrees)
-        .set({ folder_id: input.folderId })
+        .set({
+          folder_id: input.folderId,
+          ...(sessionManifest !== undefined && { session_manifest: sessionManifest }),
+        })
         .where(
           and(
             ownerScopeCondition(cloud_agent_worktrees, ctx.sidebarScope),

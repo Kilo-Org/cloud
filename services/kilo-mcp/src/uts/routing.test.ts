@@ -173,6 +173,8 @@ describe('UTS MCP route authority', () => {
     row('kiloclaw.readFile'),
     row('organizations.kiloclaw.readFile'),
     ...[
+      'cliSessions.share',
+      'cliSessionsV2.share',
       'gitlab.regenerateWebhookSecret',
       'organizations.reviewAgent.rotateGitLabWebhookSecret',
       'kiloPass.getCustomerPortalUrl',

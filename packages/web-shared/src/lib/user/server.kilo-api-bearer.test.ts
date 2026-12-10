@@ -258,6 +258,43 @@ describe('UTS bearer admission', () => {
     expect(result.signedOrganizationId).toBeUndefined();
   });
 
+  test('runtime actor leases expire at their signed deadline without verifier skew', async () => {
+    const user = await insertTestUser();
+    const actor = 'cloud-agent-next';
+    const route: RequiredPermissions = {
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, runtimeActor: actor, requiresSession: true },
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      sub: user.id,
+      client_id: actor,
+      req: actor,
+      act: { sub: actor },
+      sid: crypto.randomUUID(),
+      workflow_root: crypto.randomUUID(),
+      workflow_grant: true,
+      iat: now - 10,
+    };
+    bearer(await utsToken({ ...claims, exp: now + 60 }));
+    const active = await getUserFromAuth(route);
+    expect(active.user?.id).toBe(user.id);
+    expect(active.utsGrant).toMatchObject({
+      sid: claims.sid,
+      kid: expect.stringMatching(/^uts-token-/),
+    });
+
+    mockFindUserByIdFailure.mockClear();
+    bearer(await utsToken({ ...claims, exp: now }));
+    const expired = await getUserFromAuth(route);
+    expect(expired.authFailedResponse?.status).toBe(401);
+    expect(expired.authFailedResponse?.headers.get('www-authenticate')).toContain(
+      'error="invalid_token"'
+    );
+    expect(expired.utsRefusal).toEqual({ error: 'invalid_token' });
+    expect(mockFindUserByIdFailure).not.toHaveBeenCalled();
+  });
+
   test('a target-bound UTS token reports the organization it signs', async () => {
     const user = await insertTestUser();
     const organization = await createTestOrganization(

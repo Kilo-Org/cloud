@@ -40,6 +40,7 @@ const TabularSchema = z.looseObject({
   ),
 });
 
+export const DELETE_EVIDENCE_WINDOW_HOURS = 744;
 const FRESH_WATERMARK_MS = 15 * 60 * 1000;
 
 /** Each STS deployment's own audit dataset, unless an explicit override names another. */
@@ -63,7 +64,7 @@ export function deleteGateApl(
 ): string {
   const head = [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
-    `| where _time > ago(744h)`,
+    `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
     `| where source == 'kilo:sts:${stsEnvironment}'`,
     `| where type == 'ai.kilo.sts.bundle.delivered'`,
   ];
@@ -103,14 +104,13 @@ export function deleteGateApl(
 export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string | null): string {
   return [
     `['cloudflare-logpush']`,
-    `| where _time > ago(744h)`,
+    `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project _time, Logs`,
     `| mv-expand Logs`,
-    `| extend event = parse_json(tostring(Logs.Message[0]))`,
-    `| where (tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped')) or (tostring(event.event) == 'audit_relay.custody_register_failed' and _time > ago(3h))`,
+    `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
     `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
-    `| summarize signals = count()`,
+    `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
   ].join(' ');
 }
 
@@ -127,7 +127,7 @@ export function relaySweepApl(stsEnvironment: string, scriptOverride?: string | 
     `['cloudflare-logpush']`,
     `| where _time > ago(2h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
-    `| project Logs`,
+    `| project _time, Logs`,
     `| mv-expand Logs`,
     `| extend event = parse_json(tostring(Logs.Message[0]))`,
     `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
@@ -141,7 +141,7 @@ export function relaySweepApl(stsEnvironment: string, scriptOverride?: string | 
  * Highest producer sequence per workload that Axiom has ingested, from the `seq` the
  * relay stamps on its Axiom copies. Together with each BundleDO's local scanned suffix
  * this proves no producer suffix (or pruned prefix) fell between the local log and Axiom.
- * Deliberately NOT bounded to the 720 h read window: a legacy idle workload (no producer
+ * Deliberately NOT bounded to the 744 h read window: a legacy idle workload (no producer
  * stamp yet) whose last deliveries predate the window still proves coverage from its
  * full-retention max(seq); the caller queries it over the full dataset window.
  */
@@ -274,7 +274,7 @@ export async function checkAxiomZeroReads(params: {
   const fetcher = params.fetcher ?? fetch;
   const now = params.now ?? Date.now();
   const window = {
-    start: new Date(now - 744 * 60 * 60 * 1000).toISOString(),
+    start: new Date(now - DELETE_EVIDENCE_WINDOW_HOURS * 60 * 60 * 1000).toISOString(),
     end: new Date(now).toISOString(),
   };
   let reads: number | null;
@@ -327,7 +327,7 @@ export async function checkAxiomZeroReads(params: {
             params.endpoint,
             params.token,
             axiomMaxSeqApl(params.stsEnvironment, params.auditDataset),
-            // Full-retention window, separate from the 720 h read-count window above.
+            // Full-retention window, separate from the 744 h read-count window above.
             { start: new Date(0).toISOString(), end: window.end },
             fetcher,
             params.deadlineMs

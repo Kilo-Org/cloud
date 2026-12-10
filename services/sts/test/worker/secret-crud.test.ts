@@ -667,11 +667,36 @@ describe('secret-crud approval state machine', () => {
 });
 
 describe('axiom delete gate', () => {
-  it('counts terminal relay signals across the audit window but ignores ordinary retries', () => {
-    const apl = relaySignalsApl('production');
-    expect(apl).toContain('audit_relay.batch_delivery_dropped');
-    expect(apl).toContain('audit_relay.dead_letter_axiom_owed');
-    expect(apl).not.toContain('audit_relay.batch_delivery_failed');
+  it('counts terminal relay signals across 744h and custody registration failures across 3h', () => {
+    expect(relaySignalsApl('production')).toBe(
+      [
+        `['cloudflare-logpush']`,
+        `| where _time > ago(744h)`,
+        `| where ScriptName == 'audit-relay'`,
+        `| project _time, Logs`,
+        `| mv-expand Logs`,
+        `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
+        `| where tostring(event.stream) startswith 'sts:production:bundle:'`,
+        `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
+      ].join(' ')
+    );
+  });
+
+  it('counts only the newest sweep when it is fresh and clean', () => {
+    expect(relaySweepApl('production')).toBe(
+      [
+        `['cloudflare-logpush']`,
+        `| where _time > ago(2h)`,
+        `| where ScriptName == 'audit-relay'`,
+        `| project _time, Logs`,
+        `| mv-expand Logs`,
+        `| extend event = parse_json(tostring(Logs.Message[0]))`,
+        `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
+        `| top 1 by _time desc`,
+        `| extend clean = toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
+        `| summarize fresh_clean_sweeps = countif(clean)`,
+      ].join(' ')
+    );
   });
 
   it('parameterizes dataset and relay script by deployment and matches array elements exactly', () => {
@@ -752,10 +777,7 @@ describe('axiom delete gate', () => {
     };
 
   it('refuses a fresh custody registration failure even when the latest sweep looks clean', async () => {
-    const freshFailure = `(tostring(event.event) == 'audit_relay.custody_register_failed' and _time > ago(3h))`;
-    const apl = relaySignalsApl('production');
-    expect(apl).toContain(`| project _time, Logs`);
-    expect(apl).toContain(freshFailure);
+    const freshFailure = `(tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h))`;
 
     const clean = fetcherFor(0, NOW - 60_000);
     await expect(
@@ -1845,18 +1867,19 @@ describe('secret-crud serve flow', () => {
     ).resolves.toEqual({ status: 'refused', reason: 'still_referenced_in_policy' });
   });
 
-  it('a retired workload idle past 720h passes delete on its own producer stamp', async () => {
+  it('a retired workload needs a producer stamp older than the 744h evidence window', async () => {
     const d = deps([entry('/shared', 'RETIRED_KEY', 'stale-value')], {
       knownWorkloads: ['gone-app'],
     });
     d.axiomToken = 't';
+    let producerLastEventAt = NOW - 744 * 60 * 60 * 1000;
     d.deliveryTail = async () => ({
       deliveriesNamingKey: 0,
       unrelayed: 0,
       unrelayedCount: 0,
       scannedAll: true,
       producerHighSeq: 50,
-      producerLastEventAt: NOW - 721 * 60 * 60 * 1000,
+      producerLastEventAt,
       scannedFromSeq: 51,
       scannedMaxSeq: 50,
     });
@@ -1864,6 +1887,16 @@ describe('secret-crud serve flow', () => {
     stubAxiomOk();
     try {
       const requestId = await approvedDelete(d, '/shared', 'RETIRED_KEY');
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
+
+      producerLastEventAt -= 1;
       const result = await serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
         { requestId },
@@ -1905,7 +1938,7 @@ describe('secret-crud serve flow', () => {
     }
   });
 
-  it('legacy unstamped workloads in every wave heal together on the shared 721h index clock', async () => {
+  it('legacy unstamped workloads in every wave heal together on the shared 745h index clock', async () => {
     // fly-app (from policy) plus 17 historical workloads = 18 tails in waves of 8.
     const legacy = Array.from(
       { length: 17 },
@@ -1927,10 +1960,10 @@ describe('secret-crud serve flow', () => {
     ];
     stubAxiomOk();
     try {
-      // Exactly 720h since deploy: the 1h isolate-drain margin has not elapsed.
+      // Exactly 744h since deploy: the 1h isolate-drain margin has not elapsed.
       const warming = deps(entries, {
         knownWorkloads: legacy,
-        indexedSinceMs: NOW - 720 * 60 * 60 * 1000,
+        indexedSinceMs: NOW - 744 * 60 * 60 * 1000,
       });
       warming.axiomToken = 't';
       warming.deliveryTail = async () => ({ ...unstamped });
@@ -1944,10 +1977,10 @@ describe('secret-crud serve flow', () => {
         )
       ).resolves.toEqual({ status: 'refused', reason: 'axiom_unavailable' });
 
-      // 721h since the one deploy-time stamp: every wave passes in the same window.
+      // 745h since the one deploy-time stamp: every wave passes in the same window.
       const healed = deps(entries, {
         knownWorkloads: legacy,
-        indexedSinceMs: NOW - 721 * 60 * 60 * 1000,
+        indexedSinceMs: NOW - 745 * 60 * 60 * 1000,
       });
       healed.axiomToken = 't';
       const tailed: string[] = [];

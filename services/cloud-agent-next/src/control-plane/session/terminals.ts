@@ -91,6 +91,7 @@ export type ControlPlaneTerminalsDeps = {
   ) => Promise<ControlPlaneControlResult>;
   /** Rechecks a UTS-opened terminal socket's grant against the revocation feed. */
   checkUtsRevoked?: UtsSocketRevocationChecker;
+  armUtsSocketAlarm?: () => Promise<void>;
 };
 
 function denied<T>(reason: string): OperationResult<T> {
@@ -570,6 +571,7 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     markEnded,
     resolveDirectory: () => deps.getDirectory(),
     ...(deps.checkUtsRevoked === undefined ? {} : { checkUtsRevoked: deps.checkUtsRevoked }),
+    ...(deps.armUtsSocketAlarm === undefined ? {} : { armUtsSocketAlarm: deps.armUtsSocketAlarm }),
   });
 
   return {

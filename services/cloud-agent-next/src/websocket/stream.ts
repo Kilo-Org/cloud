@@ -29,11 +29,13 @@ import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
 import type { CloudMessageFailedPayload } from '../session/message-settlement-outbox.js';
 import {
-  gateUtsSocketFrame,
+  revalidateUtsSocket,
   utsSocketAuthorizationExpired,
+  utsSocketLiveness,
+  utsSocketUncheckedGap,
+  UTS_SOCKET_RETRY_CLOSE_CODE,
   utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
-  type UtsSocketRevocationOutcome,
 } from '../uts-socket-revocation.js';
 
 /**
@@ -49,31 +51,6 @@ import {
  * At least one event is always sent per round to guarantee forward progress.
  */
 const REPLAY_BATCH_BYTES = 1_048_576; // 1 MiB
-
-/**
- * One in-flight revocation check per socket, shared across the handler
- * instances a broadcast creates, so concurrent broadcasts await the same
- * feed answer instead of racing their own.
- */
-const inFlightUtsRevocationChecks = new WeakMap<WebSocket, Promise<UtsSocketRevocationOutcome>>();
-
-function sharedUtsRevocationCheck(
-  ws: WebSocket,
-  attachment: StreamAttachment,
-  checkUtsRevoked: UtsSocketRevocationChecker
-): Promise<UtsSocketRevocationOutcome> {
-  const pending = inFlightUtsRevocationChecks.get(ws);
-  if (pending !== undefined) return pending;
-  const check = checkUtsRevoked({
-    sub: attachment.utsSub ?? '',
-    sid: attachment.utsSid ?? '',
-    issuedAt: attachment.utsIssuedAt ?? 0,
-  }).finally(() => {
-    inFlightUtsRevocationChecks.delete(ws);
-  });
-  inFlightUtsRevocationChecks.set(ws, check);
-  return check;
-}
 
 /**
  * Format a stored event for sending to client.
@@ -140,15 +117,19 @@ export type StreamHandlerOptions = {
   getUpdateCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
   checkUtsRevoked?: UtsSocketRevocationChecker;
+  armUtsSocketAlarm?: () => Promise<void>;
 };
 
 function socketMaySend(ws: WebSocket, authorization?: StreamAttachment): boolean {
   if (ws.readyState !== WebSocket.OPEN) return false;
-  if (
-    authorization?.utsSid !== undefined &&
-    utsSocketAuthorizationExpired(authorization, Date.now())
-  ) {
+  if (authorization === undefined || authorization.utsSid === undefined) return true;
+  const now = Date.now();
+  if (utsSocketAuthorizationExpired(authorization, now)) {
     closeWebSocketQuietly(ws, 1008, 'Session expired');
+    return false;
+  }
+  if (utsSocketUncheckedGap(authorization, now)) {
+    closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
     return false;
   }
   return true;
@@ -234,16 +215,7 @@ export function createStreamHandler(
         const attachment: StreamAttachment = {
           filters,
           connectedAt: Date.now(),
-          ...(utsSocket === null
-            ? {}
-            : {
-                utsSid: utsSocket.sid,
-                utsSub: utsSocket.sub,
-                utsIssuedAt: utsSocket.issuedAt,
-                utsExpiresAt: utsSocket.expiresAt,
-                utsAuthorizedAt: Date.now(),
-                utsRevocationCheckedAt: Date.now(),
-              }),
+          ...utsSocketLiveness(utsSocket),
         };
         if (utsSocketAuthorizationExpired(attachment, Date.now())) {
           return new Response('Session expired', { status: 401 });
@@ -253,6 +225,7 @@ export function createStreamHandler(
         // Use a single 'stream' tag since tags are capped at 10
         state.acceptWebSocket(server, ['stream']);
         server.serializeAttachment(attachment);
+        if (utsSocket !== null) await options?.armUtsSocketAlarm?.();
         const sendIfAuthorized = (message: string) => {
           if (socketMaySend(server, attachment)) server.send(message);
         };
@@ -624,19 +597,12 @@ export function createStreamHandler(
         try {
           const attachment = ws.deserializeAttachment() as StreamAttachment | null;
           if (!attachment) continue;
-          if (attachment.utsSid !== undefined && options?.checkUtsRevoked !== undefined) {
-            const checkUtsRevoked = options.checkUtsRevoked;
-            const gate = await gateUtsSocketFrame(attachment, () =>
-              sharedUtsRevocationCheck(ws, attachment, checkUtsRevoked)
-            );
-            if (Object.keys(gate.patch).length > 0) {
-              ws.serializeAttachment({ ...attachment, ...gate.patch });
-            }
-            if (gate.action === 'close') {
-              closeWebSocketQuietly(ws, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
-              continue;
-            }
-          }
+          if (
+            attachment.utsSid !== undefined &&
+            options?.checkUtsRevoked !== undefined &&
+            !(await revalidateUtsSocket(ws, attachment, options.checkUtsRevoked))
+          )
+            continue;
           const { filters } = attachment;
           if (!matchesFilters(event, filters)) continue;
 

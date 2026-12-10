@@ -7,16 +7,16 @@ type StreamTicketCommon = {
   userId: string;
   kiloSessionId?: string;
   organizationId?: string;
-  ptyId?: string;
   /** The verified UTS grant (`sid`) behind a mobile UTS bearer, when present. */
   utsGrantId?: string;
   utsGrantIssuedAt?: number;
   utsGrantExpiresAt?: number;
+  utsGrantKid?: string;
 };
 
 export type StreamTicketPayload =
   | (StreamTicketCommon & {
-      purpose?: 'stream' | 'terminal';
+      purpose?: 'stream';
       cloudAgentSessionId: string;
     })
   | (StreamTicketCommon & {
@@ -34,8 +34,6 @@ function audienceForPurpose(purpose: StreamTicketPayload['purpose']): string {
   switch (purpose ?? 'stream') {
     case 'stream':
       return 'cloud-agent-stream';
-    case 'terminal':
-      return 'cloud-agent-terminal';
     case 'preview':
       return 'cloud-agent-preview';
   }

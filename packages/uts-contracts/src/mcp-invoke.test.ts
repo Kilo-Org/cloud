@@ -66,6 +66,8 @@ describe('MCP invoke tenant binding', () => {
 
   describe('guarded MCP targets', () => {
     it.each([
+      'cliSessions.share',
+      'cliSessionsV2.share',
       'kiloclaw.startKiloCliRun',
       'kiloclaw.disconnectGoogle',
       'organizations.kiloclaw.disconnectGoogle',

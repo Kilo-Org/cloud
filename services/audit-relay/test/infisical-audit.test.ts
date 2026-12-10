@@ -795,32 +795,48 @@ describe('runInfisicalAuditExport', () => {
     expect(text.trim().split('\n')).toHaveLength(300);
   });
 
-  it('stops before reading any slices when the hourly gap list is full', async () => {
-    await resetCursor();
-    const registry = getRegistryDOStub(env);
-    const cursor = await registry.readInfisicalAuditCursor();
-    const hour = '2026-12-18T00:00:00.000Z';
-    cursor.hourlyAnchor = hour;
-    cursor.dailyAnchor = hour;
-    cursor.hourlyGaps = Array.from({ length: 200 }, (_, index) =>
-      new Date(Date.parse(hour) - (index + 1) * 3_600_000).toISOString()
-    );
-    cursor.hourlyProgress = { hourStart: hour, slices: {}, gaps: [hour] };
-    await registry.writeInfisicalAuditCursor(cursor);
+  it.each(['healthy', 'new gap', 'checkpointed gap'])(
+    'handles a %s sliced hour with a full gap ledger',
+    async scenario => {
+      await resetCursor();
+      const registry = getRegistryDOStub(env);
+      const cursor = await registry.readInfisicalAuditCursor();
+      const hour = '2026-12-18T00:00:00.000Z';
+      cursor.hourlyAnchor = hour;
+      cursor.dailyAnchor = hour;
+      cursor.hourlyGaps = Array.from({ length: 200 }, (_, index) =>
+        new Date(Date.parse(hour) - (index + 1) * 3_600_000).toISOString()
+      );
+      const gaps = scenario === 'checkpointed gap' ? [hour] : [];
+      cursor.hourlyProgress = { hourStart: hour, slices: {}, gaps };
+      await registry.writeInfisicalAuditCursor(cursor);
 
-    const result = await runInfisicalAuditExport(
-      testEnv(TOKEN),
-      new Date('2026-12-18T01:10:00.000Z'),
-      async () => {
-        throw new Error('slice fetch at capacity');
+      const http = vi.fn(rangeStub(scenario === 'new gap' ? [rawLog(LOG_A, hour)] : []));
+      const gzip = archive.gzipText;
+      const compress = vi
+        .spyOn(archive, 'gzipText')
+        .mockImplementation(async text =>
+          text.includes(LOG_A) ? new Uint8Array(8 * 1024 * 1024 + 1) : gzip(text)
+        );
+      try {
+        const result = await runInfisicalAuditExport(
+          testEnv(TOKEN),
+          new Date('2026-12-18T01:10:00.000Z'),
+          http
+        );
+        const healthy = scenario === 'healthy';
+        expect(result).toMatchObject({ status: 'incomplete', hours: healthy ? 1 : 0 });
+        const saved = await registry.readInfisicalAuditCursor();
+        expect(saved.hourlyGaps).toEqual(cursor.hourlyGaps);
+        expect(saved.hourlyProgress).toEqual(healthy ? null : cursor.hourlyProgress);
+        expect(saved.hourlyScannedThrough).toBe(healthy ? hour : null);
+        if (scenario === 'checkpointed gap') expect(http).not.toHaveBeenCalled();
+        if (scenario === 'new gap') expect(http).toHaveBeenCalledTimes(1);
+      } finally {
+        compress.mockRestore();
       }
-    );
-    expect(result).toMatchObject({ status: 'incomplete', hours: 0 });
-    expect(await registry.readInfisicalAuditCursor()).toMatchObject({
-      hourlyProgress: cursor.hourlyProgress,
-      hourlyScannedThrough: null,
-    });
-  });
+    }
+  );
 
   it('persists the daily deferral reset when finalizing the last day', async () => {
     await resetCursor();
@@ -851,6 +867,71 @@ describe('runInfisicalAuditExport', () => {
       dailyDeferredAttempts: 0,
     });
   });
+
+  it.each(['new', 'checkpointed'])(
+    'rolls back daily delivery for a %s slice gap before fetching the next slice',
+    async scenario => {
+      await resetCursor();
+      const registry = getRegistryDOStub(env);
+      const cursor = await registry.readInfisicalAuditCursor();
+      const day = '2026-12-15T00:00:00.000Z';
+      const previousDay = '2026-12-14T00:00:00.000Z';
+      cursor.hourlyAnchor = '2026-12-16T01:00:00.000Z';
+      cursor.dailyAnchor = previousDay;
+      cursor.dailyScannedThrough = day;
+      cursor.dailyThrough = day;
+      cursor.dailyProgress = {
+        day,
+        hours: {},
+        gaps: [],
+        hourSlices: {
+          '00': { hourStart: day, slices: {}, gaps: scenario === 'checkpointed' ? [day] : [] },
+        },
+      };
+      await registry.writeInfisicalAuditCursor(cursor);
+
+      const at = Date.parse(day) + 305_000;
+      const laterRows = Array.from({ length: 1000 }, (_, index) =>
+        rawLog(
+          `22222222-2222-4222-8222-${String(index).padStart(12, '0')}`,
+          new Date(at).toISOString()
+        )
+      );
+      const gzip = archive.gzipText;
+      const compress = vi
+        .spyOn(archive, 'gzipText')
+        .mockImplementation(async text =>
+          text.includes(LOG_A) ? new Uint8Array(8 * 1024 * 1024 + 1) : gzip(text)
+        );
+      let beforeLaterSlice: InfisicalAuditCursor | undefined;
+      try {
+        const result = await runInfisicalAuditExport(
+          testEnv(TOKEN),
+          new Date('2026-12-16T01:10:00.000Z'),
+          async input => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            const from = Date.parse(url.searchParams.get('startDate') ?? '');
+            const to = Date.parse(url.searchParams.get('endDate') ?? '');
+            if (from === Date.parse(day)) return Response.json({ auditLogs: [rawLog(LOG_A, day)] });
+            beforeLaterSlice ??= await registry.readInfisicalAuditCursor();
+            const offset = url.searchParams.get('offset');
+            return Response.json({
+              auditLogs:
+                from <= at && at < to ? (offset === '0' ? laterRows : laterRows.slice(-1)) : [],
+            });
+          }
+        );
+        expect(result).toMatchObject({ status: 'incomplete', days: 0, gaps: 1 });
+        expect(beforeLaterSlice).toMatchObject({
+          dailyThrough: previousDay,
+          dailyScannedThrough: day,
+          dailyProgress: { gaps: [], hourSlices: { '00': { gaps: [day] } } },
+        });
+      } finally {
+        compress.mockRestore();
+      }
+    }
+  );
 
   it.each([
     ['hourly', false],

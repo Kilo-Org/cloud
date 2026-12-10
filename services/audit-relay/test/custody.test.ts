@@ -69,6 +69,61 @@ it.each(['hot copy', 'dead letter'])('discovers parked-only %s custody on alarm'
   );
 });
 
+it.each(['hot copy', 'dead letter'])(
+  'retries failed registration of parked-only %s custody',
+  async lane => {
+    const stream = uniqueStream('custody-parked-retry');
+    const registry = getRegistryDOStub(env);
+    const before = await registry.stsBundleCustody();
+    const stub = getStreamDOStub(env, stream);
+    const logs = captureLogs();
+    await runInDurableObject(stub, async (instance, state) => {
+      if (lane === 'hot copy') {
+        await state.storage.put('hot_copy_parked:000000000002', { stream });
+      } else {
+        await state.storage.put({
+          'dead_letter_backup_conflict:fixture': { owner: stream },
+          dead_letter_backup_counters: { rows: 1, bytes: 10, conflicts: 1, unpaged: 0 },
+        });
+      }
+      const registryBinding = new Proxy(env.AUDIT_REGISTRY, {
+        get(target, key, receiver) {
+          return key === 'getByName'
+            ? () => ({
+                noteCustodyStream: async () => {
+                  throw new Error('registry unavailable');
+                },
+              })
+            : Reflect.get(target, key, receiver);
+        },
+      });
+      Object.defineProperty(instance, 'env', {
+        configurable: true,
+        value: { ...env, AUDIT_REGISTRY: registryBinding },
+      });
+      try {
+        await instance.alarm();
+        expect(await state.storage.getAlarm()).not.toBeNull();
+        await expect(instance.resumeLegacyDrain(stream)).rejects.toThrow(
+          'custody_registration_failed'
+        );
+        expect(await state.storage.get('legacy_drained')).toBeUndefined();
+        expect(logs.events()).not.toContain('audit_relay.legacy_drained');
+      } finally {
+        Object.defineProperty(instance, 'env', { value: env });
+      }
+      await instance.alarm();
+      expect(await state.storage.get('legacy_drained')).toMatchObject({ stream });
+    });
+    const after = await registry.stsBundleCustody();
+    expect(after.streamsChecked).toBe(before.streamsChecked + 1);
+    expect(after.hotCopyParked).toBe(before.hotCopyParked + (lane === 'hot copy' ? 1 : 0));
+    expect(after.deadLetterAxiomOwed).toBe(
+      before.deadLetterAxiomOwed + (lane === 'dead letter' ? 1 : 0)
+    );
+  }
+);
+
 it('reports hole custody only when the archive scan is complete', async () => {
   const stream = uniqueStream('custody-holes');
   const stub = getVerifierDOStub(env, stream);

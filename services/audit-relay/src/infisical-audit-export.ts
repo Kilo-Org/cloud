@@ -339,6 +339,7 @@ async function ensureDailyPart(
     'daily',
     async madeProgress => {
       if (madeProgress) cursor.dailyDeferredAttempts = 0;
+      if (sliceProgress.gaps.length > 0) rollbackDailyThrough(cursor, progress.day);
       await registry.writeInfisicalAuditCursor(cursor);
     },
     http,
@@ -539,6 +540,27 @@ export function coalesceThrough(
   return settled;
 }
 
+function hasDailyProgressGap(progress: DailyProgress): boolean {
+  return (
+    progress.gaps.length > 0 ||
+    Object.values(progress.hourSlices ?? {}).some(slice => slice.gaps.length > 0)
+  );
+}
+
+function rollbackDailyThrough(cursor: InfisicalAuditCursor, day: string): boolean {
+  if (cursor.dailyThrough === null || cursor.dailyThrough < day) return false;
+  const gapDays = cursor.dailyGaps.map(gap => `${gap}T00:00:00.000Z`);
+  gapDays.push(day);
+  cursor.dailyThrough = coalesceThrough(
+    cursor.dailyAnchor,
+    null,
+    cursor.dailyScannedThrough,
+    gapDays,
+    stepDay
+  );
+  return true;
+}
+
 function logGap(window: 'hourly' | 'daily', from: Date, error: unknown): void {
   console.error(
     JSON.stringify({
@@ -642,6 +664,8 @@ async function fetchSlicedHour(
         await checkpoint(false);
         throw error;
       }
+      if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
+        throw error;
       progress.gaps = addGap(progress.gaps, sliceIso);
       logGap(gapWindow, sliceStart, error);
       await checkpoint(true);
@@ -674,6 +698,10 @@ async function fetchSlicedHour(
   };
 }
 
+function hourlyGapCapacityReached(cursor: InfisicalAuditCursor, hour: string): boolean {
+  return cursor.hourlyGaps.length >= MAX_GAPS && !cursor.hourlyGaps.includes(hour);
+}
+
 /**
  * One dense hour on the hourly stream. Slices deliver directly; the hour finalizes as a
  * small manifest referencing them, never as one merged whole-hour object. A gapped hour
@@ -690,13 +718,13 @@ async function deliverHourSliced(
 ): Promise<WindowExport> {
   const registry = getRegistryDOStub(env);
   const hourIso = hour.toISOString();
-  if (!cursor.hourlyGaps.includes(hourIso) && cursor.hourlyGaps.length >= MAX_GAPS) {
-    throw new InfisicalAuditFetchError('size');
-  }
   const progress =
     cursor.hourlyProgress?.hourStart === hourIso
       ? cursor.hourlyProgress
       : { hourStart: hourIso, slices: {}, gaps: [] };
+  if (progress.gaps.length > 0 && hourlyGapCapacityReached(cursor, hourIso)) {
+    throw new InfisicalAuditFetchError('size');
+  }
   cursor.hourlyProgress = progress;
   const result = await fetchSlicedHour(
     env,
@@ -841,21 +869,9 @@ export async function runInfisicalAuditExport(
   const cursor = await registry.readInfisicalAuditCursor();
   if (
     cursor.dailyProgress !== null &&
-    cursor.dailyProgress.gaps.length > 0 &&
-    cursor.dailyThrough !== null &&
-    cursor.dailyThrough >= cursor.dailyProgress.day
+    hasDailyProgressGap(cursor.dailyProgress) &&
+    rollbackDailyThrough(cursor, cursor.dailyProgress.day)
   ) {
-    const gapDays = [
-      ...cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`),
-      cursor.dailyProgress.day,
-    ];
-    cursor.dailyThrough = coalesceThrough(
-      cursor.dailyAnchor,
-      null,
-      cursor.dailyScannedThrough,
-      gapDays,
-      stepDay
-    );
     await registry.writeInfisicalAuditCursor(cursor);
   }
   const baseUrl = env.INFISICAL_AUDIT_URL ?? INFISICAL_AUDIT_DEFAULT_URL;
@@ -947,8 +963,7 @@ export async function runInfisicalAuditExport(
     } catch (error) {
       logFailure('hourly', nextHour, error);
       if (isPermanentWindowFailure(error)) {
-        const known = cursor.hourlyGaps.includes(hourIso);
-        if (!known && cursor.hourlyGaps.length >= MAX_GAPS) {
+        if (hourlyGapCapacityReached(cursor, hourIso)) {
           logGap('hourly', nextHour, error);
           console.error(
             JSON.stringify({ event: 'infisical_audit.gap_capacity_reached', window: 'hourly' })
@@ -1040,16 +1055,7 @@ export async function runInfisicalAuditExport(
         } catch (error) {
           if (!isPermanentWindowFailure(error)) throw error;
           activeProgress.gaps = addGap(activeProgress.gaps, hour.toISOString());
-          if (cursor.dailyThrough !== null && cursor.dailyThrough >= dayIso) {
-            const gapDays = [...cursor.dailyGaps.map(gapDay => `${gapDay}T00:00:00.000Z`), dayIso];
-            cursor.dailyThrough = coalesceThrough(
-              cursor.dailyAnchor,
-              null,
-              cursor.dailyScannedThrough,
-              gapDays,
-              stepDay
-            );
-          }
+          rollbackDailyThrough(cursor, dayIso);
           logGap('daily', hour, error);
           await registry.writeInfisicalAuditCursor(cursor);
         }
@@ -1087,8 +1093,7 @@ export async function runInfisicalAuditExport(
     !cursor.hourlyGaps.includes(cursor.hourlyProgress.hourStart);
   const pendingDailyGap =
     cursor.dailyProgress !== null &&
-    (cursor.dailyProgress.gaps.length > 0 ||
-      Object.values(cursor.dailyProgress.hourSlices ?? {}).some(slice => slice.gaps.length > 0)) &&
+    hasDailyProgressGap(cursor.dailyProgress) &&
     !cursor.dailyGaps.includes(dayKey(new Date(cursor.dailyProgress.day)));
   const gaps =
     cursor.hourlyGaps.length +

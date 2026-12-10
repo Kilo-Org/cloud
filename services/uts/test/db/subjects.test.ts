@@ -909,6 +909,21 @@ describe('credential removal authority', () => {
     ).rejects.toMatchObject({ sqlState: '40001' });
     expect(await accountRow(twin.subject)).toMatchObject({ status: 'active', blocked_at: null });
 
+    const active = await unmirroredAccount(served, true);
+    const policyUnavailable = authorityStore(input =>
+      input.kind === 'domain' ? { outcome: 'retry' } : serving(served, ['example.com'])
+    );
+    await expect(
+      removeWith(policyUnavailable.store, active.subject, active.google, 10)
+    ).rejects.toMatchObject({ sqlState: '40001' });
+    expect(await accountRow(active.subject)).toMatchObject({ status: 'active', blocked_at: null });
+    const keptCredential = await owner.query(
+      `SELECT 1 FROM uts.sign_in_methods
+       WHERE account_id = $1 AND provider = 'google' AND provider_subject = $2`,
+      [active.subject, active.google.provider_subject]
+    );
+    expect(keptCredential.rowCount).toBe(1);
+
     // The same outage on an account already in credential recovery decides nothing: the
     // terminal refused outcome stands without a useless retry.
     const recovering = await unmirroredAccount(served);

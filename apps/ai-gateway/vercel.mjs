@@ -1,4 +1,4 @@
-if (process.env.VERCEL && process.env.VERCEL_TARGET_ENV === 'staging') {
+if (process.env.VERCEL_TARGET_ENV === 'staging') {
   throw new Error('The staging Vercel target is retired and cannot be built.');
 }
 

@@ -1,0 +1,193 @@
+import {
+  createProfileWithContent,
+  deleteProfile,
+  getProfile,
+  listProfiles,
+  updateProfile,
+  verifyProfileOwnership,
+  type ProfileOwner,
+} from '@kilocode/cloud-agent-profile';
+import { environmentActorAccess } from '../environment-build/access.js';
+import { requestContext } from '../request-context.js';
+import type { Env } from '../types.js';
+import type { V1Auth } from './auth.js';
+import {
+  agentPublicKeyBase64,
+  configDb,
+  mapConfigServiceFailure,
+  uniqueViolation,
+} from './config-support.js';
+import {
+  createProfileBodySchema,
+  createProfileResponseSchema,
+  profileListResponseSchema,
+  profileResponseSchema,
+  successResponseSchema,
+  updateProfileBodySchema,
+} from './config-schemas.js';
+import { conflict, forbidden, invalid, notFound, parseBody, readJsonBody } from './errors.js';
+import { json, requireAuth, type V1Handler } from './http.js';
+
+/** A profile create may carry up to 50 variables and 20 commands in one transaction. */
+export const PROFILE_BODY_BYTES = 1_024 * 1_024;
+
+export function profileOwner(auth: V1Auth): ProfileOwner {
+  return auth.principal.orgId === null
+    ? { type: 'user', id: auth.principal.userId }
+    : { type: 'organization', id: auth.principal.orgId };
+}
+
+/**
+ * Reading a profile needs membership of its organization, or personal ownership. Writing one
+ * is reserved for organization owners and admins; a plain member keeps read access. This is the
+ * same authority the Web app's profile router enforces.
+ */
+async function requireProfileAccess(
+  env: Env,
+  auth: V1Auth,
+  profileId: string,
+  required: 'read' | 'manage'
+): Promise<ProfileOwner> {
+  const owner = profileOwner(auth);
+  if (owner.type === 'organization') {
+    const access = await environmentActorAccess(
+      configDb(env),
+      { type: 'organization', id: owner.id },
+      auth.principal.userId
+    );
+    if (access === 'none') throw notFound('No such profile');
+    if (required === 'manage' && access !== 'manage') {
+      throw forbidden(
+        'insufficient_role',
+        'Managing an organization profile requires an organization owner or admin'
+      );
+    }
+  }
+  await verifyProfileOwnership(configDb(env), profileId, owner).catch(error => {
+    if (isNotFound(error)) throw notFound('No such profile');
+    mapConfigServiceFailure(error);
+  });
+  return owner;
+}
+
+/** `verifyProfileOwnership` reports another owner's profile as a missing row. */
+function isNotFound(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'TRPCError' &&
+    (error as { code?: unknown }).code === 'NOT_FOUND'
+  );
+}
+
+// A profile a webhook trigger still names cannot be deleted.
+function profileInUse(): never {
+  throw conflict('profile_in_use', 'A webhook trigger still uses this profile');
+}
+
+function sqlState(error: unknown): string | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth++) {
+    if (current === null || typeof current !== 'object') return null;
+    const candidate = current as { code?: unknown; cause?: unknown };
+    if (typeof candidate.code === 'string' && /^[0-9A-Z]{5}$/.test(candidate.code)) {
+      return candidate.code;
+    }
+    current = candidate.cause;
+  }
+  return null;
+}
+
+export const profileHandlers = {
+  'GET /v1/profiles': async c => {
+    const auth = requireAuth(c);
+    const items = await listProfiles(configDb(c.env), profileOwner(auth)).catch(
+      mapConfigServiceFailure
+    );
+    return json(profileListResponseSchema.parse({ items }));
+  },
+
+  'POST /v1/profiles': async c => {
+    const auth = requireAuth(c);
+    const body = parseBody(
+      createProfileBodySchema,
+      await readJsonBody(c.req.raw, PROFILE_BODY_BYTES)
+    );
+    const owner = profileOwner(auth);
+    if (owner.type === 'organization') {
+      const access = await environmentActorAccess(
+        configDb(c.env),
+        { type: 'organization', id: owner.id },
+        auth.principal.userId
+      );
+      if (access !== 'manage') {
+        throw forbidden(
+          'insufficient_role',
+          'Managing an organization profile requires an organization owner or admin'
+        );
+      }
+    }
+    const publicKey = await agentPublicKeyBase64(c.env, requestContext(c));
+    const created = await createProfileWithContent(
+      configDb(c.env),
+      publicKey,
+      owner,
+      auth.principal.userId,
+      body
+    ).catch(error => {
+      if (uniqueViolation(error)) {
+        throw conflict('profile_exists', 'A profile with this name already exists');
+      }
+      mapConfigServiceFailure(error);
+    });
+    return json(createProfileResponseSchema.parse(created), 201, {
+      location: `/v1/profiles/${created.id}`,
+    });
+  },
+
+  'GET /v1/profiles/:id': async c => {
+    const auth = requireAuth(c);
+    const id = c.req.param('id') ?? '';
+    const owner = await requireProfileAccess(c.env, auth, id, 'read');
+    const profile = await getProfile(configDb(c.env), id, owner).catch(mapConfigServiceFailure);
+    return json(profileResponseSchema.parse(profile));
+  },
+
+  'PATCH /v1/profiles/:id': async c => {
+    const auth = requireAuth(c);
+    const id = c.req.param('id') ?? '';
+    const body = parseBody(
+      updateProfileBodySchema,
+      await readJsonBody(c.req.raw, PROFILE_BODY_BYTES)
+    );
+    if (body.name === undefined && body.description === undefined) {
+      throw invalid('invalid_request', 'Specify a name or a description');
+    }
+    const owner = await requireProfileAccess(c.env, auth, id, 'manage');
+    await updateProfile(configDb(c.env), id, owner, {
+      name: body.name,
+      description: body.description,
+    }).catch(mapConfigServiceFailure);
+    return json(successResponseSchema.parse({ success: true }));
+  },
+
+  'DELETE /v1/profiles/:id': async c => {
+    const auth = requireAuth(c);
+    const id = c.req.param('id') ?? '';
+    const owner = await requireProfileAccess(c.env, auth, id, 'manage');
+    await deleteProfile(configDb(c.env), id, owner).catch(error => {
+      const state = sqlState(error);
+      if (state === '23001' || state === '23503') profileInUse();
+      mapConfigServiceFailure(error);
+    });
+    return json(successResponseSchema.parse({ success: true }));
+  },
+} satisfies Readonly<
+  Record<
+    | 'GET /v1/profiles'
+    | 'POST /v1/profiles'
+    | 'GET /v1/profiles/:id'
+    | 'PATCH /v1/profiles/:id'
+    | 'DELETE /v1/profiles/:id',
+    V1Handler
+  >
+>;

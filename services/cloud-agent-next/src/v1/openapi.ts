@@ -44,6 +44,28 @@ import {
   turnDigestQuerySchema,
   turnDigestSchema,
 } from './chat-feed-schemas.js';
+import {
+  createEnvironmentBodySchema,
+  createEnvironmentResponseSchema,
+  createProfileBodySchema,
+  createProfileResponseSchema,
+  environmentBuildLogsQuerySchema,
+  environmentListResponseSchema,
+  environmentResponseSchema,
+  profileListResponseSchema,
+  profileResponseSchema,
+  requestEnvironmentBuildBodySchema,
+  successResponseSchema,
+  updateEnvironmentBodySchema,
+  updateEnvironmentResponseSchema,
+  updateProfileBodySchema,
+} from './config-schemas.js';
+import {
+  environmentBuildCancelResultSchema,
+  environmentBuildLogsSchema,
+  environmentBuildRequestResultSchema,
+  environmentBuildStatusSchema,
+} from '../shared/environment-build-status.js';
 
 type Success = {
   status: number;
@@ -273,6 +295,72 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'POST /v1/chats/:id/interrupt': { summary: 'Interrupt the executing turn only' },
   'POST /v1/chats/:id/stop': { summary: "Cancel this chat's open messages" },
+  'GET /v1/environments': {
+    summary: 'List the caller-owned environments across repositories',
+    success: { status: 200, schema: environmentListResponseSchema },
+  },
+  'POST /v1/environments': {
+    summary:
+      'Create a repository environment with its variables, secrets, setup commands and network secrets',
+    input: createEnvironmentBodySchema,
+    success: { status: 201, schema: createEnvironmentResponseSchema },
+  },
+  'GET /v1/environments/:id': {
+    summary: 'Read one environment. Secret values and envelopes are never returned',
+    success: { status: 200, schema: environmentResponseSchema },
+  },
+  'PATCH /v1/environments/:id': {
+    summary:
+      'Update an environment. Supplied plain variables and commands replace the saved ones; secret changes are explicit',
+    input: updateEnvironmentBodySchema,
+    success: { status: 200, schema: updateEnvironmentResponseSchema },
+  },
+  'DELETE /v1/environments/:id': {
+    summary: 'Delete an environment and its stored configuration',
+    success: { status: 200, schema: successResponseSchema },
+  },
+  'POST /v1/environments/:id/builds': {
+    summary:
+      'Build the environment snapshot at an expected configuration revision. Requires a ready BYOC connection or paid managed compute, the $1 balance minimum, and an Idempotency-Key',
+    input: requestEnvironmentBuildBodySchema,
+    success: { status: 202, schema: environmentBuildRequestResultSchema },
+    idempotent: true,
+  },
+  'GET /v1/environments/:id/builds/current': {
+    summary: 'Read the current and latest build, the published snapshot and its staleness',
+    success: { status: 200, schema: environmentBuildStatusSchema },
+  },
+  'GET /v1/environments/:id/builds/:buildId/logs': {
+    summary: 'Read a build log page. Requires environment management access',
+    query: environmentBuildLogsQuerySchema,
+    success: { status: 200, schema: environmentBuildLogsSchema },
+  },
+  'POST /v1/environments/:id/builds/:buildId/cancel': {
+    summary: 'Cancel an active build. Requires environment management access',
+    success: { status: 200, schema: environmentBuildCancelResultSchema },
+  },
+  'GET /v1/profiles': {
+    summary: 'List the caller-owned agent profiles',
+    success: { status: 200, schema: profileListResponseSchema },
+  },
+  'POST /v1/profiles': {
+    summary: 'Create a profile with its variables and setup commands in one transaction',
+    input: createProfileBodySchema,
+    success: { status: 201, schema: createProfileResponseSchema },
+  },
+  'GET /v1/profiles/:id': {
+    summary: 'Read one profile. Secret values are masked',
+    success: { status: 200, schema: profileResponseSchema },
+  },
+  'PATCH /v1/profiles/:id': {
+    summary: 'Update profile metadata',
+    input: updateProfileBodySchema,
+    success: { status: 200, schema: successResponseSchema },
+  },
+  'DELETE /v1/profiles/:id': {
+    summary: 'Delete a profile that no webhook trigger uses',
+    success: { status: 200, schema: successResponseSchema },
+  },
 };
 
 /** The JSON Schema of one Zod schema, with every unrepresentable part kept permissive. */

@@ -98,6 +98,9 @@ import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES, V1_PUBLIC_ROUTE_IDS } from './
 import { v1OpenApiDocument } from './openapi.js';
 import { json, rememberAuth, requireAuth, type V1Handler } from './http.js';
 import { chatFeedHandlers } from './chat-feed-routes.js';
+import { environmentHandlers } from './environments.js';
+import { environmentBuildHandlers } from './environment-builds.js';
+import { profileHandlers } from './profiles.js';
 
 const SANDBOX_BODY_BYTES = 64 * 1024;
 const EXEC_BODY_BYTES = 128 * 1024;
@@ -218,6 +221,9 @@ function idempotentHeaders(key: string | null): Record<string, string> {
 export function registerV1Routes(app: Hono<HonoContext>): void {
   const handlers: Readonly<Record<V1RouteId, V1Handler>> = {
     ...chatFeedHandlers,
+    ...environmentHandlers,
+    ...environmentBuildHandlers,
+    ...profileHandlers,
     'GET /v1/openapi.json': async () =>
       json(v1OpenApiDocument(), 200, { 'cache-control': 'public, max-age=300' }),
 
@@ -951,12 +957,25 @@ const ROUTE_REFUSALS = new Set([
   'idempotency_key_reused',
   'idempotency_in_progress',
   'idempotency_conflict',
+  'idempotency_key_required',
   'payload_too_large',
   'sandbox_not_running',
   'sandbox_starting',
   'file_exists',
   'revision_mismatch',
   'model_required',
+  // Configuration refusals: a saved environment or profile is refused before a write.
+  'invalid_repository',
+  'invalid_allocation',
+  'allocation_not_offered',
+  'aws_compute_not_ready',
+  'insufficient_role',
+  'environment_exists',
+  'configuration_conflict',
+  'precondition_failed',
+  'profile_exists',
+  'profile_in_use',
+  'build_unsupported',
 ]);
 
 function handleFailure(routeId: V1RouteId, error: unknown): Response {

@@ -50,6 +50,7 @@ import {
   cancelEnvironmentBuild,
   getEnvironmentBuildLogs,
   getEnvironmentBuildStatus,
+  getEnvironmentNetworkSecretPins,
   notifyEnvironmentDeleted,
 } from './router/handlers/environment-build.js';
 import {
@@ -87,6 +88,7 @@ export const appRouter = router({
   getEnvironmentBuildStatus,
   getEnvironmentBuildLogs,
   cancelEnvironmentBuild,
+  getEnvironmentNetworkSecretPins,
   notifyEnvironmentDeleted,
   ...createSessionManagementHandlers(),
   ...createSessionPrepareHandlers(),

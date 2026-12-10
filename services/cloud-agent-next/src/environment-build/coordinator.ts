@@ -226,6 +226,12 @@ export class EnvironmentBuildCoordinator {
     requestId: string;
     trigger: BuildTrigger;
     actorUserId: string;
+    /**
+     * The provider an admission already entitled for this build, when a caller resolved the
+     * target before requesting it. A re-resolution that selects another provider refuses the
+     * build instead of starting one the caller never admitted.
+     */
+    expectedProvider?: EnvironmentBuildTarget['provider'];
   }): Promise<EnvironmentBuildRequestResult> {
     const { store } = this.deps;
     store.bindEnvironment(this.environmentId);
@@ -269,6 +275,12 @@ export class EnvironmentBuildCoordinator {
       egressMode: input.egressMode,
     });
     if (!target.ok) return { status: 'rejected', reason: 'unsupported_provider' };
+    if (
+      request.expectedProvider !== undefined &&
+      target.target.provider !== request.expectedProvider
+    ) {
+      return { status: 'rejected', reason: 'unsupported_provider' };
+    }
     const networkRejection = networkSecretBuildRejection(input.networkSecrets, target.target);
     if (networkRejection) return { status: 'rejected', reason: networkRejection };
     let buildId: string | null;

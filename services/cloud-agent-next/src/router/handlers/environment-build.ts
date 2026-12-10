@@ -9,8 +9,10 @@ import {
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
+  environmentNetworkSecretPinsSchema,
 } from '../../shared/environment-build-status.js';
 import type { TRPCContext } from '../../types.js';
+import { collectEnvironmentSecretPins } from '../../v1/environment-secret-pins.js';
 import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
 
 /**
@@ -147,6 +149,25 @@ export const cancelEnvironmentBuild = protectedProcedure
       environmentId: input.environmentId,
       buildId: input.buildId,
     });
+  });
+
+/**
+ * The AWS SSM parameters a live workspace still pins for this environment. The environment
+ * router calls this before it deletes the environment's network secrets, so a running sandbox
+ * keeps its resolvable parameters. A lookup the Worker cannot complete answers `safe: false`,
+ * and the caller keeps every candidate.
+ */
+export const getEnvironmentNetworkSecretPins = protectedProcedure
+  .input(environmentScopeSchema)
+  .output(environmentNetworkSecretPinsSchema)
+  .query(async ({ input, ctx }) => {
+    const reference = await authorize(ctx, input, 'manage');
+    return await collectEnvironmentSecretPins(
+      ctx.env,
+      getPgDb(ctx.env),
+      reference.owner,
+      input.environmentId
+    );
   });
 
 /**

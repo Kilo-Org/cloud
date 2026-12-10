@@ -614,6 +614,22 @@ describe('environment build lifecycle', () => {
     await runInDurableObject(harness.stub, async () => undefined);
   });
 
+  it('refuses a build whose resolved provider differs from the admitted provider', async () => {
+    const harness = await setup();
+    await expect(
+      harness.stub.requestBuild({
+        environmentId: harness.environmentId,
+        owner: OWNER,
+        expectedRevision: harness.environment.revision,
+        requestId: crypto.randomUUID(),
+        trigger: 'manual',
+        actorUserId: 'user-1',
+        expectedProvider: 'aws-ec2',
+      })
+    ).resolves.toEqual({ status: 'rejected', reason: 'unsupported_provider' });
+    expect(harness.launches).toHaveLength(0);
+  });
+
   it('applies a replayed event batch once and ignores a replayed result', async () => {
     const harness = await setup();
     const { buildId, auth } = await readyBuild(harness);

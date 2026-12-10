@@ -1,0 +1,336 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Context } from 'hono';
+import type * as ProfileModule from '@kilocode/cloud-agent-profile';
+import type * as AdmissionModule from './admission.js';
+import type * as IdempotencyModule from './idempotency.js';
+import type * as ConfigSupportModule from './config-support.js';
+import type { HonoContext } from '../hono-context.js';
+import type { V1Auth } from './auth.js';
+import { V1Failure } from './errors.js';
+import { rememberAuth } from './http.js';
+
+const requireEnvironmentAccess = vi.fn();
+const resolveTarget = vi.fn();
+const loadInput = vi.fn();
+const assertBillableBalance = vi.fn();
+const admitTarget = vi.fn();
+const claimIdempotency = vi.fn();
+
+const requestBuild = vi.fn();
+const status = vi.fn();
+const logs = vi.fn();
+const cancel = vi.fn();
+const build = () => ({ requestBuild, status, logs, cancel });
+
+vi.mock('./environments.js', () => ({
+  requireEnvironmentAccess: (...args: unknown[]) => requireEnvironmentAccess(...args),
+}));
+vi.mock('../environment-build/target.js', () => ({
+  resolveEnvironmentBuildTarget: (...args: unknown[]) => resolveTarget(...args),
+}));
+vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileModule>()),
+  loadEnvironmentBuildInput: (...args: unknown[]) => loadInput(...args),
+}));
+vi.mock('./admission.js', async importOriginal => ({
+  ...(await importOriginal<typeof AdmissionModule>()),
+  assertBillableBalance: (...args: unknown[]) => assertBillableBalance(...args),
+  admitEnvironmentBuildTarget: (...args: unknown[]) => admitTarget(...args),
+}));
+vi.mock('./idempotency.js', async importOriginal => ({
+  ...(await importOriginal<typeof IdempotencyModule>()),
+  claimIdempotency: (...args: unknown[]) => claimIdempotency(...args),
+}));
+vi.mock('../request-context.js', () => ({ requestContext: () => undefined }));
+vi.mock('./config-support.js', async importOriginal => ({
+  ...(await importOriginal<typeof ConfigSupportModule>()),
+  configDb: () => ({}),
+}));
+
+const { environmentBuildHandlers } = await import('./environment-builds.js');
+
+const environmentId = '00000000-0000-4000-8000-000000000001';
+const buildId = '00000000-0000-4000-8000-0000000000b1';
+const auth = { principal: { userId: 'user-1', orgId: null }, token: 'internal' } as V1Auth;
+
+function context(
+  url: string,
+  params: Record<string, string>,
+  body?: unknown,
+  headers: Record<string, string> = {}
+): Context<HonoContext> {
+  const raw = new Request(url, {
+    method: 'POST',
+    headers: { ...headers, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  rememberAuth(raw, auth);
+  return {
+    env: { ENVIRONMENT_BUILD: { getByName: () => build() } },
+    req: {
+      url,
+      raw,
+      param: (name: string) => params[name],
+      header: (name: string) => raw.headers.get(name) ?? undefined,
+    },
+  } as unknown as Context<HonoContext>;
+}
+
+async function failure(promise: Promise<unknown>): Promise<V1Failure> {
+  const error = await promise.catch((caught: unknown) => caught);
+  if (!(error instanceof V1Failure)) throw new Error(`Expected a V1Failure, got ${String(error)}`);
+  return error;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  requireEnvironmentAccess.mockResolvedValue({
+    environmentId,
+    owner: { type: 'user', id: 'user-1' },
+    configurationRevision: 2,
+    repository: { platform: 'github', repoFullName: 'o/r' },
+  });
+  loadInput.mockResolvedValue({
+    reference: {
+      environmentId,
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'o/r' },
+    },
+    repoFullName: 'o/r',
+    commands: [],
+    sandboxAllocation: null,
+    egressMode: null,
+  });
+  resolveTarget.mockResolvedValue({
+    ok: true,
+    target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+  });
+  assertBillableBalance.mockResolvedValue(undefined);
+  admitTarget.mockResolvedValue(undefined);
+});
+
+describe('POST /v1/environments/:id/builds', () => {
+  const request = environmentBuildHandlers['POST /v1/environments/:id/builds'];
+
+  it('requires an Idempotency-Key before it reads the environment', async () => {
+    const error = await failure(
+      request(
+        context(
+          `https://x.test/v1/environments/${environmentId}/builds`,
+          { id: environmentId },
+          { expectedRevision: 2 }
+        )
+      )
+    );
+    expect(error.status).toBe(400);
+    expect(error.code).toBe('idempotency_key_required');
+    expect(requireEnvironmentAccess).not.toHaveBeenCalled();
+  });
+
+  it('refuses a free native builder before the coordinator records a build', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete: vi.fn(),
+      fail: vi.fn(),
+    });
+    admitTarget.mockRejectedValue(
+      new V1Failure(403, 'byoc_or_paid_compute_required', 'requires BYOC or paid compute')
+    );
+    const error = await failure(
+      request(
+        context(
+          `https://x.test/v1/environments/${environmentId}/builds`,
+          { id: environmentId },
+          { expectedRevision: 2 },
+          { 'idempotency-key': 'k1' }
+        )
+      )
+    );
+    expect(error.status).toBe(403);
+    expect(requestBuild).not.toHaveBeenCalled();
+  });
+
+  it('enforces the balance minimum before the coordinator records a build', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete: vi.fn(),
+      fail: vi.fn(),
+    });
+    assertBillableBalance.mockRejectedValue(new V1Failure(402, 'insufficient_credits', 'no'));
+    const error = await failure(
+      request(
+        context(
+          `https://x.test/v1/environments/${environmentId}/builds`,
+          { id: environmentId },
+          { expectedRevision: 2 },
+          { 'idempotency-key': 'k1' }
+        )
+      )
+    );
+    expect(error.status).toBe(402);
+    expect(admitTarget).not.toHaveBeenCalled();
+    expect(requestBuild).not.toHaveBeenCalled();
+  });
+
+  it('admits the resolved target and records the build with the admitted provider', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete,
+      fail: vi.fn(),
+    });
+    requestBuild.mockResolvedValue({ status: 'accepted', buildId, created: true });
+    const response = await request(
+      context(
+        `https://x.test/v1/environments/${environmentId}/builds`,
+        { id: environmentId },
+        { expectedRevision: 2 },
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(202);
+    expect(response.headers.get('location')).toBe(
+      `/v1/environments/${environmentId}/builds/${buildId}`
+    );
+    expect(admitTarget).toHaveBeenCalledWith(expect.anything(), auth.principal, {
+      provider: 'cloudflare-containers',
+      instance: 'standard-3',
+    });
+    expect(requestBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId,
+        expectedRevision: 2,
+        requestId: 'request-1',
+        trigger: 'manual',
+        actorUserId: 'user-1',
+        expectedProvider: 'cloudflare-containers',
+      })
+    );
+    expect(complete).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 202, resourceId: buildId })
+    );
+  });
+
+  it('replays a stored answer without resolving compute again', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'replay',
+      status: 202,
+      body: { status: 'accepted', buildId, created: false },
+      resourceId: buildId,
+    });
+    const response = await request(
+      context(
+        `https://x.test/v1/environments/${environmentId}/builds`,
+        { id: environmentId },
+        { expectedRevision: 2 },
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(202);
+    expect(response.headers.get('idempotent-replayed')).toBe('true');
+    expect(assertBillableBalance).not.toHaveBeenCalled();
+    expect(requestBuild).not.toHaveBeenCalled();
+  });
+
+  it('refuses a configuration whose target cannot build', async () => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete: vi.fn(),
+      fail: vi.fn(),
+    });
+    resolveTarget.mockResolvedValue({
+      ok: false,
+      provider: 'vercel',
+      reason: 'Vercel BYOC is not enabled for this owner',
+    });
+    const error = await failure(
+      request(
+        context(
+          `https://x.test/v1/environments/${environmentId}/builds`,
+          { id: environmentId },
+          { expectedRevision: 2 },
+          { 'idempotency-key': 'k1' }
+        )
+      )
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('build_unsupported');
+    expect(requestBuild).not.toHaveBeenCalled();
+  });
+});
+
+describe('build reads', () => {
+  it('reads the current build with member access and the saved revision', async () => {
+    status.mockResolvedValue({
+      environmentId,
+      supported: true,
+      unsupportedReason: null,
+      configurationRevision: 2,
+      activeBuild: null,
+      latestBuild: null,
+      published: null,
+      automaticBackoff: null,
+      sessionPreparationBudgetMs: 15_000,
+    });
+    const response = await environmentBuildHandlers['GET /v1/environments/:id/builds/current'](
+      context(`https://x.test/v1/environments/${environmentId}/builds/current`, {
+        id: environmentId,
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(requireEnvironmentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      auth,
+      environmentId,
+      'read'
+    );
+    expect(status).toHaveBeenCalledWith({
+      environmentId,
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 2,
+    });
+  });
+
+  it('passes the log cursor and limit and answers a missing build with 404', async () => {
+    logs.mockResolvedValue(null);
+    const error = await failure(
+      environmentBuildHandlers['GET /v1/environments/:id/builds/:buildId/logs'](
+        context(
+          `https://x.test/v1/environments/${environmentId}/builds/${buildId}/logs?cursor=4&limit=10`,
+          { id: environmentId, buildId }
+        )
+      )
+    );
+    expect(error.status).toBe(404);
+    expect(logs).toHaveBeenCalledWith({
+      environmentId,
+      buildId,
+      cursor: 4,
+      limit: 10,
+    });
+  });
+
+  it('cancels a build with management access', async () => {
+    cancel.mockResolvedValue({ status: 'canceling' });
+    const response = await environmentBuildHandlers[
+      'POST /v1/environments/:id/builds/:buildId/cancel'
+    ](
+      context(`https://x.test/v1/environments/${environmentId}/builds/${buildId}/cancel`, {
+        id: environmentId,
+        buildId,
+      })
+    );
+    expect(await response.json()).toEqual({ status: 'canceling' });
+    expect(requireEnvironmentAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      auth,
+      environmentId,
+      'manage'
+    );
+  });
+});

@@ -66,12 +66,48 @@ describe('the /v1 route-scope map', () => {
   });
 
   it('keeps the config capability out of every sandbox, file, exec and chat route', () => {
+    const configuration = (route: { path: string }) =>
+      route.path.startsWith('/v1/environments') || route.path.startsWith('/v1/profiles');
     for (const route of V1_ROUTES) {
-      if (route.id === 'GET /v1/me') {
+      if (route.id === 'GET /v1/me' || configuration(route)) {
         expect(scopesForRoute(route.id)).toContain(SANDBOX_V1_SCOPES.config);
         continue;
       }
       expect(scopesForRoute(route.id)).not.toContain(SANDBOX_V1_SCOPES.config);
+    }
+  });
+
+  it('admits config only for configuration writes, builds, build logs and build cancel', () => {
+    const configWrites: V1RouteId[] = [
+      'POST /v1/environments',
+      'PATCH /v1/environments/:id',
+      'DELETE /v1/environments/:id',
+      'POST /v1/environments/:id/builds',
+      'GET /v1/environments/:id/builds/:buildId/logs',
+      'POST /v1/environments/:id/builds/:buildId/cancel',
+      'POST /v1/profiles',
+      'PATCH /v1/profiles/:id',
+      'DELETE /v1/profiles/:id',
+    ];
+    for (const route of configWrites) {
+      expect(scopesForRoute(route)).toEqual([SANDBOX_V1_SCOPES.config]);
+    }
+  });
+
+  it('lets every capability read environments, profiles and the current build passively', () => {
+    const passive: V1RouteId[] = [
+      'GET /v1/environments',
+      'GET /v1/environments/:id',
+      'GET /v1/environments/:id/builds/current',
+      'GET /v1/profiles',
+      'GET /v1/profiles/:id',
+    ];
+    for (const route of passive) {
+      expect(scopesForRoute(route)).toEqual([
+        SANDBOX_V1_SCOPES.use,
+        SANDBOX_V1_SCOPES.config,
+        SANDBOX_V1_SCOPES.read,
+      ]);
     }
   });
 

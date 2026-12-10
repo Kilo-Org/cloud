@@ -242,6 +242,7 @@ import {
 } from './network-secret-snapshot.js';
 import {
   networkSecretEnvironment,
+  networkSecretGrantsSchema,
   networkSecretInfrastructureUrls,
   type NetworkSecretGrant,
 } from '../../network-secrets/grants.js';
@@ -505,7 +506,11 @@ import {
   type RoutePreparationProgress,
   type RouteRecord,
 } from './routes.js';
-import { allocation as allocationTable, routes as routesTable } from './sqlite-schema.js';
+import {
+  allocation as allocationTable,
+  networkSecretSnapshots,
+  routes as routesTable,
+} from './sqlite-schema.js';
 import {
   credentialRenewalDueAt,
   nextCredentialRenewalAt,
@@ -1433,7 +1438,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.prototype.listWorkspaceArtifacts,
       this.prototype.getWorkspaceArtifact,
       this.prototype.previewTarget,
-      this.prototype.getAcceptedHandleIssuerLocator
+      this.prototype.getAcceptedHandleIssuerLocator,
+      this.prototype.workspaceNetworkSecretPins
     );
     /* oxlint-enable typescript/unbound-method */
   }
@@ -2902,6 +2908,34 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async getWorkspaceArtifact(relativePath: string): Promise<WorkspaceArtifactEntryLookup | null> {
     await this.initialized;
     return this.enqueue(async () => this.workspaceArtifacts.get(relativePath));
+  }
+
+  /**
+   * The SSM parameters this workspace's stored network-secret grants pin, and the
+   * environment its spec names. Environment cleanup reads this before it deletes a
+   * parameter, so a live workspace keeps its AWS secrets resolvable.
+   */
+  async workspaceNetworkSecretPins(): Promise<{
+    environmentId: string | null;
+    parameters: string[];
+  }> {
+    await this.initialized;
+    const workspace = this.workspaceSpec();
+    const environmentId = workspace?.spec.environmentId ?? null;
+    const parameters = new Set<string>();
+    for (const row of this.db
+      .select({ secrets: networkSecretSnapshots.secrets })
+      .from(networkSecretSnapshots)
+      .all()) {
+      try {
+        for (const grant of networkSecretGrantsSchema.parse(JSON.parse(row.secrets))) {
+          if ('aws' in grant) parameters.add(grant.aws.parameter);
+        }
+      } catch {
+        // A malformed snapshot cannot name a parameter; it keeps no value resolvable.
+      }
+    }
+    return { environmentId, parameters: [...parameters] };
   }
 
   /**

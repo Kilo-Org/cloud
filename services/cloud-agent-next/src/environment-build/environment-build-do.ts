@@ -35,7 +35,11 @@ import type {
 } from '../shared/environment-build-status.js';
 import { environmentActorAccess, resolveBuilderGitSource } from './access.js';
 import { builderSandboxId, createBuilderProvider } from './builder-provider.js';
-import { resolveEnvironmentBuildTarget, snapshotsRuntimeUnsupportedReason } from './target.js';
+import {
+  resolveEnvironmentBuildTarget,
+  snapshotsRuntimeUnsupportedReason,
+  type EnvironmentBuildTarget,
+} from './target.js';
 import {
   EnvironmentBuildCoordinator,
   type CoordinatorDeps,
@@ -249,6 +253,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
     requestId: string;
     trigger: BuildTrigger;
     actorUserId: string;
+    expectedProvider?: EnvironmentBuildTarget['provider'];
   }): Promise<EnvironmentBuildRequestResult> {
     const { environmentId, ...request } = input;
     return (await this.coordinatorFor(environmentId)).requestBuild(request);

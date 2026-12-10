@@ -95,6 +95,36 @@ export const V1_ROUTES = [
   },
   { id: 'POST /v1/chats/:id/interrupt', method: 'POST', path: '/v1/chats/:id/interrupt' },
   { id: 'POST /v1/chats/:id/stop', method: 'POST', path: '/v1/chats/:id/stop' },
+  { id: 'GET /v1/environments', method: 'GET', path: '/v1/environments' },
+  { id: 'POST /v1/environments', method: 'POST', path: '/v1/environments' },
+  { id: 'GET /v1/environments/:id', method: 'GET', path: '/v1/environments/:id' },
+  { id: 'PATCH /v1/environments/:id', method: 'PATCH', path: '/v1/environments/:id' },
+  { id: 'DELETE /v1/environments/:id', method: 'DELETE', path: '/v1/environments/:id' },
+  {
+    id: 'POST /v1/environments/:id/builds',
+    method: 'POST',
+    path: '/v1/environments/:id/builds',
+  },
+  {
+    id: 'GET /v1/environments/:id/builds/current',
+    method: 'GET',
+    path: '/v1/environments/:id/builds/current',
+  },
+  {
+    id: 'GET /v1/environments/:id/builds/:buildId/logs',
+    method: 'GET',
+    path: '/v1/environments/:id/builds/:buildId/logs',
+  },
+  {
+    id: 'POST /v1/environments/:id/builds/:buildId/cancel',
+    method: 'POST',
+    path: '/v1/environments/:id/builds/:buildId/cancel',
+  },
+  { id: 'GET /v1/profiles', method: 'GET', path: '/v1/profiles' },
+  { id: 'POST /v1/profiles', method: 'POST', path: '/v1/profiles' },
+  { id: 'GET /v1/profiles/:id', method: 'GET', path: '/v1/profiles/:id' },
+  { id: 'PATCH /v1/profiles/:id', method: 'PATCH', path: '/v1/profiles/:id' },
+  { id: 'DELETE /v1/profiles/:id', method: 'DELETE', path: '/v1/profiles/:id' },
 ] as const satisfies readonly V1RouteDefinition[];
 
 export type V1RouteId = (typeof V1_ROUTES)[number]['id'];
@@ -161,6 +191,23 @@ export const SANDBOX_V1_ROUTE_SCOPES: Readonly<Record<V1RouteId, readonly Sandbo
   'POST /v1/chats/:id/interactions/:iid/reject': [use],
   'POST /v1/chats/:id/interrupt': [use],
   'POST /v1/chats/:id/stop': [use],
+  // Environments and profiles are configuration, not sandbox compute. The observer capability
+  // reads them; the headless workflow capability discovers them; only config writes, builds,
+  // build logs and a build cancel need the management capability.
+  'GET /v1/environments': [use, config, read],
+  'POST /v1/environments': [config],
+  'GET /v1/environments/:id': [use, config, read],
+  'PATCH /v1/environments/:id': [config],
+  'DELETE /v1/environments/:id': [config],
+  'POST /v1/environments/:id/builds': [config],
+  'GET /v1/environments/:id/builds/current': [use, config, read],
+  'GET /v1/environments/:id/builds/:buildId/logs': [config],
+  'POST /v1/environments/:id/builds/:buildId/cancel': [config],
+  'GET /v1/profiles': [use, config, read],
+  'POST /v1/profiles': [config],
+  'GET /v1/profiles/:id': [use, config, read],
+  'PATCH /v1/profiles/:id': [config],
+  'DELETE /v1/profiles/:id': [config],
 };
 
 export function scopesForRoute(id: V1RouteId): readonly SandboxV1Scope[] {

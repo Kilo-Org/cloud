@@ -89,7 +89,7 @@ function environments(env: NodeJS.ProcessEnv): StsEnvironment[] {
   if (values.length === 0) {
     throw new ConfigurationError('GITHUB_EGRESS_STS_ENVIRONMENTS', 'must name an environment');
   }
-  const parsed = values.map(value => {
+  for (const value of values) {
     // Production only: `development` resolves to a loopback issuer, never valid on a deployed host.
     if (value !== 'production') {
       throw new ConfigurationError(
@@ -97,9 +97,8 @@ function environments(env: NodeJS.ProcessEnv): StsEnvironment[] {
         'must be a comma-separated list of sts environments (production only)'
       );
     }
-    return value;
-  });
-  return [...new Set(parsed)];
+  }
+  return ['production'];
 }
 
 export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {

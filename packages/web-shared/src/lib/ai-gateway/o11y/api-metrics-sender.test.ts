@@ -62,7 +62,12 @@ const runtimeNames = [
   'VERCEL_TARGET_ENV',
   'O11Y_KILO_GATEWAY_CLIENT_SECRET',
 ] as const;
-type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
+type Runtime = {
+  VERCEL?: '1';
+  VERCEL_ENV?: string;
+  VERCEL_TARGET_ENV?: string;
+  O11Y_KILO_GATEWAY_CLIENT_SECRET?: string;
+};
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 const originalFetch = globalThis.fetch;
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
@@ -71,6 +76,7 @@ function setRuntime(values: Runtime): void {
   for (const name of runtimeNames) {
     const value = values[name];
     if (value === undefined) delete process.env[name];
+    else if (name === 'VERCEL') process.env.VERCEL = value === '1' ? '1' : undefined;
     else process.env[name] = value;
   }
 }

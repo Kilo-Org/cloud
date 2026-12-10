@@ -286,8 +286,8 @@ describe('sts-only', () => {
       'expired',
       { exp: Math.floor(Date.now() / 1000) - 600, iat: Math.floor(Date.now() / 1000) - 900 },
     ],
-    ['wrong issuer', { iss: STS_ISSUERS.production }],
-    ['wrong environment', { env: 'production' }],
+    ['wrong issuer', { iss: 'https://sts.example.test' }],
+    ['wrong environment', { env: 'development' }],
   ])('refuses a token with the %s', async (_name, overrides) => {
     const req = request({ authorization: `Bearer ${await token(overrides)}` });
     const legacy = legacyFor(req);
@@ -324,11 +324,13 @@ describe('sts-only', () => {
     const local = {
       ...env('sts-only'),
       WORKER_ENV: 'development',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: localIssuer,
       STS_RESOURCE_ORIGIN: localOrigin,
     };
     const driver = await token({
       iss: localIssuer,
+      env: 'development',
       sub: 'service:dev-stack',
       client_id: 'dev-stack',
       req: 'dev-stack',
@@ -337,10 +339,9 @@ describe('sts-only', () => {
     expect(await r.admitSts(driverRequest, local, route, options)).toBeNull();
 
     // Locally, the deployed sender is still admitted...
-    const web = await token({ iss: localIssuer });
+    const web = await token({ iss: localIssuer, env: 'development' });
     const webRequest = request({ authorization: `Bearer ${web}` });
     expect(await r.admitSts(webRequest, local, route, options)).toBeNull();
-
     // ...and a deployed receiver never admits the local driver.
     const deployedWeb = await token();
     const deployedWebRequest = request({ authorization: `Bearer ${deployedWeb}` });

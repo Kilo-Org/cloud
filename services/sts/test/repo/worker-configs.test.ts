@@ -737,10 +737,13 @@ describe('worker config rules', () => {
       `${PATH} (env.local): caller consumer has no worker-binding policy`,
     ]);
     expect(
-      workerConfigProblems([config], [workerBindingPolicy('consumer', ['production'])])
+      workerConfigProblems([config], [workerBindingPolicy('consumer', ['development'])])
     ).toEqual([
-      `${PATH} (env.local): policy consumer does not list development, which sts-local serves`,
+      `${PATH} (top level): policy consumer does not list production, which sts serves`,
     ]);
+    expect(
+      workerConfigProblems([config], [workerBindingPolicy('consumer', ['production'])])
+    ).toEqual([]);
   });
 
   it('accepts the audit relay as it binds STS, its queues and its archive in every environment', () => {

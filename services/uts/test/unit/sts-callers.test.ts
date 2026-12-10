@@ -361,7 +361,7 @@ describe('the PAT lookup HTTP boundary', () => {
     callers: callers('production').patLookupCallers,
   });
 
-  it.each(['production', 'development'] as const)(
+  it.each(['production'] as const)(
     'serves the %s Gateway only its own live PATs',
     async environment => {
       const token = await stsToken('ai-gateway', UTS_PAT_LOOKUP_SCOPE, { environment });

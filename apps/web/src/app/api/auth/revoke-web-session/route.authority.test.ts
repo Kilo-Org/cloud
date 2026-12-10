@@ -298,11 +298,7 @@ test('a revocation whose UTS end is still pending answers retryable without rota
     error: 'uts_revocation_unavailable',
     retryable: true,
   });
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
-    'development',
-    user.id,
-    expect.any(String)
-  );
+  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', user.id, expect.any(String));
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 

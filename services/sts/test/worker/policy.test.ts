@@ -1165,7 +1165,11 @@ ${GRANT}
           '    maxPerHour: 12',
           '    maxPerHour: 12\n    maxPerRun: 4',
         ],
-        ['development as well', 'environments: [production]', 'environments: [production, development]'],
+        [
+          'development as well',
+          'environments: [production]',
+          'environments: [production, development]',
+        ],
         [
           'an environment grant',
           '    maxPerHour: 12',
@@ -1329,7 +1333,10 @@ ${GRANT}
       ).not.toThrow();
       expectThrow(
         {
-          'ci-release.yaml': github({ environments: '[development]', events: '[workflow_run, push]' }),
+          'ci-release.yaml': github({
+            environments: '[development]',
+            events: '[workflow_run, push]',
+          }),
         },
         'a github-oidc policy that accepts workflow_run accepts no other event'
       );
@@ -2281,12 +2288,17 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     ]);
   });
 
-  it.each(STS_ENVIRONMENTS)('grants them to web alone in %s', environment => {
-    const holders = policyIndex
-      .forEnvironment(environment)
+  it('grants them to web alone in production and to no shipped workload in development', () => {
+    const productionHolders = policyIndex
+      .forEnvironment('production')
       .filter(policy => WEB_UTS_SCOPES.some(scope => policy.scopes.includes(scope)))
       .map(policy => policy.workload);
-    expect(holders).toEqual(['web']);
+    expect(productionHolders).toEqual(['web']);
+    const developmentHolders = policyIndex
+      .forEnvironment('development')
+      .filter(policy => WEB_UTS_SCOPES.some(scope => policy.scopes.includes(scope)))
+      .map(policy => policy.workload);
+    expect(developmentHolders).toEqual([]);
   });
 
   it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
@@ -2529,7 +2541,7 @@ scopes: ['gateway:models.read']
       })
     ).toThrow('development: scope canary:denied-probe is reserved and no policy may grant it');
     for (const environment of STS_ENVIRONMENTS) {
-      expect(policyIndex.get(environment, 'web')?.audiences).not.toContain('canary');
+      expect(policyIndex.get(environment, 'web')?.audiences ?? []).not.toContain('canary');
     }
   });
 
@@ -2546,7 +2558,8 @@ scopes: ['gateway:models.read']
     });
     // The strict snapshot reader of the version before environment grants parses every entry.
     expect(
-      PolicySnapshotSchema.safeParse(JSON.parse(JSON.stringify(index.snapshot('development')))).success
+      PolicySnapshotSchema.safeParse(JSON.parse(JSON.stringify(index.snapshot('development'))))
+        .success
     ).toBe(true);
   });
 

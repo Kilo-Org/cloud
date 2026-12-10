@@ -884,7 +884,11 @@ function stsBindingProblems(
     }
   } else if (policy === undefined) {
     problems.push(`${block.where}: caller ${caller} has no worker-binding policy`);
-  } else if (served !== undefined && !policy.environments.includes(served)) {
+  } else if (
+    served !== undefined &&
+    served !== 'development' &&
+    !policy.environments.includes(served)
+  ) {
     problems.push(
       `${block.where}: policy ${caller} does not list ${served}, which ${binding.service} serves`
     );

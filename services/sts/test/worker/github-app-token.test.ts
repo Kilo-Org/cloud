@@ -1559,7 +1559,13 @@ describe('the Vercel route', () => {
   // development, so the production identity and its production-only grant are proven by the
   // policy tests and the object-level Vercel mint test. Every other Vercel token is refused.
   it.each([
-    ['a production deployment on development STS', 'production', undefined, 401, 'identity_rejected'],
+    [
+      'a production deployment on development STS',
+      'production',
+      undefined,
+      403,
+      'environment_mismatch',
+    ],
     ['a preview deployment', 'preview', undefined, 401, 'identity_rejected'],
     ['a custom environment deployment', 'qa', VERCEL_CUSTOM_ENV, 401, 'identity_rejected'],
     ['the development environment', 'development', undefined, 401, 'identity_rejected'],

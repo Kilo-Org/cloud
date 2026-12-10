@@ -205,7 +205,10 @@ export async function planSignupImport(input: {
             verifiedEmail: storedProof.verifiedEmail,
             workosConnectionId: null,
             workosOrganizationId: null,
-            sourceEnvironment: storedProof.sourceEnvironment,
+            sourceEnvironment:
+              storedProof.sourceEnvironment === 'staging'
+                ? undefined
+                : storedProof.sourceEnvironment,
             observedAt: storedProof.observedAt,
           };
     const row = {

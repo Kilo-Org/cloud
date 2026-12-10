@@ -536,6 +536,23 @@ describe('HTTP mint', () => {
 
 describe('canary denied probe', () => {
   it('refuses the web function the reserved probe under the shipped policies and registry, and audits it as token.denied', async () => {
+    const shippedWeb = defaultMintAuthority.policies.get('production', STS_DENIED_PROBE_WORKLOAD);
+    expect(shippedWeb).not.toBeNull();
+    expect(shippedWeb?.audiences).not.toContain(STS_DENIED_PROBE.audience);
+    expect(shippedWeb?.scopes).toContain('usage-ingest:sts.canary');
+    const probeAuthority: MintAuthority = {
+      scopes: defaultMintAuthority.scopes,
+      policies: loadPolicies({
+        [`${STS_DENIED_PROBE_WORKLOAD}.yaml`]: [
+          `workload: ${STS_DENIED_PROBE_WORKLOAD}`,
+          'environments: [development]',
+          'identity:',
+          '  kind: worker-binding',
+          'secrets: []',
+          `scopes: [${(shippedWeb?.scopes ?? []).map(s => `'${s}'`).join(', ')}]`,
+        ].join('\n'),
+      }),
+    };
     const result = await serveMint(env, config, {
       caller: {
         channel: 'http',
@@ -548,7 +565,7 @@ describe('canary denied probe', () => {
         tokens: [STS_DENIED_PROBE, { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' }],
       },
       waitUntil,
-      authority: defaultMintAuthority,
+      authority: probeAuthority,
     });
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.tokens[0]).toEqual({

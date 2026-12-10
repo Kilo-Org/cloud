@@ -4,7 +4,7 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import {
   isAutoRoutingReceiverOrigin,
-  type AutoRoutingReceiverEnvironment,
+  type AutoRoutingSender,
   type AutoRoutingSenderRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
 import { AUTO_ROUTING_SENDER_SCOPES } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender-scopes';

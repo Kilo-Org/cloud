@@ -173,11 +173,7 @@ describe('registerSignupJa4', () => {
       setupFor('development'),
       STAGING_RUNTIME,
     ],
-    [
-      'a development setup under a production runtime',
-      setupFor('development'),
-      PRODUCTION_RUNTIME,
-    ],
+    ['a development setup under a production runtime', setupFor('development'), PRODUCTION_RUNTIME],
   ])('does nothing in %s, without minting or fetching', async (_label, setup, runtime) => {
     const { mint, fetchImpl } = standIns();
     await registerSignupJa4(

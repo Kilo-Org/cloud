@@ -205,7 +205,13 @@ describe('the admin routes', () => {
       403,
       'insufficient_scope',
     ],
-    ['another environment', () => token({ env: 'development' }), 'alertingRead', 401, 'invalid_token'],
+    [
+      'another environment',
+      () => token({ env: 'development' }),
+      'alertingRead',
+      401,
+      'invalid_token',
+    ],
     [
       'another issuer',
       () => token({ iss: 'https://sts.example.test' }),
@@ -287,7 +293,7 @@ describe('the admin routes', () => {
   it('answers 500 when STS_ENVIRONMENT is missing or has no o11y origin', async () => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const environment of [undefined, 'prod', 'development']) {
+    for (const environment of [undefined, 'prod', 'staging']) {
       const { env, reads } = makeEnv({ STS_ENVIRONMENT: environment });
       const response = await call(app(), 'alertingRead', env, {
         Authorization: `Bearer ${await token()}`,
@@ -312,7 +318,7 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
 
   it.each([
     ['unset', {}],
-    ['an unknown environment', { STS_ENVIRONMENT: 'development' }],
+    ['an unknown environment', { STS_ENVIRONMENT: 'staging' }],
     ['a malformed environment', { STS_ENVIRONMENT: 'prod' }],
   ])('answers the ordinary 404 when STS_ENVIRONMENT is %s', async (_label, vars) => {
     const fetches = stubFetch();
@@ -481,7 +487,7 @@ describe('the api-metrics write', () => {
     expect(fetches).toEqual([JWKS_URL]);
   });
 
-  it.each([undefined, 'development'])(
+  it.each([undefined, 'staging'])(
     'answers 500 on the api-metrics write alone when STS_ENVIRONMENT is %j',
     async environment => {
       const fetches = stubFetch();

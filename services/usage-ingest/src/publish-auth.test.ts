@@ -137,13 +137,15 @@ describe('stsVerifyConfig', () => {
 });
 
 describe('an unavailable development key set', () => {
-  // Runs before any test verifies against the loopback issuer, so its verifier starts with an
-  // empty key-set cache.
+  // Isolated module instance so the verifier starts with an empty key-set cache and its
+  // failure backoff never leaks into the other development tests.
   it('answers 503 without trying the secret', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     stubKeySet({ keySet: false });
+    vi.resetModules();
+    const { default: isolatedWorker } = await import('./index');
     const { send, env } = setup({ ...DEVELOPMENT, USAGE_INGEST_PUBLISH_AUTH: 'dual' });
-    const unavailable = await worker.fetch(
+    const unavailable = await isolatedWorker.fetch(
       publish(await stsBearer({ iss: LOCAL_STS_ISSUER, env: 'development' })),
       env
     );

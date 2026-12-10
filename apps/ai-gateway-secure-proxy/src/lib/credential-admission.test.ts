@@ -181,12 +181,7 @@ const REFUSALS: [string, () => string, number, string][] = [
   ],
   ['a user subject', () => serviceToken({ sub: 'user:1' }), 401, 'identity'],
   ['the development env claim', () => serviceToken({ env: 'development' }), 401, 'environment'],
-  [
-    'a foreign issuer',
-    () => serviceToken({ iss: 'https://sts.example.test' }),
-    401,
-    'issuer',
-  ],
+  ['a foreign issuer', () => serviceToken({ iss: 'https://sts.example.test' }), 401, 'issuer'],
   [
     'an expired token',
     () => {

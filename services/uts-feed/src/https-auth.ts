@@ -1,7 +1,7 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { UTS_FEED_AUDIENCE, UTS_FEED_READ_SCOPE } from '@kilocode/uts-contracts';
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
-import { type FeedConfig, stsEnvironmentOf } from './env';
+import type { FeedConfig } from './env';
 
 /**
  * The caller check of the HTTPS feed (design 5.6): every head, list and bootstrap request carries

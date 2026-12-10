@@ -419,6 +419,9 @@ import {
   readOrganizationVisibilityFacts,
   type OrganizationVisibilityFacts,
 } from '../../telemetry/organization-visibility.js';
+import { assistantUnknownSubtypeRecord } from '../../telemetry/assistant-unknown.js';
+import type { AssistantUnknownSubtype } from '../../shared/assistant-unknown-subtype.js';
+import { resolveAssistantProviderOwnership } from '../../shared/assistant-failure.js';
 import { getPgDb } from '../../db/pg.js';
 import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from './callbacks.js';
 import {
@@ -4600,7 +4603,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             : { providerOwnership: parsed.providerOwnership }),
           ...(parsed.gateResult === undefined ? {} : { gateResult: parsed.gateResult }),
         },
-        'wrapper_outcome'
+        'wrapper_outcome',
+        parsed.assistantUnknownSubtype
       );
       // The turn ended: the route is ready for the next one (spec §10).
       if (reduction.changed.length > 0) this.emitCloudStatus({ type: 'ready' });
@@ -7135,7 +7139,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async applySettlement(
     reduction: MessageReduction,
     facts?: ControlPlaneReportFacts,
-    source: ControlPlaneMessageSource = 'coordinator'
+    source: ControlPlaneMessageSource = 'coordinator',
+    assistantUnknownSubtype?: AssistantUnknownSubtype
   ): Promise<void> {
     const answerPrompt = reduction.changed.at(-1);
     if (answerPrompt === undefined) {
@@ -7173,6 +7178,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.repairOutboxes();
     await this.armAlarm();
     this.recordOrganizationUnavailableCause(changed, facts);
+    this.recordAssistantUnknownSubtype(changed, facts, assistantUnknownSubtype);
   }
 
   /**
@@ -7207,6 +7213,46 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           // Diagnostic only: a failed attribution never fails a settled turn.
         }
       })()
+    );
+  }
+
+  /**
+   * Names the native runtime event behind an `assistant_unknown` settlement so
+   * the closed subtype split is countable. One record per settlement batch, no
+   * identifiers, and only when the wrapper supplied the bounded subtype.
+   */
+  private recordAssistantUnknownSubtype(
+    changed: readonly SessionMessage[],
+    facts: ControlPlaneReportFacts | undefined,
+    subtype: AssistantUnknownSubtype | undefined
+  ): void {
+    if (facts?.assistantReason !== 'unknown' || subtype === undefined) return;
+    const failed = changed.filter(message => message.state === 'failed');
+    if (failed.length === 0) return;
+    const initialMessageId = this.metadata?.initialMessage?.id;
+    const initialTurns = failed.filter(message => message.messageId === initialMessageId).length;
+    const role =
+      initialTurns === failed.length ? 'initial' : initialTurns === 0 ? 'follow_up' : 'mixed';
+    const identity = this.metadata?.identity;
+    const origin =
+      identity?.billingOrigin === 'code-review' || identity?.createdOnPlatform === 'code-review'
+        ? 'code-review'
+        : 'other';
+    console.log(
+      JSON.stringify(
+        assistantUnknownSubtypeRecord({
+          affectedTurns: failed.length,
+          subtype,
+          role,
+          origin,
+          providerOwnership:
+            resolveAssistantProviderOwnership(
+              facts.providerOwnership,
+              facts.assistantReason,
+              failed.at(-1)?.intent.agent.model
+            ) ?? 'unknown',
+        })
+      )
     );
   }
 

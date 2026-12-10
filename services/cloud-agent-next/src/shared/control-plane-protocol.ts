@@ -29,6 +29,7 @@ import { sessionGitSummaryPayloadSchema, worktreeRecoverySchema } from './worktr
 import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
+import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 
 const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
@@ -1121,6 +1122,7 @@ export const controlPlaneOutcomeSchema = z
     reason: controlPlaneOutcomeReasonSchema.optional(),
     assistantReason: controlPlaneAssistantFailureReasonSchema.optional(),
     providerOwnership: controlPlaneProviderOwnershipSchema.optional(),
+    assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
     gateResult: z.enum(['pass', 'fail']).optional(),
     lastMessageId: z.string().min(1).max(128),
   })

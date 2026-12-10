@@ -6,6 +6,7 @@ import {
   missingAgentSlug,
   type AssistantFailureClassification,
 } from '../../../src/shared/assistant-failure.js';
+import { readAssistantUnknownSubtype } from '../../../src/shared/assistant-unknown-subtype.js';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
@@ -495,7 +496,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
     turn: Turn,
     status: 'completed' | 'failed' | 'cancelled',
     reason?: string,
-    facts?: Pick<ControlPlaneOutcome, 'assistantReason' | 'providerOwnership'>
+    facts?: Pick<
+      ControlPlaneOutcome,
+      'assistantReason' | 'providerOwnership' | 'assistantUnknownSubtype'
+    >
   ): void {
     // A turn can settle without another recovery decision; report the final
     // result before the outcome so a failed recovery never leaves only a prompt.
@@ -515,6 +519,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
       ...(facts?.providerOwnership === undefined
         ? {}
         : { providerOwnership: facts.providerOwnership }),
+      ...(facts?.assistantUnknownSubtype === undefined
+        ? {}
+        : { assistantUnknownSubtype: facts.assistantUnknownSubtype }),
       lastMessageId,
       ...(status === 'completed' && turn.gateResult !== undefined
         ? { gateResult: turn.gateResult }
@@ -1265,10 +1272,16 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
-    const failure = classifyAssistantFailure(properties.error ?? properties);
+    const source = properties.error ?? properties;
+    const failure = classifyAssistantFailure(source);
+    // Only an unattributed failure needs the native subtype; a named reason is
+    // already actionable and must not carry a second dimension.
+    const nativeSubtype =
+      failure.reason === 'unknown' ? readAssistantUnknownSubtype(source) : undefined;
     sendOutcome(turn, 'failed', failure.safeMessage, {
       assistantReason: failure.reason,
       providerOwnership: failure.providerOwnership,
+      ...(nativeSubtype === undefined ? {} : { assistantUnknownSubtype: nativeSubtype }),
     });
   }
 

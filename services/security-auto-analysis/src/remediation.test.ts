@@ -17,6 +17,7 @@ import {
 } from '@kilocode/db/schema';
 import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import type * as QueriesModule from './db/queries.js';
+import type * as TokenModule from './token.js';
 import {
   getAnalysisActorById,
   getSecurityFindingById,
@@ -35,6 +36,7 @@ import {
   remediationTerminalLifecycleEvent,
   startManualRemediation,
 } from './remediation.js';
+import { generateControlToken } from './token.js';
 import { DEFAULT_SECURITY_AGENT_CONFIG } from './types.js';
 
 vi.mock('./db/queries.js', async importOriginal => ({
@@ -43,6 +45,11 @@ vi.mock('./db/queries.js', async importOriginal => ({
   getAnalysisActorById: vi.fn(),
   resolveAutoAnalysisActor: vi.fn(),
 }));
+
+vi.mock('./token.js', async importOriginal => {
+  const actual = await importOriginal<typeof TokenModule>();
+  return { ...actual, generateControlToken: vi.fn(actual.generateControlToken) };
+});
 
 vi.mock('@kilocode/db/client', async importOriginal => ({
   ...(await importOriginal<typeof DbClientModule>()),
@@ -1290,6 +1297,122 @@ describe('cancelRemediation queued-cancel lifecycle emit', () => {
     expect(JSON.parse(init.body as string)).toMatchObject({
       event: 'remediation_cancelled',
       remediationId: REMEDIATION_ID,
+    });
+  });
+});
+
+describe('cancelRemediation running-attempt interrupt', () => {
+  const ATTEMPT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const REMEDIATION_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const FINDING_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const ORG_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const SESSION_ID = 'agent-remediation-session';
+
+  const human = {
+    id: 'org-owner-1',
+    email: 'owner@example.com',
+    name: 'Org Owner',
+    api_token_pepper: null,
+    is_admin: false,
+  };
+  const bot = {
+    id: `bot-security-scan-${ORG_ID}`,
+    name: 'Security Scan Bot',
+    api_token_pepper: 'bot-pepper',
+  };
+
+  function runningAttempt(requestedByUserId: string | null) {
+    return {
+      id: ATTEMPT_ID,
+      finding_id: FINDING_ID,
+      remediation_id: REMEDIATION_ID,
+      status: 'running',
+      owned_by_user_id: null,
+      owned_by_organization_id: ORG_ID,
+      origin: requestedByUserId ? 'manual' : 'auto_policy',
+      requested_by_user_id: requestedByUserId,
+      cloud_agent_session_id: SESSION_ID,
+    };
+  }
+
+  function runningDb(attempt: unknown) {
+    return {
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(() => ({ limit: vi.fn(() => Promise.resolve([attempt])) })),
+        })),
+      })),
+      update: vi.fn(() => ({
+        set: vi.fn(() => ({ where: vi.fn(() => Promise.resolve()) })),
+      })),
+    };
+  }
+
+  async function cancelAs(attempt: unknown) {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(null as never);
+    vi.mocked(getWorkerDb).mockReturnValue(runningDb(attempt) as never);
+    vi.mocked(generateControlToken).mockImplementation(async user => `token-for-${user.id}`);
+    const cloudAgentFetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    const result = await cancelRemediation({
+      env: {
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+        ENVIRONMENT: 'development',
+        NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+        CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
+      } as unknown as CloudflareEnv,
+      request: {
+        schemaVersion: 1,
+        attemptId: ATTEMPT_ID,
+        owner: { organizationId: ORG_ID },
+        actorUserId: human.id,
+      },
+    });
+    return { result, cloudAgentFetch };
+  }
+
+  async function interruptRequest(cloudAgentFetch: ReturnType<typeof vi.fn>) {
+    expect(cloudAgentFetch).toHaveBeenCalledTimes(1);
+    const request = cloudAgentFetch.mock.calls[0]?.[0];
+    expect(request).toBeInstanceOf(Request);
+    if (!(request instanceof Request)) throw new Error('Expected interrupt request');
+    return { authorization: request.headers.get('Authorization'), body: await request.json() };
+  }
+
+  it('interrupts an automatic org attempt as the bot rather than the cancelling human', async () => {
+    vi.mocked(getAnalysisActorById).mockResolvedValue(human as never);
+    vi.mocked(resolveAutoAnalysisActor).mockResolvedValue({
+      user: bot,
+      mode: 'organization_bot',
+    });
+
+    const { result, cloudAgentFetch } = await cancelAs(runningAttempt(null));
+
+    expect(result).toEqual({ success: true, status: 'cancellation_requested' });
+    expect(resolveAutoAnalysisActor).toHaveBeenCalledWith(expect.anything(), {
+      type: 'org',
+      id: ORG_ID,
+    });
+    expect(generateControlToken).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(generateControlToken).mock.calls[0]?.[0]).toBe(bot);
+    expect(vi.mocked(generateControlToken).mock.calls[0]?.[4]).toBe(ORG_ID);
+    await expect(interruptRequest(cloudAgentFetch)).resolves.toEqual({
+      authorization: `Bearer token-for-${bot.id}`,
+      body: { sessionId: SESSION_ID },
+    });
+  });
+
+  it('interrupts a manual attempt as the user who requested it', async () => {
+    const requester = { ...human, id: 'org-member-2' };
+    vi.mocked(getAnalysisActorById).mockImplementation(
+      async (_db, id) => (id === requester.id ? requester : human) as never
+    );
+
+    const { cloudAgentFetch } = await cancelAs(runningAttempt(requester.id));
+
+    expect(resolveAutoAnalysisActor).not.toHaveBeenCalled();
+    expect(vi.mocked(generateControlToken).mock.calls[0]?.[0]).toBe(requester);
+    await expect(interruptRequest(cloudAgentFetch)).resolves.toMatchObject({
+      authorization: `Bearer token-for-${requester.id}`,
     });
   });
 });

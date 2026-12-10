@@ -3004,8 +3004,11 @@ export async function cancelRemediation(params: {
       'NEXTAUTH_SECRET',
       params.ctx
     );
+    // Cloud Agent only interrupts a session for its owner: the attempt's
+    // requester, or the organization's bot for automatic remediation.
+    const sessionOwner = (await actorForAttempt({ db, attempt, owner })) ?? actor;
     const authToken = await generateControlToken(
-      actor,
+      sessionOwner,
       nextAuthSecret,
       resolveRuntimeEnvironment(params.env.ENVIRONMENT),
       params.env.SHARED_RESOURCE_TOKENS_ENABLED,

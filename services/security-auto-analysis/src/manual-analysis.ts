@@ -318,8 +318,15 @@ export async function processManualAnalysisStart(params: {
     ]);
     if (!repository) return { status: 'token-missing' };
 
+    // Cloud Agent only interrupts a session for its owner, which is whoever
+    // launched the running analysis, such as the organization's bot.
+    const sessionOwnerId = finding.analysis?.triggeredByUserId;
+    const sessionOwner =
+      sessionOwnerId && sessionOwnerId !== actor.id
+        ? ((await getAnalysisActorById(params.db, sessionOwnerId)) ?? actor)
+        : actor;
     const authToken = await generateControlToken(
-      actor,
+      sessionOwner,
       nextAuthSecret,
       resolveRuntimeEnvironment(params.env.ENVIRONMENT),
       params.env.SHARED_RESOURCE_TOKENS_ENABLED,

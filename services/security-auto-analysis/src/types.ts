@@ -97,7 +97,7 @@ export const AutoAnalysisFailureCodeSchema = z.enum([
 export type AutoAnalysisFailureCode = z.infer<typeof AutoAnalysisFailureCodeSchema>;
 
 export type QueueOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
-export type ActorResolutionMode = 'owner' | 'member_fallback';
+export type ActorResolutionMode = 'owner' | 'organization_bot';
 
 export const AutoAnalysisOwnerMessageSchema = z.object({
   ownerType: z.enum(['org', 'user']),

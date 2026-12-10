@@ -17,6 +17,8 @@ Cloudflare Worker that automatically triages and analyzes security findings via 
 
 The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an actor, runs triage, and launches analysis via `cloud-agent-next`.
 
+The actor is the user that automatic analysis and remediation run as and that the usage is charged to. A personal owner is its own actor. An organization's actor is its Security Scan Bot (`bot-security-scan-<organization id>`, `is_bot`, role `member`), which the worker creates on first use, so automatic work is never attributed to a human member.
+
 ## Service bindings
 
 - `CLOUD_AGENT_NEXT` — launches analysis sessions
@@ -82,7 +84,7 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 - `TEMP_TOKEN_FAILURE` — token lookup threw (temporary; requeue)
 - `START_CALL_AMBIGUOUS` — ambiguous launch result; retry or fail on max attempts
 - `REQUEUE_TEMPORARY_PRECONDITION` — generic retryable precondition gate
-- `ACTOR_RESOLUTION_FAILED` — no eligible actor; owner blocked
+- `ACTOR_RESOLUTION_FAILED` — no eligible actor: the personal owner is blocked, or the organization's Security Scan Bot is blocked or its id is held by a non-bot user
 - `GITHUB_TOKEN_UNAVAILABLE` — actor resolved but no GitHub token
 - `INVALID_CONFIG` — non-retryable config validation issue
 - `MISSING_OWNERSHIP` — invalid owner linkage
@@ -179,7 +181,7 @@ WHERE block_reason = 'ACTOR_RESOLUTION_FAILED'
 ORDER BY updated_at DESC;
 ```
 
-Fix: ensure the owner has at least one eligible member with a GitHub token, then clear the block; the next cron run retries.
+Fix: for a personal owner, unblock the user; for an organization, unblock its `bot-security-scan-<organization id>` user. Then clear the block; the next cron run retries.
 
 ### Diagnostic: credit blocking
 

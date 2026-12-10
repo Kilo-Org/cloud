@@ -26,6 +26,8 @@ import {
   processManualAnalysisStart,
   type ManualAnalysisStartCommand,
 } from './manual-analysis.js';
+import { generateControlToken } from './token.js';
+import type * as TokenModule from './token.js';
 
 vi.mock('@kilocode/db', async importOriginal => {
   const {
@@ -52,6 +54,10 @@ vi.mock('./db/queries.js', async importOriginal => {
 vi.mock('./analysis-start-lifecycle.js', () => ({
   transitionAnalysisStartLifecycle: vi.fn(),
 }));
+vi.mock('./token.js', async importOriginal => {
+  const actual = await importOriginal<typeof TokenModule>();
+  return { ...actual, generateControlToken: vi.fn(actual.generateControlToken) };
+});
 vi.mock('./launch.js', () => ({
   InsufficientCreditsError: class InsufficientCreditsError extends Error {},
   startSecurityAnalysis: vi.fn(),
@@ -200,6 +206,8 @@ function manualStartEnv(): CloudflareEnv {
 }
 
 beforeEach(() => {
+  vi.mocked(generateControlToken).mockReset();
+  vi.mocked(generateControlToken).mockImplementation(async user => `token-for-${user.id}`);
   vi.mocked(startSecurityAnalysis).mockReset();
   vi.mocked(prepareActiveAnalysisRestart).mockReset();
   vi.mocked(tryAcquireAnalysisStartLease).mockReset();
@@ -654,6 +662,82 @@ describe('processManualAnalysisStart', () => {
         restartActive: true,
         triageOnly: false,
       },
+    });
+  });
+
+  describe('active restart interrupt token', () => {
+    const botId = `bot-security-scan-${command.owner.organizationId}`;
+
+    async function restartActive(triggeredByUserId: string | null) {
+      const selectedActorIds: string[] = [];
+      let selectCount = 0;
+      const rowsAt = (count: number): unknown[] => {
+        if (count === 1) {
+          return [
+            {
+              ...finding,
+              status: 'open',
+              analysis_status: 'running',
+              session_id: 'agent-old-session',
+              analysis: triggeredByUserId ? { triggeredByUserId } : null,
+            },
+          ];
+        }
+        if (count === 2) return [{ id: command.actorUserId, api_token_pepper: null }];
+        if (count === 3) return [{ config: { analysis_mode: 'shallow' } }];
+        selectedActorIds.push('session-owner-lookup');
+        return [{ id: botId, api_token_pepper: 'bot-pepper' }];
+      };
+      const db = {
+        select: () => {
+          selectCount += 1;
+          const count = selectCount;
+          return { from: () => ({ where: () => ({ limit: async () => rowsAt(count) }) }) };
+        },
+        insert: () => ({ values: async () => undefined }),
+      };
+      const cloudAgentFetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+      vi.mocked(prepareActiveAnalysisRestart).mockResolvedValue({
+        status: 'ready',
+        claimToken: `manual-restart:${command.commandId}`,
+        oldCloudAgentSessionId: 'agent-old-session',
+      });
+      vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+
+      await expect(
+        processManualAnalysisStart({
+          db: db as never,
+          isFinalAttempt: false,
+          env: { ...manualStartEnv(), CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch } } as never,
+          command: { ...command, restartActive: true },
+        })
+      ).resolves.toEqual({ status: 'started', resultCode: 'ANALYSIS_RESTART_STARTED' });
+
+      expect(cloudAgentFetch).toHaveBeenCalledTimes(1);
+      const request = cloudAgentFetch.mock.calls[0]?.[0];
+      if (!(request instanceof Request)) throw new Error('Expected interrupt request');
+      return { selectedActorIds, authorization: request.headers.get('Authorization') };
+    }
+
+    it('interrupts as the bot that launched the running analysis, not the restarting user', async () => {
+      const { selectedActorIds, authorization } = await restartActive(botId);
+
+      expect(selectedActorIds).toEqual(['session-owner-lookup']);
+      expect(generateControlToken).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(generateControlToken).mock.calls[0]?.[0]).toMatchObject({ id: botId });
+      expect(vi.mocked(generateControlToken).mock.calls[0]?.[4]).toBe(command.owner.organizationId);
+      expect(authorization).toBe(`Bearer token-for-${botId}`);
+    });
+
+    it('interrupts as the restarting user when they launched the running analysis', async () => {
+      const { selectedActorIds, authorization } = await restartActive(command.actorUserId);
+
+      expect(selectedActorIds).toEqual([]);
+      expect(generateControlToken).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(generateControlToken).mock.calls[0]?.[0]).toMatchObject({
+        id: command.actorUserId,
+      });
+      expect(authorization).toBe(`Bearer token-for-${command.actorUserId}`);
     });
   });
 

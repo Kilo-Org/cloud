@@ -6,11 +6,17 @@ import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  organizations,
 } from '@kilocode/db/schema';
 import { and, asc, count, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { z } from 'zod';
-import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
+import type {
+  ActorResolutionMode,
+  QueueOwner,
+  SecurityAgentConfig,
+  SecurityFindingAnalysis,
+} from '../types.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
   DEFAULT_SECURITY_AGENT_CONFIG,
@@ -600,10 +606,126 @@ export async function getAnalysisActorById(
   return rows[0] ?? null;
 }
 
+// Matches the web app's 'security-scan' bot type in apps/web/src/lib/bot-users/types.ts.
+const SECURITY_SCAN_BOT_DISPLAY_NAME = 'Security Scan Bot';
+const BOT_AVATAR_PLACEHOLDER =
+  'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==';
+
+export function securityScanBotUserId(organizationId: string): string {
+  return `bot-security-scan-${organizationId}`;
+}
+
+function randomHex(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function selectSecurityScanBot(db: WorkerDb, botId: string) {
+  const [row] = await db
+    .select({
+      id: kilocode_users.id,
+      is_bot: kilocode_users.is_bot,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, botId))
+    .limit(1);
+  return row;
+}
+
+/**
+ * Returns the organization's Security Scan Bot, creating the user and its
+ * `member` membership when absent, so organization-owned automatic work is
+ * attributed and charged to the bot instead of a human member. Returns null
+ * when the organization is missing or deleted, the bot is blocked, its id is
+ * held by a non-bot user, or its membership has a role other than `member`.
+ */
+export async function ensureSecurityScanBotUser(
+  db: WorkerDb,
+  organizationId: string
+): Promise<ActorUser | null> {
+  const [organization] = await db
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!organization) return null;
+
+  const botId = securityScanBotUserId(organizationId);
+  let bot = await selectSecurityScanBot(db, botId);
+
+  if (!bot) {
+    await db
+      .insert(kilocode_users)
+      .values({
+        id: botId,
+        google_user_email: `security-scan-bot-${organizationId}@kilocode.internal`,
+        google_user_name: SECURITY_SCAN_BOT_DISPLAY_NAME,
+        google_user_image_url: BOT_AVATAR_PLACEHOLDER,
+        stripe_customer_id: `bot_stripe_${randomHex(8)}`,
+        is_bot: true,
+        is_admin: false,
+        auto_top_up_enabled: false,
+        api_token_pepper: randomHex(32),
+      })
+      .onConflictDoNothing({ target: kilocode_users.id });
+    bot = await selectSecurityScanBot(db, botId);
+  }
+
+  if (!bot || !bot.is_bot || bot.blocked_at !== null || bot.blocked_reason !== null) {
+    return null;
+  }
+
+  if (bot.api_token_pepper === null) {
+    await db
+      .update(kilocode_users)
+      .set({ api_token_pepper: randomHex(32) })
+      .where(and(eq(kilocode_users.id, botId), isNull(kilocode_users.api_token_pepper)));
+    bot = await selectSecurityScanBot(db, botId);
+    if (!bot?.api_token_pepper) return null;
+  }
+
+  const [membership] = await db
+    .select({ role: organization_memberships.role })
+    .from(organization_memberships)
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.kilo_user_id, botId)
+      )
+    )
+    .limit(1);
+  if (membership) {
+    // Runtime admission accepts only an owner, admin or member; refuse any
+    // other role rather than silently changing it.
+    if (membership.role !== 'member') return null;
+  } else {
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: organizationId, kilo_user_id: botId, role: 'member' })
+      .onConflictDoNothing({
+        target: [organization_memberships.organization_id, organization_memberships.kilo_user_id],
+      });
+  }
+
+  return {
+    id: bot.id,
+    name: SECURITY_SCAN_BOT_DISPLAY_NAME,
+    api_token_pepper: bot.api_token_pepper,
+  };
+}
+
+/**
+ * Resolves the user that automatic analysis and remediation run as. A personal
+ * owner runs as themselves; an organization runs as its Security Scan Bot.
+ */
 export async function resolveAutoAnalysisActor(
   db: WorkerDb,
   owner: QueueOwner
-): Promise<{ user: ActorUser; mode: 'owner' | 'member_fallback' } | null> {
+): Promise<{ user: ActorUser; mode: ActorResolutionMode } | null> {
   if (owner.type === 'user') {
     const rows = await db
       .select({
@@ -626,51 +748,8 @@ export async function resolveAutoAnalysisActor(
     return user ? { user, mode: 'owner' } : null;
   }
 
-  // Org: try owner first
-  const ownerRows = await db
-    .select({
-      id: kilocode_users.id,
-      api_token_pepper: kilocode_users.api_token_pepper,
-    })
-    .from(organization_memberships)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, owner.id),
-        eq(organization_memberships.role, 'owner'),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
-    )
-    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
-    .limit(1);
-
-  const ownerUser = ownerRows[0];
-  if (ownerUser) {
-    return { user: ownerUser, mode: 'owner' };
-  }
-
-  // Org: fall back to first member
-  const memberRows = await db
-    .select({
-      id: kilocode_users.id,
-      api_token_pepper: kilocode_users.api_token_pepper,
-    })
-    .from(organization_memberships)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, owner.id),
-        eq(organization_memberships.role, 'member'),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
-    )
-    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
-    .limit(1);
-
-  const memberUser = memberRows[0];
-  return memberUser ? { user: memberUser, mode: 'member_fallback' } : null;
+  const bot = await ensureSecurityScanBotUser(db, owner.id);
+  return bot ? { user: bot, mode: 'organization_bot' } : null;
 }
 
 export async function markOwnerActorResolutionFailure(

@@ -171,30 +171,37 @@ export const adminReadProxyRouter = createTRPCRouter({
           .returning({ generation: kilocode_users.internal_read_proxy_generation });
         const row = rows[0];
         if (!row) return null;
-        await tx.insert(internal_read_proxy_revocations).values({
-          user_id: input.targetUserId,
-          target_generation: row.generation,
-          reason: input.reason,
-        });
-        return row;
+        const [inserted] = await tx
+          .insert(internal_read_proxy_revocations)
+          .values({
+            user_id: input.targetUserId,
+            target_generation: row.generation,
+            reason: input.reason,
+          })
+          .returning({ id: internal_read_proxy_revocations.id });
+        return { generation: row.generation, operationId: inserted?.id ?? null };
       });
       if (!updated) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'user_not_found' });
       }
       const drain = await drainPendingReadProxyRevocations(20);
+      const deliveredThisRow =
+        updated.operationId !== null && drain.deliveredOperationIds.includes(updated.operationId);
       await recordAdminAction(ctx, {
         action: 'internal_read_proxy.subject.revoked',
         target: { type: 'user', id: input.targetUserId },
         message: 'Emergency-revoked all internal read-proxy tokens for user',
         metadata: {
           targetGeneration: updated.generation,
+          operationId: updated.operationId,
           reason: input.reason,
-          delivered: drain.delivered,
+          delivered: deliveredThisRow,
+          batchDelivered: drain.delivered,
         },
       });
       return {
         targetGeneration: updated.generation,
-        delivered: drain.delivered > 0,
+        delivered: deliveredThisRow,
       };
     }),
 });

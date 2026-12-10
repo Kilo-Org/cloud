@@ -201,14 +201,11 @@ describe('dead-letter alert wiring', () => {
   const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
 
   const production = unstable_readConfig({ config });
-  const staging = unstable_readConfig({ config, env: 'staging' });
 
   it('keeps the 20 retries that make delivery 21 final on every consumer', () => {
-    for (const { queues } of [production, staging]) {
-      const consumers = queues.consumers ?? [];
-      expect(consumers.length).toBeGreaterThan(0);
-      for (const consumer of consumers) expect(consumer.max_retries).toBe(20);
-    }
+    const consumers = production.queues.consumers ?? [];
+    expect(consumers.length).toBeGreaterThan(0);
+    for (const consumer of consumers) expect(consumer.max_retries).toBe(20);
   });
 
   it('is watched by the o11y dead-letter alert under the production DLQ name', () => {

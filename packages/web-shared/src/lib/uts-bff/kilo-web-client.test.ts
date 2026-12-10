@@ -625,3 +625,69 @@ describe('readSession refusals', () => {
     });
   });
 });
+
+describe('device grant endpoints', () => {
+  it('lists devices with a 256 KiB cap (accepting 100 UTF-8 max-label grants and refusing >256 KiB)', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const makeDevice = (index: number) => ({
+      sid: `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+      client_id: 'kilo-cli',
+      device_label: `端末-${'あ'.repeat(118)}-${String(index).padStart(3, '0')}`,
+      platform: 'darwin',
+      org: null,
+      signed_in_at: now - 3600,
+      last_used_at: now - 60,
+      expires_at: now + 86_400,
+    });
+    const devices = Array.from({ length: 100 }, (_, i) => makeDevice(i));
+    const okBody = JSON.stringify({ devices });
+    expect(Buffer.byteLength(okBody, 'utf8')).toBeGreaterThan(50 * 1024);
+    expect(Buffer.byteLength(okBody, 'utf8')).toBeLessThan(256 * 1024);
+
+    const okFetch = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      expect(init?.body).toBeInstanceOf(URLSearchParams);
+      const form = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
+      expect(form.get('session_handle')).toBe(HANDLE);
+      expect(form.get('client_assertion')).toBeTruthy();
+      return new Response(okBody, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      });
+    });
+    const ok = await clientWith('production', okFetch).listDevices(HANDLE);
+    expect(ok).toEqual({ kind: 'ok', value: devices });
+
+    const tooBig = `${okBody.slice(0, -1)}${' '.repeat(257 * 1024)}}`;
+    expect(Buffer.byteLength(tooBig, 'utf8')).toBeGreaterThan(256 * 1024);
+    const bigFetch = jest.fn(
+      async () =>
+        new Response(tooBig, {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+        })
+    );
+    await expect(clientWith('production', bigFetch).listDevices(HANDLE)).resolves.toEqual({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+  });
+
+  it('revokes one device grant by sid', async () => {
+    const sid = '22222222-2222-4222-8222-222222222222';
+    const fetchImpl = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      expect(target).toContain('/account/devices/revoke');
+      expect(init?.body).toBeInstanceOf(URLSearchParams);
+      const form = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
+      expect(form.get('session_handle')).toBe(HANDLE);
+      expect(form.get('sid')).toBe(sid);
+      return Response.json({ status: 'ended' }, { headers: { 'Cache-Control': 'no-store' } });
+    });
+    await expect(clientWith('production', fetchImpl).revokeDevice(HANDLE, sid)).resolves.toEqual({
+      kind: 'ok',
+      value: null,
+    });
+  });
+});

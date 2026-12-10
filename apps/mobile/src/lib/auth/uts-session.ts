@@ -43,6 +43,12 @@ const recordSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+const retiredStagingRecordSchema = z.object({
+  key: z
+    .string()
+    .regex(/^native:staging:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+});
+
 export type MobileUtsSession = {
   key: string;
   refreshToken: string;
@@ -65,8 +71,33 @@ export function setMobileGrantRefusedHandler(
   };
 }
 
+const RETIRED_STAGING_STORE_KEY = 'mobile.uts.credentials.v1.staging';
+
 function storeKey(): string {
   return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
+}
+
+/**
+ * Purges any leftover grant stored under the retired staging namespace (and its native widget key)
+ * without contacting the removed staging issuer. Safe across upgrades to production or local dev.
+ */
+async function purgeRetiredStagingGrant(): Promise<void> {
+  const raw = await readStoredValueWithRetry(RETIRED_STAGING_STORE_KEY, storageOptions()).catch(
+    () => null
+  );
+  if (raw === null) {
+    return;
+  }
+  try {
+    const parsed = retiredStagingRecordSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) {
+      const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+      await deleteUtsWidgetKey(parsed.data.key)?.catch(() => undefined);
+    }
+  } catch {
+    // Malformed JSON has no recoverable widget key; discard below.
+  }
+  await deleteStoredValue(RETIRED_STAGING_STORE_KEY, storageOptions()).catch(() => undefined);
 }
 
 /**
@@ -250,6 +281,9 @@ export async function restoreMobileGrant(
   epoch: number,
   isRestoreCurrent: () => boolean
 ): Promise<MobileUtsSession | null> {
+  // Best-effort upgrade cleanup runs off the active restore path so a SecureStore read error
+  // on the retired namespace never delays current-session startup.
+  void purgeRetiredStagingGrant();
   const owner = active;
   const record = await readRecord();
   if (record === null) {
@@ -445,12 +479,26 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
 }
 
 export async function retireMobileGrant(): Promise<void> {
+  await purgeRetiredStagingGrant();
   let record: z.infer<typeof recordSchema> | null = null;
   try {
     record = await readRecord();
   } catch (error) {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
+    }
+    // Clean up any local retired staging widget key before discarding the unreadable record.
+    const raw = await readStoredValueWithRetry(storeKey(), storageOptions()).catch(() => null);
+    if (raw !== null) {
+      try {
+        const parsed = retiredStagingRecordSchema.safeParse(JSON.parse(raw));
+        if (parsed.success) {
+          const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+          await deleteUtsWidgetKey(parsed.data.key)?.catch(() => undefined);
+        }
+      } catch {
+        // Malformed JSON has no recoverable widget key; discard below.
+      }
     }
     await deleteStoredValue(storeKey(), storageOptions());
     active = undefined;

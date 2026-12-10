@@ -941,6 +941,16 @@ it.each([
   ['Google legacy Gmail', 'google', 'exact+login@gmail.com', null, undefined, undefined, true],
   ['Google fresh negative', 'google', 'exact+login@gmail.com', null, null, null, false],
   [
+    'Google legacy Googlemail',
+    'google',
+    'exact+login@googlemail.com',
+    null,
+    undefined,
+    undefined,
+    true,
+  ],
+  ['Google Googlemail negative', 'google', 'exact+login@googlemail.com', null, null, null, false],
+  [
     'Google fresh Workspace',
     'google',
     'exact+login@example.test',

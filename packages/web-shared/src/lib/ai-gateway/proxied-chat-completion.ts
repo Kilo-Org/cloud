@@ -23,6 +23,9 @@ export type ProxiedChatCompletionResult<T> =
 export async function sendProxiedChatCompletion<T>(
   request: ProxiedChatCompletionRequest
 ): Promise<ProxiedChatCompletionResult<T>> {
+  if (process.env.VERCEL_TARGET_ENV === 'staging') {
+    return { ok: false, status: 503, error: 'The staging Vercel target is retired' };
+  }
   const headers = new Headers({
     'Content-Type': 'application/json',
     Authorization: `Bearer ${request.authToken}`,

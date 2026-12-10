@@ -78,13 +78,6 @@ export type WebInternalSenderOptions = {
 };
 
 /**
- * The `staging` custom environment's web origin. Production's origins are
- * `WEB_PRODUCTION_ORIGINS` (`@kilocode/worker-utils/web-internal-credential`), the list the
- * Workers' own web senders enforce.
- */
-const STAGING_WEB_ORIGINS: readonly string[] = ['https://staging-app.kilo.ai'];
-
-/**
  * The header of one request to a web `/api/internal/*` route. A held token is a memory read; a
  * cold one waits for one mint for at most `tokenWait`. Renewals and abandoned mints run on under
  * the invocation's `waitUntil` (`sts-service-tokens.ts`).
@@ -104,6 +97,12 @@ export async function webInternalSenderCredential(
   );
   if (mode === null) return unavailable(target, 'auth_misconfigured');
   if (mode === 'legacy') {
+    // Never send a non-production legacy secret to the canonical production web origin.
+    const { isWebProductionOrigin } =
+      await import('@kilocode/worker-utils/web-internal-credential');
+    if (isWebProductionOrigin(options.url)) {
+      return unavailable(target, 'origin_mismatch');
+    }
     const secret = await options.legacySecret();
     return secret
       ? { kind: 'ready', header: 'x-internal-api-key', value: secret }
@@ -131,9 +130,8 @@ async function webInternalStsCredential(
     parsed.password === '' &&
     parsed.search === '' &&
     parsed.hash === '' &&
-    (environment === 'production'
-      ? isWebProductionOrigin(options.url)
-      : STAGING_WEB_ORIGINS.includes(parsed.origin));
+    environment === 'production' &&
+    isWebProductionOrigin(options.url);
   const local =
     process.env.VERCEL_ENV === undefined &&
     process.env.VERCEL_TARGET_ENV === undefined &&

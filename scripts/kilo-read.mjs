@@ -1,39 +1,124 @@
 #!/usr/bin/env node
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { createInterface } from 'node:readline/promises';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
+const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
+const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const TOKEN_PATTERN = /^kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]{43,}$/;
 
-function configPath(service) {
-  const base = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
-  return join(base, 'kilo-read', `token-${service}`);
+export function validateOrigin(rawOrigin) {
+  let parsed;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    throw new Error(`Invalid origin URL: ${rawOrigin}`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('Origin must not include credentials, query, or fragment.');
+  }
+  const canonical = parsed.origin;
+  if (parsed.protocol === 'https:' && ALLOWED_HTTPS_ORIGINS.has(canonical)) {
+    return { origin: canonical, scope: 'prod' };
+  }
+  if (parsed.protocol === 'http:' && LOCAL_LOOPBACK_HOSTS.has(parsed.hostname)) {
+    return { origin: canonical, scope: 'local' };
+  }
+  throw new Error(
+    `Refusing to send read-proxy credentials to untrusted origin "${canonical}". Allowed: ${DEFAULT_ORIGIN} or loopback http://127.0.0.1 / http://localhost.`
+  );
 }
 
-export function resolveToken({ service = 'db', env = process.env } = {}) {
+function configPath(service, scope = 'prod') {
+  const base = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
+  const suffix = scope === 'local' ? `${service}.local` : service;
+  return join(base, 'kilo-read', `token-${suffix}`);
+}
+
+function assertPrivatePath(targetPath, { isDir }) {
+  const st = lstatSync(targetPath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing symlink credential path: ${targetPath}`);
+  }
+  if (isDir && !st.isDirectory()) {
+    throw new Error(`Expected directory at ${targetPath}`);
+  }
+  if (!isDir && !st.isFile()) {
+    throw new Error(`Expected regular file at ${targetPath}`);
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`Refusing credential path owned by another user: ${targetPath}`);
+  }
+  if ((st.mode & 0o077) !== 0) {
+    throw new Error(
+      `Refusing credential path with group/world permissions (${(st.mode & 0o777).toString(8)}): ${targetPath}`
+    );
+  }
+}
+
+export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = process.env } = {}) {
+  const { scope } = validateOrigin(origin);
   const fromEnv = (env.KILO_READ_TOKEN || '').trim();
   if (fromEnv) return fromEnv;
-  const file = configPath(service);
+  const file = configPath(service, scope);
   if (existsSync(file)) {
+    assertPrivatePath(dirname(file), { isDir: true });
+    assertPrivatePath(file, { isDir: false });
     return readFileSync(file, 'utf8').trim();
   }
   return '';
 }
 
-export function saveToken(token, { service = 'db' } = {}) {
+export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {}) {
+  const { scope } = validateOrigin(origin);
   const trimmed = token.trim();
   if (!TOKEN_PATTERN.test(trimmed)) {
     throw new Error('Invalid token format. Expected kilo_irp_<service>_<token>.');
   }
-  const file = configPath(service);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file, `${trimmed}\n`, { mode: 0o600 });
-  chmodSync(file, 0o600);
+  const file = configPath(service, scope);
+  const dir = dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  assertPrivatePath(dir, { isDir: true });
+  if (existsSync(file) && lstatSync(file).isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite symlink: ${file}`);
+  }
+  const tmpFile = join(dir, `.token-${service}-${randomBytes(8).toString('hex')}.tmp`);
+  const fd = openSync(
+    tmpFile,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+    0o600
+  );
+  try {
+    writeSync(fd, `${trimmed}\n`, 0, 'utf8');
+  } catch (err) {
+    closeSync(fd);
+    try {
+      unlinkSync(tmpFile);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+  closeSync(fd);
+  renameSync(tmpFile, file);
   return file;
 }
-
 export function formatCsvCell(value) {
   if (value === null || value === undefined) return '';
   const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
@@ -104,27 +189,73 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+async function readHiddenTty(promptText) {
+  process.stderr.write(promptText);
+  return await new Promise((resolveInput, rejectInput) => {
+    const stdin = process.stdin;
+    const wasRaw = Boolean(stdin.isRaw);
+    let buf = '';
+    const cleanup = () => {
+      stdin.off('data', onData);
+      stdin.off('error', onError);
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
+        stdin.setRawMode(wasRaw);
+      }
+      stdin.pause();
+    };
+    const onError = err => {
+      cleanup();
+      rejectInput(err);
+    };
+    const onData = chunk => {
+      const str = chunk.toString('utf8');
+      for (const ch of str) {
+        if (ch === '\u0003') {
+          cleanup();
+          process.stderr.write('\n');
+          rejectInput(new Error('Aborted'));
+          return;
+        }
+        if (ch === '\r' || ch === '\n') {
+          cleanup();
+          process.stderr.write('\n');
+          resolveInput(buf.trim());
+          return;
+        }
+        if (ch === '\u007f' || ch === '\b') {
+          buf = buf.slice(0, -1);
+        } else {
+          buf += ch;
+        }
+      }
+    };
+    if (stdin.isTTY && typeof stdin.setRawMode === 'function') {
+      stdin.setRawMode(true);
+    }
+    stdin.resume();
+    stdin.on('data', onData);
+    stdin.on('error', onError);
+  });
+}
+
 async function runLogin(opts) {
+  const { origin } = validateOrigin(opts.origin);
   let token = '';
   if (!process.stdin.isTTY) {
     token = (await readStdin()).trim();
   } else {
-    const rl = createInterface({ input: process.stdin, output: process.stderr });
-    try {
-      token = (await rl.question(`Paste internal-read-proxy token (${opts.service}): `)).trim();
-    } finally {
-      rl.close();
-    }
+    token = await readHiddenTty(`Paste internal-read-proxy token (${opts.service}, hidden): `);
   }
-  const saved = saveToken(token, { service: opts.service });
-  process.stderr.write(`Saved ${opts.service} token to ${saved} (mode 0600).\n`);
+  const saved = saveToken(token, { service: opts.service, origin });
+  process.stderr.write(`Saved ${opts.service} token for ${origin} to ${saved} (mode 0600).\n`);
 }
 
 async function runQuery(kind, opts, fetchImpl = fetch) {
-  const token = resolveToken({ service: opts.service });
+  const { origin } = validateOrigin(opts.origin);
+  const token = resolveToken({ service: opts.service, origin });
   if (!token) {
     throw new Error(
-      `No token found for service "${opts.service}". Run "kilo-read login --service ${opts.service}" or set KILO_READ_TOKEN.`
+      `No token found for service "${opts.service}" at ${origin}. Run "kilo-read login --service ${opts.service}" or set KILO_READ_TOKEN.`
     );
   }
   let sql = opts.sqlParts.join(' ').trim();
@@ -145,8 +276,9 @@ async function runQuery(kind, opts, fetchImpl = fetch) {
     ...(Number.isFinite(opts.timeoutMs) ? { timeoutMs: opts.timeoutMs } : {}),
   };
 
-  const res = await fetchImpl(`${opts.origin}${path}`, {
+  const res = await fetchImpl(`${origin}${path}`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       authorization: `Bearer ${token}`,
       'content-type': 'application/json',
@@ -202,7 +334,7 @@ export async function main(argv = process.argv.slice(2), fetchImpl = fetch) {
   throw new Error(`Unknown command "${command}". Run "kilo-read --help".`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().catch(error => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

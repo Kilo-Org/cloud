@@ -83,7 +83,7 @@ function rethrowWithoutCause(error: unknown, secretName?: string): never {
 /**
  * One bundle client per process, built on the first read. Before building it, the read checks that
  * `STS_URL` names an issuer this deployment may present its identity to (its environment's, or the
- * loopback one a local run serves), so a staging deployment configured with production STS (or the
+ * loopback one a local run serves), so a non-production deployment configured with production STS (or the
  * reverse) refuses every read instead of presenting its identity there.
  */
 export function createStsSecretReader(options: {

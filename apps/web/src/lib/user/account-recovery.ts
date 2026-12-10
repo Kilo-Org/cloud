@@ -1,6 +1,11 @@
 import { randomUUID } from 'crypto';
-import { eq } from 'drizzle-orm';
-import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
+import { eq, sql } from 'drizzle-orm';
+import {
+  internal_read_proxy_revocations,
+  kilocode_users,
+  passkey_credentials,
+  user_auth_provider,
+} from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -55,11 +60,26 @@ export async function resetAccountToMagicLink(
   const apply = async (tx: DrizzleTransaction, capture = true) => {
     const [user] = await tx
       .update(kilocode_users)
-      .set({ web_session_pepper: webSessionRotation.pepper, api_token_pepper: randomUUID() })
+      .set({
+        web_session_pepper: webSessionRotation.pepper,
+        api_token_pepper: randomUUID(),
+        internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
+      })
       .where(eq(kilocode_users.id, kiloUserId))
-      .returning({ id: kilocode_users.id });
+      .returning({
+        id: kilocode_users.id,
+        isAdmin: kilocode_users.is_admin,
+        canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
+        generation: kilocode_users.internal_read_proxy_generation,
+      });
     if (!user) return null;
-
+    if (user.isAdmin || user.canUseReadProxy || user.generation > 2) {
+      await tx.insert(internal_read_proxy_revocations).values({
+        user_id: kiloUserId,
+        target_generation: user.generation,
+        reason: 'permission_revoked',
+      });
+    }
     const removed = await tx.delete(user_auth_provider).where(sourceProviders).returning({
       provider: user_auth_provider.provider,
       provider_account_id: user_auth_provider.provider_account_id,

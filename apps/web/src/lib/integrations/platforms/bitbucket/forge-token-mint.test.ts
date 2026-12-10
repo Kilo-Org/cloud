@@ -89,6 +89,8 @@ beforeEach(() => {
     createWorkflowGrant: jest.fn(),
     endAllSessions: jest.fn(),
     endSession: jest.fn(),
+    listDevices: jest.fn(),
+    revokeDevice: jest.fn(),
   };
   const setup: BrowserSessionSetup = {
     environment: 'development',

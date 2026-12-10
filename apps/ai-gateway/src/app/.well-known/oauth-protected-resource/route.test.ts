@@ -13,13 +13,6 @@ const environments = [
     issuer: 'https://uts.kiloapps.io',
   },
   {
-    name: 'staging',
-    env: { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-    stsUrl: 'https://sts-staging.kiloapps.io',
-    origin: 'https://staging-ai-gateway.kilo.ai',
-    issuer: 'https://uts-staging.kiloapps.io',
-  },
-  {
     name: 'development',
     env: { NODE_ENV: 'development' as const },
     stsUrl: 'http://localhost:8790',
@@ -109,21 +102,35 @@ test.each(environments)(
 );
 
 test.each([
-  { name: 'an unrecognized preview is serving', env: { VERCEL_TARGET_ENV: 'preview' } },
-  { name: 'the STS issuer is wrong for staging', env: {}, stsUrl: 'https://sts.kiloapps.io' },
-])('does not advertise OAuth when $name', async ({ env, stsUrl }) => {
+  {
+    name: 'a preview target is serving',
+    env: { VERCEL_TARGET_ENV: 'preview' },
+    origin: 'https://ai-gateway.kilo.ai',
+  },
+  {
+    name: 'a retired staging target is serving with its former issuer and origin',
+    env: { VERCEL_TARGET_ENV: 'staging' },
+    stsUrl: 'https://sts-staging.kiloapps.io',
+    origin: 'https://staging-ai-gateway.kilo.ai',
+  },
+  {
+    name: 'the STS issuer is wrong for production',
+    env: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+    stsUrl: 'http://localhost:8790',
+    origin: 'https://ai-gateway.kilo.ai',
+  },
+])('does not advertise OAuth when $name', async ({ env, stsUrl, origin }) => {
   jest.replaceProperty(process, 'env', {
     NODE_ENV: 'test',
     VERCEL: '1',
     VERCEL_ENV: 'preview',
-    VERCEL_TARGET_ENV: 'staging',
     ...env,
-    STS_URL: stsUrl ?? 'https://sts-staging.kiloapps.io',
+    STS_URL: stsUrl ?? 'https://sts.kiloapps.io',
   });
   await jest.isolateModulesAsync(async () => {
     const { GET } = await import('./route');
     const { GET: endpoint } = await import('./[...resource]/route');
-    const base = `https://staging-ai-gateway.kilo.ai${UTS_PROTECTED_RESOURCE_METADATA_PATH}`;
+    const base = `${origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}`;
     expect(GET(new Request(base)).status).toBe(404);
     expect(endpoint(new Request(`${base}/api/v1/chat/completions`)).status).toBe(404);
   });

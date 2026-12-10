@@ -6,6 +6,7 @@ import { Copy, Check, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2 } from 'luc
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
+import { StepUpSignInAgainButton } from '@/components/admin/step-up/StepUpSignInAgainButton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -53,15 +54,16 @@ export default function AdminReadProxyPage() {
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [clipboardError, setClipboardError] = useState<string | null>(null);
+  const [mutationStepUpRequired, setMutationStepUpRequired] = useState(false);
 
   const canUse = permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
 
-  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+  const { data, isLoading, isSuccess, isError, error, refetch, isFetching } = useQuery({
     ...trpc.admin.readProxy.listTokens.queryOptions({ service: 'db' }),
     enabled: canUse,
     retry: false,
   });
-
   const invalidate = () => {
     void queryClient.invalidateQueries({
       queryKey: trpc.admin.readProxy.listTokens.queryKey({ service: 'db' }),
@@ -71,6 +73,7 @@ export default function AdminReadProxyPage() {
   const mintMutation = useMutation(
     trpc.admin.readProxy.mintToken.mutationOptions({
       onSuccess: result => {
+        setMutationStepUpRequired(false);
         invalidate();
         setMintOpen(false);
         setLabel('');
@@ -78,10 +81,19 @@ export default function AdminReadProxyPage() {
         setRevealedToken(result.token);
         setCopiedToken(false);
         setCopiedCmd(false);
+        setClipboardError(null);
         toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
       },
       onError: err => {
-        toast.error(err.message);
+        if (err.message === 'uts_step_up_required') {
+          setMutationStepUpRequired(true);
+          setMintOpen(false);
+        }
+        toast.error(
+          err.message === 'uts_step_up_required'
+            ? 'Fresh UTS passkey verification required (within 10 minutes). Sign in again to continue.'
+            : err.message
+        );
       },
     })
   );
@@ -89,15 +101,37 @@ export default function AdminReadProxyPage() {
   const revokeMutation = useMutation(
     trpc.admin.readProxy.revokeToken.mutationOptions({
       onSuccess: () => {
+        setMutationStepUpRequired(false);
         invalidate();
         toast.success('Token revoked immediately.');
       },
       onError: err => {
-        toast.error(err.message);
+        if (err.message === 'uts_step_up_required') {
+          setMutationStepUpRequired(true);
+        }
+        toast.error(
+          err.message === 'uts_step_up_required'
+            ? 'Fresh UTS passkey verification required (within 10 minutes). Sign in again to continue.'
+            : err.message
+        );
       },
     })
   );
 
+  async function copyToClipboard(text: string, which: 'token' | 'cmd') {
+    setClipboardError(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (which === 'token') setCopiedToken(true);
+      else setCopiedCmd(true);
+    } catch {
+      if (which === 'token') setCopiedToken(false);
+      else setCopiedCmd(false);
+      setClipboardError(
+        'Browser blocked clipboard write. Select the text manually and press Cmd/Ctrl+C before closing.'
+      );
+    }
+  }
   if (permissions.isPermissionResolved && !permissions.canUseInternalReadProxy) {
     return (
       <div className="p-6 max-w-4xl space-y-4">
@@ -118,16 +152,16 @@ export default function AdminReadProxyPage() {
     );
   }
 
-  const isStepUpError = error?.message === 'uts_step_up_required';
+  const isStepUpError = error?.message === 'uts_step_up_required' || mutationStepUpRequired;
   const nowMs = Date.now();
-  const allTokens = data?.tokens ?? [];
+  const allTokens = isSuccess ? (data?.tokens ?? []) : [];
   const activeTokens = allTokens.filter(
     t => t.revokedAt === null && new Date(t.expiresAt).getTime() > nowMs
   );
 
-  const cliSnippet = revealedToken
-    ? `printf '%s\\n' '${revealedToken}' | node scripts/kilo-read.mjs login --service db && node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"`
-    : '';
+  // Token-free quickstart command: prompts with no-echo TTY input so the bearer never enters shell history.
+  const cliSnippet =
+    'node scripts/kilo-read.mjs login --service db && node scripts/kilo-read.mjs sql "SELECT count(*) FROM kilocode_users"';
 
   return (
     <div className="p-6 max-w-5xl space-y-6">
@@ -144,22 +178,27 @@ export default function AdminReadProxyPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refetch()}
+            disabled={!canUse || isFetching}
+          >
             <RefreshCw className={`h-4 w-4 mr-2 ${isFetching ? 'animate-spin' : ''}`} />
             Refresh
           </Button>
           <Button
             size="sm"
             onClick={() => setMintOpen(true)}
-            disabled={isStepUpError || activeTokens.length >= 2}
+            disabled={!isSuccess || isStepUpError || activeTokens.length >= 2}
           >
             <Plus className="h-4 w-4 mr-2" />
-            Mint Token ({activeTokens.length}/2)
+            Mint Token ({isSuccess ? `${activeTokens.length}/2` : '…'})
           </Button>
         </div>
       </div>
 
-      {isError && (
+      {(isError || mutationStepUpRequired) && (
         <Card className="border-destructive">
           <CardHeader>
             <CardTitle className="text-base text-destructive">
@@ -167,15 +206,13 @@ export default function AdminReadProxyPage() {
             </CardTitle>
             <CardDescription>
               {isStepUpError
-                ? 'Minting and listing read-proxy tokens requires a fresh UTS passkey step-up (within the last 10 minutes). Reload or re-authenticate your admin session, then retry.'
+                ? 'Managing read-proxy tokens requires a fresh UTS passkey step-up (within the last 10 minutes). Sign out and sign in again with your passkey to continue.'
                 : error?.message || 'Temporary error contacting internal-read-proxy.'}
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="flex items-center gap-2">
             {isStepUpError ? (
-              <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
-                Re-authenticate Session
-              </Button>
+              <StepUpSignInAgainButton />
             ) : (
               <Button variant="outline" size="sm" onClick={() => void refetch()}>
                 Retry
@@ -196,9 +233,13 @@ export default function AdminReadProxyPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {isLoading ? (
+          {!permissions.isPermissionResolved || isLoading ? (
             <p className="text-sm text-muted-foreground py-6 text-center">Loading tokens…</p>
-          ) : allTokens.length === 0 ? (
+          ) : isError ? (
+            <p className="text-sm text-muted-foreground py-6 text-center">
+              Token list unavailable. Resolve the error above and retry.
+            </p>
+          ) : isSuccess && allTokens.length === 0 ? (
             <div className="py-8 text-center space-y-3">
               <p className="text-sm text-muted-foreground">
                 No tokens minted yet. Mint a 7-day read-replica token to start querying via{' '}
@@ -352,6 +393,9 @@ export default function AdminReadProxyPage() {
           </DialogHeader>
           {revealedToken && (
             <div className="space-y-4">
+              {clipboardError && (
+                <p className="text-xs text-destructive font-medium">{clipboardError}</p>
+              )}
               <div className="space-y-1.5">
                 <Label>Bearer Token</Label>
                 <div className="flex gap-2">
@@ -359,26 +403,20 @@ export default function AdminReadProxyPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(revealedToken);
-                      setCopiedToken(true);
-                    }}
+                    onClick={() => void copyToClipboard(revealedToken, 'token')}
                   >
                     {copiedToken ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </Button>
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label>Quickstart Command</Label>
+                <Label>Quickstart Command (prompts for token with hidden input)</Label>
                 <div className="flex gap-2">
                   <Input readOnly value={cliSnippet} className="font-mono text-xs" />
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(cliSnippet);
-                      setCopiedCmd(true);
-                    }}
+                    onClick={() => void copyToClipboard(cliSnippet, 'cmd')}
                   >
                     {copiedCmd ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </Button>

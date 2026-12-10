@@ -89,9 +89,14 @@ import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature
 import {
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
+  dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
   policyNeedsCandidateEvaluation,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import {
+  getConfiguredUnavailableModelIdSet,
+  isConfiguredUnavailableModel,
+} from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   enabledStoredByokKeys,
   getStoredByokKeys,
@@ -312,6 +317,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
     string,
     unknown
   >),
+  getConfiguredUnavailableModelIdSet: jest.fn(async () => new Set()),
+  isConfiguredUnavailableModel: jest.fn(async () => false),
   isUnavailableModel: jest.fn(async (modelId: string) =>
     [
       'google/gemma-4-26b-a4b-it:free',
@@ -489,17 +496,21 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () => ({
   gatewaySettingsIneligibleCandidates: jest.fn(async () => []),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => ({
-  candidateModelIdsFromTable: jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => {
+  const actual = jest.requireActual<typeof AutoRoutingDeniedModelsModule>(
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'
-  ).candidateModelIdsFromTable,
-  // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
-  policyNeedsCandidateEvaluation: jest.fn(() => false),
-  collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
-  collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
-  deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
-  dataCollectionRequiredAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
-}));
+  );
+  return {
+    candidateModelIdsFromTable: actual.candidateModelIdsFromTable,
+    createPolicyEvaluationMemo: actual.createPolicyEvaluationMemo,
+    // The policies these tests pass are partial; `collectDeniedAutoRoutingModelIds` stands in for it.
+    policyNeedsCandidateEvaluation: jest.fn(() => false),
+    collectDeniedAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
+    collectDataCollectionRequiredAutoRoutingModelIds: jest.fn().mockResolvedValue([]),
+    deniedAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
+    dataCollectionRequiredAutoRoutingCandidates: jest.fn().mockResolvedValue([]),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
 }));
@@ -583,6 +594,11 @@ const mockedCollectDeniedAutoRoutingModelIds = jest.mocked(collectDeniedAutoRout
 const mockedCollectDataCollectionRequiredAutoRoutingModelIds = jest.mocked(
   collectDataCollectionRequiredAutoRoutingModelIds
 );
+const mockedDataCollectionRequiredAutoRoutingCandidates = jest.mocked(
+  dataCollectionRequiredAutoRoutingCandidates
+);
+const mockedGetConfiguredUnavailableModelIdSet = jest.mocked(getConfiguredUnavailableModelIdSet);
+const mockedIsConfiguredUnavailableModel = jest.mocked(isConfiguredUnavailableModel);
 const mockedLogMicrodollarUsage = jest.mocked(logMicrodollarUsage);
 const mockedApplyResolvedAutoModel = jest.mocked(applyResolvedAutoModel);
 const mockedGetDirectByokModel = jest.mocked(getDirectByokModel);
@@ -668,12 +684,12 @@ function makeBody(model = 'openai/gpt-4o') {
 }
 
 /**
- * A request to the staging gateway's canonical endpoint: the URL and both host signals name the
+ * A request to the production gateway's canonical endpoint: the URL and both host signals name the
  * deployed host, as a request that arrived on it does.
  */
 function makeDiscoveryRequest(
   body: unknown,
-  endpoint = 'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions',
+  endpoint = 'https://ai-gateway.kilo.ai/api/v1/chat/completions',
   headers: Record<string, string> = {}
 ) {
   return new NextRequest(endpoint, {
@@ -681,8 +697,8 @@ function makeDiscoveryRequest(
     headers: {
       'Content-Type': 'application/json',
       'x-forwarded-for': '127.0.0.1',
-      host: 'staging-ai-gateway.kilo.ai',
-      'x-forwarded-host': 'staging-ai-gateway.kilo.ai',
+      host: 'ai-gateway.kilo.ai',
+      'x-forwarded-host': 'ai-gateway.kilo.ai',
       ...headers,
     },
     body: JSON.stringify(body),
@@ -3993,11 +4009,11 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       const paid = await handleLlmProxyRequest(makeDiscoveryRequest(makeBody()));
       expect(paid.status).toBe(401);
       expect(paid.headers.get('www-authenticate')).toBe(
-        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
+        'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
       );
       const free = await handleLlmProxyRequest(makeRequest(makeBody('test/free-model:free')));
       expect(free.status).toBe(200);
@@ -4015,14 +4031,14 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(makeBody('kilo-auto/custom/my-router'))
       );
       // The refusal happens while resolving the router, before the caller is admitted.
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toBe(
-        'Bearer resource_metadata="https://staging-ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
+        'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/chat/completions"'
       );
     } finally {
       env.restore();
@@ -4037,11 +4053,11 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(
           makeBody(),
-          'https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?stream=true'
+          'https://ai-gateway.kilo.ai/api/v1/chat/completions?stream=true'
         )
       );
       // RFC 9728 section 3.3 wants the exact URL the client used, and UTS accepts no query-bearing
@@ -4061,16 +4077,16 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       // `NextRequest` normalizes the empty delimiter away, so this raw request carries the URL the
       // handler must refuse: `URL.search` is empty for an explicit `?`, but it is not the resource.
-      const request = new Request('https://staging-ai-gateway.kilo.ai/api/v1/chat/completions?', {
+      const request = new Request('https://ai-gateway.kilo.ai/api/v1/chat/completions?', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-forwarded-for': '127.0.0.1',
-          host: 'staging-ai-gateway.kilo.ai',
-          'x-forwarded-host': 'staging-ai-gateway.kilo.ai',
+          host: 'ai-gateway.kilo.ai',
+          'x-forwarded-host': 'ai-gateway.kilo.ai',
         },
         body: JSON.stringify(makeBody()),
       });
@@ -4090,8 +4106,8 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'))
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'))
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       // The client used an alias origin, so the canonical document is not its resource.
       const aliasedOrigin = await handleLlmProxyRequest(
         makeDiscoveryRequest(makeBody(), 'https://app.kilo.ai/api/v1/chat/completions', {
@@ -4120,7 +4136,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
       setAnonymousAuth();
       jest
         .mocked(utsEnvironmentTransport)
-        .mockReturnValueOnce(utsEnvironmentTransportFor('staging', 'http://localhost:8790'));
+        .mockReturnValueOnce(utsEnvironmentTransportFor('production', 'https://sts.kiloapps.io'));
       // Even with canonical host signals, a URL on another origin is not this resource.
       const response = await handleLlmProxyRequest(
         makeDiscoveryRequest(
@@ -6396,7 +6412,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(response.status).toBe(200);
       expect(mockedCollectDataCollectionRequiredAutoRoutingModelIds).toHaveBeenCalledWith(
         'efficient',
-        { zdr }
+        expect.objectContaining({ zdr })
       );
       expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
         expect.objectContaining({ deniedModelIds: ['meta/muse-spark-1.3-contributor'] })
@@ -7447,6 +7463,32 @@ describe('custom routers and signed auto decisions', () => {
       });
     });
 
+    it('rejects a signed alias decision when the alias itself is configured unavailable even if its target is enabled', async () => {
+      mockedReadLatestAliasTargets.mockResolvedValue(
+        new Map([[ALIAS_MODEL, { alias: ALIAS_MODEL, target: FALLBACK_MODEL }]])
+      );
+      mockedIsConfiguredUnavailableModel.mockImplementation(
+        async modelId => modelId === ALIAS_MODEL
+      );
+      try {
+        const response = await requestWithDecision(
+          {
+            entryModel: ALIAS_MODEL,
+            model: ALIAS_MODEL,
+            servingFallback: true,
+            servingPinModel: PINNED_MODEL,
+            servingFallbackTarget: FALLBACK_MODEL,
+          },
+          ALIAS_MODEL
+        );
+
+        expect(response.status).toBe(404);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      } finally {
+        mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+      }
+    });
+
     it('serves the saved pin a timely token names instead of the moved alias', async () => {
       const response = await requestWithDecision(
         { entryModel: ALIAS_MODEL, model: PINNED_MODEL },
@@ -7792,6 +7834,79 @@ describe('auto routing with organization gateway settings', () => {
 
     expect(allowed).toBe(false);
     expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+  });
+
+  it('skips an Auto Free candidate that requires data collection when data_collection is deny', async () => {
+    regionEnabled();
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({
+      balance: 10,
+      plan: 'enterprise',
+      settings: { data_region: 'eu', data_collection: 'deny' },
+    });
+    mockedDataCollectionRequiredAutoRoutingCandidates.mockResolvedValue([`${inRegionModel}:free`]);
+    let allowed: boolean | undefined;
+    mockedApplyResolvedAutoModel.mockImplementation(async params => {
+      allowed = await params.isAutoFreeCandidateAllowed?.(`${inRegionModel}:free`);
+      return { kind: 'no_free_models_available' };
+    });
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+    expect(response.status).toBe(503);
+    expect(allowed).toBe(false);
+    expect(mockedGatewaySettingsIneligibleCandidates).not.toHaveBeenCalled();
+  });
+
+  it('passes configured unavailable models in deniedModelIds and rejects routed configured unavailable models', async () => {
+    mockedGetConfiguredUnavailableModelIdSet.mockResolvedValue(new Set(['inception/mercury-3']));
+    mockedIsConfiguredUnavailableModel.mockImplementation(
+      async modelId => modelId === 'inception/mercury-3'
+    );
+    try {
+      mockedApplyResolvedAutoModel.mockImplementation(async (params, req) => {
+        await params.efficientDecision?.();
+        req.body.model = 'inception/mercury-3';
+        return { kind: 'ok', resolved: { model: 'inception/mercury-3' }, routingOutcome: 'auto' };
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0].deniedModelIds).toContain(
+        'inception/mercury-3'
+      );
+      expect(response.status).toBe(404);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    } finally {
+      mockedGetConfiguredUnavailableModelIdSet.mockResolvedValue(new Set());
+      mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+    }
+  });
+
+  it('rejects a routed latest alias whose resolved target is configured unavailable', async () => {
+    mockedResolveOpenRouterModelAlias.mockImplementation(async modelId =>
+      modelId === '~inception/mercury-latest' ? 'inception/mercury-3' : modelId
+    );
+    mockedIsConfiguredUnavailableModel.mockImplementation(
+      async modelId => modelId === 'inception/mercury-3'
+    );
+    try {
+      mockedApplyResolvedAutoModel.mockImplementation(async (_params, req) => {
+        req.body.model = '~inception/mercury-latest';
+        return {
+          kind: 'ok',
+          resolved: { model: '~inception/mercury-latest' },
+          routingOutcome: 'auto',
+        };
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(response.status).toBe(404);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    } finally {
+      mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+      mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+    }
   });
 
   describe('a classifier decision outside the region', () => {

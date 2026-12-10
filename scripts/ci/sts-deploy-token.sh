@@ -8,8 +8,7 @@
 #   sts-deploy-token.sh revoke <id>   revokes the token with that id
 #
 # STS_ENVIRONMENT names the STS that holds the job's policy: `production`
-# (https://sts.kiloapps.io) or `staging` (https://sts-staging.kiloapps.io). It is both the OIDC
-# audience and the host every request goes to.
+# (https://sts.kiloapps.io). It is both the OIDC audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
 # STS_DEPLOY_SCRIPT names the one Worker this job deploys; the mint body then carries
@@ -31,15 +30,14 @@ set -euo pipefail
 
 case ${STS_ENVIRONMENT:-} in
   production) readonly AUDIENCE=https://sts.kiloapps.io ;;
-  staging) readonly AUDIENCE=https://sts-staging.kiloapps.io ;;
   *)
-    printf '::error::STS_ENVIRONMENT must be production or staging\n'
+    printf '::error::STS_ENVIRONMENT must be production\n'
     exit 1
     ;;
 esac
 readonly MINT_PATH=/v1/ci/cloudflare-deploy-token
 readonly REVOKE_PATH=/v1/ci/cloudflare-deploy-token/revoke
-# Both Kilo STS environments mint in this account (services/sts/wrangler.jsonc).
+# Kilo STS mints in this Cloudflare account (services/sts/wrangler.jsonc).
 readonly VERIFY_PATH=/accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/verify
 # Cloudflare's token id, for bash. The jq patterns end in \z: their $ also matches before a
 # final newline.

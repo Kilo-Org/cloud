@@ -54,8 +54,8 @@ export function pairKey(userId: string, sid: string): string {
 }
 
 /**
- * The UTS custom domain a same-zone fetch reaches, for production and local development. Staging
- * and every other `WORKER_ENV` ask nowhere, so every stamped row is skipped there for good.
+ * The UTS custom domain a same-zone fetch reaches, for production and local development. Every
+ * other `WORKER_ENV` asks nowhere, so every stamped row is skipped there for good.
  */
 const PRODUCTION_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.production.issuer}${UTS_GRANTS_LIVE_PATH}`;
 const DEVELOPMENT_GRANTS_LIVE_URL = `${UTS_ENDPOINTS.development.issuer}${UTS_GRANTS_LIVE_PATH}`;

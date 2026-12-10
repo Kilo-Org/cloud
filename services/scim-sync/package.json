@@ -7,9 +7,8 @@
   "scripts": {
     "preinstall": "node ../../scripts/check-pnpm.mjs",
     "deploy:prod": "wrangler deploy --env=\"\"",
-    "deploy:staging": "wrangler deploy --env staging",
-    "dev": "wrangler dev --env staging",
-    "start": "wrangler dev --env staging",
+    "dev": "wrangler dev",
+    "start": "wrangler dev",
     "types": "wrangler types --include-runtime false --env-interface=ScimSyncBindings",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/scim-sync/src",
     "format": "oxfmt src",

@@ -11,6 +11,9 @@ import {
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
   type BrowserSessionTicket,
+  type DeviceGrant,
+  DeviceListSchema,
+  DeviceRevokeSchema,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
@@ -29,6 +32,8 @@ import {
   UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_DEVICE_LIST_PATH,
+  UTS_DEVICE_REVOKE_PATH,
   UTS_TOKEN_PATH,
   type UtsEnvironment,
   audienceOfScope,
@@ -55,6 +60,8 @@ import {
 
 /** A UTS answer is a few short members around at most 8 access tokens of about 1 KB. */
 const MAX_RESPONSE_BYTES = 16 * 1024;
+/** Up to 100 active device grants with multi-byte UTF-8 labels/ids fit well within 256 KiB. */
+const DEVICE_LIST_MAX_RESPONSE_BYTES = 256 * 1024;
 /** One call: the key read, signing, the request and the body. */
 const CALL_BUDGET_MS = 8_000;
 /** How far this server's clock may disagree with UTS's. */
@@ -276,6 +283,10 @@ export type KiloWebClient = {
    * unmarked `ended: 0`, which does not confirm that the others ended.
    */
   endAllSessions(handle: string): Promise<KiloWebOutcome<{ ended: number; replayed?: boolean }>>;
+  /** Lists the caller's active first-party device grants (most recently used first). */
+  listDevices(handle: string): Promise<KiloWebOutcome<DeviceGrant[]>>;
+  /** Ends one first-party device grant or device session of the subject. Safe to repeat. */
+  revokeDevice(handle: string, sid: string): Promise<KiloWebOutcome<null>>;
 };
 
 const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
@@ -374,7 +385,8 @@ export function createKiloWebClient(config: {
     fields: Record<string, string> | URLSearchParams,
     parser: z.ZodType<T> | ResponseParser<T>,
     recovery?: BrowserRecoveryBinding,
-    outerSignal?: AbortSignal
+    outerSignal?: AbortSignal,
+    maxResponseBytes = MAX_RESPONSE_BYTES
   ): Promise<KiloWebOutcome<T>> {
     // One budget covers the key read, signing, the request and the body. A caller's remaining
     // budget tightens it.
@@ -450,7 +462,7 @@ export function createKiloWebClient(config: {
             httpStatus: response.status,
           };
         }
-        const body = await readBounded(response, MAX_RESPONSE_BYTES);
+        const body = await readBounded(response, maxResponseBytes);
         if (body === null) {
           return {
             kind: 'failed',
@@ -726,5 +738,28 @@ export function createKiloWebClient(config: {
           return { success: true, data: { ended: parsed.data.ended, replayed } };
         })
       ),
+
+    listDevices: handle =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_DEVICE_LIST_PATH,
+          { session_handle: handle },
+          DeviceListSchema,
+          undefined,
+          undefined,
+          DEVICE_LIST_MAX_RESPONSE_BYTES
+        );
+        return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.devices } : answer;
+      }),
+
+    revokeDevice: (handle, sid) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_DEVICE_REVOKE_PATH,
+          { session_handle: handle, sid },
+          DeviceRevokeSchema
+        );
+        return answer.kind === 'ok' ? { kind: 'ok', value: null } : answer;
+      }),
   };
 }

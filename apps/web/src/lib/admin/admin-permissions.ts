@@ -34,7 +34,11 @@ export type InternalReadProxyEligibilityResult =
 export function evaluateInternalReadProxyEligibility(
   user: Pick<
     User,
-    'is_admin' | 'can_use_internal_read_proxy' | 'blocked_reason' | 'internal_read_proxy_generation'
+    | 'is_admin'
+    | 'can_use_internal_read_proxy'
+    | 'blocked_at'
+    | 'blocked_reason'
+    | 'internal_read_proxy_generation'
   > | null
 ): InternalReadProxyEligibilityResult {
   if (!user) return { status: 'denied', reason: 'not_found' };

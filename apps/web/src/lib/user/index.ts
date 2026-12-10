@@ -58,10 +58,10 @@ import {
   isSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
 import {
+  internal_read_proxy_revocations,
   payment_methods,
   kilocode_users,
   auto_routing_usage_hourly,
-  user_affiliate_attributions,
   user_affiliate_events,
   user_admin_notes,
   user_auth_provider,
@@ -1719,6 +1719,7 @@ export async function anonymizeCloudUserData(
       can_export_api_request_logs: false,
       can_export_org_usage: false,
       can_use_internal_read_proxy: false,
+      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
       customer_source: null,
       signup_ip: null,
       external_id: null,
@@ -1726,7 +1727,17 @@ export async function anonymizeCloudUserData(
     })
     .where(eq(kilocode_users.id, userId));
 
-  // Sign-out receipts only record that the account ended its sessions; erasure removes the
+  if (
+    user.is_admin ||
+    user.can_use_internal_read_proxy ||
+    user.internal_read_proxy_generation > 1
+  ) {
+    await tx.insert(internal_read_proxy_revocations).values({
+      user_id: userId,
+      target_generation: user.internal_read_proxy_generation + 1,
+      reason: 'account_deleted',
+    });
+  }
   // user-linked identifiers they carry.
   await tx
     .delete(web_session_signout_attempts)

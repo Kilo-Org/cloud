@@ -20,14 +20,14 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 import { POST } from './route';
 
 function req(body: unknown): NextRequest {
-  return new NextRequest('https://app.kilo.ai/api/internal/internal-read-proxy/eligibility', {
+  return new NextRequest('https://app.kilo.ai/api/internal/read-access/eligibility', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
 }
 
-describe('POST /api/internal/internal-read-proxy/eligibility', () => {
+describe('POST /api/internal/read-access/eligibility', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockAuthorize.mockResolvedValue({
@@ -41,6 +41,7 @@ describe('POST /api/internal/internal-read-proxy/eligibility', () => {
       id: 'user-1',
       is_admin: true,
       can_use_internal_read_proxy: true,
+      blocked_at: null,
       blocked_reason: null,
       internal_read_proxy_generation: 3,
     });
@@ -50,11 +51,12 @@ describe('POST /api/internal/internal-read-proxy/eligibility', () => {
     expect(await res.json()).toEqual({ status: 'eligible', permissionGeneration: 3 });
   });
 
-  it('returns denied when permission missing, non-admin, blocked, or missing', async () => {
+  it('returns denied when permission missing, non-admin, blocked (reason or timestamp-only), or missing', async () => {
     mockFindFirst.mockResolvedValueOnce({
       id: 'user-1',
       is_admin: true,
       can_use_internal_read_proxy: false,
+      blocked_at: null,
       blocked_reason: null,
       internal_read_proxy_generation: 2,
     });
@@ -67,6 +69,7 @@ describe('POST /api/internal/internal-read-proxy/eligibility', () => {
       id: 'user-2',
       is_admin: false,
       can_use_internal_read_proxy: true,
+      blocked_at: null,
       blocked_reason: null,
       internal_read_proxy_generation: 1,
     });
@@ -79,10 +82,25 @@ describe('POST /api/internal/internal-read-proxy/eligibility', () => {
       id: 'user-3',
       is_admin: true,
       can_use_internal_read_proxy: true,
+      blocked_at: null,
       blocked_reason: 'abuse',
       internal_read_proxy_generation: 1,
     });
     expect(await (await POST(req({ subject: 'user-3' }))).json()).toEqual({
+      status: 'denied',
+      reason: 'blocked',
+    });
+
+    // Timestamp-only block (blocked_at set, blocked_reason null) must also be denied.
+    mockFindFirst.mockResolvedValueOnce({
+      id: 'user-4',
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+      blocked_at: '2026-12-10T00:00:00.000Z',
+      blocked_reason: null,
+      internal_read_proxy_generation: 1,
+    });
+    expect(await (await POST(req({ subject: 'user-4' }))).json()).toEqual({
       status: 'denied',
       reason: 'blocked',
     });

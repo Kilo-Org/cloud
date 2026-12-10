@@ -40,6 +40,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       id: true,
       is_admin: true,
       can_use_internal_read_proxy: true,
+      blocked_at: true,
       blocked_reason: true,
       internal_read_proxy_generation: true,
     },

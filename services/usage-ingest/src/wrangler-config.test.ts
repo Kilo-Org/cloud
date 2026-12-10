@@ -20,16 +20,9 @@ describe('usage-ingest wrangler.jsonc ingress', () => {
     expect(production.preview_urls).toBe(false);
   });
 
-  it('attaches no route to staging', () => {
-    const staging = unstable_readConfig({ config, env: 'staging' });
-
-    expect(staging.name).toBe('usage-ingest-staging');
-    // A top-level route is inherited into every environment unless its block clears it. Read the
-    // two keys a deploy can apply, since a cleared list can resolve with no `routes` at all.
-    const stagingRoutes: { routes?: readonly unknown[]; route?: unknown } = staging;
-    expect(
-      stagingRoutes.routes ?? (stagingRoutes.route === undefined ? [] : [stagingRoutes.route])
-    ).toEqual([]);
-    expect(staging.workers_dev).toBe(true);
+  it('refuses an undeclared staging environment instead of rendering production', () => {
+    expect(() => unstable_readConfig({ config, env: 'staging' })).toThrow(
+      'No environment found in configuration with name "staging".'
+    );
   });
 });

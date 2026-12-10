@@ -291,6 +291,11 @@
       "schedule": "*/15 * * * *",
       "path": "/api/cron/recover-code-reviews",
       "requestMethod": "GET"
+    },
+    "drain-read-proxy-revocations": {
+      "schedule": "*/5 * * * *",
+      "path": "/api/cron/drain-read-proxy-revocations",
+      "requestMethod": "GET"
     }
   },
   "build": {

@@ -115,7 +115,7 @@ export type WebStsDeployment = { environment: StsEnvironment; issuer: string; or
 /**
  * This deployment's STS environment (`stsEnvironmentOfRuntime`), its issuer, which `STS_URL` must
  * name (its environment's, or the loopback `sts-local` issuer a local run serves), and the app's
- * canonical origin from `APP_URL`: the production or staging app origin, or an `http:` or `https:`
+ * canonical origin from `APP_URL`: the production app origin, or an `http:` or `https:`
  * loopback origin outside Vercel. Never the request's Host. Null: no STS token can be accepted
  * (503).
  */
@@ -128,16 +128,12 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   if (!URL.canParse(APP_URL)) return null;
   const app = new URL(APP_URL);
   // Outside Vercel is the local deployment: it accepts a loopback origin. A Vercel deployment must
-  // serve the canonical app origin of its STS environment, staging included, so a preview's own
-  // origin never accepts a token.
+  // serve the canonical production app origin, so a preview's own origin never accepts a token.
   const local = isOutsideVercel(process.env);
   const canonical = local
     ? (app.protocol === 'http:' || app.protocol === 'https:') &&
       LOOPBACK_HOSTNAMES[app.hostname] === true
-    : app.origin ===
-      resolveAppUrl(
-        environment === 'production' ? { nodeEnv: 'production' } : { vercelTargetEnv: 'staging' }
-      );
+    : environment === 'production' && app.origin === resolveAppUrl({ nodeEnv: 'production' });
   return canonical ? { environment, issuer, origin: app.origin } : null;
 }
 

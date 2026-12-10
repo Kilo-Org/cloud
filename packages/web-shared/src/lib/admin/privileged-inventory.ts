@@ -1534,13 +1534,14 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
   'admin.salesDemo.reset': 'organizationId',
+  'admin.readProxy.revokeToken': 'tokenId',
+  'admin.readProxy.revokeAllForUser': 'targetUserId',
   'admin.secrets.openSlot': 'requestId',
   'admin.secrets.executeWrite': 'requestId',
   'admin.secrets.executeDelete': 'requestId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
   'admin.supportAccess.emergencyIssue': 'organizationId',
-  'organizations.reviewAgent.triggerBitbucketCodeReview': 'organizationId',
   'organizations.sso.addSsoDomain': 'organizationId',
   'organizations.sso.createConfig': 'organizationId',
   'organizations.sso.deleteConfig': 'organizationId',
@@ -1566,10 +1567,12 @@ export function targetIdFieldForAdminProcedure(path: string): string | null {
  */
 const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   userId: 'user',
+  targetUserId: 'user',
   kilo_user_id: 'user',
   organizationId: 'organization',
   note_id: 'none',
   requestId: 'none',
+  tokenId: 'none',
   bot: 'none',
   kid: 'none',
 };

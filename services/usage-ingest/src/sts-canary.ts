@@ -80,12 +80,10 @@ export const WEB_CALL_TIMEOUT_MS =
 
 /**
  * The Web app's canary origin per deployed environment, exactly as `wrangler.jsonc` declares it.
- * The canary presents its own STS bearer and, in staging, the deployment-protection bypass, so
- * the destination is pinned before the token is minted.
+ * The canary presents its own STS bearer, so the destination is pinned before the token is minted.
  */
 const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
   production: 'https://app.kilo.ai',
-  staging: 'https://staging-app.kilo.ai',
 };
 
 /** The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. */

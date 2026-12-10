@@ -1,10 +1,10 @@
 import {
   apiRequestLogExporterProcedure,
-  internalReadProxyProcedure,
   orgUsageExporterProcedure,
   sessionViewerProcedure,
   superadminProcedure,
 } from '@/lib/trpc/admin-procedures';
+import { after } from 'next/server';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { adminUtsAccountRouter } from './admin/uts-account-router';
 import { adminUtsRecoveryRouter } from './admin/uts-recovery-router';
@@ -624,9 +624,8 @@ function adminRoleSnapshot(user: User) {
 async function revokeInternalReadProxyAccess(
   tx: DrizzleTransaction,
   userId: string,
-  reason: 'admin_revoked' | 'permission_revoked'
+  reason: 'admin_demoted' | 'permission_revoked' | 'account_blocked' | 'account_deleted'
 ) {
-  const [bumped] = await tx
     .update(kilocode_users)
     .set({
       internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
@@ -2560,9 +2559,10 @@ export const adminRouter = createTRPCRouter({
           });
         }
         if (attempt.result.changed && 'revokedReadProxy' in attempt && attempt.revokedReadProxy) {
-          void drainPendingReadProxyRevocations(20).catch(() => undefined);
+          after(async () => {
+            await drainPendingReadProxyRevocations(20).catch(() => undefined);
+          });
         }
-
         // user_admin_notes can be deleted by any admin, so the audit row is the
         // durable record of role changes.
         await recordAdminAction(ctx, {
@@ -2741,9 +2741,10 @@ export const adminRouter = createTRPCRouter({
           outcome.result.changed &&
           outcome.audit?.changes.can_use_internal_read_proxy === false
         ) {
-          void drainPendingReadProxyRevocations(20).catch(() => undefined);
+          after(async () => {
+            await drainPendingReadProxyRevocations(20).catch(() => undefined);
+          });
         }
-
         await recordAdminAction(ctx, {
           action: 'admin.permissions.set',
           target: userActionTarget(targetId),

@@ -15,12 +15,7 @@ import { handleAccountId } from '../sso-authority/prefetch';
 import { lockSubject } from '../subjects/authority-locks';
 import { revokeWorkflowGrant } from '../workflow-grants/store';
 import { writeSessionAudit } from './session-audit';
-import {
-  acceptClientAssertion,
-  byteaParameter,
-  liveWebSession,
-  webSessionState,
-} from './session-queries';
+import { acceptClientAssertion, byteaParameter, webSessionState } from './session-queries';
 import type { DeviceRevokeResult, EndAllResult, EndResult, HandleInput } from './store';
 
 const endedAt = {
@@ -193,10 +188,17 @@ export async function revokeWebDevice(
   input: HandleInput & { sid: string }
 ): Promise<DeviceRevokeResult> {
   const { environment, sid, assertion } = input;
+  const accountId = await handleAccountId(tx, input.handleHash);
+  if (accountId !== null) await lockSubject(tx, accountId);
+  const state =
+    accountId === null ? undefined : await webSessionState(tx, input.handleHash, 'update');
+  if (state && state.session.accountId === accountId && state.sessionLive && state.accountHeld)
+    return { outcome: 'temporarily_unavailable' };
   if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt)))
     return { outcome: 'assertion_replay' };
-  const caller = await liveWebSession(tx, input.handleHash);
-  if (!caller) return { outcome: 'invalid_session' };
+  if (!state || state.session.accountId !== accountId || !state.sessionLive || !state.accountActive)
+    return { outcome: 'invalid_session' };
+  const caller = state.session;
   const grants = await tx
     .select({ id: refreshGrants.id })
     .from(refreshGrants)

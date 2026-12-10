@@ -102,6 +102,7 @@ import {
   NOTIFICATION_HISTORY_MAX_PAGE_SIZE,
 } from '@/lib/notification-history';
 import {
+  internal_read_proxy_revocations,
   kilocode_users,
   microdollar_usage,
   credit_transactions,
@@ -1489,13 +1490,29 @@ export const userRouter = createTRPCRouter({
       // and a failure part-way leaves the old credentials intact rather than
       // half-evicted.
       const revokedSessionIds = await withWebAuthorityWriter(async tx => {
-        await tx
+        const [resetUser] = await tx
           .update(kilocode_users)
           .set({
             api_token_pepper: apiTokenRotation.pepper,
             web_session_pepper: crypto.randomUUID(),
+            internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
           })
-          .where(eq(kilocode_users.id, ctx.user.id));
+          .where(eq(kilocode_users.id, ctx.user.id))
+          .returning({
+            isAdmin: kilocode_users.is_admin,
+            canUseReadProxy: kilocode_users.can_use_internal_read_proxy,
+            generation: kilocode_users.internal_read_proxy_generation,
+          });
+        if (
+          resetUser &&
+          (resetUser.isAdmin || resetUser.canUseReadProxy || resetUser.generation > 2)
+        ) {
+          await tx.insert(internal_read_proxy_revocations).values({
+            user_id: ctx.user.id,
+            target_generation: resetUser.generation,
+            reason: 'permission_revoked',
+          });
+        }
 
         const revoked = await revokeUserSessions(tx, ctx.user.id, {
           stepUp: 'api_key_reset',

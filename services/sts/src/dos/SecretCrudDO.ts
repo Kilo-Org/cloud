@@ -67,7 +67,7 @@ type StoredRow = {
   approver2_at: number | null;
   rejected_by_sub: string | null;
   claim_attempt_id: string | null;
-  settlement_auth_required: number;
+  settlement_auth_attempt_id: string | null;
   slot_token_hash: string | null;
   slot_open_count: number;
   slot_expires_at: number | null;
@@ -108,7 +108,9 @@ function fromStored(row: StoredRow): StoredChangeRow {
     approver2At: row.approver2_at,
     rejectedBySub: row.rejected_by_sub ?? null,
     claimAttemptId: row.claim_attempt_id,
-    settlementAuthRequired: row.settlement_auth_required !== 0,
+    settlementAuthRequired:
+      row.settlement_auth_attempt_id !== null &&
+      row.settlement_auth_attempt_id === row.claim_attempt_id,
     slotTokenHash: row.slot_token_hash,
     slotOpenCount: row.slot_open_count,
     slotExpiresAt: row.slot_expires_at,
@@ -121,6 +123,7 @@ function fromStored(row: StoredRow): StoredChangeRow {
 }
 
 const ACTIVE_STATUSES = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
+const LEGACY_EXECUTED_READBACK_WINDOW_MS = 60_000;
 
 const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
   dev_read: true,
@@ -172,7 +175,7 @@ export class SecretCrudDO extends DurableObject<Env> {
           approver2_at INTEGER,
           rejected_by_sub TEXT,
           claim_attempt_id TEXT,
-          settlement_auth_required INTEGER NOT NULL DEFAULT 0,
+          settlement_auth_attempt_id TEXT,
           slot_token_hash TEXT,
           slot_open_count INTEGER NOT NULL DEFAULT 0,
           slot_expires_at INTEGER,
@@ -234,9 +237,9 @@ export class SecretCrudDO extends DurableObject<Env> {
       const columns = ctx.storage.sql.exec<{ name: string }>(
         'PRAGMA table_info(secret_change_requests)'
       );
-      if (![...columns].some(column => column.name === 'settlement_auth_required')) {
+      if (![...columns].some(column => column.name === 'settlement_auth_attempt_id')) {
         ctx.storage.sql.exec(
-          'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_required INTEGER NOT NULL DEFAULT 0'
+          'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_attempt_id TEXT'
         );
       }
     });
@@ -249,14 +252,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     return rows.length === 0 ? null : fromStored(rows[0]);
   }
 
-  #save(row: SecretChangeRow, settlementAuthRequired: number | null = null): void {
+  #save(row: SecretChangeRow, settlementAuthAttemptId?: string | null): void {
     this.ctx.storage.sql.exec(
       `INSERT INTO secret_change_requests (
          id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
          approver1_sub, approver1_at, approver2_sub, approver2_at, rejected_by_sub, claim_attempt_id, slot_token_hash,
          slot_open_count, slot_expires_at, slot_consumed_at, infisical_version,
-         failure_code, created_at, updated_at, settlement_auth_required)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0))
+         failure_code, created_at, updated_at, settlement_auth_attempt_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          status = excluded.status, approver1_sub = excluded.approver1_sub,
          approver1_at = excluded.approver1_at, approver2_sub = excluded.approver2_sub,
@@ -265,7 +268,8 @@ export class SecretCrudDO extends DurableObject<Env> {
          slot_expires_at = excluded.slot_expires_at, slot_consumed_at = excluded.slot_consumed_at,
          infisical_version = excluded.infisical_version, failure_code = excluded.failure_code,
          updated_at = excluded.updated_at,
-         settlement_auth_required = COALESCE(?, secret_change_requests.settlement_auth_required)`,
+         settlement_auth_attempt_id = CASE WHEN ?
+           THEN excluded.settlement_auth_attempt_id ELSE secret_change_requests.settlement_auth_attempt_id END`,
       row.id,
       row.operation,
       row.folder,
@@ -288,8 +292,8 @@ export class SecretCrudDO extends DurableObject<Env> {
       row.failureCode,
       row.createdAt,
       row.updatedAt,
-      settlementAuthRequired,
-      settlementAuthRequired
+      settlementAuthAttemptId ?? null,
+      settlementAuthAttemptId === undefined ? 0 : 1
     );
   }
 
@@ -882,9 +886,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     // The claim and its audit row commit atomically BEFORE the Worker may call
     // Infisical, so a mid-flight crash still leaves an attributable attempt. Neither
     // the slot token nor its hash ever enters the record.
+    const attemptId = params.protocolVersion === 2 ? crypto.randomUUID() : null;
     await this.#commitAudit(
       [this.#rowRecord('production_write_claimed', params.requesterSub, result.row, 'success')],
-      () => this.#save(result.row, params.protocolVersion === 2 ? 1 : 0)
+      () => this.#save({ ...result.row, claimAttemptId: attemptId }, attemptId)
     );
     return { ok: true, request: toView(result.row) };
   }
@@ -920,7 +925,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (!deleteGate.ok) return { ok: false, reason: deleteGate.reason };
     await this.#commitAudit(
       [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
-      () => this.#save(result.row, params.protocolVersion === 2 ? 1 : 0)
+      () => this.#save(result.row, params.protocolVersion === 2 ? result.row.claimAttemptId : null)
     );
     return { ok: true, request: toView(result.row) };
   }
@@ -936,7 +941,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     now: number;
   }): Promise<void> {
     const row = await this.#settlementRow(params);
-    if ('reason' in row) return;
+    if ('reason' in row || row.operation !== 'delete') return;
     const result = applyReleaseDeleteClaim(row, params.attemptId, params.now);
     if (!result.ok) return;
     await this.#commitAudit(
@@ -948,7 +953,7 @@ export class SecretCrudDO extends DurableObject<Env> {
           'success'
         ),
       ],
-      () => this.#save(result.row, 0)
+      () => this.#save(result.row, null)
     );
   }
 
@@ -961,7 +966,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     if ('reason' in row) return { ok: false, reason: row.reason };
     const result = applyReleaseExecution(row, params.now);
     if (!result.ok) return result;
-    this.#save(result.row, 0);
+    this.#save(result.row, null);
     return { ok: true, request: toView(result.row) };
   }
 
@@ -976,12 +981,11 @@ export class SecretCrudDO extends DurableObject<Env> {
     const row = this.#get(params.requestId);
     if (row === null) return null;
     if (params.staffSub === undefined) {
-      if (
-        row.settlementAuthRequired ||
-        (row.status !== 'executing' && row.status !== 'executed') ||
-        this.#staffRefusal(row.requesterSub) !== null
-      ) {
-        return null;
+      if (row.settlementAuthRequired || this.#staffRefusal(row.requesterSub) !== null) return null;
+      if (row.status !== 'executing') {
+        if (row.status !== 'executed') return null;
+        const age = Date.now() - row.updatedAt;
+        if (age < 0 || age > LEGACY_EXECUTED_READBACK_WINDOW_MS) return null;
       }
     } else if (row.settlementAuthRequired && row.requesterSub !== params.staffSub) {
       return { reason: 'not_requester' };

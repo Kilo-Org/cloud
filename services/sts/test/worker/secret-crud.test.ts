@@ -2989,6 +2989,66 @@ describe('secret-crud serve flow', () => {
     }
   );
 
+  it('settlement rollover: a rolled-back DO can release and re-claim without changing the prior attempt marker', async () => {
+    const requestId = await approvedDelete(deps([]), '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    const now = Date.now();
+    await expect(
+      stub.claimDelete({
+        requestId,
+        requesterSub: 'requester-delete',
+        attemptId: 'v2',
+        deadlineMs: now + 10_000,
+        now,
+        protocolVersion: 2,
+      })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `UPDATE secret_change_requests SET status = 'approved_awaiting_write', claim_attempt_id = NULL WHERE id = ?`,
+        requestId
+      );
+      state.storage.sql.exec(
+        `UPDATE secret_change_requests SET status = 'executing', claim_attempt_id = 'legacy' WHERE id = ?`,
+        requestId
+      );
+      await expect(
+        Reflect.apply(instance.target, instance, [{ requestId, now }])
+      ).resolves.toMatchObject({ status: 'executing', claimAttemptId: 'legacy' });
+      await expect(
+        Reflect.apply(instance.markExecuted, instance, [{ requestId, now, infisicalVersion: null }])
+      ).resolves.toMatchObject({ ok: true, request: { status: 'executed' } });
+    });
+  });
+
+  it('settlement rollover: subjectless readback expires 60 seconds after execution', async () => {
+    const requestId = await approvedDelete(deps([]), '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    const now = Date.now();
+    await expect(
+      stub.claimDelete({
+        requestId,
+        requesterSub: 'requester-delete',
+        attemptId: 'legacy',
+        deadlineMs: now + 10_000,
+        now,
+      })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+    await runInDurableObject(stub, async (instance, state) => {
+      const readback = () => Reflect.apply(instance.target, instance, [{ requestId, now }]);
+      await expect(
+        Reflect.apply(instance.markExecuted, instance, [{ requestId, now, infisicalVersion: null }])
+      ).resolves.toMatchObject({ ok: true, request: { status: 'executed' } });
+      await expect(readback()).resolves.toMatchObject({ status: 'executed' });
+      state.storage.sql.exec(
+        'UPDATE secret_change_requests SET updated_at = ? WHERE id = ?',
+        now - 60_001,
+        requestId
+      );
+      await expect(readback()).resolves.toBeNull();
+    });
+  });
+
   it('settlement recovery: legacy lost-reply readback requires current requester authorization', async () => {
     const d = deps([]);
     const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');

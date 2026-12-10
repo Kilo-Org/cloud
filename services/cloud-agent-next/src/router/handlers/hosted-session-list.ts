@@ -4,6 +4,7 @@ import {
   validateCloudAgentRootSessionsCursor,
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
+import { effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
 
 export const listHostedSessionsInput = z
@@ -46,13 +47,18 @@ export const listHostedSessions = protectedProcedure
   .input(listHostedSessionsInput)
   .output(listHostedSessionsOutput)
   .query(async ({ input, ctx }) => {
+    const effectiveTenant = effectiveHostedTenant(ctx);
     const page = await ctx.env.SESSION_INGEST.listCloudAgentRootSessions({
       kiloUserId: ctx.userId,
       limit: input.limit,
       cursor: input.cursor,
     });
+    const items =
+      effectiveTenant === undefined
+        ? page.items
+        : page.items.filter(item => item.organizationId === effectiveTenant.organizationId);
     return {
-      items: page.items.map(item => ({ ...item, userId: ctx.userId })),
+      items: items.map(item => ({ ...item, userId: ctx.userId })),
       nextCursor: page.nextCursor,
     };
   });

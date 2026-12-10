@@ -16,8 +16,15 @@ export const UTS_SOCKET_ISSUED_AT_HEADER = 'x-kilo-uts-issued-at';
 export const UTS_SOCKET_RECHECK_INTERVAL_MS = 30_000;
 
 /**
- * How long a feed outage may leave a socket's authorization uncertain before
- * it closes. Frames are held (never sent) while uncertain.
+ * Retryable close for a socket whose revocation check could not run. It is
+ * deliberately not an auth-failure code (1008/4001): clients reconnect with
+ * a fresh ticket and replay fills any gap.
+ */
+export const UTS_SOCKET_RETRY_CLOSE_CODE = 1013;
+
+/**
+ * How long a persisted uncertain authorization may linger before it closes
+ * as expired even without a fresh feed answer.
  */
 export const UTS_SOCKET_UNCERTAIN_GRACE_MS = 5 * 60_000;
 
@@ -121,17 +128,19 @@ export type UtsSocketLivenessState = {
 };
 
 export type UtsSocketGateResult = {
-  action: 'allow' | 'hold' | 'close';
+  action: 'allow' | 'close';
   patch: Partial<UtsSocketLivenessState>;
   reason?: string;
+  closeCode?: number;
 };
 
 /**
  * Decide whether one frame may cross a UTS socket now. A due recheck is
  * awaited before the frame: only a confirmed `live` result advances
- * `utsRevocationCheckedAt`. An unavailable feed holds the frame and starts
- * the uncertainty grace; past the grace (or the authorization deadline) the
- * socket closes instead of serving on a stale authorization.
+ * `utsRevocationCheckedAt`. An unavailable feed closes the socket with a
+ * retryable code so the client reconnects with a fresh ticket instead of
+ * silently losing frames; a revoked grant or a passed deadline closes it
+ * as an auth failure.
  */
 export async function gateUtsSocketFrame(
   state: UtsSocketLivenessState,
@@ -163,5 +172,10 @@ export async function gateUtsSocketFrame(
   if (outcome === 'revoked') {
     return { action: 'close', patch: {}, reason: 'Session revoked' };
   }
-  return { action: 'hold', patch: { utsUncertainSince: uncertainSince ?? now } };
+  return {
+    action: 'close',
+    closeCode: UTS_SOCKET_RETRY_CLOSE_CODE,
+    patch: { utsUncertainSince: uncertainSince ?? now },
+    reason: 'Session check unavailable',
+  };
 }

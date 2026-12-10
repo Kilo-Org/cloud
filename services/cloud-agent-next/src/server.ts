@@ -1304,7 +1304,18 @@ app.get('/stream', async (c: Context<HonoContext>) => {
   logger.withFields({ cloudAgentSessionId, userId }).info('/stream: WebSocket upgrade authorized');
 
   try {
-    return await getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(c.req.raw);
+    const { utsGrantId, utsGrantExpiresAt } = ticketResult.payload;
+    const forwardRequest =
+      utsGrantId !== undefined &&
+      utsGrantExpiresAt !== undefined &&
+      utsGrantExpiresAt * 1000 > Date.now()
+        ? withUtsSocketHeaders(c.req.raw, {
+            sub: userId,
+            sid: utsGrantId,
+            issuedAt: Math.floor(Date.now() / 1000),
+          })
+        : c.req.raw;
+    return await getSandboxSessionStub(c.env, userId, cloudAgentSessionId).fetch(forwardRequest);
   } catch (error) {
     return webSocketUnavailable(error, '/stream', 'upgrade');
   }

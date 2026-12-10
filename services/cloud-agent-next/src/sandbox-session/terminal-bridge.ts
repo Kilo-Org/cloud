@@ -510,10 +510,9 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
         browser.socket.serializeAttachment({ ...browser.attachment, ...gate.patch });
       }
       if (gate.action === 'close') {
-        closeGeneration(attachment, 1008, gate.reason ?? 'Session revoked');
+        closeGeneration(attachment, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
         return;
       }
-      if (gate.action === 'hold') return;
     }
     const current = currentSocket(attachment.role, attachment.ptyId);
     if (current?.socket !== socket) {

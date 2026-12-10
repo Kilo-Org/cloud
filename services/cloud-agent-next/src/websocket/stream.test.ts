@@ -443,8 +443,7 @@ describe('broadcastEvent closed sockets', () => {
     expect(parseSentMessages(open)).toEqual([]);
   });
 
-  it('holds a UTS frame while the feed is unavailable and sends after a live recheck', async () => {
-    let checkedAt = 0;
+  it('closes a UTS socket with a retryable code while the feed is unavailable', async () => {
     const open = Object.assign(makeFakeWebSocket(), {
       deserializeAttachment: () => ({
         filters: { sessionId: SESSION_ID },
@@ -453,27 +452,19 @@ describe('broadcastEvent closed sockets', () => {
         utsSub: 'user-1',
         utsIssuedAt: 1_700_000_000,
         utsAuthorizedAt: Date.now(),
-        utsRevocationCheckedAt: checkedAt,
+        utsRevocationCheckedAt: 0,
       }),
-      serializeAttachment: vi.fn((next: { utsRevocationCheckedAt?: number }) => {
-        checkedAt = next.utsRevocationCheckedAt ?? checkedAt;
-      }),
+      serializeAttachment: vi.fn(),
     });
     const state = makeFakeState();
     vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
-    const checkUtsRevoked = vi
-      .fn()
-      .mockResolvedValueOnce('unavailable')
-      .mockResolvedValueOnce('live');
     const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
-      checkUtsRevoked,
+      checkUtsRevoked: async () => 'unavailable',
     });
 
     await handler.broadcastEvent(makeEvent(7));
+    expect(open.close).toHaveBeenCalledWith(1013, 'Session check unavailable');
     expect(parseSentMessages(open)).toEqual([]);
-    await handler.broadcastEvent(makeEvent(7));
-    expect(parseSentMessages(open)).toEqual([formatStreamEvent(makeEvent(7), SESSION_ID)]);
-    expect(open.close).not.toHaveBeenCalled();
   });
 });
 

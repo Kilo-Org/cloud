@@ -33,6 +33,7 @@ import {
 } from '../shared/environment-build-protocol.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
+  PREVIEW_MARKER_EXPIRES_HEADER,
   PREVIEW_MARKER_PORT_HEADER,
 } from '../shared/preview-headers.js';
 import {
@@ -878,8 +879,14 @@ export class SandboxContainers extends DurableObject<Env> {
     const container = this.ctx.container;
     if (!container) return previewNotRunningResponse();
     if (!(await this.isRunningAllocation(allocationRef))) return previewNotRunningResponse();
-    return fetchPreviewPort(container, Number.parseInt(marker, 10), request, port =>
-      isReservedPreviewPort('cloudflare-containers', port)
+    const expiresHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
+    const expiresAtMs = expiresHeader === null ? undefined : Number(expiresHeader);
+    return fetchPreviewPort(
+      container,
+      Number.parseInt(marker, 10),
+      request,
+      port => isReservedPreviewPort('cloudflare-containers', port),
+      expiresAtMs !== undefined && Number.isFinite(expiresAtMs) ? expiresAtMs : undefined
     );
   }
 

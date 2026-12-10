@@ -1441,7 +1441,7 @@ describe('cli-sessions-router', () => {
       fetchSpy.mockRestore();
     });
 
-    it('should preserve the database row when blob deletion fails', async () => {
+    it('claims the database row before blob cleanup, so a blob failure cannot resurrect it', async () => {
       const caller = await createCallerForUser(regularUser.id);
       const { deleteBlobs } = await import('@/lib/r2/cli-sessions');
       jest.mocked(deleteBlobs).mockRejectedValueOnce(new Error('R2 deletion failed'));
@@ -1454,7 +1454,10 @@ describe('cli-sessions-router', () => {
         .select()
         .from(cliSessions)
         .where(eq(cliSessions.session_id, deleteSessionId));
-      expect(sessions).toHaveLength(1);
+      expect(sessions).toHaveLength(0);
+      jest.mocked(deleteBlobs).mockClear();
+      await expect(caller.cliSessions.delete({ session_id: deleteSessionId })).rejects.toThrow();
+      expect(deleteBlobs).not.toHaveBeenCalledWith(deleteSessionId, expect.any(Array));
     });
 
     it('should delete shares linked to the source session, including shares by another publisher', async () => {

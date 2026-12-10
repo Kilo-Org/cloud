@@ -11,7 +11,7 @@ const cursor = encodeCloudAgentRootSessionsCursor({
   sessionId,
 });
 
-function fixture() {
+function fixture(legacyTokenOrganizationId?: string) {
   const listCloudAgentRootSessions = vi.fn(async () => ({
     items: [
       {
@@ -43,6 +43,7 @@ function fixture() {
     userId,
     authToken: 'authenticated-user-token',
     request: new Request('https://worker.test/trpc/listHostedSessions'),
+    ...(legacyTokenOrganizationId === undefined ? {} : { legacyTokenOrganizationId }),
   } satisfies TRPCContext;
   return {
     caller: router({ listHostedSessions }).createCaller(ctx),
@@ -81,5 +82,13 @@ describe('listHostedSessions', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(test.listCloudAgentRootSessions).not.toHaveBeenCalled();
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  it('hides personal roots from an organization-bound legacy token', async () => {
+    const test = fixture('11111111-1111-4111-8111-111111111111');
+
+    await expect(test.caller.listHostedSessions({ limit: 25 })).resolves.toMatchObject({
+      items: [],
+    });
   });
 });

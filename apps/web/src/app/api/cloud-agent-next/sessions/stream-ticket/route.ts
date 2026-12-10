@@ -176,6 +176,9 @@ async function postStreamTicketHandler(request: Request) {
             kiloSessionId: sessionOwnership.kiloSessionId,
             cloudAgentSessionId,
             ...(organizationId === undefined ? {} : { organizationId }),
+            ...(auth.utsGrant === undefined
+              ? {}
+              : { utsGrantId: auth.utsGrant.sid, utsGrantExpiresAt: auth.utsGrant.expiresAt }),
           })
         );
       }

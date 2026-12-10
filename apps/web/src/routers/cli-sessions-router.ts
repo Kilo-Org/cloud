@@ -680,16 +680,6 @@ export const cliSessionsRouter = createTRPCRouter({
     const existing = await getSessionWithExistsCheck(session_id, ctx.user.id);
     await assertCliSessionTenant(ctx, existing);
 
-    const shares = await db
-      .select({ share_id: sharedCliSessions.share_id })
-      .from(sharedCliSessions)
-      .where(eq(sharedCliSessions.session_id, session_id));
-    for (const share of shares) {
-      await deleteSharedSessionCopyRow(share.share_id);
-    }
-
-    await deleteBlobs(session_id, sessionBlobRefs('sessions'));
-
     const [deletedSession] = await db
       .delete(cliSessions)
       .where(
@@ -709,6 +699,16 @@ export const cliSessionsRouter = createTRPCRouter({
         message: 'Session not found',
       });
     }
+
+    const shares = await db
+      .select({ share_id: sharedCliSessions.share_id })
+      .from(sharedCliSessions)
+      .where(eq(sharedCliSessions.session_id, session_id));
+    for (const share of shares) {
+      await deleteSharedSessionCopyRow(share.share_id);
+    }
+
+    await deleteBlobs(session_id, sessionBlobRefs('sessions'));
 
     return { success: true, session_id };
   }),

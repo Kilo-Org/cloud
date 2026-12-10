@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  gateUtsSocketFrame,
   setUtsSocketHeaders,
   utsSocketRecordFromHeaders,
+  UTS_SOCKET_RETRY_CLOSE_CODE,
+  type UtsSocketLivenessState,
   type UtsSocketRecord,
 } from './uts-socket-revocation.js';
 
@@ -30,5 +33,32 @@ describe('UTS socket headers', () => {
     setUtsSocketHeaders(headers, record);
     headers.set('x-kilo-uts-issued-at', 'never');
     expect(utsSocketRecordFromHeaders(headers)).toBeNull();
+  });
+});
+
+describe('gateUtsSocketFrame', () => {
+  const state: UtsSocketLivenessState = {
+    utsSid: record.sid,
+    utsSub: record.sub,
+    utsIssuedAt: record.issuedAt,
+    utsAuthorizedAt: 1_000_000,
+    utsRevocationCheckedAt: 0,
+  };
+
+  it('allows the frame after a live recheck', async () => {
+    const gate = await gateUtsSocketFrame(state, async () => 'live', 1_000_000);
+    expect(gate.action).toBe('allow');
+    expect(gate.patch.utsRevocationCheckedAt).toBe(1_000_000);
+  });
+
+  it('closes with a retryable code when the feed is unavailable', async () => {
+    const gate = await gateUtsSocketFrame(state, async () => 'unavailable', 1_000_000);
+    expect(gate).toMatchObject({ action: 'close', closeCode: UTS_SOCKET_RETRY_CLOSE_CODE });
+  });
+
+  it('closes as an auth failure when revoked', async () => {
+    const gate = await gateUtsSocketFrame(state, async () => 'revoked', 1_000_000);
+    expect(gate.action).toBe('close');
+    expect(gate.closeCode).toBeUndefined();
   });
 });

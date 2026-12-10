@@ -294,10 +294,25 @@ async function loadLinkedSessions(
     })
     .from(todo_item_sessions)
     .innerJoin(
+      todo_items,
+      and(
+        eq(todo_items.id, todo_item_sessions.todo_item_id),
+        eq(todo_items.kilo_user_id, todo_item_sessions.kilo_user_id)
+      )
+    )
+    .innerJoin(
+      todo_lists,
+      and(
+        eq(todo_lists.id, todo_items.list_id),
+        eq(todo_lists.kilo_user_id, todo_items.kilo_user_id)
+      )
+    )
+    .innerJoin(
       cli_sessions_v2,
       and(
         eq(cli_sessions_v2.session_id, todo_item_sessions.session_id),
-        eq(cli_sessions_v2.kilo_user_id, todo_item_sessions.kilo_user_id)
+        eq(cli_sessions_v2.kilo_user_id, todo_item_sessions.kilo_user_id),
+        sql`${cli_sessions_v2.organization_id} IS NOT DISTINCT FROM ${todo_lists.organization_id}`
       )
     )
     .where(
@@ -866,6 +881,14 @@ const itemsRouter = createTRPCRouter({
           and(
             eq(todo_lists.id, todo_items.list_id),
             eq(todo_lists.kilo_user_id, todo_items.kilo_user_id)
+          )
+        )
+        .innerJoin(
+          cli_sessions_v2,
+          and(
+            eq(cli_sessions_v2.session_id, todo_item_sessions.session_id),
+            eq(cli_sessions_v2.kilo_user_id, todo_item_sessions.kilo_user_id),
+            sql`${cli_sessions_v2.organization_id} IS NOT DISTINCT FROM ${todo_lists.organization_id}`
           )
         )
         .where(

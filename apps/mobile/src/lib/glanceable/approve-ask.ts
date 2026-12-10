@@ -66,6 +66,8 @@ export type AnswerSessionPermissionInput = {
   response: PermissionResponse;
 };
 
+export { isPermissionNotPendingError, PermissionNotPendingError } from './permission-not-pending';
+
 /**
  * The single body that answers a cloud-agent permission: the in-app permission
  * card and the activity action both land here. Keeps the manager's

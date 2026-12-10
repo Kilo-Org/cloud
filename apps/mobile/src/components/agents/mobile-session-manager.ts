@@ -34,6 +34,7 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
 import { answerSessionPermission } from '@/lib/glanceable/approve-ask';
+import { PermissionNotPendingError } from '@/lib/glanceable/permission-not-pending';
 import { cacheToolAttachment } from '@/components/agents/tool-card-image-cache';
 import { cacheFilePart } from '@/components/agents/file-part-cache';
 import {
@@ -569,12 +570,15 @@ export function createMobileAgentSessionManager({
         await withCloudAgentDiagnostics('permission', organizationId, async () => {
           // The one answer path: the activity action runs the same body
           // (`runGlanceableApprove` -> `answerSessionPermission`).
-          await answerSessionPermission({
+          const answered = await answerSessionPermission({
             cloudAgentSessionId: payload.sessionId,
             organizationId,
             requestId: payload.requestId,
             response: payload.response,
           });
+          if (answered.success === false) {
+            throw new PermissionNotPendingError();
+          }
         });
       },
     },

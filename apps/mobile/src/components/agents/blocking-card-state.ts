@@ -225,7 +225,11 @@ function classifySubmissionError(input: {
 }): BlockingCardSubmissionError {
   const { error, kind, action, permissionResponse } = input;
   const code = readTrpcErrorField(error, 'code');
-  if (code === 'NOT_FOUND') {
+  const notPending =
+    error instanceof Error &&
+    (error.name === 'PermissionNotPendingError' ||
+      ('kind' in error && error.kind === 'not_pending'));
+  if (code === 'NOT_FOUND' || notPending) {
     return {
       kind: 'non-retryable',
       message:

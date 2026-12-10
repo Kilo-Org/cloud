@@ -10704,7 +10704,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             }),
       now
     ).then(
-      gate => {
+      async gate => {
         if (Object.keys(gate.patch).length > 0) {
           const current: unknown = socket.deserializeAttachment();
           if (typeof current === 'object' && current !== null) {
@@ -10713,10 +10713,24 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
         if (gate.action === 'close') {
           try {
-            socket.close(1008, gate.reason ?? 'Session revoked');
+            socket.close(gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
           } catch {
             // The socket is already closing.
           }
+          return;
+        }
+        const sessionId =
+          typeof attachment.sessionId === 'string' ? attachment.sessionId : undefined;
+        if (sessionId !== undefined) {
+          const parsed = workspaceSnapshotIdentitySchema.safeParse(
+            'identity' in attachment ? attachment.identity : null
+          );
+          this.sendStatusSnapshot(
+            socket,
+            sessionId,
+            await this.readAllocation(),
+            parsed.success ? parsed.data : null
+          );
         }
       },
       () => undefined

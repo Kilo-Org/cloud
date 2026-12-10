@@ -591,10 +591,9 @@ export function createStreamHandler(
               ws.serializeAttachment({ ...attachment, ...gate.patch });
             }
             if (gate.action === 'close') {
-              closeWebSocketQuietly(ws, 1008, gate.reason ?? 'Session revoked');
+              closeWebSocketQuietly(ws, gate.closeCode ?? 1008, gate.reason ?? 'Session revoked');
               continue;
             }
-            if (gate.action === 'hold') continue;
           }
           const { filters } = attachment;
           if (!matchesFilters(event, filters)) continue;

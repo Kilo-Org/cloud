@@ -20,14 +20,39 @@ function forwardMessages(from: WebSocket, to: WebSocket, failureReason: string):
   });
 }
 
-/** Joins the browser-facing socket and the container socket until either side closes. */
-export function bridgeSockets(browser: WebSocket, container: WebSocket): void {
+/**
+ * Joins the browser-facing socket and the container socket until either side
+ * closes. When `expiresAtMs` is set, a bounded timer closes both sockets at
+ * the verified preview credential deadline; the timer clears on any close.
+ */
+export function bridgeSockets(
+  browser: WebSocket,
+  container: WebSocket,
+  expiresAtMs?: number
+): void {
   container.accept();
   browser.accept();
   forwardMessages(browser, container, 'Failed to forward message to container');
   forwardMessages(container, browser, 'Failed to forward message to client');
-  browser.addEventListener('close', event => closeQuietly(container, event.code, event.reason));
-  container.addEventListener('close', event => closeQuietly(browser, event.code, event.reason));
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearExpiry = () => clearTimeout(expiryTimer);
+  if (expiresAtMs !== undefined) {
+    expiryTimer = setTimeout(
+      () => {
+        closeQuietly(browser, 1008, 'Preview session expired');
+        closeQuietly(container, 1008, 'Preview session expired');
+      },
+      Math.max(0, expiresAtMs - Date.now())
+    );
+  }
+  browser.addEventListener('close', event => {
+    clearExpiry();
+    closeQuietly(container, event.code, event.reason);
+  });
+  container.addEventListener('close', event => {
+    clearExpiry();
+    closeQuietly(browser, event.code, event.reason);
+  });
   browser.addEventListener('error', () => closeQuietly(container, 1011, 'Client WebSocket error'));
   container.addEventListener('error', () =>
     closeQuietly(browser, 1011, 'Container WebSocket error')

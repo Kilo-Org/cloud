@@ -76,7 +76,11 @@ export async function issueUtsPreviewSession(
 }
 
 type BoundPreviewClaims = PreviewEntryClaims &
-  Pick<PreviewProviderCoordinates, 'logicalSandboxId' | 'allocationRef'> & { provider: string };
+  Pick<PreviewProviderCoordinates, 'logicalSandboxId' | 'allocationRef'> & {
+    provider: string;
+    /** Verified credential expiry, Unix seconds. */
+    expiresAt: number;
+  };
 
 export async function verifyUtsPreviewSession(
   env: Env,
@@ -117,6 +121,7 @@ export async function verifyUtsPreviewSession(
       provider,
       logicalSandboxId,
       allocationRef,
+      expiresAt: parsed.data.expiresAt,
     },
   };
 }

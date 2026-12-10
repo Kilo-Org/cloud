@@ -8,6 +8,7 @@ import {
   isAttentionAcked,
   shouldShowNeedsInput,
 } from '@/lib/session-attention';
+import { PermissionNotPendingError } from '@/lib/glanceable/permission-not-pending';
 
 import { useInteractionHandlers } from './use-interaction-handlers';
 
@@ -358,6 +359,28 @@ describe('useInteractionHandlers attention ack', () => {
     await expect(render().handleRespondToPermission('once')).resolves.toBe('terminal');
 
     expect(toastError).toHaveBeenCalledWith('This permission request is no longer available.');
+  });
+
+  it('reports terminal without acking when the permission is no longer pending', async () => {
+    const manager = {
+      answerQuestion: vi.fn(),
+      rejectQuestion: vi.fn(),
+      respondToPermission: vi.fn().mockRejectedValue(new PermissionNotPendingError()),
+    };
+    const { render } = renderInteractionHandlers({
+      manager: manager as never,
+      kiloSessionId: 'kilo-session-1',
+      activeQuestion: null,
+      activePermission: { requestId: 'p1' },
+      surface: 'remote-session',
+      readObservedRaise: () => ({
+        status: 'permission',
+        statusUpdatedAt: '2026-09-18T21:00:00.000Z',
+      }),
+    });
+
+    await expect(render().handleRespondToPermission('once')).resolves.toBe('terminal');
+    expect(isAttentionAcked('kilo-session-1', { raiseId: '2026-09-18T21:00:00.000Z' })).toBe(false);
   });
 
   it('does not ack when answer submit fails', async () => {

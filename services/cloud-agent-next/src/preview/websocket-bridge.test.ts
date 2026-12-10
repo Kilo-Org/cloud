@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { bridgeSockets } from './websocket-bridge.js';
 
 type Listener = (event: unknown) => void;
@@ -99,5 +99,25 @@ describe('bridgeSockets', () => {
     expect(browser.closes).toEqual([
       { code: 1011, reason: 'Failed to forward message to container' },
     ]);
+  });
+
+  it('closes both sockets when the preview credential deadline passes', () => {
+    vi.useFakeTimers();
+    try {
+      const browser = new FakeSocket();
+      const container = new FakeSocket();
+      bridgeSockets(
+        browser as unknown as WebSocket,
+        container as unknown as WebSocket,
+        Date.now() + 1000
+      );
+      vi.advanceTimersByTime(999);
+      expect(browser.closes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(browser.closes).toEqual([{ code: 1008, reason: 'Preview session expired' }]);
+      expect(container.closes).toEqual([{ code: 1008, reason: 'Preview session expired' }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

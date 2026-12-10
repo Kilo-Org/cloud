@@ -51,6 +51,9 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'kiloclaw.approvePairingRequest': true,
   'kiloclaw.approveDevicePairingRequest': true,
   'kiloclaw.destroy': true,
+  'kiloclaw.cancelPlanSwitch': true,
+  'kiloclaw.cancelPlanSwitchAtInstance': true,
+  'kiloclaw.restartOpenClaw': true,
   'organizations.kiloclaw.startKiloCliRun': true,
   'organizations.kiloclaw.getKiloCliRunStatus': true,
   'organizations.kiloclaw.listKiloCliRuns': true,
@@ -63,6 +66,7 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'organizations.kiloclaw.approvePairingRequest': true,
   'organizations.kiloclaw.approveDevicePairingRequest': true,
   'organizations.kiloclaw.destroy': true,
+  'organizations.kiloclaw.restartOpenClaw': true,
   'organizations.kiloclaw.createAgent': true,
   'organizations.kiloclaw.deleteAgent': true,
   // Out-of-band credential/state mints and secret writes: each one hands the

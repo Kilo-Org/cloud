@@ -72,13 +72,13 @@ function buildUpstreamRequest(
   return new Request(url, init);
 }
 
-function bridgeWebSocket(response: Response): Response {
+function bridgeWebSocket(response: Response, expiresAtMs?: number): Response {
   const containerSocket = response.webSocket;
   if (containerSocket === null || containerSocket === undefined) {
     return new Response(null, { status: response.status, headers: response.headers });
   }
   const pair = new WebSocketPair();
-  bridgeSockets(pair[1], containerSocket);
+  bridgeSockets(pair[1], containerSocket, expiresAtMs);
   return new Response(null, {
     status: response.status,
     webSocket: pair[0],
@@ -90,7 +90,8 @@ export async function fetchPreviewPort(
   container: PreviewContainerPort,
   port: number,
   request: Request,
-  isReserved: (port: number) => boolean
+  isReserved: (port: number) => boolean,
+  expiresAtMs?: number
 ): Promise<Response> {
   if (!isValidPreviewPort(port) || isReserved(port)) {
     return fixedResponse(403, PREVIEW_RESERVED_PORT_TEXT);
@@ -118,7 +119,7 @@ export async function fetchPreviewPort(
   clearTimeout(timer);
 
   if (response.webSocket !== null && response.webSocket !== undefined) {
-    return bridgeWebSocket(response);
+    return bridgeWebSocket(response, expiresAtMs);
   }
   return new Response(response.body, { status: response.status, headers: response.headers });
 }

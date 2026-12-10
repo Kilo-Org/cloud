@@ -21,6 +21,8 @@ const streamTicketPayloadSchema = z.object({
   ptyId: z.string().optional(),
   port: z.number().optional(),
   nonce: z.string().optional(),
+  utsGrantId: z.uuid().optional(),
+  utsGrantExpiresAt: z.number().optional(),
 });
 
 type StreamTicketPayload = z.infer<typeof streamTicketPayloadSchema>;

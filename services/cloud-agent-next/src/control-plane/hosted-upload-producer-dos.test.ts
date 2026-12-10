@@ -74,7 +74,9 @@ type SessionHarness = {
 };
 
 function session(input: {
-  parent: string | undefined;
+  parent?: string;
+  unreadableRegistration?: boolean;
+  lease?: HostedLeaseRead;
   readRemote?: (cloudAgentSessionId: string) => Promise<HostedLeaseRead>;
 }): SessionHarness {
   const instance = Object.create(SandboxSessionV2.prototype) as unknown as SessionHarness;
@@ -83,10 +85,11 @@ function session(input: {
     identity: { userId: 'user_1' },
     ...(input.parent === undefined ? {} : { parentCloudAgentSessionId: input.parent }),
   };
-  instance.registration = { spec: { kiloSessionId: CHILD_KILO_ID } };
+  instance.registration =
+    input.unreadableRegistration === true ? null : { spec: { kiloSessionId: CHILD_KILO_ID } };
   // Both bindings exist, so an unavailable bind is retryable for a hosted session.
   instance.env = { SESSION_SYNC: {}, STS: {} };
-  instance.hostedLease = { readVerified: () => ({ kind: 'none' }) };
+  instance.hostedLease = { readVerified: () => input.lease ?? { kind: 'none' } };
   instance.readRemoteHostedProducer = vi.fn(
     async (_userId, cloudAgentSessionId): Promise<HostedLeaseRead> =>
       input.readRemote === undefined ? { kind: 'none' } : input.readRemote(cloudAgentSessionId)
@@ -95,7 +98,7 @@ function session(input: {
 }
 
 describe('hosted upload producer ownership', () => {
-  it('omits the producer for a session without a hosted identity that owns its grant root', async () => {
+  it('omits the producer for a confirmed subagent child that owns its grant root', async () => {
     const instance = session({ parent: 'workspace_parent' });
     const { ensureSessionSyncLeaseForSession, peer } = sandboxPeer(async () => ({
       kind: 'unavailable',
@@ -114,6 +117,50 @@ describe('hosted upload producer ownership', () => {
     ).resolves.toBeUndefined();
     expect(ensureSessionSyncLeaseForSession).not.toHaveBeenCalled();
     expect(instance.readRemoteHostedProducer).not.toHaveBeenCalled();
+  });
+
+  it('attaches the cached own lease when a root session has no readable identity', async () => {
+    const instance = session({
+      unreadableRegistration: true,
+      lease: { kind: 'bound', producerEpoch: 4 },
+    });
+    const { ensureSessionSyncLeaseForSession, peer } = sandboxPeer(async () => ({
+      kind: 'unavailable',
+    }));
+
+    await expect(
+      instance.hostedProducerForUpload({
+        uploadSessionID: CHILD_KILO_ID,
+        verified: VERIFIED,
+        scopeView: scopeView([
+          { kiloSessionId: CHILD_KILO_ID, cloudAgentSessionId: CHILD_SESSION_ID },
+        ]),
+        userId: 'user_1',
+        peer,
+      })
+    ).resolves.toEqual({ allocationID: VERIFIED.allocationID, producerEpoch: 4 });
+    expect(ensureSessionSyncLeaseForSession).not.toHaveBeenCalled();
+    expect(instance.readRemoteHostedProducer).not.toHaveBeenCalled();
+  });
+
+  it('keeps the base bind for a root session with no readable identity and no cached lease', async () => {
+    const instance = session({ unreadableRegistration: true });
+    const { ensureSessionSyncLeaseForSession, peer } = sandboxPeer(async () => ({
+      kind: 'unavailable',
+    }));
+
+    await expect(
+      instance.hostedProducerForUpload({
+        uploadSessionID: CHILD_KILO_ID,
+        verified: VERIFIED,
+        scopeView: scopeView([
+          { kiloSessionId: CHILD_KILO_ID, cloudAgentSessionId: CHILD_SESSION_ID },
+        ]),
+        userId: 'user_1',
+        peer,
+      })
+    ).rejects.toMatchObject({ name: HostedLeaseUnavailableError.name, reason: 'lease_unbound' });
+    expect(ensureSessionSyncLeaseForSession).toHaveBeenCalledWith(CHILD_SESSION_ID);
   });
 
   it('resolves a real sibling root and attaches that sibling producer', async () => {

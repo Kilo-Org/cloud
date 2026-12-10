@@ -128,7 +128,18 @@ function formatAttempts(attemptCount: number, lastAttemptAt: string | null): str
 
 function ConfigurationWarning() {
   const trpc = useTRPC();
-  const { data } = useQuery(trpc.admin.gatewayConfig.getAnthropicUserProfilesStatus.queryOptions());
+  const { data, error } = useQuery(
+    trpc.admin.gatewayConfig.getAnthropicUserProfilesStatus.queryOptions()
+  );
+  if (error) {
+    return (
+      <Alert variant="warning">
+        <AlertTriangle />
+        <AlertTitle>Could not check the Anthropic user profile configuration</AlertTitle>
+        <AlertDescription>{error.message}</AlertDescription>
+      </Alert>
+    );
+  }
   if (!data || (data.hashKeyConfigured && data.operatorConfigured)) return null;
 
   return (

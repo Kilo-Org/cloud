@@ -759,6 +759,7 @@ function legacyEntryChat(
   return {
     ...chat,
     title: preferredChatTitle(chat.title, legacy.title),
+    createdOnPlatform: chat.createdOnPlatform ?? legacy.createdOnPlatform,
   };
 }
 

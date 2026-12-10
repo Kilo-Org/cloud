@@ -480,7 +480,7 @@ describe('manifest workspace hydration', () => {
       status_updated_at: at(5 * 60_000),
       cloud_agent_session_id: extraCloudAgentId,
       cloud_agent_worktree_id: WORKTREE,
-      created_on_platform: 'cloud-agent-web',
+      created_on_platform: 'slack',
       created_at: at(2 * DAY),
       updated_at: at(5 * 60_000),
       last_activity_at: at(10_000),
@@ -494,6 +494,7 @@ describe('manifest workspace hydration', () => {
               title: null,
               status: null,
               statusUpdatedAt: null,
+              createdOnPlatform: null,
               lastActivityAt: NOW - 10_000,
             }),
           ];
@@ -503,7 +504,7 @@ describe('manifest workspace hydration', () => {
       }),
     }));
 
-    const directory = await readWorkspaceDirectory(scope, {});
+    const directory = await readWorkspaceDirectory(scope, { createdOnPlatform: 'slack' });
     const manifestRow = directory.find(row => row.worktreeId === WORKTREE);
     expect(manifestRow?.latest).toMatchObject({
       sessionId: extraLegacySessionId,
@@ -512,7 +513,6 @@ describe('manifest workspace hydration', () => {
       sessionStatusUpdatedAt: null,
     });
     expect(manifestRow?.active.map(chat => chat.sessionId)).not.toContain(extraLegacySessionId);
-
     const page = await readWorkspaceChatPage(scope, {
       worktreeId: WORKTREE,
       limit: 10,

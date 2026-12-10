@@ -32,11 +32,8 @@ describe('readAnthropicUserProfileHashKey', () => {
     `${'A'.repeat(22)} ${'A'.repeat(22)}`,
     'A'.repeat(45),
     `${'A'.repeat(44)}==`,
-  ])(
-    'treats %p as not configured',
-    async value => {
-      withKey(value);
-      await expect(readAnthropicUserProfileHashKey()).resolves.toBeNull();
-    }
-  );
+  ])('treats %p as not configured', async value => {
+    withKey(value);
+    await expect(readAnthropicUserProfileHashKey()).resolves.toBeNull();
+  });
 });

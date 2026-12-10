@@ -130,13 +130,14 @@ export function readEnkryptApiKey(signal: AbortSignal): Promise<EnkryptApiKeyRea
 }
 
 /**
- * Renews each key that has more than `ARGV[2]` milliseconds left to `ARGV[1]` seconds, in one
- * command instead of one per key.
+ * Renews each key that still holds an allow and has more than `ARGV[2]` milliseconds left to
+ * `ARGV[1]` seconds, in one command instead of one per key. A block, including one written since
+ * the lookup, is never renewed.
  */
 const REFRESH_VERDICTS_SCRIPT = `
 local refreshed = 0
 for _, key in ipairs(KEYS) do
-  if redis.call('PTTL', key) > tonumber(ARGV[2]) then
+  if redis.call('GET', key) == 'allow' and redis.call('PTTL', key) > tonumber(ARGV[2]) then
     redis.call('EXPIRE', key, ARGV[1])
     refreshed = refreshed + 1
   end

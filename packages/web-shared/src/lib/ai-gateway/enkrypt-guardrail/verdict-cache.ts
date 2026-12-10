@@ -48,8 +48,10 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 const VERDICT_CACHE_VERSION = 6;
 
 /**
- * How long a genuine verdict stays cached after it was last used: each request that finds it
- * renews it to this TTL; see `refreshRequestVerdicts`.
+ * How long a genuine verdict stays cached. An allow stays cached this long after it was last used:
+ * each request that finds it renews it to this TTL; see `refreshRequestVerdicts`. A block is never
+ * renewed and expires this long after its scan, so a false positive lapses even while the content
+ * keeps being sent, which is exactly what hits a block.
  */
 export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 24 * 60 * 60;
 
@@ -82,8 +84,9 @@ export type EnkryptVerdictCacheStore = {
     options: { ex: number } & ({ nx: true } | { nx?: never })
   ): Promise<unknown>;
   /**
-   * Resets the TTL of each of `keys` to `ex` seconds, but only of a key that exists and has more
-   * than `minRemainingMs` milliseconds left, so a failed scan's short-lived allow is never renewed.
+   * Resets the TTL of each of `keys` to `ex` seconds, but only of a key that still holds an allow
+   * and has more than `minRemainingMs` milliseconds left, so neither a block, including one that
+   * replaced the allow since the lookup, nor a failed scan's short-lived allow is ever renewed.
    */
   refresh(keys: string[], options: { ex: number; minRemainingMs: number }): Promise<unknown>;
 };
@@ -111,8 +114,9 @@ type ScanDependencies = EnkryptDetectDependencies & {
    */
   onCacheEntry?: (entry: EnkryptVerdictCacheEntry) => void;
   /**
-   * Called once, after every lookup and before any call starts, with the keys of the cached verdicts
+   * Called once, after every lookup and before any call starts, with the keys of the cached allows
    * the request found, each once, so their TTLs can be renewed with `refreshRequestVerdicts`.
+   * Cached blocks are left out; see `ENKRYPT_VERDICT_CACHE_TTL_SECONDS`.
    */
   onCacheHits?: (keys: string[]) => void;
 };
@@ -185,7 +189,7 @@ type CachedVerdict = EnkryptVerdictCacheEntry['verdict'];
 
 /**
  * The verdict cache of a request, when it is used: with a store and a ready configuration. `hits`
- * collects the keys of the verdicts its lookups found.
+ * collects the keys of the allows its lookups found.
  */
 type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig; hits: Set<string> };
 
@@ -227,7 +231,7 @@ async function lookup(
       const verdict = cachedVerdict(values[index], cache.config);
       if (!verdict) return;
       verdicts.set(key, verdict);
-      cache.hits.add(key);
+      if (verdict === 'allow') cache.hits.add(key);
     });
     return { status: verdicts.size > 0 ? 'hit' : 'miss', verdicts };
   } catch (error) {
@@ -1020,11 +1024,12 @@ export async function rememberRequestVerdict(
 }
 
 /**
- * Renews the TTL of cached verdicts a request used, so a verdict stays cached for
- * `ENKRYPT_VERDICT_CACHE_TTL_SECONDS` after its last use. A key with no more than
- * `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS` left is not renewed: that is the short-lived allow of a
- * failed scan, which must expire so the content is rescanned, or a genuine verdict unused for
- * nearly the whole TTL, which may as well expire. Never rejects; a failed renewal is logged.
+ * Renews the TTL of cached allows a request used, so an allow stays cached for
+ * `ENKRYPT_VERDICT_CACHE_TTL_SECONDS` after its last use. A key that holds a block is not renewed.
+ * Nor is a key with no more than `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS` left: that is the
+ * short-lived allow of a failed scan, which must expire so the content is rescanned, or a genuine
+ * allow unused for nearly the whole TTL, which may as well expire. Never rejects; a failed renewal
+ * is logged.
  */
 export async function refreshRequestVerdicts(
   keys: string[],

@@ -72,6 +72,8 @@ export type BrowserSessionState = {
   accountHeld: boolean;
 };
 
+const sessionRow = alias(browserSessions, 'session_row');
+
 /**
  * One statement's view of a browser session and its account. Every value comes from one SQL
  * snapshot, so a caller never reads a live session and then a blocked account from a hold that
@@ -84,14 +86,14 @@ export async function webSessionState(
   lock?: 'update'
 ): Promise<BrowserSessionState | undefined> {
   const sessionLive = and(
-    eq(browserSessions.status, 'active'),
-    gt(browserSessions.idleExpiresAt, sql`now()`),
-    gt(browserSessions.expiresAt, sql`now()`),
-    subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt)
+    eq(sessionRow.status, 'active'),
+    gt(sessionRow.idleExpiresAt, sql`now()`),
+    gt(sessionRow.expiresAt, sql`now()`),
+    subjectNotRevoked(db, sessionRow.accountId, sessionRow.handleIssuedAt)
   );
   const query = db
     .select({
-      session: browserSessions,
+      session: sessionRow,
       sessionLive: sql<boolean>`${sessionLive}`,
       accountActive: sql<boolean>`${accounts.status} = 'active'`,
       accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
@@ -101,10 +103,10 @@ export async function webSessionState(
           AND h.saved_status = 'active'
       ))`,
     })
-    .from(browserSessions)
-    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-    .where(eq(browserSessions.handleHash, byteaParameter(handleHash)));
-  const [state] = await (lock === 'update' ? query.for('update', { of: browserSessions }) : query);
+    .from(sessionRow)
+    .innerJoin(accounts, eq(accounts.id, sessionRow.accountId))
+    .where(eq(sessionRow.handleHash, byteaParameter(handleHash)));
+  const [state] = await (lock === 'update' ? query.for('update', { of: sessionRow }) : query);
   return state;
 }
 

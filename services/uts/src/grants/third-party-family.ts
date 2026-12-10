@@ -3,6 +3,8 @@ import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { thirdPartyGrantFamilies, thirdPartyRefreshTokens } from '../db/schema';
 
+export const BEARER_FAMILY_LIFETIME_SECONDS = UTS_ACCESS_TOKEN_LIFETIME_SECONDS + 60;
+
 type NewFamily = Pick<
   typeof thirdPartyGrantFamilies.$inferInsert,
   | 'accountId'
@@ -20,7 +22,7 @@ export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
   // Signing starts after commit. Leave one minute before the family itself becomes unusable.
   const lifetime = family.refreshable
     ? sql`interval '90 days'`
-    : sql`make_interval(secs => ${UTS_ACCESS_TOKEN_LIFETIME_SECONDS + 60})`;
+    : sql`make_interval(secs => ${BEARER_FAMILY_LIFETIME_SECONDS})`;
   await tx.execute(sql`
     INSERT INTO ${thirdPartyGrantFamilies} (
       id, account_id, client_id, consent_id, scopes, org_id, auth_time, amr, expires_at,

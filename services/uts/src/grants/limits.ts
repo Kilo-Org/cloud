@@ -1,5 +1,4 @@
-import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
-import { and, eq, exists, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, isNull, lte, ne, not, or, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
@@ -8,6 +7,7 @@ import {
   thirdPartyGrantFamilies,
   thirdPartyRefreshTokens,
 } from '../db/schema';
+import { BEARER_FAMILY_LIFETIME_SECONDS } from './third-party-family';
 
 const CODES_PER_ACCOUNT = 30;
 const CODES_PER_CLIENT = 10;
@@ -16,7 +16,43 @@ const GRANTS_PER_CLIENT = 30;
 
 // Longer than any access token: a recently expired refresh credential can still need a feed row.
 export const grantFeedCutoff = sql`now() - interval '20 minutes'`;
-const bearerFeedCutoff = sql`${grantFeedCutoff} - make_interval(secs => ${UTS_ACCESS_TOKEN_LIFETIME_SECONDS})`;
+const bearerFeedCutoff = sql`${grantFeedCutoff} - make_interval(secs => ${BEARER_FAMILY_LIFETIME_SECONDS})`;
+const family = thirdPartyGrantFamilies;
+const deviceFamily = sql`'device_grant'::uts.auth_method = any(${family.amr})`;
+
+function familyCanHaveLiveTokens(tx: UtsDb, preserveUnknownRedemption: boolean) {
+  const token = thirdPartyRefreshTokens;
+  const hasRefresh = exists(
+    tx.select({ id: token.familyId }).from(token).where(eq(token.familyId, family.id))
+  );
+  const deviceCode = tx.select({ id: deviceCodes.id }).from(deviceCodes);
+  const redeemed = preserveUnknownRedemption
+    ? not(
+        exists(
+          deviceCode.where(and(eq(deviceCodes.id, family.id), ne(deviceCodes.status, 'consumed')))
+        )
+      )
+    : exists(
+        deviceCode.where(and(eq(deviceCodes.id, family.id), eq(deviceCodes.status, 'consumed')))
+      );
+  // An older maintenance run could already have deleted the refresh row of a long-lived family
+  // that just expired. Retain its full verifier grace rather than guessing it was bearer-only.
+  const expiredLegacyRefresh = preserveUnknownRedemption
+    ? and(
+        lte(family.expiresAt, sql`now()`),
+        gt(family.expiresAt, sql`${family.createdAt} + interval '1 day'`)
+      )
+    : undefined;
+  return or(
+    hasRefresh,
+    and(deviceFamily, redeemed),
+    and(not(deviceFamily), or(gt(family.createdAt, bearerFeedCutoff), expiredLegacyRefresh))
+  );
+}
+
+export function thirdPartyFamilyFeedEligible(tx: UtsDb) {
+  return and(gt(family.expiresAt, grantFeedCutoff), familyCanHaveLiveTokens(tx, true));
+}
 
 // Creation is serialized across clients and isolates. Revocation never needs these locks.
 async function lockIssuance(tx: UtsDb, accountId: string, kind: 'code' | 'grant'): Promise<void> {
@@ -69,7 +105,12 @@ export async function codeIssuanceAllowed(tx: UtsDb, accountId: string, clientId
 }
 
 /** Bounds the set of parent grants that could still add feed entries if revoked together. */
-export async function grantIssuanceAllowed(tx: UtsDb, accountId: string, clientId: string) {
+export async function grantIssuanceAllowed(
+  tx: UtsDb,
+  accountId: string,
+  clientId: string,
+  replacingApproval?: string
+) {
   await lockIssuance(tx, accountId, 'grant');
   const grants = await tx
     .select({ clientId: refreshGrants.clientId })
@@ -83,8 +124,6 @@ export async function grantIssuanceAllowed(tx: UtsDb, accountId: string, clientI
       )
     )
     .limit(GRANTS_PER_ACCOUNT);
-  const family = thirdPartyGrantFamilies;
-  const token = thirdPartyRefreshTokens;
   const activeApproval = exists(
     tx
       .select({ id: deviceCodes.id })
@@ -93,7 +132,7 @@ export async function grantIssuanceAllowed(tx: UtsDb, accountId: string, clientI
         and(
           eq(deviceCodes.id, family.id),
           eq(deviceCodes.status, 'approved'),
-          gt(deviceCodes.expiresAt, sql`now()`)
+          gt(deviceCodes.expiresAt, sql`clock_timestamp()`)
         )
       )
   );
@@ -105,16 +144,8 @@ export async function grantIssuanceAllowed(tx: UtsDb, accountId: string, clientI
         eq(family.accountId, accountId),
         eq(family.status, 'active'),
         gt(family.expiresAt, grantFeedCutoff),
-        or(
-          exists(
-            tx.select({ id: token.familyId }).from(token).where(eq(token.familyId, family.id))
-          ),
-          activeApproval,
-          and(
-            sql`'device_grant'::uts.auth_method <> all(${family.amr})`,
-            gt(family.createdAt, bearerFeedCutoff)
-          )
-        )
+        replacingApproval === undefined ? undefined : ne(family.id, replacingApproval),
+        or(activeApproval, familyCanHaveLiveTokens(tx, false))
       )
     )
     .limit(GRANTS_PER_ACCOUNT);

@@ -498,10 +498,20 @@ async function exchangeThirdPartyDeviceCode(
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
-  await tx
+  const allowed = await grantIssuanceAllowed(tx, accountId, clientId, id);
+  if (!allowed) {
+    const [live] = await tx
+      .select({ id: code.id })
+      .from(code)
+      .where(and(eq(code.id, id), gt(code.expiresAt, sql`clock_timestamp()`)));
+    return { outcome: live ? 'grant_limit' : 'expired_token', feedEntries: [] };
+  }
+  const [consumed] = await tx
     .update(code)
     .set({ status: 'consumed', consumedAt: now, grantId: id })
-    .where(eq(code.id, id));
+    .where(and(eq(code.id, id), gt(code.expiresAt, sql`clock_timestamp()`)))
+    .returning({ id: code.id });
+  if (!consumed) return { outcome: 'expired_token', feedEntries: [] };
   const deadline = family.refreshToken
     ? await createThirdPartyRefresh(tx, id, refreshTokenHash)
     : null;

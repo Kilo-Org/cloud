@@ -68,7 +68,7 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string) {
     .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
   let endedEmailDeviceGrants = 0;
   for (const { id } of grants)
-    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move')) !== null)
+    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', 'conservative')) !== null)
       endedEmailDeviceGrants++;
   await tx
     .update(d)
@@ -81,7 +81,7 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string) {
     .where(and(eq(f.accountId, subject), eq(f.status, 'active'), sql`${f.amr} && ${emailAmr}`));
   let endedEmailThirdPartyFamilies = 0;
   for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move')) !== null)
+    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', 'conservative')) !== null)
       endedEmailThirdPartyFamilies++;
   const dc = deviceCodes;
   const codes = await tx

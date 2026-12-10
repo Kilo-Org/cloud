@@ -126,6 +126,58 @@ async function client(
   return clientId;
 }
 
+async function thirdPartyDevice(clientId: string, sessionTokenHash: Uint8Array) {
+  const userCodeHash = randomBytes(32);
+  const deviceCodeHash = randomBytes(32);
+  expect(
+    await signIn.createDeviceCode({
+      deviceCodeHash,
+      userCodeHash,
+      clientId,
+      scopes: [SCOPE],
+      orgId: null,
+      network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
+    })
+  ).toMatchObject({ outcome: 'created' });
+  const pending = await signIn.readDeviceCode({
+    userCodeHash,
+    sessionTokenHash,
+    clientIp: null,
+    rpId: RP_ID,
+  });
+  if (pending.outcome !== 'pending_third_party') throw new Error('expected pending code');
+  return {
+    approval: {
+      environment,
+      userCodeHash,
+      sessionTokenHash,
+      source: 'typed' as const,
+      clientIp: null,
+      approve: true,
+      deviceCodeId: pending.deviceCodeId,
+      thirdParty: { orgId: null, consent: [SCOPE], scopes: utsScopeEntry },
+    },
+    exchange: {
+      environment,
+      clientId,
+      deviceCodeHash,
+      refreshTokenHash: randomBytes(32),
+      scopes: null,
+      resources: null,
+    },
+  };
+}
+
+async function ageDeviceCode(id: string, minutes: number) {
+  await owner.query(
+    `UPDATE uts.device_codes
+     SET created_at = now() - make_interval(mins => $2::int + 10),
+         expires_at = now() - make_interval(mins => $2::int)
+     WHERE id = $1`,
+    [id, minutes]
+  );
+}
+
 /**
  * A store whose pre-read answers a missing family, as an approval that commits between the
  * pre-read and the statement does: the statement sees the family and must ask again, not treat it
@@ -155,38 +207,7 @@ describe('third-party device approval and redemption', () => {
     const accountId = await insertAccount(owner);
     const sessionTokenHash = await browserSession(accountId);
     const clientId = await client(true);
-    const device = async () => {
-      const userCodeHash = randomBytes(32);
-      const deviceCodeHash = randomBytes(32);
-      expect(
-        await signIn.createDeviceCode({
-          deviceCodeHash,
-          userCodeHash,
-          clientId,
-          scopes: [SCOPE],
-          orgId: null,
-          network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
-        })
-      ).toMatchObject({ outcome: 'created' });
-      const pending = await signIn.readDeviceCode({
-        userCodeHash,
-        sessionTokenHash,
-        clientIp: null,
-        rpId: RP_ID,
-      });
-      if (pending.outcome !== 'pending_third_party') throw new Error('expected pending code');
-      return {
-        environment,
-        userCodeHash,
-        sessionTokenHash,
-        source: 'typed' as const,
-        clientIp: null,
-        approve: true,
-        deviceCodeId: pending.deviceCodeId,
-        thirdParty: { orgId: null, consent: [SCOPE], scopes: utsScopeEntry },
-      };
-    };
-    const abandoned = await device();
+    const { approval: abandoned } = await thirdPartyDevice(clientId, sessionTokenHash);
     expect(await signIn.decideDeviceCode(abandoned)).toBe('approved');
     await owner.query(
       `INSERT INTO uts.third_party_grant_families
@@ -195,20 +216,16 @@ describe('third-party device approval and redemption', () => {
        FROM uts.third_party_grant_families CROSS JOIN generate_series(1, 29) WHERE id = $1`,
       [abandoned.deviceCodeId]
     );
-    const next = await device();
+    const { approval: next, exchange } = await thirdPartyDevice(clientId, sessionTokenHash);
     expect(await signIn.decideDeviceCode(next)).toBe('grant_limit');
-    const ageCode = (minutes: number) =>
-      owner.query(
-        `UPDATE uts.device_codes
-         SET created_at = now() - make_interval(mins => $2::int + 10),
-             expires_at = now() - make_interval(mins => $2::int)
-         WHERE id = $1`,
-        [abandoned.deviceCodeId, minutes]
-      );
-    await ageCode(1);
+    await ageDeviceCode(abandoned.deviceCodeId, 1);
     expect(await signIn.decideDeviceCode(next)).toBe('approved');
+    expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+      outcome: 'issued',
+      grantId: next.deviceCodeId,
+    });
 
-    await ageCode(61);
+    await ageDeviceCode(abandoned.deviceCodeId, 61);
     await maintainRows(new IdentityStore(app), 'sign_in_rows');
     const states = await owner.query(
       `SELECT family.status, code.id AS code, entry.id AS feed
@@ -220,6 +237,88 @@ describe('third-party device approval and redemption', () => {
       [abandoned.deviceCodeId]
     );
     expect(states.rows).toEqual([{ status: 'revoked', code: null, feed: null }]);
+  });
+
+  it.each(['withdrawal', 'client block'])(
+    'adds no feed entry for an unredeemed code on %s',
+    async action => {
+      const accountId = await insertAccount(owner);
+      const sessionTokenHash = await browserSession(accountId);
+      const clientId = await client(true);
+      const { approval } = await thirdPartyDevice(clientId, sessionTokenHash);
+      expect(await signIn.decideDeviceCode(approval)).toBe('approved');
+      await ageDeviceCode(approval.deviceCodeId, 1);
+
+      if (action === 'withdrawal') {
+        const { rows } = await owner.query<{ consent_id: string }>(
+          `SELECT consent_id FROM uts.third_party_grant_families WHERE id = $1`,
+          [approval.deviceCodeId]
+        );
+        expect(
+          await thirdParty.withdrawConsent({
+            environment,
+            sessionTokenHash,
+            consentId: rows[0].consent_id,
+          })
+        ).toMatchObject({ outcome: 'withdrawn', endedFamilies: 1, feedEntries: [] });
+      } else {
+        await owner.query(
+          `UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`,
+          [clientId]
+        );
+        await maintainRows(new IdentityStore(app), 'oauth_rows');
+      }
+
+      const { rows } = await owner.query(
+        `SELECT family.status, entry.id AS feed FROM uts.third_party_grant_families AS family
+         LEFT JOIN uts.revocations AS entry
+           ON entry.kind = 'third_party_family' AND entry.subject_id = family.id::text
+         WHERE family.id = $1`,
+        [approval.deviceCodeId]
+      );
+      expect(rows).toEqual([{ status: 'revoked', feed: null }]);
+    }
+  );
+
+  it.each(['quota', 'code'])('rechecks redemption after waiting for the %s lock', async lock => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const { approval, exchange } = await thirdPartyDevice(clientId, sessionTokenHash);
+    expect(await signIn.decideDeviceCode(approval)).toBe('approved');
+
+    const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await owner.query('BEGIN');
+    let redeem: Promise<{ outcome: string }> | undefined;
+    let committed = false;
+    try {
+      if (lock === 'quota') {
+        await owner.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended('uts.issuance:grant:' || $1::text, 0))`,
+          [accountId]
+        );
+      } else {
+        await owner.query('SELECT id FROM uts.device_codes WHERE id = $1 FOR UPDATE', [
+          approval.deviceCodeId,
+        ]);
+      }
+      redeem = signIn.exchangeDeviceCode(exchange);
+      await waitForLockWaiters(owner, rows[0].pid, 1);
+      if (lock === 'code') {
+        await owner.query(
+          'UPDATE uts.device_codes SET expires_at = clock_timestamp() WHERE id = $1',
+          [approval.deviceCodeId]
+        );
+      }
+      await owner.query('COMMIT');
+      committed = true;
+      expect(await redeem).toMatchObject({
+        outcome: lock === 'quota' ? 'issued' : 'expired_token',
+      });
+    } finally {
+      if (!committed) await owner.query('ROLLBACK');
+      await redeem?.catch(() => undefined);
+    }
   });
 
   it.each(['refresh_token', 'device_code', 'withdrawal'] as const)(
@@ -764,9 +863,7 @@ it('counts bearer-only grants only while their access credentials can still affe
   });
   expect(withdrawn).toMatchObject({
     outcome: 'withdrawn',
-    feedEntries: expect.arrayContaining([
-      expect.objectContaining({ id: next.grantId, kind: 'third_party_family' }),
-    ]),
+    feedEntries: [expect.objectContaining({ id: next.grantId, kind: 'third_party_family' })],
   });
 });
 

@@ -173,7 +173,8 @@ export async function revokeEverything(
     .where(and(eq(f.accountId, subject), eq(f.status, 'active')));
   let thirdPartyFamilies = 0;
   for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, reason)) !== null) thirdPartyFamilies++;
+    if ((await endGrant(tx, 'third_party', id, reason, 'conservative')) !== null)
+      thirdPartyFamilies++;
   const pats = await revokePats(tx, subject, reason, auditContext);
   const ci = ciTrustPolicies;
   const policies = await tx

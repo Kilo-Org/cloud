@@ -2,13 +2,30 @@ import { and, eq, gt, notExists, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { deviceSessions, refreshGrants, revocations, thirdPartyGrantFamilies } from '../db/schema';
-import { grantFeedCutoff } from './limits';
+import { grantFeedCutoff, thirdPartyFamilyFeedEligible } from './limits';
+
+// The import role can end grants but cannot read credential evidence.
+type FeedMode = 'credential' | 'conservative';
+
+export async function recordThirdPartyFamilyRevocations(
+  tx: UtsDb,
+  ids: readonly string[]
+): Promise<void> {
+  if (ids.length === 0) return;
+  const family = thirdPartyGrantFamilies;
+  await tx.execute(sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    SELECT 'third_party_family', ${family.id}::text, now() + interval '20 minutes'
+    FROM ${family}
+    WHERE ${family.id} = ANY(${sql.param(ids)}::uuid[]) AND ${thirdPartyFamilyFeedEligible(tx)}
+    ON CONFLICT (kind, subject_id) DO NOTHING`);
+}
 
 export async function endGrant(
   tx: UtsDb,
   kind: 'first_party' | 'third_party',
   grantId: string,
-  reason: NonNullable<typeof refreshGrants.$inferSelect.revokeReason>
+  reason: NonNullable<typeof refreshGrants.$inferSelect.revokeReason>,
+  feedMode: FeedMode = 'credential'
 ): Promise<string | null> {
   const revoked = { status: sql`'revoked'`, revokedAt: sql`now()`, revokeReason: reason };
   let accountId: string;
@@ -32,7 +49,10 @@ export async function endGrant(
       .returning({
         accountId: refreshGrants.accountId,
         sessionId: refreshGrants.deviceSessionId,
-        needsFeed: sql<boolean>`${gt(refreshGrants.idleExpiresAt, grantFeedCutoff)}`,
+        needsFeed:
+          feedMode === 'credential'
+            ? sql<boolean>`${gt(refreshGrants.idleExpiresAt, grantFeedCutoff)}`
+            : sql<boolean>`true`,
       });
     if (!ended) return null;
     accountId = ended.accountId;
@@ -47,7 +67,10 @@ export async function endGrant(
       })
       .from(refreshGrants)
       .where(and(eq(refreshGrants.parentGrantId, grantId), eq(refreshGrants.status, 'active')));
-    if (widget?.environment && (await endGrant(tx, 'first_party', widget.id, reason)) !== null) {
+    if (
+      widget?.environment &&
+      (await endGrant(tx, 'first_party', widget.id, reason, feedMode)) !== null
+    ) {
       await writeAuditEvent(tx, {
         environment: widget.environment,
         type: 'ai.kilo.uts.grant.revoked',
@@ -92,13 +115,15 @@ export async function endGrant(
       .where(
         and(eq(thirdPartyGrantFamilies.id, grantId), eq(thirdPartyGrantFamilies.status, 'active'))
       )
-      .returning({
-        accountId: thirdPartyGrantFamilies.accountId,
-        needsFeed: sql<boolean>`${gt(thirdPartyGrantFamilies.expiresAt, grantFeedCutoff)}`,
-      });
+      .returning({ accountId: thirdPartyGrantFamilies.accountId });
     if (!ended) return null;
     accountId = ended.accountId;
-    needsFeed = ended.needsFeed;
+    if (feedMode === 'credential') {
+      // Read after updating the family: a redemption that held its row lock is visible now.
+      await recordThirdPartyFamilyRevocations(tx, [grantId]);
+      return accountId;
+    }
+    needsFeed = true;
   }
   if (!needsFeed) return accountId;
   const feedKind = kind === 'first_party' ? 'grant' : 'third_party_family';

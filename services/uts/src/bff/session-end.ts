@@ -312,7 +312,7 @@ async function endSubjectSessionGrants(
     );
   let ended = 0;
   for (const { id } of rows) {
-    if ((await endGrant(tx, 'first_party', id, reason)) !== null) ended++;
+    if ((await endGrant(tx, 'first_party', id, reason, 'conservative')) !== null) ended++;
   }
   return ended;
 }

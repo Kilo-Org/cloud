@@ -84,6 +84,7 @@ export const tenantRosterApi = new Hono<{ Bindings: Env }>().get(
             sid: caller.sessionId,
             issuedAt: claims.iat,
             expiresAt: claims.exp,
+            ...(decision.kid !== undefined && { kid: decision.kid }),
             organizationId: caller.org,
           }),
         },

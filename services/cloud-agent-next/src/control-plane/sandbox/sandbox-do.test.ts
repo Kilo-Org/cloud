@@ -3,6 +3,9 @@ import type { ProviderAdapter, ProviderLaunchOptions } from '../../sandbox-contr
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { logger } from '../../logger.js';
+import * as utsSocketRevocation from '../../uts-socket-revocation.js';
+import { ALARM_FAILURE_BACKOFF_MS } from '../alarm-failure-backoff.js';
+import { MAINTENANCE_ALARM_AT_KEY, runSocketOnlyAlarm } from '../socket-alarm.js';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
@@ -585,6 +588,7 @@ describe('SandboxControlV2 snapshot start diagnostics', () => {
 describe('SandboxControlV2 status socket UTS recheck', () => {
   it('resends the current status snapshot after a live recheck verdict', async () => {
     vi.setSystemTime(100_000);
+    vi.spyOn(utsSocketRevocation, 'checkUtsSocketRevocation').mockResolvedValue('live');
     type StatusUnit = {
       env: Record<string, unknown>;
       ctx: { waitUntil: (promise: Promise<unknown>) => void };
@@ -603,10 +607,13 @@ describe('SandboxControlV2 status socket UTS recheck', () => {
       sessionId: 'session-test',
       identity: null,
       utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsSub: 'user-test',
+      utsIssuedAt: 60,
       utsAuthorizedAt: 100_000,
-      utsRevocationCheckedAt: 0,
+      utsRevocationCheckedAt: 60_000,
     };
     const socket = {
+      readyState: WebSocket.OPEN,
       deserializeAttachment: () => attachment,
       serializeAttachment: vi.fn(),
       close: vi.fn(),
@@ -623,5 +630,32 @@ describe('SandboxControlV2 status socket UTS recheck', () => {
       allocation,
       null
     );
+  });
+
+  it('keeps an overlapping deletion retry out of the socket-only alarm path', async () => {
+    const due = Date.now() + ALARM_FAILURE_BACKOFF_MS;
+    const storage = {
+      kv: {
+        get: vi.fn().mockReturnValue(null),
+        put: vi.fn(),
+      },
+      getAlarm: vi.fn(async () => due),
+      setAlarm: vi.fn(),
+    };
+    storage.kv.put.mockImplementation((_key, value: number | null) => {
+      storage.kv.get.mockReturnValue(value);
+    });
+    const sandbox = Object.assign(Object.create(SandboxControlV2.prototype), {
+      ctx: { storage },
+    }) as { armWorkspaceDeletionRecovery(): Promise<number> };
+
+    await expect(sandbox.armWorkspaceDeletionRecovery()).resolves.toBe(due);
+    vi.setSystemTime(due);
+    const recheck = vi.fn<() => Promise<void>>();
+    await expect(
+      runSocketOnlyAlarm(storage as unknown as DurableObjectStorage, () => due, recheck)
+    ).resolves.toBe(false);
+    expect(storage.kv.put).toHaveBeenCalledWith(MAINTENANCE_ALARM_AT_KEY, due);
+    expect(storage.setAlarm).not.toHaveBeenCalled();
   });
 });

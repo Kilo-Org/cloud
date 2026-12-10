@@ -8,7 +8,7 @@ const otherWorktreeId = 'worktree_22222222-2222-4222-8222-222222222222';
 const userId = 'oauth/manifest-backfill-owner';
 const firstChat = 'ses_11111111111111111111111111';
 const secondChat = 'ses_22222222222222222222222222';
-const firstCloud = 'workspace_11111111-1111-4111-8111-111111111111';
+const firstCloud = 'agent_legacy_session';
 const secondCloud = 'workspace_22222222-2222-4222-8222-222222222222';
 let client: ReturnType<typeof createDrizzleClient>;
 
@@ -73,7 +73,7 @@ async function storedManifest() {
 }
 
 describe('backfillWorktreeSessionManifest', () => {
-  it('re-reads the live roots inside its transaction and never resurrects a deleted chat', async () => {
+  it('keeps a legacy ID and never resurrects a deleted chat', async () => {
     // Simulate the batch read that happened before the per-worktree transaction: a chat is
     // deleted between that read and the write.
     await client.db.execute(sql`
@@ -130,6 +130,16 @@ describe('backfillWorktreeSessionManifest', () => {
     await expect(
       backfillWorktreeSessionManifest(client.db, { worktreeId, dryRun: false })
     ).resolves.toEqual({ status: 'invalid' });
+  });
+
+  it('does not report a complete backfill for a root with an empty Cloud Agent ID', async () => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2 SET cloud_agent_session_id = '' WHERE session_id = ${firstChat}
+    `);
+    await expect(
+      backfillWorktreeSessionManifest(client.db, { worktreeId, dryRun: false })
+    ).resolves.toEqual({ status: 'invalid' });
+    expect(await storedManifest()).toEqual([]);
   });
 
   it('counts a dry-run plan without writing it', async () => {

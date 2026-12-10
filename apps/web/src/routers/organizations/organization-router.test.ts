@@ -1,4 +1,6 @@
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { organizationsRouter } from './organization-router';
+import { KILO_API_MCP_CALL_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
@@ -652,6 +654,15 @@ describe('organizations trpc router', () => {
           ].sort()
         );
         expect(ownerInvited).toHaveProperty('inviteToken', 'dto-invite-token');
+
+        const delegated = organizationsRouter.createCaller({
+          user: owner,
+          userBearerFamily: 'uts',
+          utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+          signedOrganizationId: org.id,
+        });
+        const delegatedResult = await delegated.withMembers({ organizationId: org.id });
+        expect(delegatedResult).toEqual(memberResult);
       } finally {
         await db
           .delete(organization_invitations)
@@ -662,6 +673,20 @@ describe('organizations trpc router', () => {
   });
 
   describe('list procedure', () => {
+    it('refuses the organization picker on a personal delegated MCP call', async () => {
+      const delegated = organizationsRouter.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+        utsPersonalScopeOnly: true,
+      });
+      await expect(delegated.list()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      const interactive = await createSessionCallerForUser(regularUser.id);
+      expect(await interactive.organizations.list()).toEqual(
+        expect.arrayContaining([expect.objectContaining({ organizationId: testOrganization.id })])
+      );
+    });
+
     it('nests only inherited direct children under eligible direct memberships', async () => {
       const parentOwner = await insertTestUser({
         google_user_email: 'list-parent-owner@example.com',

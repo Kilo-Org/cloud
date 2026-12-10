@@ -107,6 +107,7 @@ type Stored = {
   resource: string;
   sub: string;
   org?: string;
+  sourceExpiresAt?: number;
   live: boolean;
   consumed: boolean;
 };
@@ -118,7 +119,13 @@ type Stored = {
 function fakeRedeemer() {
   const tickets = new Map<string, Stored>();
   const redeem = vi.fn(
-    async (ticket: string, audience: string, purpose: string, resource: string | null) => {
+    async (
+      ticket: string,
+      audience: string,
+      purpose: string,
+      resource: string | null,
+      includeSourceExpiry?: boolean
+    ) => {
       const stored = tickets.get(ticket);
       if (
         !stored ||
@@ -141,6 +148,9 @@ function fakeRedeemer() {
           audience: stored.audience,
           resource: stored.resource,
           ...(stored.org ? { org: stored.org } : {}),
+          ...(includeSourceExpiry && stored.sourceExpiresAt !== undefined
+            ? { sourceExpiresAt: stored.sourceExpiresAt }
+            : {}),
         },
       };
     }
@@ -213,13 +223,18 @@ beforeEach(() => {
 describe('UTS stream and terminal entry tickets', () => {
   it('opens the stream once for the redeemed account and organization', async () => {
     const { env, redeemer, doFetch } = createEnv();
-    const ticket = redeemer.mint({ ...streamTarget, org: ORG });
+    const sourceExpiresAt = Math.floor(Date.now() / 1000) + 90;
+    const ticket = redeemer.mint({ ...streamTarget, org: ORG, sourceExpiresAt });
     expect((await fetchWorker(streamRequest(ticket), env)).status).toBe(200);
     expect(redeemer.redeem).toHaveBeenCalledWith(
       ticket,
       'cloud-agent-stream',
       'stream',
-      `stream:${SESSION}`
+      `stream:${SESSION}`,
+      true
+    );
+    expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-expires-at')).toBe(
+      String(sourceExpiresAt)
     );
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -234,10 +249,14 @@ describe('UTS stream and terminal entry tickets', () => {
 
   it('opens exactly the PTY the terminal ticket names, once', async () => {
     const { env, redeemer, doFetch } = createEnv();
-    const ticket = redeemer.mint(terminalTarget);
+    const sourceExpiresAt = Math.floor(Date.now() / 1000) + 90;
+    const ticket = redeemer.mint({ ...terminalTarget, sourceExpiresAt });
     expect((await fetchWorker(terminalRequest(ticket, 'pty_2'), env)).status).toBe(401);
     expect((await fetchWorker(terminalRequest(ticket), env)).status).toBe(200);
     expect(new URL(doFetch.mock.calls[0][0].url).pathname).toBe('/terminal/browser');
+    expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-expires-at')).toBe(
+      String(sourceExpiresAt)
+    );
     expect((await fetchWorker(terminalRequest(ticket), env)).status).toBe(401);
     expect(doFetch).toHaveBeenCalledTimes(1);
   });

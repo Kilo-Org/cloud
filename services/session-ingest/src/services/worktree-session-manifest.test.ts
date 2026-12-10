@@ -7,7 +7,7 @@ import {
 
 const first = {
   sessionId: 'ses_11111111111111111111111111',
-  cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111' as const,
+  cloudAgentSessionId: 'agent_legacy_session',
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 const second = {
@@ -17,13 +17,13 @@ const second = {
 };
 
 describe('worktree session manifest', () => {
-  it('reads a stored manifest and reports an unreadable value as empty', () => {
+  it('preserves legacy IDs and reports an unreadable manifest as empty', () => {
     expect(readWorktreeSessionManifest([first, second])).toEqual({
       entries: [first, second],
       valid: true,
     });
     expect(readWorktreeSessionManifest(null)).toEqual({ entries: [], valid: false });
-    expect(readWorktreeSessionManifest([{ sessionId: 1 }])).toEqual({
+    expect(readWorktreeSessionManifest([{ ...first, cloudAgentSessionId: '' }])).toEqual({
       entries: [],
       valid: false,
     });

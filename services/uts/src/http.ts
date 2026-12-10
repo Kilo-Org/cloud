@@ -35,6 +35,20 @@ import {
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
+  UTS_NATIVE_EMAIL_START_PATH,
+  UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
+  UTS_NATIVE_SIGNIN_TOKEN_PATH,
+  UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_VERIFY_PATH,
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  UTS_SECRET_CRUD_CONFIRM_START_PATH,
+  UTS_DEVICE_AUTHORIZATION_PATH,
+  UTS_DEVICE_DECISION_PATH,
+  UTS_INTROSPECT_PATH,
+  UTS_REVOKE_PATH,
+  UTS_SIGNIN_SCRIPT_PATH,
+  UTS_TICKETS_PATH,
+  UTS_TOKEN_PATH,
   resourceOriginOf,
   signerOfTokenKid,
   utsScopeEntry,
@@ -142,6 +156,10 @@ import {
 } from './workflow-grants/security-principal';
 import { handleRuntimeHandleRequest } from './local-credentials/runtime-handles';
 import { handlePreviewSessionRequest } from './local-credentials/preview-sessions';
+import { prefersHtml } from './http-negotiation';
+import { appOriginOf, escapeHtml, page } from './signin/pages';
+import { signInScript } from './signin/script';
+import { SIGNIN_STYLE_PATH, signInStyle } from './signin/style';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -417,6 +435,29 @@ function accountDeps(
   };
 }
 
+/** Paths a machine caller negotiates as JSON even when the request looks like a browser navigation. */
+function isMachinePath(pathname: string): boolean {
+  return (
+    pathname === UTS_TOKEN_PATH ||
+    pathname === UTS_REVOKE_PATH ||
+    pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
+    pathname === UTS_DEVICE_DECISION_PATH ||
+    pathname === UTS_TICKETS_PATH ||
+    pathname === UTS_NATIVE_SIGNIN_CHALLENGE_PATH ||
+    pathname === UTS_NATIVE_SIGNIN_TOKEN_PATH ||
+    pathname === UTS_NATIVE_EMAIL_START_PATH ||
+    pathname === UTS_PASSKEY_OPTIONS_PATH ||
+    pathname === UTS_PASSKEY_VERIFY_PATH ||
+    pathname === UTS_SECRET_CRUD_CONFIRM_START_PATH ||
+    pathname === UTS_SECRET_CRUD_CONFIRM_FINISH_PATH ||
+    pathname.startsWith('/.well-known/') ||
+    pathname.startsWith('/internal/') ||
+    pathname.startsWith('/account/') ||
+    pathname.startsWith('/pat/')
+  );
+}
+
 /**
  * The mint Worker's fetch handler. Placement runs it next to the identity store's primary, which
  * applies to fetch handlers only, not to RPC methods or named entrypoints (design 5.2). It serves
@@ -452,6 +493,10 @@ export async function handleRequest(
       });
     }
   }
+  // The styled pages' assets load even while the identity store is unprovisioned: the HTML 404
+  // (and every sign-in page) names them, and a missing stylesheet must never strand the browser.
+  if (pathname === SIGNIN_STYLE_PATH) return signInStyle(request);
+  if (pathname === UTS_SIGNIN_SCRIPT_PATH) return signInScript(request);
   if (pathname === UTS_PAT_LOOKUP_PATH) {
     return await handlePatLookup(request, {
       environment: config.environment,
@@ -952,5 +997,21 @@ export async function handleRequest(
     const response = await handleAccountRequest(request, pathname, account);
     if (response !== null) return response;
   }
-  return jsonResponse({ error: 'not_found' }, 404);
+  if (prefersHtml(request) && !isMachinePath(pathname)) {
+    const appOrigin = appOriginOf(config.environment);
+    const home =
+      appOrigin === null
+        ? ''
+        : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
+    const response = page(
+      'Page not found',
+      'message',
+      `<p>Page not found. Check the address and try again.</p>${home}`,
+      404
+    );
+    response.headers.set('Referrer-Policy', 'no-referrer');
+    response.headers.set('Vary', 'Accept, Sec-Fetch-Mode');
+    return response;
+  }
+  return jsonResponse({ error: 'not_found' }, 404, { Vary: 'Accept, Sec-Fetch-Mode' });
 }

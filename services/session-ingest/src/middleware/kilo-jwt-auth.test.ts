@@ -1,6 +1,6 @@
 import { testSts } from '../sts-test-fixture';
 import { Hono } from 'hono';
-import { SignJWT } from 'jose';
+import { SignJWT, decodeProtectedHeader } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createUtsFixture,
@@ -204,6 +204,7 @@ function makeApp() {
     return c.json({
       user_id: c.get('user_id'),
       device_session_id: c.get('device_session_id'),
+      cliRelayGrant: c.get('cliRelayGrant'),
     });
   });
   app.get('/api/user/web', c => {
@@ -371,6 +372,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
   // One production fixture for the whole isolate: the gate binds the first feed it reads.
   let connectFixture: Promise<UtsFixture> | undefined;
+  let developmentFixture: Promise<UtsFixture> | undefined;
 
   it('serves the native diff scope on the diff path alone', async () => {
     // Production, and shared with the relay-ticket tests below: the gate holds one verifier per
@@ -414,7 +416,7 @@ describe('kiloJwtAuthMiddleware', () => {
   });
 
   it('uses one signed UTS bootstrap, verifies warm locally and never falls back to legacy', async () => {
-    const fixture = await createUtsFixture();
+    const fixture = await (developmentFixture ??= createUtsFixture());
     const legacySecret = vi.fn(async () => {
       throw new Error('UTS must not reach the legacy verifier');
     });
@@ -472,10 +474,12 @@ describe('kiloJwtAuthMiddleware', () => {
     const roster = await request(instances, { env, path: '/api/instances/active' }).response;
     expect(roster.status).toBe(200);
     expect(await roster.json()).toEqual({ user_id: 'usr_123', instances: [] });
+    const relayExpirySeconds = Math.floor(Date.now() / 1000) + 60;
     const liveConnect = await fixture.mint({
       aud: SESSION_INGEST_AUDIENCE,
       sub: 'usr_123',
       scope: 'session-ingest:live.connect',
+      exp: relayExpirySeconds,
     });
     expect(
       (await request(liveConnect, { env, path: '/api/instances/active' }).response).status
@@ -488,7 +492,13 @@ describe('kiloJwtAuthMiddleware', () => {
     const cliPath = '/api/user/cli';
     const relay = await request(liveConnect, { env, path: cliPath, websocket: true }).response;
     expect(relay.status).toBe(200);
-    expect(await relay.json()).toEqual({ user_id: 'usr_123' });
+    expect(await relay.json()).toMatchObject({
+      user_id: 'usr_123',
+      cliRelayGrant: {
+        kid: decodeProtectedHeader(liveConnect).kid,
+        expiresAt: relayExpirySeconds * 1000,
+      },
+    });
     const fixtureConnection = await fixture.mint({
       ...claims,
       scope: 'session-ingest:dev-connections.manage',
@@ -496,7 +506,7 @@ describe('kiloJwtAuthMiddleware', () => {
     const connected = await request(fixtureConnection, { env, path: cliPath, websocket: true })
       .response;
     expect(connected.status).toBe(200);
-    expect(await connected.json()).toEqual({ user_id: 'usr_123' });
+    expect(await connected.json()).toMatchObject({ user_id: 'usr_123' });
     expect(dbState.downstreamCalls).toBe(5);
 
     userRowByUserId.set('usr_123', { blockedReason: 'disabled' });
@@ -648,7 +658,7 @@ describe('kiloJwtAuthMiddleware', () => {
         query: `?token=${cliConnect}`,
       }).response;
       expect(cliSocket.status).toBe(200);
-      expect(await cliSocket.json()).toEqual({ user_id: 'usr_123' });
+      expect(await cliSocket.json()).toMatchObject({ user_id: 'usr_123' });
 
       const cliTicket = await request(cliConnect, {
         env,
@@ -682,6 +692,7 @@ describe('kiloJwtAuthMiddleware', () => {
       userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
       const now = Math.floor(Date.now() / 1000);
       const relayGrant = { sid: crypto.randomUUID(), issuedAt: now - 5, expiresAt: now + 300 };
+      const relayGrantKid = 'uts-token-00-fixture';
       const { token } = await signModernKiloToken({
         userId: 'usr_123',
         secret: TEST_JWT_SECRET,
@@ -689,11 +700,14 @@ describe('kiloJwtAuthMiddleware', () => {
         audience: SESSION_INGEST_AUDIENCE,
         tokenPurpose: 'internal-service',
         credentialExchange: false,
-        extra: { relayGrant },
+        extra: { relayGrant, relayGrantKid },
       });
       const minted = await request(token, { path, method: 'POST' }).response;
       expect(minted.status).toBe(200);
-      expect(await minted.json()).toEqual({ user_id: 'usr_123', utsSession: relayGrant });
+      expect(await minted.json()).toEqual({
+        user_id: 'usr_123',
+        utsSession: { ...relayGrant, kid: relayGrantKid },
+      });
 
       // A grant claim on a credential that is not Web's internal mint credential is refused.
       const unscoped = await new SignJWT({ version: 3, kiloUserId: 'usr_123', relayGrant })
@@ -1102,7 +1116,7 @@ describe('kiloJwtAuthMiddleware', () => {
   });
 
   it('rechecks a UTS-bound ticket grant against the live feed at redemption', async () => {
-    const fixture = await createUtsFixture();
+    const fixture = await (developmentFixture ??= createUtsFixture());
     const ticketStore = makeTicketStore();
     const env = {
       ...makeEnv(TEST_JWT_SECRET, ticketStore),
@@ -1129,7 +1143,7 @@ describe('kiloJwtAuthMiddleware', () => {
   });
 
   it('refuses a UTS-bound ticket whose grant the feed revoked before redemption', async () => {
-    const fixture = await createUtsFixture();
+    const fixture = await (developmentFixture ??= createUtsFixture());
     const ticketStore = makeTicketStore();
     const env = {
       ...makeEnv(TEST_JWT_SECRET, ticketStore),
@@ -1152,6 +1166,49 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired ticket' });
+  });
+
+  it('redeems a fresh keyed ticket and refuses one after its signing key is revoked', async () => {
+    const fixture = await (developmentFixture ??= createUtsFixture());
+    const ticketStore = makeTicketStore();
+    const env = {
+      ...makeEnv(TEST_JWT_SECRET, ticketStore),
+      WORKER_ENV: fixture.environment,
+      UTS_FEED: fixture.feed,
+    };
+    const { kid } = decodeProtectedHeader(
+      await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.connect' })
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const session = {
+      sub: 'usr_123',
+      sid: crypto.randomUUID(),
+      issuedAt: now,
+      expiresAt: now + 60,
+      kid,
+    };
+    const redeem = () => {
+      const ticket = ticketStore.mint(session.sub, Date.now() + 60_000, session);
+      return makeApp().fetch(
+        new Request('http://local/api/user/web?ticket=' + ticket, {
+          headers: { Upgrade: 'websocket' },
+        }),
+        env
+      );
+    };
+    if (!kid) throw new Error('Missing fixture signing key');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    try {
+      expect((await redeem()).status).toBe(200);
+      await fixture.setRevokedKids([kid]);
+      clock.mockReturnValue((now + 1) * 1000);
+      const refused = await redeem();
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({ success: false, error: 'Invalid or expired ticket' });
+    } finally {
+      clock.mockRestore();
+      await fixture.setRevokedKids([]);
+    }
   });
 
   it('never reads the UTS feed for a legacy ticket', async () => {

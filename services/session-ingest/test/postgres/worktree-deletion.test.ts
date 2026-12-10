@@ -2,7 +2,15 @@ import type * as DbClient from '@kilocode/db/client';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class {},
+  WorkerEntrypoint: class {
+    constructor(
+      readonly ctx: ExecutionContext,
+      readonly env: Env
+    ) {}
+  },
+}));
 vi.mock('@kilocode/db/client', async importOriginal => {
   const actual = await importOriginal<typeof DbClient>();
   return { ...actual, getWorkerDb: vi.fn() };
@@ -21,7 +29,10 @@ vi.mock('../../src/dos/UserConnectionDO', () => ({ getUserConnectionDO: vi.fn() 
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import {
+  recordCloudAgentWorktreeCleanupSchema,
+  retireCloudAgentWorktreeIfSoleMemberSchema,
   WORKTREE_MEMBERSHIP_CHANGED,
+  WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
   WORKTREE_UNREGISTERED_CHILD_SESSIONS,
   type CloudAgentWorktreeDeletionParams,
 } from '@kilocode/session-ingest-contracts';
@@ -29,9 +40,12 @@ import { getSessionIngestDO } from '../../src/dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../../src/dos/UserConnectionDO';
 import type { Env } from '../../src/env';
+import { SessionIngestRPC } from '../../src/session-ingest-rpc';
 import {
   beginWorktreeDeletion,
   completeWorktreeDeletion,
+  recordWorktreeCleanup,
+  retireWorktreeIfSoleMember,
   WORKTREE_ACCESS_DENIED,
 } from '../../src/services/worktree-deletion';
 
@@ -185,6 +199,126 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
       },
       runtimeLocations: [],
     });
+  });
+
+  it('refuses unresolved legacy history through the RPC without starting deletion', async () => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2
+      SET cloud_agent_session_id = CASE WHEN session_id = ${rootSessionId} THEN 'agent_legacy_session' END,
+          cloud_agent_session_scope_id = CASE WHEN session_id = ${registeredChildId} THEN 'agent_legacy_session' END
+    `);
+    const before = await readState();
+    const rpc = new SessionIngestRPC({} as ExecutionContext, env);
+    await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toThrow(
+      WORKTREE_RUNTIME_HISTORY_UNAVAILABLE
+    );
+    await expect(rpc.inspectCloudAgentWorktreeDeletion(params)).rejects.toThrow(
+      WORKTREE_RUNTIME_HISTORY_UNAVAILABLE
+    );
+    expect(await readState()).toEqual(before);
+  });
+
+  it('revalidates mixed-worktree locations against locked members before starting the journal', async () => {
+    await client.db.execute(sql`
+      INSERT INTO pg_temp.cli_sessions_v2 (
+        session_id, kilo_user_id, cloud_agent_session_id, cloud_agent_worktree_id
+      ) VALUES (${omittedChildId}, ${userId}, 'agent_legacy_session', ${worktreeId})
+    `);
+    const before = await readState();
+    const rpc = new SessionIngestRPC({} as ExecutionContext, env);
+    const location = { sandboxId: 'mixed-sandbox', provider: 'cloudflare' as const };
+    await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toThrow(
+      WORKTREE_RUNTIME_HISTORY_UNAVAILABLE
+    );
+    await expect(rpc.inspectCloudAgentWorktreeDeletion(params)).resolves.toMatchObject({
+      runtimeLocations: [],
+    });
+    await expect(
+      rpc.beginCloudAgentWorktreeDeletion({
+        ...params,
+        inspectedRuntimeLocations: [
+          { sessionId: omittedChildId, cloudAgentSessionId: rootCloudSessionId, location },
+        ],
+      })
+    ).rejects.toThrow(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE);
+    expect(await readState()).toEqual(before);
+
+    await expect(
+      rpc.beginCloudAgentWorktreeDeletion({
+        ...params,
+        inspectedRuntimeLocations: [
+          { sessionId: rootSessionId, cloudAgentSessionId: rootCloudSessionId, location },
+        ],
+      })
+    ).resolves.toMatchObject({ runtimeLocations: [location] });
+    expect((await readState()).worktrees).toMatchObject([
+      { deletion_started_at: expect.any(String), runtime_locations: [location] },
+    ]);
+  });
+
+  it('journals and completes deletion for a legacy root and its registered descendant', async () => {
+    const legacyId = 'agent_legacy_session';
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2 SET cloud_agent_session_id = ${legacyId}
+      WHERE session_id = ${rootSessionId};
+    `);
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2 SET cloud_agent_session_scope_id = ${legacyId}
+      WHERE session_id = ${registeredChildId};
+    `);
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET runtime_locations = '[{"sandboxId":"legacy-sandbox","provider":"cloudflare"}]'::jsonb
+      WHERE worktree_id = ${worktreeId}
+    `);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ clearForWorktree: vi.fn() } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ deleteSession: vi.fn() } as never);
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(),
+      notifySessionEvent: vi.fn(),
+    } as never);
+
+    await expect(
+      retireWorktreeIfSoleMember(
+        env,
+        retireCloudAgentWorktreeIfSoleMemberSchema.parse({
+          ...params,
+          cloudAgentSessionId: legacyId,
+        })
+      )
+    ).resolves.toEqual({ kind: 'exclusive' });
+    await expect(
+      recordWorktreeCleanup(
+        env,
+        recordCloudAgentWorktreeCleanupSchema.parse({
+          ...params,
+          childSessions: [
+            {
+              sessionId: registeredChildId,
+              parentSessionId: rootSessionId,
+              cloudAgentSessionId: legacyId,
+            },
+          ],
+        })
+      )
+    ).resolves.toMatchObject({
+      completed: false,
+      manifest: {
+        sessions: [
+          { sessionId: rootSessionId, cloudAgentSessionId: legacyId },
+          { sessionId: registeredChildId, cloudAgentSessionId: null },
+        ],
+      },
+    });
+    await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [rootSessionId, registeredChildId],
+    });
+    const { sessions, worktrees } = await readState();
+    expect(sessions).toEqual([]);
+    expect(worktrees).toMatchObject([
+      { deletion_completed_at: expect.any(String), deletion_manifest: null },
+    ]);
   });
 
   it('keeps the sole root on the completed tombstone and refuses a mismatched scoped replay', async () => {

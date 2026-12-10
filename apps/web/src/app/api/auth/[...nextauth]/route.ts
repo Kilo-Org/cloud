@@ -92,7 +92,13 @@ async function replacingStaleUtsSession(
   if (setup === null) {
     return bff.browserSessionResponse({
       status: 503,
-      text: 'The sign-in could not be confirmed. Try again in a moment.',
+      html: {
+        title: 'Sign-in could not be confirmed',
+        message: 'The sign-in could not be confirmed. Try again in a moment.',
+        tone: 'warning',
+        primaryAction: { kind: 'link', label: 'Try again', href: '/users/sign_in' },
+        secondaryAction: { label: 'Return to Kilo', href: '/' },
+      },
     });
   }
   const state = await getBrowserSessionState();
@@ -134,8 +140,15 @@ async function replacingStaleUtsSession(
   if (response.headers.has('location')) {
     return bff.browserSessionResponse({
       status: 503,
-      text: 'The sign-in could not be confirmed. Try again in a moment.',
       retryAfterSeconds,
+      html: {
+        title: 'Sign-in could not be confirmed',
+        message: 'The sign-in could not be confirmed. Try again in a moment.',
+        tone: 'warning',
+        primaryAction: { kind: 'link', label: 'Try again', href: '/users/sign_in' },
+        secondaryAction: { label: 'Return to Kilo', href: '/' },
+        appOrigin: setup.appOrigin,
+      },
     });
   }
   // NextAuth's client reads `url` from a JSON sign-in answer and takes its `error` as the outcome.
@@ -244,7 +257,10 @@ async function retiredSignupEmailLink(request: NextRequest): Promise<string | nu
   }
 }
 
-async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
+async function handlerInner(
+  request: NextRequest,
+  context: { params: Promise<{ nextauth: string[] }> }
+) {
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
@@ -261,7 +277,19 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   const scopedOpenAi = provider === 'openai';
   // The provider only registers /auth/openai/callback. There is no raw NextAuth
   // completion path when the ChatGPT browser handoff is enabled.
-  if (scopedOpenAi && action !== 'signin') return browserSessionResponse({ status: 503 });
+  if (scopedOpenAi && action !== 'signin')
+    return request.method === 'GET' && action === 'callback'
+      ? browserSessionResponse({
+          status: 503,
+          html: {
+            title: 'Sign-in could not be confirmed',
+            message: 'The sign-in could not be confirmed. Try again in a moment.',
+            tone: 'warning',
+            primaryAction: { kind: 'link', label: 'Try again', href: '/users/sign_in' },
+            secondaryAction: { label: 'Return to Kilo', href: '/' },
+          },
+        })
+      : browserSessionResponse({ status: 503 });
   if (nextauth.length === 1 && action === 'session') return nonRenewingSession();
   // The provider-link client needs metadata and CSRF even when an app session already exists.
   if (
@@ -326,7 +354,13 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   if (!scoped && !link && action === 'callback') {
     return browserSessionResponse({
       status: 400,
-      text: 'The sign-in moved. Start the sign-in again.',
+      html: {
+        title: 'The sign-in moved',
+        message: 'The sign-in moved. Start the sign-in again.',
+        tone: 'error',
+        primaryAction: { kind: 'link', label: 'Start sign-in again', href: '/users/sign_in' },
+        secondaryAction: { label: 'Return to Kilo', href: '/' },
+      },
     });
   }
 
@@ -348,7 +382,22 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
         async (attempt, secure = false) => {
           if (attempt === undefined) {
             return scopedOpenAi
-              ? browserSessionResponse({ status: 503 })
+              ? request.method === 'GET'
+                ? browserSessionResponse({
+                    status: 503,
+                    html: {
+                      title: 'Sign-in could not be confirmed',
+                      message: 'The sign-in could not be confirmed. Try again in a moment.',
+                      tone: 'warning',
+                      primaryAction: {
+                        kind: 'link',
+                        label: 'Try again',
+                        href: '/users/sign_in',
+                      },
+                      secondaryAction: { label: 'Return to Kilo', href: '/' },
+                    },
+                  })
+                : browserSessionResponse({ status: 503 })
               : nextAuthHttpHandler(authRequest, context);
           }
           return nextAuthHttpHandler(authRequest, context, options =>
@@ -365,6 +414,32 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     },
     issuesNextAuthSession
   );
+}
+
+/**
+ * Every `/api/auth/callback/*` answer — the styled HTML errors, a NextAuth redirect, or the
+ * JSON `{ url }` a POST callback returns — refuses framing and leaks no referrer. The generic
+ * header rules exclude callback paths (their HTML pages own strict values), so the route sets
+ * these itself whenever the response did not already; body and status never change.
+ */
+async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
+  const response = await handlerInner(request, context);
+  const { nextauth } = await context.params;
+  if (nextauth[0] === 'callback') {
+    const needsXfo = !response.headers.has('x-frame-options');
+    const needsRp = !response.headers.has('referrer-policy');
+    if (needsXfo || needsRp) {
+      const headers = new Headers(response.headers);
+      if (needsXfo) headers.set('X-Frame-Options', 'DENY');
+      if (needsRp) headers.set('Referrer-Policy', 'no-referrer');
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    }
+  }
+  return response;
 }
 
 export { handler as GET, handler as POST };

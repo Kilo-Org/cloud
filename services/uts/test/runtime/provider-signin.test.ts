@@ -1937,6 +1937,144 @@ describe('IdP-initiated SSO', () => {
     expect(calls).toEqual([]);
   });
 
+  it('keeps prompt=consent on cancellation and consumes it only on completed WorkOS return', async () => {
+    const matching = {
+      sessionId: 'session-1',
+      accountId: 'account-1',
+      authTime: new Date(),
+      amr: ['sso' as const],
+      ssoConnectionId: CONNECTION,
+      ssoOrganizationId: 'org_1',
+    };
+    let storedReturnTo: string | null = null;
+    const { handoff, calls } = handoffWith(
+      {
+        ssoConnectionCard: async () => card,
+        startFlow: async input => {
+          storedReturnTo = input.returnTo;
+          return { outcome: 'started', workosConnectionId: 'conn_1' };
+        },
+      },
+      matching
+    );
+    const cookie = `__Host-uts_session=${SESSION_COOKIE}`;
+    const promptUrl = `${authorizeUrl()}&prompt=consent`;
+    const shown = await handoff(
+      new Request(promptUrl, { headers: { Cookie: cookie } }),
+      webPending()
+    );
+    if (shown.status !== 'interaction') throw new Error('expected the confirmation card');
+    const shownHtml = await shown.response.text();
+    expect(shownHtml).toContain('idp-confirm');
+    expect(shownHtml).toContain('already signed in to Kilo');
+    expect(calls).toEqual([]);
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(shownHtml)?.[1] ?? '';
+    expect(confirmation).not.toBe('');
+    const postedResult = await handoff(
+      new Request(promptUrl, {
+        method: 'POST',
+        headers: {
+          Cookie: cookie,
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'CF-Connecting-IP': '203.0.113.99',
+        },
+        body: new URLSearchParams({ confirmation }).toString(),
+      }),
+      webPending()
+    );
+    if (postedResult.status !== 'interaction') throw new Error('expected the WorkOS continuation');
+    if (storedReturnTo === null) throw new Error('expected a stored flow');
+    const stored: string = storedReturnTo;
+    expect(stored).toContain('connection_id=');
+    expect(stored).toContain('prompt=consent');
+
+    // Cancellation returns to the stored flow URL: the old matching session must still see the card.
+    const afterCancel = handoffWith({ ssoConnectionCard: async () => card }, matching);
+    const cancelled = await afterCancel.handoff(
+      new Request(`${ISSUER}${stored}`, { headers: { Cookie: cookie } }),
+      webPending()
+    );
+    expect(cancelled.status).toBe('interaction');
+
+    // Driving finishFlow for a verified named WorkOS completion strips prompt=consent on the 303
+    // redirect for confidential_web, while a third-party authorize URL keeps prompt=consent.
+    const runWorkosFinish = async (returnTo: string): Promise<string> => {
+      const state = 'W'.repeat(43);
+      const binder = 'B'.repeat(43);
+      const appOrganizationId = crypto.randomUUID();
+      const flowCookie = `${flowCookieName(await sha256(state))}=${binder}`;
+      const { methods } = methodsWith({
+        readFlow: async () => ({
+          intent: 'sign_in',
+          returnTo,
+          connection: CONNECTION,
+          organization: 'org_1',
+          appOrganizationId,
+        }),
+        ssoAuthorityOf: async () => ({
+          kind: 'ok',
+          appOrganizationId,
+          orgName: 'Example',
+          workosOrganizationId: 'org_1',
+          workosConnectionIds: [CONNECTION],
+          workosConnectionId: CONNECTION,
+          verifiedDomains: ['example.test'],
+          enforcement: 'required',
+        }),
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: {
+            accountId: 'account-1',
+            sessionId: 'session-2',
+            accountCreated: false,
+            methodLinked: false,
+          },
+        }),
+      });
+      const res = await finishFlow(
+        new Request(`${ISSUER}/signin/sso/callback?code=c&state=${state}`, {
+          headers: { Cookie: flowCookie },
+        }),
+        methods,
+        'workos',
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'workos-user',
+            email: 'user@example.test',
+            emailProven: true,
+            workosConnectionId: CONNECTION,
+            workosOrganizationId: 'org_1',
+          },
+        })
+      );
+      expect(res.status).toBe(303);
+      return res.headers.get('Location') ?? '';
+    };
+    const thirdPartyWithIgnoredConn = `/authorize?client_id=https%3A%2F%2Fclient.example.test%2Foauth&connection_id=${encodeURIComponent(CONNECTION)}&prompt=consent`;
+    expect(await runWorkosFinish(thirdPartyWithIgnoredConn)).toContain('prompt=consent');
+    const completed = await runWorkosFinish(stored);
+    expect(completed).toContain('connection_id=');
+    expect(completed).not.toContain('prompt=');
+    const resumed = handoffWith(
+      {
+        ssoConnectionCard: async () => card,
+        startFlow: async () => {
+          throw new Error('a completed return starts nothing');
+        },
+      },
+      { ...matching, sessionId: 'session-2' }
+    );
+    const approved = await resumed.handoff(
+      new Request(`${ISSUER}${completed}`, { headers: { Cookie: cookie } }),
+      webPending()
+    );
+    expect(approved).toMatchObject({ status: 'approved' });
+  });
+
   it('shows the card when a live session did not sign in through the named connection', async () => {
     const { handoff, calls } = handoffWith(
       { ssoConnectionCard: async () => card },
@@ -3757,5 +3895,201 @@ describe('configuration', () => {
       status: 'misconfigured',
       missing: ['SIGNIN_EMAIL_HASH_KEY'],
     });
+  });
+});
+
+describe('transient callback and link failures', () => {
+  it('restarts a POST (Apple form_post) callback instead of linking back to itself', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const request = new Request(`${ISSUER}/signin/oauth/apple/callback`, {
+      method: 'POST',
+      headers: {
+        Cookie: `${flowCookie}=${'B'.repeat(43)}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: `code=x&state=${state}`,
+    });
+    const response = await finishFlow(request, methods, 'apple', state, async () => ({
+      status: 'ok' as const,
+      identity: {
+        subject: 'apple-subject',
+        email: null,
+        emailProven: false,
+        workosConnectionId: null,
+        workosOrganizationId: null,
+      },
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    const html = await response.text();
+    expect(html).toContain('/users/sign_in');
+    expect(html).not.toContain('href="/signin/oauth/apple/callback');
+  });
+
+  it('retries a GET callback at itself after a transient store failure', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=x`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok' as const,
+        identity: {
+          subject: 'google-subject',
+          email: null,
+          emailProven: false,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('href="/signin/oauth/google/callback?code=x"');
+  });
+
+  it('re-posts the email link review after a transient read failure', async () => {
+    const token = 'T'.repeat(43);
+    const { methods } = methodsWith({
+      readEmailLink: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/link`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `step=review&token=${token}`,
+      }),
+      '/signin/email/link',
+      methods
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain(
+      '<form method="post" action="/signin/email/link" id="email-link-retry-form">'
+    );
+    expect(html).toContain('<input type="hidden" name="step" value="review">');
+    expect(html).toContain(`<input type="hidden" name="token" value="${token}">`);
+    expect(html).toContain('>Try again</button>');
+    expect(html).toContain('Start sign-in again');
+    expect(html).toContain('/users/sign_in');
+  });
+
+  it('stops plainly after a permanent email link read failure', async () => {
+    const token = 'T'.repeat(43);
+    const { methods } = methodsWith({
+      readEmailLink: async () => {
+        throw storeFailure('permanent');
+      },
+    });
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/link`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `step=review&token=${token}`,
+      }),
+      '/signin/email/link',
+      methods
+    );
+    expect(response?.status).toBe(500);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain(
+      'Sign-in could not complete because of a server error. Start again to continue.'
+    );
+    expect(html).not.toContain(token);
+    expect(html).toContain('/users/sign_in');
+  });
+
+  it('returns an over-long CLI sign-in request to a fresh sign-in', async () => {
+    const orgId = crypto.randomUUID();
+    const pending: PendingAuthorization = {
+      client: {
+        kind: 'first_party',
+        redirectKind: 'loopback',
+        clientClass: 'desktop',
+        clientId: 'kilo-cli',
+        name: 'Kilo CLI',
+      },
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      orgHint: orgId,
+      audiences: ['kilo-api'],
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+    };
+    const signIn = fakeSignIn({ cliOrgPreflight: async () => ({ kind: 'anonymous' as const }) });
+    const { methods } = methodsWith({});
+    const handoff = signInHandoff({ ...signIn.deps, methods }, null);
+    const result = await handoff(
+      new Request(`${ISSUER}/authorize?state=${'x'.repeat(5000)}`),
+      pending
+    );
+    expect(result.status).toBe('interaction');
+    if (result.status !== 'interaction') throw new Error('expected a page');
+    expect(result.response.status).toBe(400);
+    const html = await result.response.text();
+    expect(html).toContain('Sign-in request too long');
+    expect(html).toContain('/users/sign_in');
+  });
+
+  it('retries a transient session-read failure review-only on POST and exactly on GET', async () => {
+    const pending: PendingAuthorization = {
+      client: {
+        kind: 'first_party',
+        redirectKind: 'https',
+        clientClass: 'desktop',
+        clientId: 'kilo-cli',
+        name: 'Kilo CLI',
+      },
+      redirectUri: 'https://client.example.com/cb',
+      orgHint: null,
+      audiences: ['kilo-api'],
+      scopes: ['kilo-chat:messages.read'],
+    };
+    const signIn = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const { methods } = methodsWith({});
+    const handoff = signInHandoff({ ...signIn.deps, methods }, null);
+    const cookie = `${SESSION_COOKIE}=${'B'.repeat(43)}`;
+    const post = await handoff(
+      new Request(`${ISSUER}/authorize?client_id=kilo-cli&state=s`, {
+        method: 'POST',
+        headers: { Cookie: cookie, Origin: ISSUER },
+      }),
+      pending
+    );
+    if (post.status !== 'interaction') throw new Error('expected a page');
+    expect(post.response.status).toBe(503);
+    expect(await post.response.text()).toContain(
+      'href="/authorize?client_id=kilo-cli&amp;state=s&amp;prompt=consent"'
+    );
+
+    const get = await handoff(
+      new Request(`${ISSUER}/authorize?client_id=kilo-cli&state=s`, {
+        headers: { Cookie: cookie },
+      }),
+      pending
+    );
+    if (get.status !== 'interaction') throw new Error('expected a page');
+    const getHtml = await get.response.text();
+    expect(getHtml).toContain('href="/authorize?client_id=kilo-cli&amp;state=s"');
+    expect(getHtml).not.toContain('prompt=consent');
   });
 });

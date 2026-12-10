@@ -3,6 +3,7 @@ import {
   isPreviewTunnelWebSocketId,
   type PreviewTunnelFrame,
 } from '../shared/preview-tunnel-protocol.js';
+import { utsSocketLiveness, type UtsSocketRecord } from '../uts-socket-revocation.js';
 
 /**
  * Socket tags and attachments of the `PreviewTunnel` Durable Object. They are
@@ -25,8 +26,13 @@ export function browserStreamId(tags: readonly string[]): number | null {
   return Number.isInteger(id) && isPreviewTunnelWebSocketId(id) ? id : null;
 }
 
-export function writeTunnelSeq(socket: WebSocket, tunnelSeq: number, expiresAtMs?: number): void {
-  socket.serializeAttachment({ tunnelSeq, expiresAtMs });
+export function writeTunnelSeq(
+  socket: WebSocket,
+  tunnelSeq: number,
+  expiresAtMs?: number,
+  parent: UtsSocketRecord | null = null
+): void {
+  socket.serializeAttachment({ tunnelSeq, expiresAtMs, ...utsSocketLiveness(parent) });
 }
 
 export function readTunnelSeq(socket: WebSocket): number | null {

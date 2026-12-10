@@ -38,6 +38,15 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
 import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
+import {
+  renderUtsHandoffPage,
+  renderUtsHtmlPage,
+  utsHandoffSecurityHeaders,
+  utsHtmlSecurityHeaders,
+  type UtsHandoffPageSpec,
+  type UtsHtmlPageSpec,
+} from '@kilocode/web-shared/lib/uts-bff/html-page';
+export type { UtsHandoffPageSpec, UtsHtmlPageSpec };
 
 /**
  * The browser sign-in of the web BFF `kilo-web` (design 5.1, 5.4, 5.5): an OAuth 2.1 authorization
@@ -525,6 +534,8 @@ export type BrowserCallbackOutcome =
       code: string | null;
       /** The refused account, when the app has one. */
       userId?: string;
+      /** The transaction's validated return path, for a refusal that must go back where it began. */
+      returnPath?: string;
       setCookies: string[];
     };
 
@@ -672,6 +683,7 @@ export async function completeBrowserSignIn(
         kind: 'failed',
         reason: 'account_refused',
         code: 'reauth_not_confirmed',
+        returnPath: transaction.return_to,
         setCookies: [clearTransaction],
       };
     }
@@ -688,6 +700,7 @@ export async function completeBrowserSignIn(
       kind: 'failed',
       reason: 'account_refused',
       code: 'reauth_not_confirmed',
+      returnPath: transaction.return_to,
       setCookies: [clearTransaction],
     };
   }
@@ -1203,26 +1216,42 @@ export async function endBrowserSession(
 }
 
 /**
- * Every response of the browser-session routes: `no-store`, no referrer onward, its cookies, and
- * `Retry-After` when UTS named one. A `location` makes it a redirect; otherwise the body is JSON
- * or plain text.
+ * Every response of the browser-session routes: `no-store`, its cookies, and `Retry-After` when
+ * UTS named one. A `location` makes it a redirect; otherwise the body is HTML (`html`), JSON or
+ * plain text (kept for machine callers). HTML carries the strict page headers; `referrerPolicy`
+ * defaults to `no-referrer` and is `same-origin` only where the page posts back to this origin
+ * (the Continue page), because `no-referrer` makes Chromium send `Origin: null`.
  */
 export function browserSessionResponse(init: {
   status: number;
   location?: string;
   json?: unknown;
   text?: string;
+  html?: UtsHtmlPageSpec;
+  handoff?: UtsHandoffPageSpec;
+  referrerPolicy?: 'no-referrer' | 'same-origin';
   setCookies?: readonly string[];
   retryAfterSeconds?: number | null;
 }): Response {
-  const headers = new Headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  const retryAfterSeconds = init.retryAfterSeconds ?? init.html?.retryAfterSeconds ?? null;
+  const referrerPolicy = init.html?.referrerPolicy ?? init.referrerPolicy ?? 'no-referrer';
+  const headers =
+    init.handoff !== undefined
+      ? new Headers(utsHandoffSecurityHeaders())
+      : init.html !== undefined
+        ? new Headers(utsHtmlSecurityHeaders({ ...init.html, referrerPolicy }))
+        : new Headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': referrerPolicy });
   if (init.location !== undefined) headers.set('Location', init.location);
-  if (init.retryAfterSeconds !== undefined && init.retryAfterSeconds !== null) {
-    headers.set('Retry-After', String(init.retryAfterSeconds));
+  if (retryAfterSeconds !== null) {
+    headers.set('Retry-After', String(retryAfterSeconds));
   }
   for (const value of init.setCookies ?? []) headers.append('Set-Cookie', value);
   let body: string | null = null;
-  if (init.json !== undefined) {
+  if (init.handoff !== undefined) {
+    body = renderUtsHandoffPage(init.handoff);
+  } else if (init.html !== undefined) {
+    body = renderUtsHtmlPage({ ...init.html, retryAfterSeconds });
+  } else if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json');
     body = JSON.stringify(init.json);
   } else if (init.text !== undefined) {

@@ -164,6 +164,7 @@ describe('UTS MCP route authority', () => {
   it.each([
     row('admin.users.list'),
     row('debug.badInputError'),
+    row('organizations.list'),
     row('organizations.seatPurchases'),
     row('kiloChat.getToken'),
     row('kiloclaw.getGoogleSetupCommand'),
@@ -173,6 +174,8 @@ describe('UTS MCP route authority', () => {
     row('kiloclaw.readFile'),
     row('organizations.kiloclaw.readFile'),
     ...[
+      'cliSessions.share',
+      'cliSessionsV2.share',
       'gitlab.regenerateWebhookSecret',
       'organizations.reviewAgent.rotateGitLabWebhookSecret',
       'kiloPass.getCustomerPortalUrl',
@@ -667,7 +670,7 @@ describe('UTS /mcp handler wiring', () => {
               { id: 'codeReviews.retrigger', score: 0.99 },
               { id: 'user.listDeviceSessions', score: 0.98 },
               { id: 'debug.badInputError', score: 0.97 },
-              { id: 'organizations.seatPurchases', score: 0.96 },
+              { id: 'organizations.list', score: 0.96 },
               { id: 'kiloChat.getToken', score: 0.95 },
             ],
           }),
@@ -679,7 +682,7 @@ describe('UTS /mcp handler wiring', () => {
     expect(body).toContain('codeReviews.retrigger');
     expect(body).toContain('user.listDeviceSessions');
     expect(body).not.toContain('debug.badInputError');
-    expect(body).not.toContain('organizations.seatPurchases');
+    expect(body).not.toContain('organizations.list');
     expect(body).not.toContain('kiloChat.getToken');
     expect(exchange).not.toHaveBeenCalled();
   });

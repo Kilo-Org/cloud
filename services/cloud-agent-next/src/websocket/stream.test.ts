@@ -450,7 +450,7 @@ describe('broadcastEvent closed sockets', () => {
     }
   });
 
-  it('closes a UTS socket whose grant the feed revoked without sending the frame', async () => {
+  it('closes an attached stream when its signing key is revoked without sending the frame', async () => {
     const open = Object.assign(makeFakeWebSocket(), {
       deserializeAttachment: () => ({
         filters: { sessionId: SESSION_ID },
@@ -458,14 +458,16 @@ describe('broadcastEvent closed sockets', () => {
         utsSid: 'abcdefab-0000-4000-8000-000000000001',
         utsSub: 'user-1',
         utsIssuedAt: 1_700_000_000,
+        utsKid: 'uts-token-00-revoked-fixture-key',
         utsAuthorizedAt: Date.now(),
-        utsRevocationCheckedAt: 0,
+        utsRevocationCheckedAt: Date.now() - 31_000,
       }),
     });
     const state = makeFakeState();
     vi.spyOn(state, 'getWebSockets').mockReturnValue([open]);
     const handler = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID, {
-      checkUtsRevoked: async () => 'revoked',
+      checkUtsRevoked: async ({ kid }) =>
+        kid === 'uts-token-00-revoked-fixture-key' ? 'revoked' : 'live',
     });
 
     await handler.broadcastEvent(makeEvent(7));
@@ -482,7 +484,7 @@ describe('broadcastEvent closed sockets', () => {
         utsSub: 'user-1',
         utsIssuedAt: 1_700_000_000,
         utsAuthorizedAt: Date.now(),
-        utsRevocationCheckedAt: 0,
+        utsRevocationCheckedAt: Date.now() - 31_000,
       }),
       serializeAttachment: vi.fn(),
     });

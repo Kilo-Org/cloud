@@ -1,8 +1,15 @@
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
-import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import {
+  env,
+  evictAllDurableObjects,
+  reset,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from 'cloudflare:test';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { allocation as allocationTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
@@ -11,6 +18,10 @@ import { sessionDoName } from '../../src/session-identity.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import { SandboxStatusSnapshotSchema } from '../../src/shared/sandbox-status.js';
+import {
+  setUtsSocketHeaders,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+} from '../../src/uts-socket-revocation.js';
 import type {
   ProviderAdapter,
   ProviderCreateIntent,
@@ -237,6 +248,41 @@ describe('sandbox status badge projection (B10)', () => {
       expect(await session.getSession()).toMatchObject({ route: { state: 'unknown' } })
     );
     wrapper.close();
+  });
+
+  it('closes a revoked idle sandbox status socket on its liveness alarm', async () => {
+    const fixture = await createUtsFixture();
+    const { sandbox } = await startOwnedSandbox(createFakeProvider());
+    const headers = new Headers({ Upgrade: 'websocket' });
+    const now = Date.now();
+    const sid = crypto.randomUUID();
+    await fixture.setRevokedSessions([sid]);
+    setUtsSocketHeaders(headers, { sub: USER_ID, sid, issuedAt: Math.floor(now / 1000) });
+    await runInDurableObject(sandbox, instance => {
+      Object.assign(instance.env, { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
+    });
+    const response = await sandbox.fetch(
+      new Request(
+        `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status`,
+        { headers }
+      )
+    );
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing sandbox status socket');
+    let closeCode: number | undefined;
+    socket.addEventListener('close', event => {
+      closeCode = event.code;
+    });
+    socket.accept();
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(now + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000);
+    try {
+      expect(await runDurableObjectAlarm(sandbox)).toBe(true);
+      await waitFor(() => expect(closeCode).toBe(1008));
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each(['7.4.20', '0.0.0-v2-25'])(

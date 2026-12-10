@@ -59,7 +59,7 @@ export function precreate(
     cloud_agent_session_id: request.cloudAgentSessionId ?? null,
     created_on_platform: request.createdOnPlatform ?? null,
     title_override: request.title === undefined ? null : boundedTitle(request.title),
-    last_activity_at: now,
+    last_activity_at: request.lastActivityAt ?? now,
     position: 0,
     revision: 0,
     batches: 0,

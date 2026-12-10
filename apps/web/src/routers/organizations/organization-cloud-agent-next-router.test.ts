@@ -1,3 +1,4 @@
+import { KILO_API_MCP_CALL_SCOPE, type KiloApiUtsScope } from '@kilocode/uts-contracts';
 import { describe, expect, it, jest, beforeAll, beforeEach, afterAll } from '@jest/globals';
 import { inspect } from 'node:util';
 import jwt from 'jsonwebtoken';
@@ -373,20 +374,10 @@ jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
   const actual = jest.requireActual<typeof UtsEntryTicketModule>(
     '@/lib/cloud-agent/uts-entry-ticket'
   );
-  // The router tests assert ticket plumbing, not the UTS browser mint (covered by its own
-  // suites), so the mock signs through the shared ticket helper instead of a browser session.
-  const { signStreamTicket } = jest.requireActual<typeof StreamTicketModule>(
-    '@/lib/cloud-agent/stream-ticket'
-  );
-  mockMintTerminalTicket.mockImplementation(async params =>
-    signStreamTicket({
-      purpose: 'terminal',
-      userId: params.userId,
-      cloudAgentSessionId: params.cloudAgentSessionId,
-      ...(params.organizationId === undefined ? {} : { organizationId: params.organizationId }),
-      ptyId: params.ptyId,
-    })
-  );
+  mockMintTerminalTicket.mockResolvedValue({
+    ticket: 'uts_ticket_fixture',
+    expiresAt: 2_000_000_000,
+  });
   return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
 });
 
@@ -438,6 +429,8 @@ let createCaller: (ctx: {
   authViaToken?: boolean;
   controlPlaneStartedAt?: number;
   scopedUtsBrowserSession?: true;
+  utsVerifiedScope?: KiloApiUtsScope;
+  signedOrganizationId?: string;
 }) => {
   getSession: (input: { organizationId: string; cloudAgentSessionId: string }) => Promise<unknown>;
   interruptSession: (input: { sessionId: string; organizationId: string }) => Promise<unknown>;
@@ -2107,6 +2100,25 @@ describe('organizationCloudAgentNextRouter helper procedures', () => {
         ],
       })
     );
+  });
+
+  it('lists repositories for the canonical organization signed by a delegated MCP call', async () => {
+    const result = { repositories: [], integrationInstalled: true, syncedAt: null };
+    mockFetchGitHubRepositoriesForOrganization.mockResolvedValue(result);
+    const caller = createCaller({
+      user: { id: 'member-user', is_admin: false } as User,
+      utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+      signedOrganizationId: ORGANIZATION_ID,
+    });
+    await expect(
+      caller.listGitHubRepositories({
+        organizationId: ORGANIZATION_ID.toUpperCase(),
+        forceRefresh: false,
+      })
+    ).resolves.toMatchObject(result);
+    await expect(
+      caller.listGitHubRepositories({ organizationId: crypto.randomUUID(), forceRefresh: false })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('rejects organization repository listing before ranking when membership is denied', async () => {

@@ -207,6 +207,7 @@ type MockEnv = {
   INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: Env['INTERNAL_ROUTES_CREDENTIAL_ACCEPT'];
   STS_ENVIRONMENT?: Env['STS_ENVIRONMENT'];
   STS_ISSUER?: Env['STS_ISSUER'];
+  UTS_TICKET_REDEEMER?: Env['UTS_TICKET_REDEEMER'];
 };
 
 type DiscordTestEnv = MockEnv & {
@@ -269,32 +270,6 @@ function signKiloTokenWithAudience(audience: string | string[], userId = 'usr_1'
     secret,
     { algorithm: 'HS256' }
   );
-}
-
-function signTerminalTicket(
-  cloudAgentSessionId: string,
-  overrides: Record<string, unknown> = {}
-): string {
-  return jwt.sign(
-    {
-      type: 'stream_ticket',
-      purpose: 'terminal',
-      userId: 'user-1',
-      cloudAgentSessionId,
-      ptyId: 'pty_123',
-      nonce: 'nonce-1',
-      ...overrides,
-    },
-    secret,
-    { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
-  );
-}
-
-function installTerminalNonceConsumer(env: MockEnv) {
-  const consume = vi.fn().mockResolvedValue(true);
-  env.STREAM_TICKET_NONCE_DO.idFromName.mockReturnValue('nonce-do-id');
-  env.STREAM_TICKET_NONCE_DO.get.mockReturnValue({ consume });
-  return consume;
 }
 
 beforeEach(() => {
@@ -644,12 +619,7 @@ describe('server /terminal', () => {
     const response = await fetchWorker(request, env);
 
     expect(response.status).toBe(401);
-    await expect(response.text()).resolves.toBe('Ticket malformed');
-    expect(loggerWithFieldsMock).toHaveBeenCalledWith({
-      cloudAgentSessionId: sessionId,
-      error: 'Ticket malformed',
-    });
-    expect(loggerWarnMock).toHaveBeenCalledWith('/terminal: Ticket validation failed');
+    await expect(response.text()).resolves.toBe('Invalid ticket');
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(env.STREAM_TICKET_NONCE_DO.idFromName).not.toHaveBeenCalled();
     expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
@@ -657,13 +627,23 @@ describe('server /terminal', () => {
 
   it('forwards authorized control-plane browser upgrades without tickets or browser credentials', async () => {
     const sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const ticket = signTerminalTicket(sessionId, {
-      organizationId: 'org-1',
-      kiloSessionId: 'ses_12345678901234567890123456',
-    });
+    const ticket = 'a'.repeat(43);
     const env = createEnv();
     env.WS_ALLOWED_ORIGINS = 'https://app.example.com';
-    const consume = installTerminalNonceConsumer(env);
+    env.UTS_TICKET_REDEEMER = {
+      redeem: async () => ({
+        status: 'redeemed',
+        redemption: {
+          sub: 'user-1',
+          org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          sid: '22222222-2222-4222-8222-222222222222',
+          client_id: 'kilo-web',
+          purpose: 'terminal',
+          audience: 'cloud-agent-terminal',
+          resource: `terminal:${sessionId}:pty_123`,
+        },
+      }),
+    };
     const sessionResponse = new Response('bridged', { status: 200 });
     const sessionFetch = vi.fn().mockResolvedValue(sessionResponse);
     env.SANDBOX_SESSION.idFromName.mockReturnValue('sandbox-session-do-id');
@@ -698,10 +678,8 @@ describe('server /terminal', () => {
       env,
       kiloUserId: 'user-1',
       cloudAgentSessionId: sessionId,
-      expectedOrganizationId: 'org-1',
-      expectedKiloSessionId: 'ses_12345678901234567890123456',
+      expectedOrganizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     });
-    expect(consume).toHaveBeenCalledOnce();
     expect(env.SANDBOX_SESSION.idFromName).toHaveBeenCalledWith(`user-1:${sessionId}`);
     expect(getRunningTerminalClientMock).not.toHaveBeenCalled();
     expect(sessionFetch).toHaveBeenCalledOnce();
@@ -723,27 +701,6 @@ describe('server /terminal', () => {
     expect(forwarded.headers.get('x-terminal-role')).toBeNull();
     expect(forwarded.headers.get('x-internal-role')).toBeNull();
     expect(forwarded.headers.get('x-forwarded-user')).toBeNull();
-  });
-
-  it('rejects revoked control-plane access before consuming the browser ticket nonce', async () => {
-    const sessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const ticket = signTerminalTicket(sessionId);
-    const env = createEnv();
-    requireCurrentSessionAccessMock.mockRejectedValue(
-      Object.assign(new Error('Session access denied'), { code: 'FORBIDDEN' })
-    );
-
-    const response = await fetchWorker(
-      new Request(
-        `http://worker.test/terminal?cloudAgentSessionId=${sessionId}&ptyId=pty_123&ticket=${encodeURIComponent(ticket)}`,
-        { headers: { Upgrade: 'websocket' } }
-      ),
-      env
-    );
-
-    expect(response.status).toBe(403);
-    expect(env.STREAM_TICKET_NONCE_DO.idFromName).not.toHaveBeenCalled();
-    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
   });
 
   it.each(['pty.invalid', 'pty/invalid', 'a'.repeat(129)])(
@@ -768,88 +725,6 @@ describe('server /terminal', () => {
       expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
     }
   );
-
-  it('rejects removed session access before Durable Object lookup', async () => {
-    const ticket = jwt.sign(
-      {
-        type: 'stream_ticket',
-        purpose: 'terminal',
-        userId: 'user-1',
-        cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        ptyId: 'pty_123',
-      },
-      secret,
-      { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
-    );
-    requireCurrentSessionAccessMock.mockRejectedValue(
-      Object.assign(new Error('Session access denied'), { code: 'FORBIDDEN' })
-    );
-    const env = createEnv();
-    const request = new Request(
-      `http://worker.test/terminal?cloudAgentSessionId=workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa&ptyId=pty_123&ticket=${encodeURIComponent(ticket)}`,
-      { headers: { Upgrade: 'websocket' } }
-    );
-
-    const response = await fetchWorker(request, env);
-
-    expect(response.status).toBe(403);
-    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
-    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
-    expect(getRunningTerminalClientMock).not.toHaveBeenCalled();
-  });
-
-  it('rejects stream-purpose tickets', async () => {
-    const ticket = jwt.sign(
-      {
-        type: 'stream_ticket',
-        purpose: 'stream',
-        userId: 'user-1',
-        cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-      },
-      secret,
-      { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
-    );
-    const env = createEnv();
-    const request = new Request(
-      `http://worker.test/terminal?cloudAgentSessionId=workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa&ptyId=pty_123&ticket=${encodeURIComponent(ticket)}`,
-      {
-        headers: { Upgrade: 'websocket' },
-      }
-    );
-
-    const response = await fetchWorker(request, env);
-
-    expect(response.status).toBe(403);
-    await expect(response.text()).resolves.toBe('Invalid ticket purpose');
-    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
-  });
-
-  it('rejects terminal tickets scoped to a different PTY', async () => {
-    const ticket = jwt.sign(
-      {
-        type: 'stream_ticket',
-        purpose: 'terminal',
-        userId: 'user-1',
-        cloudAgentSessionId: 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-        ptyId: 'pty_other',
-      },
-      secret,
-      { algorithm: 'HS256', expiresIn: 60, audience: 'cloud-agent-terminal' }
-    );
-    const env = createEnv();
-    const request = new Request(
-      `http://worker.test/terminal?cloudAgentSessionId=workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa&ptyId=pty_123&ticket=${encodeURIComponent(ticket)}`,
-      {
-        headers: { Upgrade: 'websocket' },
-      }
-    );
-
-    const response = await fetchWorker(request, env);
-
-    expect(response.status).toBe(403);
-    await expect(response.text()).resolves.toBe('PTY mismatch');
-    expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
-  });
 
   it('rejects disallowed WebSocket origins before looking up the session', async () => {
     const ticket = jwt.sign(
@@ -903,9 +778,8 @@ describe('server /terminal', () => {
   });
   it('rejects agent_ sessions before resolving the control-plane Durable Object', async () => {
     const sessionId = 'agent_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const ticket = signTerminalTicket(sessionId);
+    const ticket = 'a'.repeat(43);
     const env = createEnv();
-    const consume = installTerminalNonceConsumer(env);
 
     const response = await fetchWorker(
       new Request(
@@ -918,7 +792,7 @@ describe('server /terminal', () => {
     expect(response.status).toBe(404);
     await expect(response.text()).resolves.toBe('Not found');
     expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
-    expect(consume).not.toHaveBeenCalled();
+    expect(env.STREAM_TICKET_NONCE_DO.get).not.toHaveBeenCalled();
   });
 });
 

@@ -1,5 +1,13 @@
-import { evictDurableObject, reset, runInDurableObject } from 'cloudflare:test';
+import {
+  evictDurableObject,
+  reset,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { setPreviewParentMarkers } from '../../src/preview/socket-auth.js';
+import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../../src/uts-socket-revocation.js';
 import {
   PREVIEW_UPSTREAM_TIMEOUT_TEXT,
   PREVIEW_UNAVAILABLE_TEXT,
@@ -165,6 +173,53 @@ describe('PreviewTunnel WebSocket streams', () => {
     expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1008 });
   });
 
+  it('checks the idle parent after hibernation and closes the revoked browser only', async () => {
+    const fixture = await createUtsFixture();
+    const { stub, peer, allocationId } = await connectedTunnel();
+    const now = Date.now();
+    const sid = crypto.randomUUID();
+    await fixture.setRevokedSessions([sid]);
+    const request = upgradeRequest(allocationId);
+    request.headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(now + 3_600_000));
+    setPreviewParentMarkers(request.headers, {
+      sub: 'preview-user',
+      sid,
+      issuedAt: Math.floor(now / 1000),
+    });
+    const pending = stub.fetch(request);
+    const open = await peer.takeType('ws_open');
+    expect(open.open.headers.some(([header]) => header.startsWith('x-kilo-preview-'))).toBe(false);
+    peer.send({ type: 'ws_accept', stream: open.stream, protocol: '' });
+    const browser = (await pending).webSocket;
+    if (!browser) throw new Error('Missing preview socket');
+    let browserCode: number | undefined;
+    browser.addEventListener('close', event => {
+      browserCode = event.code;
+    });
+    browser.accept();
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, (instance, state) => {
+      Object.assign(instance['env'], { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
+      expect(state.getWebSockets('browser')[0]?.deserializeAttachment()).toMatchObject({
+        utsSid: sid,
+      });
+    });
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(now + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000);
+    try {
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await peer.takeType('ws_close', open.stream)).toMatchObject({
+        code: 1008,
+        reason: 'Session revoked',
+      });
+      await waitFor(() => expect(browserCode).toBe(1008));
+      expect(peer.closeInfo()).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each(['wrapper open', 'alarm arming'])(
     'refuses an upgrade that expires during %s and releases its slot',
     async phase => {
@@ -176,8 +231,8 @@ describe('PreviewTunnel WebSocket streams', () => {
       try {
         if (phase === 'alarm arming') {
           await runInDurableObject(stub, instance => {
-            const arm = instance['armBrowserExpiry'].bind(instance);
-            instance['armBrowserExpiry'] = async () => {
+            const arm = instance['armBrowserAlarm'].bind(instance);
+            instance['armBrowserAlarm'] = async () => {
               await arm();
               clock.mockReturnValue(expiresAt);
             };
@@ -204,7 +259,7 @@ describe('PreviewTunnel WebSocket streams', () => {
     const { stub, peer, allocationId } = await connectedTunnel();
     await setTunnelLimits(stub, { webSocket: { capacity: 1, maxWaiters: 0, waitMs: 1_000 } });
     await runInDurableObject(stub, instance => {
-      instance['armBrowserExpiry'] = async () => {
+      instance['armBrowserAlarm'] = async () => {
         throw new Error('Expiry alarm write failed');
       };
     });

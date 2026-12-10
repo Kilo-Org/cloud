@@ -1,6 +1,7 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_APPS_PAGE_PATH,
+  UTS_AUTHORIZE_PATH,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -20,6 +21,7 @@ import {
   type ConsentView,
   type OrganizationPicker,
   PERSONAL_ORG_VALUE,
+  appSignInHref,
   appsPage,
   confirmAppPage,
   consentPage,
@@ -59,6 +61,9 @@ export type ConsentDeps = {
 
 /** Design 5.11: a tier B approval accepts a sign-in this recent, or a passkey step-up. */
 const TIER_B_RECENT_SIGN_IN_MS = 10 * 60 * 1000;
+
+/** The validated organization a review-only retry (`prompt=consent`) pre-selects in the picker. */
+const RETRY_ORG_PARAM = 'retry_org';
 
 /**
  * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
@@ -149,6 +154,20 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                 submitted
               )
             : undefined;
+        const retryUnavailable =
+          picker !== undefined &&
+          typeof submitted === 'string' &&
+          !picker.organizations.some(org => org.id === submitted);
+        const noEligibleChoice =
+          picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
+        const effectivePicker = retryUnavailable
+          ? { ...picker, selected: null, requireExplicitChoice: true }
+          : picker;
+        const warning = retryUnavailable
+          ? noEligibleChoice
+            ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
+            : 'The requested organization is not available for this account. Choose another option below or deny this request.'
+          : undefined;
         // A stale sign-in pre-arms the passkey step-up, unless this session already passed a gate
         // step-up within 10 minutes: the store's gate accepts that instead of a recent sign-in.
         // The common fresh-session path reads nothing extra.
@@ -177,8 +196,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             clientName: client.name,
             clientId: client.clientId,
             lines,
-            orgId: picker === undefined ? pending.orgHint : null,
-            picker,
+            orgId: effectivePicker === undefined ? pending.orgHint : null,
+            picker: effectivePicker,
+            ...(warning === undefined ? {} : { warning }),
             redirectUri: pending.redirectUri,
             rpId: deps.config.relyingParty.rpId,
             confirmation: formBinding,
@@ -190,11 +210,36 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           })
         );
       } catch (error) {
-        return failed(error);
+        return failed(error, submitted);
       }
     };
-    const failed = (error: unknown): HandoffResult =>
-      interaction(unavailablePage(classifyFailure(error, 'consent') === 'retryable'));
+    const failed = (error: unknown, retryOrg?: string | null): HandoffResult => {
+      if (classifyFailure(error, 'consent') !== 'retryable') {
+        return interaction(
+          unavailablePage(false, null, null, appSignInHref(deps.config.environment))
+        );
+      }
+      // Retry the authorization request itself, but a POST retry must review again
+      // (`prompt=consent`) instead of replaying as a bare GET that could auto-approve. The
+      // submitted organization rides along so the review pre-selects it without approving it.
+      const url = new URL(request.url);
+      if (request.method === 'POST') {
+        url.searchParams.set('prompt', 'consent');
+        if (retryOrg !== undefined) {
+          url.searchParams.set(RETRY_ORG_PARAM, retryOrg === null ? PERSONAL_ORG_VALUE : retryOrg);
+        } else {
+          url.searchParams.delete(RETRY_ORG_PARAM);
+        }
+      }
+      return interaction(
+        unavailablePage(
+          true,
+          `${UTS_AUTHORIZE_PATH}${url.search}`,
+          null,
+          appSignInHref(deps.config.environment)
+        )
+      );
+    };
 
     const existing = () =>
       deps.thirdParty(store =>
@@ -233,6 +278,16 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     };
 
     if (request.method !== 'POST') {
+      if (new URL(request.url).searchParams.get('prompt') === 'consent') {
+        const retryOrgRaw = new URL(request.url).searchParams.get(RETRY_ORG_PARAM);
+        const retrySubmitted =
+          retryOrgRaw === null
+            ? undefined
+            : retryOrgRaw === PERSONAL_ORG_VALUE
+              ? null
+              : z.uuid().safeParse(retryOrgRaw).data;
+        return await view('ask', retrySubmitted);
+      }
       let consentId: string | null;
       try {
         consentId = await existing();
@@ -252,11 +307,25 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
 
     if (!isSameOriginPost(request)) {
-      return interaction(messagePage('Allow an app', 'Open this page again.', 403, null));
+      return interaction(
+        messagePage(
+          'Allow an app',
+          'Open this page again.',
+          403,
+          appSignInHref(deps.config.environment)
+        )
+      );
     }
     const form = await readForm(request);
     if (form.status === 'invalid') {
-      return interaction(messagePage('Allow an app', 'Open this page again.', 400, null));
+      return interaction(
+        messagePage(
+          'Allow an app',
+          'Open this page again.',
+          400,
+          appSignInHref(deps.config.environment)
+        )
+      );
     }
     const confirmation = form.params.one('confirmation');
     if (confirmation.status !== 'present' || confirmation.value !== formBinding) {
@@ -322,7 +391,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         })
       );
     } catch (error) {
-      return failed(error);
+      return failed(error, orgField.status === 'present' ? submittedOrg : undefined);
     }
     switch (granted.outcome) {
       case 'granted':
@@ -417,7 +486,7 @@ function encodeCursor(cursor: ConsentCursor): string {
 /** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
 export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
-    return messagePage('Apps with access', 'Use the apps page.', 405, null);
+    return messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
   }
   const accountParam = paramsOf(new URL(request.url).searchParams).one('account');
   if (

@@ -1200,6 +1200,7 @@ describe('browser-session tickets', () => {
       sessionId,
     });
 
+    const sourceSession = await sessionRow(sessionId);
     expect(await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)).toEqual(
       {
         outcome: 'redeemed',
@@ -1209,6 +1210,7 @@ describe('browser-session tickets', () => {
         orgId: null,
         grantId: sessionId,
         clientId: 'kilo-web',
+        sourceExpiresAt: Math.floor(sourceSession.idle_expires_at.getTime() / 1000),
       }
     );
     expect(await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)).toEqual(

@@ -2432,6 +2432,7 @@ api.get('/user/web', async c => {
     wsUrl.searchParams.set('sessionIssuedAt', String(ticketSession.issuedAt));
     wsUrl.searchParams.set('sessionExpiresAt', String(ticketSession.expiresAt));
     wsUrl.searchParams.set('sessionConfirmedAt', String(ticketSession.confirmedAt));
+    if (ticketSession.kid !== undefined) wsUrl.searchParams.set('sessionKid', ticketSession.kid);
   }
 
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
@@ -2498,9 +2499,7 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
               ? {
                   session: {
                     sub: kiloUserId,
-                    sid: utsSession.sid,
-                    issuedAt: utsSession.issuedAt,
-                    expiresAt: utsSession.expiresAt,
+                    ...utsSession,
                   },
                 }
               : {}),

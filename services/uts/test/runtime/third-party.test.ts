@@ -1935,3 +1935,242 @@ describe('the apps page', () => {
     expect(html).not.toContain('can no longer act for you');
   });
 });
+
+describe('prompt=consent review-only retries', () => {
+  const step = (store: ThirdPartyAccess) =>
+    consentStep({ config, thirdParty: store, scopes: testScopes }, noSignInMethods);
+
+  it('asks again instead of approving at once when prompt=consent is carried', async () => {
+    const store = fakeStore({ findConsent: async () => CONSENT_ID });
+    const result = await step(store.access)(
+      new Request(`${authorizeUrl}&prompt=consent`),
+      pending,
+      session
+    );
+    if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(confirmationOf(html).length).toBeGreaterThan(0);
+  });
+
+  it('retries a transient POST failure through prompt=consent with a sign-in exit', async () => {
+    const store = fakeStore({
+      findConsent: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const confirmation = await confirmationFor(session);
+    const result = await step(store.access)(consentPost({ confirmation }), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected a page');
+    expect(result.response.status).toBe(503);
+    const html = await result.response.text();
+    expect(html).toContain('prompt=consent');
+    expect(html).toContain('href="/authorize?client_id=');
+  });
+
+  it('retries a transient existing-consent read on GET at the same authorize URL, unprompted', async () => {
+    const store = fakeStore({
+      findConsent: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const result = await step(store.access)(new Request(authorizeUrl), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected a page');
+    const html = await result.response.text();
+    expect(html).toContain('href="/authorize?client_id=');
+    expect(html).not.toContain('prompt=consent');
+    expect(html).toContain('class="back-link">Back</a>');
+  });
+
+  it('exits to a fresh sign-in after a permanent consent failure', async () => {
+    const store = fakeStore({
+      findConsent: async () => {
+        throw storeFailure('permanent');
+      },
+    });
+    const result = await step(store.access)(new Request(authorizeUrl), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected a page');
+    expect(result.response.status).toBe(500);
+    const html = await result.response.text();
+    expect(html).not.toContain('href="/authorize');
+    expect(html).toContain('/users/sign_in');
+  });
+
+  it('carries a submitted organization through a failed grant into the review retry', async () => {
+    const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const organizations = [
+      { id: orgA, name: 'A Org', lastConsented: false },
+      { id: orgB, name: 'B Org', lastConsented: false },
+    ];
+    const failing = fakeStore({
+      grantConsent: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const deps = {
+      config,
+      thirdParty: failing.access,
+      scopes: testScopes,
+      organizationPickerEnabled: true,
+    };
+    const confirmation = await confirmationFor(session);
+    const failedPost = await consentStep(deps, noSignInMethods)(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        organization: orgB,
+        confirmation,
+      }),
+      pending,
+      session
+    );
+    if (failedPost.status !== 'interaction') throw new Error('expected a page');
+    expect(failedPost.response.status).toBe(503);
+    const failedHtml = await failedPost.response.text();
+    expect(failedHtml).toContain('prompt=consent');
+    expect(failedHtml).toContain(`retry_org=${orgB}`);
+
+    const retryStore = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => organizations,
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const retry = await consentStep({ ...deps, thirdParty: retryStore.access }, noSignInMethods)(
+      new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`),
+      pending,
+      session
+    );
+    if (retry.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    expect(retry.response.status).toBe(200);
+    const retryHtml = await retry.response.text();
+    expect(retryHtml).toContain(`value="${orgB}" selected`);
+  });
+
+  it('warns and requires an explicit choice when the retry organization is gone', async () => {
+    const orgA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const store = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => [{ id: orgA, name: 'A Org', lastConsented: false }],
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const result = await consentStep(
+      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      noSignInMethods
+    )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain(
+      'The requested organization is not available for this account. Choose another option below or deny this request.'
+    );
+    expect(html).toContain('<select name="organization" id="consent-organization" required>');
+    expect(html).toContain('<option value="" disabled selected>Select an organization</option>');
+    expect(html).not.toContain(`<option value="${orgA}" selected`);
+    expect(html).not.toContain('value="personal" selected');
+  });
+
+  it('warns and requires an explicit personal choice when no organization remains', async () => {
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const store = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => [],
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const result = await consentStep(
+      { config, thirdParty: store.access, scopes: testScopes, organizationPickerEnabled: true },
+      noSignInMethods
+    )(new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(html).toContain(
+      'The requested organization is not available for this account. Choose another option below or deny this request.'
+    );
+    expect(html).toContain('<select name="organization" id="consent-organization" required>');
+    expect(html).toContain(
+      '<option value="" disabled selected>Select where to grant access</option>'
+    );
+    expect(html).toContain('>Personal account</option>');
+    expect(html).not.toContain('<input type="hidden" name="organization" value="personal">');
+  });
+
+  it('disables Allow and omits misleading warnings for org-only retries with no eligible org or personal param', async () => {
+    const orgB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const baseEntry = testScopes(KILO_MCP_CATALOG_READ_SCOPE);
+    if (baseEntry === null) throw new Error('expected base scope entry');
+    const orgOnlyScope = 'kilo-mcp:org.admin';
+    const orgOnlyRegistry: ScopeRegistry = scope =>
+      scope === orgOnlyScope
+        ? {
+            ...baseEntry,
+            scope: orgOnlyScope,
+            requiresOrgClaim: true,
+            consentText: 'Manage organization settings',
+          }
+        : testScopes(scope);
+    const orgOnlyPending: PendingAuthorization = {
+      ...pending,
+      scopes: [orgOnlyScope],
+    };
+    const emptyStore = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => [],
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const now = Date.now();
+    const staleSession = { ...session, authTime: new Date(now - 11 * 60_000) };
+    const noOrgRetry = await consentStep(
+      {
+        config,
+        thirdParty: emptyStore.access,
+        scopes: orgOnlyRegistry,
+        organizationPickerEnabled: true,
+        now: () => now,
+      },
+      noSignInMethods
+    )(
+      new Request(`${authorizeUrl}&prompt=consent&retry_org=${orgB}`),
+      orgOnlyPending,
+      staleSession
+    );
+    if (noOrgRetry.status !== 'interaction') throw new Error('expected the consent page');
+    const noOrgHtml = await noOrgRetry.response.text();
+    expect(noOrgHtml).toContain('The requested organization is not available');
+    expect(noOrgHtml).toContain('your account has no organization this app can use');
+    expect(noOrgHtml).toContain(
+      '<dt>Access requested</dt><dd><ul><li>Manage organization settings</li></ul></dd>'
+    );
+    expect(noOrgHtml).not.toContain('Choose another option below');
+    expect(noOrgHtml).not.toContain('needs a passkey check, which needs JavaScript');
+    expect(noOrgHtml).not.toContain('id="consent-allow"');
+    expect(noOrgHtml).toContain('id="consent-deny"');
+
+    const oneOrgStore = fakeStore({
+      findConsent: async () => CONSENT_ID,
+      consentOrganizations: async () => [
+        { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'A Org', lastConsented: false },
+      ],
+      hasFreshGateStepUp: async () => false,
+      exactConsentedOrganizations: async () => new Set<string | null>(),
+    });
+    const personalParamRetry = await consentStep(
+      {
+        config,
+        thirdParty: oneOrgStore.access,
+        scopes: orgOnlyRegistry,
+        organizationPickerEnabled: true,
+      },
+      noSignInMethods
+    )(new Request(`${authorizeUrl}&prompt=consent&retry_org=personal`), orgOnlyPending, session);
+    if (personalParamRetry.status !== 'interaction') throw new Error('expected the consent page');
+    const personalParamHtml = await personalParamRetry.response.text();
+    expect(personalParamHtml).not.toContain('The requested organization is not available');
+    expect(personalParamHtml).toContain('id="consent-allow"');
+  });
+});

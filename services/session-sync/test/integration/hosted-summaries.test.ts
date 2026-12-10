@@ -134,6 +134,33 @@ async function failTenantRelease(stub: ReturnType<typeof getSessionSyncDOStub>) 
 }
 
 describe('SessionSyncTenantDO summary index', () => {
+  it('preserves hosted backfill activity in both the session row and creator index', async () => {
+    const principal = personal('summary-backfill-' + crypto.randomUUID());
+    const sessionID = newSessionID();
+    const lastActivityAt = 1_700_000_000_000;
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    const created = await stub.precreateHostedSession({
+      sessionID,
+      request: { version: 1, principal, title: 'Backfilled session', lastActivityAt },
+    });
+    expect(created).toMatchObject({ ok: true, value: { created: true } });
+
+    const tenantStub = getTenantStub(testEnv, principal.tenant);
+    const indexed = await tenantStub.getSessionSummaries({
+      tenant: principal.tenant,
+      sessionIds: [sessionID],
+    });
+    expect(indexed).toMatchObject({
+      ok: true,
+      value: { summaries: [{ sessionID, lastActivityAt }] },
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      const row = drizzle(state.storage).select().from(session).get();
+      expect(row).toMatchObject({ last_activity_at: lastActivityAt });
+      expect(row?.created_at).toBeGreaterThan(lastActivityAt);
+    });
+  });
+
   it('returns batched summaries in input order and never crosses the tenant boundary', async () => {
     const principal = personal(`summary-batch-${crypto.randomUUID()}`);
     const alpha = await hosted(principal, 'Alpha task', { createdOnPlatform: 'web' });

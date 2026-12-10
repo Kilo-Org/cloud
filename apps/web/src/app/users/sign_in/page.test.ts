@@ -33,6 +33,10 @@ jest.mock('@/components/auth/AuthPageLayout', () => ({
     React.createElement('main', null, children),
 }));
 
+jest.mock('@/components/auth/BlockedNotification', () => ({
+  BlockedNotification: () => React.createElement('div', null, 'Account Blocked'),
+}));
+
 const START_PATH = '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in';
 
 beforeEach(() => {
@@ -82,6 +86,59 @@ describe('SignInPage', () => {
     expect(html).toContain('The sign-in did not finish.');
     expect(html).toContain('Start the sign-in again');
     expect(html).toContain(`href="${START_PATH}"`);
+  });
+
+  it('offers Try again for a retryable UTS error', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'SIGN-IN-UNFINISHED' }) })
+    );
+    expect(html).toContain('The sign-in did not finish.');
+    expect(html).toContain('Try again');
+    expect(html).toContain(`href="${START_PATH}"`);
+    expect(html).not.toContain('cannot continue');
+  });
+
+  it('explains a different next step for a non-retryable error', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'Configuration' }) })
+    );
+    expect(html).toContain('cannot continue');
+    expect(html).toContain('different');
+    expect(html).toContain('organization admin');
+    expect(html).toContain('href="/"');
+    expect(html).toContain('Start the sign-in again');
+  });
+
+  it('shows specific guidance for EMAIL-ALREADY-USED without a Try again retry', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'EMAIL-ALREADY-USED' }) })
+    );
+    expect(html).toContain('Account Already Exists');
+    expect(html).toContain('already exists for this email address');
+    expect(html).toContain('cannot continue');
+    expect(html).not.toContain('>Try again<');
+  });
+
+  it('shows the blocked notice for BLOCKED with no retry action', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'BLOCKED' }) })
+    );
+    expect(html).toContain('Account Blocked');
+    expect(html).not.toContain('The sign-in did not finish.');
+    expect(html).not.toContain('Try a different sign-in method');
+    expect(html).not.toContain('Start the sign-in again');
+    expect(html).not.toContain('>Try again<');
+  });
+
+  it('keeps required-method guidance for SIGNUP-STEP-UP on the sign-in surface', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ error: 'SIGNUP-STEP-UP', methods: 'google' }),
+      })
+    );
+    expect(html).toContain('Finish Creating Your Account');
+    expect(html).toContain('continue with Google');
+    expect(html).not.toContain('>Try again<');
   });
 
   it.each(['cross-site', 'same-site'])(

@@ -1004,7 +1004,11 @@ export async function finishFlow(
     // A retryable read failure happens before the provider code is exchanged: keep the binder
     // cookie so the callback can be retried. Only a terminal failure ends it.
     if (classifyFailure(error, 'signin_flow_read') === 'retryable')
-      return unavailablePage(true, `${callbackPath.pathname}${callbackPath.search}`);
+      // A `form_post` callback (Apple) cannot be retried by a GET link to the same URL: it would
+      // only answer 405. Restart from a fresh sign-in instead; a GET callback retries itself.
+      return request.method === 'POST'
+        ? unavailablePage(true, null, null, appSignInHref(methods.config.environment))
+        : unavailablePage(true, `${callbackPath.pathname}${callbackPath.search}`);
     return withCleared(
       unavailablePage(false, null, null, appSignInHref(methods.config.environment))
     );

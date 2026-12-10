@@ -45,7 +45,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       },
     });
   const secure = setup.appOrigin.startsWith('https://');
-  const retryHref = `${request.nextUrl.pathname}${request.nextUrl.search}`;
+  const retryHref = `${ROUTE}${request.nextUrl.search}`;
   const cookieHeader = request.headers.get('cookie');
   let reservation:
     | { operation: string; authority: BrowserAuthority; continuation?: BrowserContinuation }
@@ -271,17 +271,27 @@ export async function GET(request: NextRequest): Promise<Response> {
         html: {
           title:
             outcome.reason === 'account_refused'
-              ? 'Account cannot sign in here'
+              ? outcome.code === 'reauth_not_confirmed'
+                ? 'Verify your current account'
+                : 'Account cannot sign in here'
               : 'The sign-in did not complete',
           message:
             outcome.reason === 'account_refused'
-              ? 'This account cannot sign in here.'
+              ? outcome.code === 'reauth_not_confirmed'
+                ? 'You must verify the currently signed-in account. This sign-in did not confirm that account: sign in again with the account already signed in on this browser, from the page that started the reauthentication.'
+                : 'This account cannot sign in here.'
               : 'The sign-in did not complete. Start the sign-in again.',
           tone: 'error',
           primaryAction:
-            outcome.reason === 'account_refused'
-              ? { kind: 'link' as const, label: 'Use another account', href: '/users/sign_in' }
-              : { kind: 'link' as const, label: 'Start sign-in again', href: '/users/sign_in' },
+            outcome.reason === 'account_refused' && outcome.code === 'reauth_not_confirmed'
+              ? {
+                  kind: 'link' as const,
+                  label: 'Return to account page',
+                  href: outcome.returnPath ?? '/profile',
+                }
+              : outcome.reason === 'account_refused'
+                ? { kind: 'link' as const, label: 'Use another account', href: '/users/sign_in' }
+                : { kind: 'link' as const, label: 'Start sign-in again', href: '/users/sign_in' },
           secondaryAction: { label: 'Return to Kilo', href: '/' },
           appOrigin: setup.appOrigin,
         },

@@ -1142,6 +1142,35 @@ describe('unavailable page', () => {
     );
     expect(await unavailablePage(false).text()).not.toContain('back-link');
   });
+
+  it('stops a permanent failure with restart copy and the safe exit, never the failing URL', async () => {
+    const page = unavailablePage(
+      false,
+      '/authorize?client_id=kilo-cli',
+      null,
+      'https://app.kilo.ai/users/sign_in'
+    );
+    expect(page.status).toBe(500);
+    expect(page.headers.get('Retry-After')).toBeNull();
+    const html = await page.text();
+    expect(html).toContain(
+      'Sign-in could not complete because of a server error. Start again to continue.'
+    );
+    expect(html).toContain(
+      '<a href="https://app.kilo.ai/users/sign_in" class="back-link">Return to Kilo</a>'
+    );
+    expect(html).not.toContain('href="/authorize?client_id=kilo-cli"');
+    const retryable = await unavailablePage(
+      true,
+      '/authorize?client_id=kilo-cli',
+      null,
+      'https://app.kilo.ai/users/sign_in'
+    ).text();
+    expect(retryable).toContain('Sign-in is not available right now. Try again in a moment.');
+    expect(retryable).toContain(
+      '<a href="/authorize?client_id=kilo-cli" class="back-link">Back</a>'
+    );
+  });
 });
 
 describe('terms line', () => {

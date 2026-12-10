@@ -18,6 +18,35 @@ export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, character => ESCAPES[character] ?? character);
 }
 
+/**
+ * The only URLs a rendered page may name: a single-leading-slash relative path (never
+ * protocol-relative, never a backslash escape, never control characters) or an explicit
+ * `http:`/`https:` URL. Anything else (`javascript:`, `data:`, `//evil.example`, …) throws,
+ * so a caller-supplied href or form action can never become a script or off-origin sink
+ * beyond the http(s) destinations this BFF itself builds.
+ */
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function assertSafeHtmlUrl(value: string): string {
+  if (hasControlChar(value)) throw new Error(`Unsafe HTML URL: ${JSON.stringify(value)}`);
+  if (/^\/(?![/\\])/.test(value)) return value;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`Unsafe HTML URL: ${JSON.stringify(value)}`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`Unsafe HTML URL: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
 export type UtsHtmlPageAction =
   | { kind: 'link'; label: string; href: string }
   | { kind: 'post'; label: string; action: string };
@@ -249,14 +278,14 @@ export function renderUtsHtmlPage(options: UtsHtmlPageSpec): string {
 
   let primaryHtml = '';
   if (options.primaryAction?.kind === 'post') {
-    primaryHtml = `<form method="post" action="${escapeHtml(options.primaryAction.action)}"><button type="submit">${escapeHtml(options.primaryAction.label)}</button></form>`;
+    primaryHtml = `<form method="post" action="${escapeHtml(assertSafeHtmlUrl(options.primaryAction.action))}"><button type="submit">${escapeHtml(options.primaryAction.label)}</button></form>`;
   } else if (options.primaryAction?.kind === 'link') {
-    primaryHtml = `<a class="button" href="${escapeHtml(options.primaryAction.href)}">${escapeHtml(options.primaryAction.label)}</a>`;
+    primaryHtml = `<a class="button" href="${escapeHtml(assertSafeHtmlUrl(options.primaryAction.href))}">${escapeHtml(options.primaryAction.label)}</a>`;
   }
   const secondaryHtml =
     options.secondaryAction === undefined
       ? ''
-      : `<a class="button button-outline" href="${escapeHtml(options.secondaryAction.href)}">${escapeHtml(options.secondaryAction.label)}</a>`;
+      : `<a class="button button-outline" href="${escapeHtml(assertSafeHtmlUrl(options.secondaryAction.href))}">${escapeHtml(options.secondaryAction.label)}</a>`;
   const actionsHtml =
     primaryHtml === '' && secondaryHtml === ''
       ? ''
@@ -280,6 +309,62 @@ ${KILO_BRAND}
 <h1 id="page-title">${escapeHtml(options.title)}</h1>
 ${messageHtml}
 ${detailHtml}${actionsHtml}</section>
+</main>
+</body>
+</html>
+`;
+}
+
+export type UtsHandoffPageSpec = {
+  title: string;
+  destination: string;
+  message?: string;
+  appOrigin?: string | null;
+};
+
+export function utsHandoffContentSecurityPolicy(): string {
+  return `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'`;
+}
+
+export function utsHandoffSecurityHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': utsHandoffContentSecurityPolicy(),
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+  };
+}
+
+/**
+ * The page that ends a POST navigation: the browser follows the meta refresh as a fresh GET
+ * (or taps Continue), instead of the POST's 303 chain being governed by the posting page's
+ * `form-action` CSP all the way down. No form, no script.
+ */
+export function renderUtsHandoffPage(options: UtsHandoffPageSpec): string {
+  const destination = escapeHtml(assertSafeHtmlUrl(options.destination));
+  const message = options.message ?? 'Continue to Kilo.';
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<meta http-equiv="refresh" content="0;url=${destination}">
+<title>${escapeHtml(options.title)}</title>
+<link rel="icon" href="/favicon/favicon.svg" type="image/svg+xml">
+<style>${CSS}</style>
+</head>
+<body>
+<main class="auth-shell">
+${KILO_BRAND}
+<section class="card" aria-labelledby="page-title">
+<h1 id="page-title">${escapeHtml(options.title)}</h1>
+<p>${escapeHtml(message)}</p>
+<div class="actions"><a class="button" href="${destination}">Continue</a></div>
+</section>
 </main>
 </body>
 </html>

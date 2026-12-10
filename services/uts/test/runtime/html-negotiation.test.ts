@@ -1,11 +1,14 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
-import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { UTS_SIGNIN_SCRIPT_PATH, UTS_TOKEN_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { handleRequest } from '../../src/http';
 import { prefersHtml } from '../../src/http-negotiation';
 import { handleOAuthRequest } from '../../src/oauth/routes';
-import { handleAppsPage } from '../../src/third-party/consent';
+import { consentStep, handleAppsPage } from '../../src/third-party/consent';
+import { handleSsoRequest } from '../../src/signin/sso/routes';
+import { SIGNIN_STYLE_PATH } from '../../src/signin/style';
+import type { PendingAuthorization } from '../../src/oauth/authorize';
 import {
   fakeGrants,
   oauthDeps,
@@ -46,6 +49,20 @@ describe('prefersHtml', () => {
   it('treats equal HTML and JSON quality as HTML', () => {
     expect(prefersHtml(request({ Accept: 'application/json;q=0.8, text/html;q=0.8' }))).toBe(true);
   });
+
+  it('resolves each side from its most specific range, but HTML needs an explicit range', () => {
+    expect(prefersHtml(request({ Accept: 'application/*;q=1, text/html;q=0.5' }))).toBe(false);
+    expect(prefersHtml(request({ Accept: 'text/*' }))).toBe(false);
+    expect(prefersHtml(request({ Accept: 'text/*;q=1, */*;q=1' }))).toBe(false);
+    expect(prefersHtml(request({ Accept: '*/*;q=1, text/html;q=0.5' }))).toBe(false);
+    expect(prefersHtml(request({ Accept: 'text/html;q=0.5, */*;q=0.1' }))).toBe(true);
+    expect(
+      prefersHtml(request({ Accept: 'text/html;q=0.5, text/*;q=1, application/json;q=0.4' }))
+    ).toBe(true);
+    expect(
+      prefersHtml(request({ Accept: 'application/json;q=0.4, application/*;q=1, text/html;q=0.9' }))
+    ).toBe(true);
+  });
 });
 
 async function authorize(
@@ -76,8 +93,10 @@ describe('/authorize HTML negotiation', () => {
     expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     const html = await response.text();
-    expect(html).toContain('This sign-in request cannot continue.');
+    expect(html).toContain('malformed or names a return address Kilo does not trust');
     expect(html).toContain('Return to Kilo');
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
     if (APP_ORIGIN !== null) expect(html).toContain(`href="${APP_ORIGIN}"`);
   });
 
@@ -85,6 +104,7 @@ describe('/authorize HTML negotiation', () => {
     const response = await authorize(authorizeRequest({}));
     expect(response.status).toBe(400);
     expect(response.headers.get('Content-Type')).toContain('application/json');
+    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
     await expect(response.json()).resolves.toEqual({
       error: 'invalid_request',
       error_description: 'client_id is required once',
@@ -97,7 +117,7 @@ describe('/authorize HTML negotiation', () => {
     );
     expect(html.status).toBe(405);
     expect(html.headers.get('Allow')).toBe('GET, POST');
-    expect(await html.text()).toContain('This sign-in request cannot continue.');
+    expect(await html.text()).toContain('uses a method Kilo does not accept');
 
     const json = await authorize(new Request(`${ISSUER}/authorize`, { method: 'PUT' }));
     expect(json.status).toBe(405);
@@ -150,7 +170,10 @@ describe('/authorize HTML negotiation', () => {
     expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
     const html = await response.text();
     expect(html).toContain('Try again');
-    expect(html).toContain(`href="${ISSUER}/authorize?${clientIdHref}`);
+    expect(html).toContain('Wait 7 second(s), then try again.');
+    expect(html).toContain(`href="/authorize?${clientIdHref}`);
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
   });
 
   it('keeps the third-party 503 JSON for a non-HTML request', async () => {
@@ -160,6 +183,7 @@ describe('/authorize HTML negotiation', () => {
     }));
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('7');
+    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
     await expect(response.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
   });
 
@@ -173,7 +197,9 @@ describe('/authorize HTML negotiation', () => {
     );
     expect(response.status).toBe(429);
     expect(response.headers.get('Retry-After')).toBe('42');
-    expect(await response.text()).toContain('Try again');
+    const html429 = await response.text();
+    expect(html429).toContain('Try again');
+    expect(html429).toContain('Wait 42 second(s), then try again.');
   });
 
   it('answers a refused third-party client in HTML without a redirect', async () => {
@@ -186,7 +212,7 @@ describe('/authorize HTML negotiation', () => {
     );
     expect(response.status).toBe(401);
     expect(response.headers.get('Location')).toBeNull();
-    expect(await response.text()).toContain('This sign-in request cannot continue.');
+    expect(await response.text()).toContain('not recognized by Kilo');
   });
 });
 
@@ -200,6 +226,8 @@ describe('global 404 negotiation', () => {
     expect(response.status).toBe(404);
     expect(response.headers.get('Content-Type')).toContain('text/html');
     expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
     const html = await response.text();
     expect(html).toContain('Page not found');
     expect(html).toContain('Return to Kilo');
@@ -212,6 +240,7 @@ describe('global 404 negotiation', () => {
       createExecutionContext()
     );
     expect(response.status).toBe(404);
+    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
     await expect(response.json()).resolves.toEqual({ error: 'not_found' });
   });
 });
@@ -229,5 +258,136 @@ describe('apps page 405', () => {
     const html = await response.text();
     expect(html).toContain('Use the apps page.');
     expect(html).toContain('<a href="/signin/apps" class="back-link">Back</a>');
+  });
+});
+
+describe('unprovisioned worker', () => {
+  const unprovisioned = { ...env, IDENTITY_STORE: undefined };
+
+  it('serves the sign-in stylesheet and script before any store check', async () => {
+    const style = await handleRequest(
+      new Request(`${ISSUER}${SIGNIN_STYLE_PATH}`),
+      unprovisioned,
+      createExecutionContext()
+    );
+    expect(style.status).toBe(200);
+    expect(style.headers.get('Content-Type')).toContain('text/css');
+
+    const script = await handleRequest(
+      new Request(`${ISSUER}${UTS_SIGNIN_SCRIPT_PATH}`),
+      unprovisioned,
+      createExecutionContext()
+    );
+    expect(script.status).toBe(200);
+    expect(script.headers.get('Content-Type')).toContain('javascript');
+  });
+
+  it('keeps /token JSON for a browser-looking request while unprovisioned', async () => {
+    const response = await handleRequest(
+      new Request(`${ISSUER}${UTS_TOKEN_PATH}`, {
+        method: 'POST',
+        headers: { ...HTML, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'grant_type=authorization_code',
+      }),
+      unprovisioned,
+      createExecutionContext()
+    );
+    expect(response.headers.get('Content-Type')).toContain('application/json');
+    expect(await response.text()).not.toContain('Page not found');
+  });
+});
+
+describe('device routes while the device secret is unavailable', () => {
+  const deps = () => oauthDeps(fakeGrants().access, { device: { status: 'unavailable' } });
+
+  it('answers /device/decision as JSON 503 for the page script', async () => {
+    const response = await handleOAuthRequest(
+      new Request(`${ISSUER}/device/decision`, { method: 'POST' }),
+      '/device/decision',
+      deps()
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Content-Type')).toContain('application/json');
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    await expect(response?.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
+  });
+
+  it('preserves a validated flow code in the /device retry link', async () => {
+    const flow = 'a'.repeat(32);
+    const response = await handleOAuthRequest(
+      new Request(`${ISSUER}/device?flow=${flow}`),
+      '/device',
+      deps()
+    );
+    expect(response?.status).toBe(503);
+    expect(await response?.text()).toContain(`href="/device?flow=${flow}"`);
+
+    const invalid = await handleOAuthRequest(
+      new Request(`${ISSUER}/device?flow=not-a-flow`),
+      '/device',
+      deps()
+    );
+    const invalidHtml = await invalid?.text();
+    expect(invalidHtml).toContain('href="/device" class="back-link"');
+    expect(invalidHtml).not.toContain('flow=not-a-flow');
+  });
+});
+
+describe('consent forgery recovery', () => {
+  it('never links a forged consent POST back to /authorize', async () => {
+    const step = consentStep(
+      { config, thirdParty: unexpectedStore, scopes: testScopes },
+      noSignInMethods
+    );
+    const pending: PendingAuthorization = {
+      client: {
+        kind: 'third_party',
+        clientId: THIRD_PARTY,
+        name: 'App',
+        redirectKind: 'https',
+      },
+      redirectUri: 'https://client.example.com/cb',
+      scopes: ['kilo-chat:messages.read'],
+      audiences: ['kilo-chat'],
+      orgHint: crypto.randomUUID(),
+    };
+    const session = {
+      sessionId: crypto.randomUUID(),
+      accountId: 'oauth/user',
+      authTime: new Date(),
+      amr: ['oauth' as const],
+    };
+    const response = await step(
+      new Request(`${ISSUER}/authorize?client_id=${encodeURIComponent(THIRD_PARTY)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'decision=allow',
+      }),
+      pending,
+      session
+    );
+    expect(response.status).toBe('interaction');
+    if (response.status !== 'interaction') throw new Error('expected a page');
+    const html = await response.response.text();
+    expect(html).toContain('Open this page again.');
+    expect(html).not.toContain('href="/authorize');
+    if (APP_ORIGIN !== null) expect(html).toContain(`href="${APP_ORIGIN}/users/sign_in"`);
+  });
+});
+
+describe('sso callback while settings are unavailable', () => {
+  it('retries the same callback URL', async () => {
+    const methods = {
+      ...noSignInMethods,
+      settings: { ...noSignInMethods.settings, sso: { status: 'unavailable' as const } },
+    };
+    const response = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/callback?code=x&state=y`),
+      '/signin/sso/callback',
+      methods
+    );
+    expect(response?.status).toBe(503);
+    const html = await response?.text();
+    expect(html).toContain('href="/signin/sso/callback?code=x&amp;state=y"');
   });
 });

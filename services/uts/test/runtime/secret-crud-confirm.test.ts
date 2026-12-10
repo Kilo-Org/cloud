@@ -135,8 +135,12 @@ describe('secret-crud confirmation page and start', () => {
     expect(response.status).toBe(400);
     const refusedHtml = await response.text();
     expect(refusedHtml).toContain('Return to the admin secrets page');
+    expect(refusedHtml).toContain('If you are signed out of Kilo, sign in here first');
     expect(refusedHtml).toContain(
       `href="${resourceOriginOf(deps.config.environment, 'kilo-api') ?? ''}/admin/secrets"`
+    );
+    expect(refusedHtml).toContain(
+      `href="${resourceOriginOf(deps.config.environment, 'kilo-api') ?? ''}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets"`
     );
   });
 

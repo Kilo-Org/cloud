@@ -32,14 +32,15 @@ function invalidLink(): NextResponse {
   );
 }
 
-function unavailable(retryHref = '/'): NextResponse {
+function unavailable(): NextResponse {
   return new NextResponse(
     renderUtsHtmlPage({
-      title: 'Sign-in temporarily unavailable',
+      title: 'Sign-in not configured',
       message: 'This sign-in is temporarily unavailable.',
-      tone: 'warning',
-      primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-      secondaryAction: { label: 'Return to Kilo', href: '/' },
+      tone: 'error',
+      detail:
+        'This deployment is not configured to accept sign-ins. Contact the deployment owner, or return to Kilo.',
+      primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
     }),
     { status: 503, headers: utsHtmlSecurityHeaders() }
   );
@@ -63,8 +64,7 @@ function unavailable(retryHref = '/'): NextResponse {
 export async function GET(request: NextRequest): Promise<NextResponse> {
   // An unknown acceptance mode is a configuration fault: 503 before the link is judged, so it can
   // never fold into a 400 invalid link.
-  if (pagesAuthAcceptMode() === null)
-    return unavailable(`${request.nextUrl.pathname}${request.nextUrl.search}`);
+  if (pagesAuthAcceptMode() === null) return unavailable();
   const params = request.nextUrl.searchParams;
   const audience = single(params, 'audience');
   const state = single(params, 'state');

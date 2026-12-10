@@ -20,6 +20,7 @@ import {
   type ConsentView,
   type OrganizationPicker,
   PERSONAL_ORG_VALUE,
+  appSignInHref,
   appsPage,
   confirmAppPage,
   consentPage,
@@ -193,15 +194,17 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         return failed(error);
       }
     };
-    const failed = (error: unknown): HandoffResult => {
-      const url = new URL(request.url);
-      return interaction(
+    const failed = (error: unknown): HandoffResult =>
+      // Never link back to `/authorize`: a GET there can auto-approve an existing consent for
+      // the pending organization. The safe exit is a fresh sign-in on the app.
+      interaction(
         unavailablePage(
           classifyFailure(error, 'consent') === 'retryable',
-          `${url.pathname}${url.search}`
+          null,
+          null,
+          appSignInHref(deps.config.environment)
         )
       );
-    };
 
     const existing = () =>
       deps.thirdParty(store =>
@@ -258,14 +261,26 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return approved(session, pending, consentId);
     }
 
-    const consentRequestUrl = new URL(request.url);
-    const requestPath = `${consentRequestUrl.pathname}${consentRequestUrl.search}`;
     if (!isSameOriginPost(request)) {
-      return interaction(messagePage('Allow an app', 'Open this page again.', 403, requestPath));
+      return interaction(
+        messagePage(
+          'Allow an app',
+          'Open this page again.',
+          403,
+          appSignInHref(deps.config.environment)
+        )
+      );
     }
     const form = await readForm(request);
     if (form.status === 'invalid') {
-      return interaction(messagePage('Allow an app', 'Open this page again.', 400, requestPath));
+      return interaction(
+        messagePage(
+          'Allow an app',
+          'Open this page again.',
+          400,
+          appSignInHref(deps.config.environment)
+        )
+      );
     }
     const confirmation = form.params.one('confirmation');
     if (confirmation.status !== 'present' || confirmation.value !== formBinding) {

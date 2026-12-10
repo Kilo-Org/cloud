@@ -3759,3 +3759,152 @@ describe('configuration', () => {
     });
   });
 });
+
+describe('transient callback and link failures', () => {
+  it('restarts a POST (Apple form_post) callback instead of linking back to itself', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const request = new Request(`${ISSUER}/signin/oauth/apple/callback`, {
+      method: 'POST',
+      headers: {
+        Cookie: `${flowCookie}=${'B'.repeat(43)}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: `code=x&state=${state}`,
+    });
+    const response = await finishFlow(request, methods, 'apple', state, async () => ({
+      status: 'ok' as const,
+      identity: {
+        subject: 'apple-subject',
+        email: null,
+        emailProven: false,
+        workosConnectionId: null,
+        workosOrganizationId: null,
+      },
+    }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    const html = await response.text();
+    expect(html).toContain('/users/sign_in');
+    expect(html).not.toContain('href="/signin/oauth/apple/callback');
+  });
+
+  it('retries a GET callback at itself after a transient store failure', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=x`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok' as const,
+        identity: {
+          subject: 'google-subject',
+          email: null,
+          emailProven: false,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('href="/signin/oauth/google/callback?code=x"');
+  });
+
+  it('re-posts the email link review after a transient read failure', async () => {
+    const token = 'T'.repeat(43);
+    const { methods } = methodsWith({
+      readEmailLink: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/link`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `step=review&token=${token}`,
+      }),
+      '/signin/email/link',
+      methods
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain(
+      '<form method="post" action="/signin/email/link" id="email-link-retry-form">'
+    );
+    expect(html).toContain('<input type="hidden" name="step" value="review">');
+    expect(html).toContain(`<input type="hidden" name="token" value="${token}">`);
+    expect(html).toContain('>Try again</button>');
+    expect(html).toContain('Start sign-in again');
+    expect(html).toContain('/users/sign_in');
+  });
+
+  it('stops plainly after a permanent email link read failure', async () => {
+    const token = 'T'.repeat(43);
+    const { methods } = methodsWith({
+      readEmailLink: async () => {
+        throw storeFailure('permanent');
+      },
+    });
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/link`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `step=review&token=${token}`,
+      }),
+      '/signin/email/link',
+      methods
+    );
+    expect(response?.status).toBe(500);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain(
+      'Sign-in could not complete because of a server error. Start again to continue.'
+    );
+    expect(html).not.toContain(token);
+    expect(html).toContain('/users/sign_in');
+  });
+
+  it('returns an over-long CLI sign-in request to a fresh sign-in', async () => {
+    const orgId = crypto.randomUUID();
+    const pending: PendingAuthorization = {
+      client: {
+        kind: 'first_party',
+        redirectKind: 'loopback',
+        clientClass: 'desktop',
+        clientId: 'kilo-cli',
+        name: 'Kilo CLI',
+      },
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      orgHint: orgId,
+      audiences: ['kilo-api'],
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+    };
+    const signIn = fakeSignIn({ cliOrgPreflight: async () => ({ kind: 'anonymous' as const }) });
+    const { methods } = methodsWith({});
+    const handoff = signInHandoff({ ...signIn.deps, methods }, null);
+    const result = await handoff(
+      new Request(`${ISSUER}/authorize?state=${'x'.repeat(5000)}`),
+      pending
+    );
+    expect(result.status).toBe('interaction');
+    if (result.status !== 'interaction') throw new Error('expected a page');
+    expect(result.response.status).toBe(400);
+    const html = await result.response.text();
+    expect(html).toContain('Sign-in request too long');
+    expect(html).toContain('/users/sign_in');
+  });
+});

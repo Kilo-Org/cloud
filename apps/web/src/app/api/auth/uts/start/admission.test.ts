@@ -60,6 +60,19 @@ describe('start route sign-in mode', () => {
     expect(html).toContain('Continue to Kilo');
   });
 
+  it('links a refused noncanonical host back to the canonical app origin', async () => {
+    const response = await GET(
+      new NextRequest(`${APP}/api/auth/uts/start`, {
+        headers: { host: 'evil.example', 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).toContain('Start the sign-in from the app.');
+    expect(html).toContain(`href="${APP}/users/sign_in"`);
+    expect(html).toContain(`href="${APP}/"`);
+  });
+
   it.each([
     ['a repeated mode', 'callbackPath=%2Fprofile&mode=signup&mode=signup'],
     ['an unknown mode', 'callbackPath=%2Fprofile&mode=other'],

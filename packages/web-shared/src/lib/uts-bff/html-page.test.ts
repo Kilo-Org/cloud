@@ -1,12 +1,94 @@
 import { describe, expect, test } from '@jest/globals';
 import { browserSessionResponse } from './browser-session';
-import { escapeHtml, renderUtsHtmlPage, utsHtmlContentSecurityPolicy } from './html-page';
+import {
+  assertSafeHtmlUrl,
+  escapeHtml,
+  renderUtsHandoffPage,
+  renderUtsHtmlPage,
+  utsHandoffContentSecurityPolicy,
+  utsHtmlContentSecurityPolicy,
+} from './html-page';
 
 describe('escapeHtml', () => {
   test('escapes markup-significant characters', () => {
     expect(escapeHtml(`<script>"x" & 'y'</script>`)).toBe(
       '&lt;script&gt;&quot;x&quot; &amp; &#39;y&#39;&lt;/script&gt;'
     );
+  });
+});
+
+describe('assertSafeHtmlUrl', () => {
+  test.each([
+    '/users/sign_in',
+    '/api/auth/uts/callback?code=x&state=y',
+    'https://issuer.example.test/authorize?x=1',
+    'http://localhost:3000/profile',
+  ])('allows %s', url => {
+    expect(assertSafeHtmlUrl(url)).toBe(url);
+  });
+
+  test.each([
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    '//evil.example/path',
+    '/\\evil.example',
+    'users/sign_in',
+    '/ok\u0001path',
+    'https://issuer.example.test/\u007f',
+    'vbscript:msgbox',
+  ])('rejects %s', url => {
+    expect(() => assertSafeHtmlUrl(url)).toThrow();
+  });
+
+  test('renderUtsHtmlPage rejects an unsafe href and action', () => {
+    expect(() =>
+      renderUtsHtmlPage({
+        title: 'T',
+        message: 'M',
+        primaryAction: { kind: 'link', label: 'Go', href: 'javascript:alert(1)' },
+      })
+    ).toThrow();
+    expect(() =>
+      renderUtsHtmlPage({
+        title: 'T',
+        message: 'M',
+        primaryAction: { kind: 'post', label: 'Go', action: '//evil.example/x' },
+      })
+    ).toThrow();
+  });
+});
+
+describe('renderUtsHandoffPage', () => {
+  test('renders meta refresh and Continue fallback with the strict handoff CSP', async () => {
+    const html = renderUtsHandoffPage({
+      title: 'Continue to Kilo',
+      destination: 'https://issuer.example.test/authorize?a=1&b=2',
+    });
+    expect(html).toContain(
+      '<meta http-equiv="refresh" content="0;url=https://issuer.example.test/authorize?a=1&amp;b=2">'
+    );
+    expect(html).toContain(
+      '<a class="button" href="https://issuer.example.test/authorize?a=1&amp;b=2">Continue</a>'
+    );
+    expect(html).toContain('class="card"');
+    expect(utsHandoffContentSecurityPolicy()).toBe(
+      `default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'`
+    );
+    const response = browserSessionResponse({
+      status: 200,
+      setCookies: ['a=1'],
+      handoff: { title: 'Continue to Kilo', destination: '/profile' },
+    });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('content-security-policy')).toBe(utsHandoffContentSecurityPolicy());
+    expect(response.headers.getSetCookie()).toEqual(['a=1']);
+    expect(await response.text()).toContain('content="0;url=/profile"');
+    expect(() =>
+      renderUtsHandoffPage({ title: 'T', destination: 'javascript:alert(1)' })
+    ).toThrow();
   });
 });
 

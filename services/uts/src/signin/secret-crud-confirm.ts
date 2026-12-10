@@ -122,10 +122,12 @@ function webReturnUrl(
 function invalidLinkPage(deps: SignInDeps): Response {
   const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
   const href = origin === null ? '/admin/secrets' : `${origin}/admin/secrets`;
+  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
+  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
   return page(
     'Confirm secret change',
     'message',
-    `<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p><p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p>`,
+    `<p>This confirmation link is invalid or has expired. Start the approval again from the admin page.</p><p><a class="button" href="${escapeHtml(href)}">Return to the admin secrets page</a></p><p><a href="${escapeHtml(signInHref)}">If you are signed out of Kilo, sign in here first</a></p>`,
     400
   );
 }

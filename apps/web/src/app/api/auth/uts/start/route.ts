@@ -72,7 +72,7 @@ function continuePage(setup: BrowserSessionSetup, params: URLSearchParams): Resp
       title: 'Sign in to Kilo.',
       message: 'Finish signing in from this page.',
       primaryAction: { kind: 'post', label: 'Continue to Kilo', action: formAction },
-      formActionOrigins: [setup.appOrigin, new URL(setup.issuer).origin],
+      formActionOrigins: [setup.appOrigin],
       referrerPolicy: 'same-origin',
     },
   });
@@ -85,14 +85,17 @@ function startFromAppRefused(appOrigin: string): Response {
       title: 'Sign in from Kilo',
       message: 'Start the sign-in from the app.',
       tone: 'error',
-      primaryAction: { kind: 'link', label: 'Go to sign-in', href: '/users/sign_in' },
-      secondaryAction: { label: 'Return to Kilo', href: '/' },
+      primaryAction: { kind: 'link', label: 'Go to sign-in', href: `${appOrigin}/users/sign_in` },
+      secondaryAction: { label: 'Return to Kilo', href: `${appOrigin}/` },
       appOrigin,
     },
   });
 }
 
-async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
+async function setupUnavailable(
+  reauth: readonly string[],
+  accountPageHref = '/profile'
+): Promise<Response> {
   return reauth.length === 0
     ? browserSessionResponse({
         status: 404,
@@ -109,10 +112,14 @@ async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
           title: 'Sign-in is unavailable',
           message: 'A new sign-in is unavailable. Your current session has not ended.',
           tone: 'warning',
-          primaryAction: { kind: 'link', label: 'Reload account page', href: '/profile' },
+          primaryAction: { kind: 'link', label: 'Reload account page', href: accountPageHref },
           secondaryAction: { label: 'Return to Kilo', href: '/' },
         },
       });
+}
+
+function accountPageHrefFor(params: URLSearchParams): string {
+  return safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/profile';
 }
 
 /**
@@ -127,7 +134,8 @@ async function setupUnavailable(reauth: readonly string[]): Promise<Response> {
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
   const setup = browserSessionSetup();
-  if (setup === null) return setupUnavailable(reauth);
+  if (setup === null)
+    return setupUnavailable(reauth, accountPageHrefFor(request.nextUrl.searchParams));
   if (!isAppOriginRequest(setup, request, new URL(request.url))) {
     return startFromAppRefused(setup.appOrigin);
   }
@@ -146,7 +154,8 @@ export async function GET(request: NextRequest): Promise<Response> {
 export async function POST(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
   const setup = browserSessionSetup();
-  if (setup === null) return setupUnavailable(reauth);
+  if (setup === null)
+    return setupUnavailable(reauth, accountPageHrefFor(request.nextUrl.searchParams));
   if (!isAppOriginSubmission(setup, request)) {
     return startFromAppRefused(setup.appOrigin);
   }
@@ -166,11 +175,34 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   // session answers exactly as the app itself would. Without any session cookie the answer is
   // signed out, and the app's auth must not log a failure for every anonymous start.
   let endedSession = false;
+  const isPost = request.method === 'POST';
+  const retryHref = `${START_PATH}${request.nextUrl.search}`;
+  const accountPageHref = accountPageHrefFor(params);
+  const tryAgainAction = isPost
+    ? {
+        kind: 'post' as const,
+        label: 'Try again',
+        action: `${setup.appOrigin}${START_PATH}${request.nextUrl.search}`,
+      }
+    : { kind: 'link' as const, label: 'Try again', href: retryHref };
+  const tryAgainForm = isPost
+    ? { referrerPolicy: 'same-origin' as const, formActionOrigins: [setup.appOrigin] }
+    : {};
+  // A POST that succeeds ends as a 200 handoff page, never a 303: the posting page's
+  // `form-action` CSP governs a POST's whole redirect chain, so the chain is broken here and
+  // the browser follows the destination as a fresh GET from the handoff page.
+  const succeed = (destination: string, setCookies: readonly string[]) =>
+    isPost
+      ? browserSessionResponse({
+          status: 200,
+          setCookies,
+          handoff: { title: 'Continue to Kilo', destination, appOrigin: setup.appOrigin },
+        })
+      : browserSessionResponse({ status: 303, location: destination, setCookies });
   const liveRedirect = () => {
     const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
-    return browserSessionResponse({ status: 303, location: `${setup.appOrigin}${returnTo}` });
+    return succeed(`${setup.appOrigin}${returnTo}`, []);
   };
-  const retryHref = `${request.nextUrl.pathname}${request.nextUrl.search}`;
   if (
     reauth.length === 0 &&
     (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader))
@@ -186,7 +218,8 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           title: 'Sign-in could not be checked',
           message: 'Could not check your sign-in. Reload this page to try again.',
           tone: 'warning',
-          primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+          primaryAction: tryAgainAction,
+          ...tryAgainForm,
           secondaryAction: { label: 'Return to Kilo', href: '/' },
           appOrigin: setup.appOrigin,
         },
@@ -204,7 +237,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           title: 'Sign-in could not be checked',
           message: 'Could not check your sign-in. Your current session has not ended.',
           tone: 'warning',
-          primaryAction: { kind: 'link', label: 'Reload account page', href: '/profile' },
+          primaryAction: { kind: 'link', label: 'Reload account page', href: accountPageHref },
           secondaryAction: { label: 'Return to Kilo', href: '/' },
           appOrigin: setup.appOrigin,
         },
@@ -230,7 +263,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           title: 'Your sign-in has changed',
           message: 'Your sign-in has changed. Reload the account page.',
           tone: 'error',
-          primaryAction: { kind: 'link', label: 'Reload account page', href: '/profile' },
+          primaryAction: { kind: 'link', label: 'Reload account page', href: accountPageHref },
           secondaryAction: { label: 'Return to Kilo', href: '/' },
           appOrigin: setup.appOrigin,
         },
@@ -240,11 +273,10 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       selected.kind === 'recoverable' ||
       (selected.kind === 'ended' && isBrowserStartRecovery(selected.authority));
     if (selected.kind === 'unbound') {
-      return browserSessionResponse({
-        status: 303,
-        location: `${setup.appOrigin}${request.nextUrl.pathname}${request.nextUrl.search}`,
-        setCookies: [...expiryCookies, await createBrowserBinding(secure)],
-      });
+      return succeed(`${setup.appOrigin}${START_PATH}${request.nextUrl.search}`, [
+        ...expiryCookies,
+        await createBrowserBinding(secure),
+      ]);
     }
     const authority = selected.kind === 'unavailable' ? undefined : selected.authority;
     const missingCredential = selected.kind === 'missing_credential';
@@ -272,7 +304,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
             title: 'Sign-in is unavailable',
             message: 'A new sign-in is unavailable. Your current session has not ended.',
             tone: 'warning',
-            primaryAction: { kind: 'link', label: 'Reload account page', href: '/profile' },
+            primaryAction: { kind: 'link', label: 'Reload account page', href: accountPageHref },
             secondaryAction: { label: 'Return to Kilo', href: '/' },
             appOrigin: setup.appOrigin,
           },
@@ -289,7 +321,8 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
                 title: 'Sign-in could not start',
                 message: 'This browser could not start sign-in yet.',
                 tone: 'warning',
-                primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+                primaryAction: tryAgainAction,
+                ...tryAgainForm,
                 secondaryAction: { label: 'Return to Kilo', href: '/' },
                 appOrigin: setup.appOrigin,
               },
@@ -313,24 +346,20 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   } catch {
     // A callback must not exchange a code without a saved original generation.
   }
-  return browserSessionResponse(
-    started === undefined
-      ? {
-          status: 503,
-          setCookies: expiryCookies,
-          html: {
-            title: 'Sign-in could not start',
-            message: 'This browser could not start sign-in yet.',
-            tone: 'warning' as const,
-            primaryAction: { kind: 'link' as const, label: 'Try again', href: retryHref },
-            secondaryAction: { label: 'Return to Kilo', href: '/' },
-            appOrigin: setup.appOrigin,
-          },
-        }
-      : {
-          status: 303,
-          location: started.location,
-          setCookies: [started.setCookie, ...expiryCookies],
-        }
-  );
+  if (started === undefined) {
+    return browserSessionResponse({
+      status: 503,
+      setCookies: expiryCookies,
+      html: {
+        title: 'Sign-in could not start',
+        message: 'This browser could not start sign-in yet.',
+        tone: 'warning',
+        primaryAction: tryAgainAction,
+        ...tryAgainForm,
+        secondaryAction: { label: 'Return to Kilo', href: '/' },
+        appOrigin: setup.appOrigin,
+      },
+    });
+  }
+  return succeed(started.location, [started.setCookie, ...expiryCookies]);
 }

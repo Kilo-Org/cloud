@@ -10,6 +10,18 @@ import {
   getContentSecurityPolicyMode,
 } from '@/lib/security-headers';
 
+/**
+ * The self-contained UTS HTML documents (`browserSessionResponse`/`renderUtsHtmlPage` in
+ * `@kilocode/web-shared/lib/uts-bff/browser-session`): each route owns its exact strict CSP on
+ * the wire, so the proxy's generic CSP must not be layered over it (not even in enforce mode).
+ */
+const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
+  '/api/auth/uts/start': true,
+  '/api/auth/uts/callback': true,
+  '/api/auth/uts/sso/initiate': true,
+  '/pages-auth': true,
+};
+
 function baseProxy(request: NextRequestWithAuth) {
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-pathname', request.nextUrl.pathname);
@@ -30,7 +42,9 @@ function baseProxy(request: NextRequestWithAuth) {
     response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
   }
 
-  const cspHeaderName = getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
+  const cspHeaderName = UTS_SELF_CONTAINED_HTML_PATHS[request.nextUrl.pathname]
+    ? null
+    : getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
   if (cspHeaderName) {
     response.headers.set(
       cspHeaderName,

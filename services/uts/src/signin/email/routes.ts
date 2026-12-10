@@ -482,12 +482,24 @@ export async function handleEmailRequest(
     try {
       read = await methods.store(store => store.readEmailLink(linkHash));
     } catch (error) {
-      return unavailablePage(
-        classifyFailure(error, 'email_link_page') === 'retryable',
-        null,
-        null,
-        appSignInHref(environment)
-      );
+      if (classifyFailure(error, 'email_link_page') === 'retryable') {
+        // The token is unconsumed at review, so the same POST can retry it; a GET link cannot.
+        const response = page(
+          'Sign in to Kilo',
+          'message',
+          `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>
+<form method="post" action="${UTS_EMAIL_LINK_PATH}" id="email-link-retry-form">
+<input type="hidden" name="step" value="review">
+<input type="hidden" name="token" value="${escapeHtml(token)}">
+<button type="submit">Try again</button>
+</form>
+<p><a href="${escapeHtml(appSignInHref(environment))}" class="back-link">Start sign-in again</a></p>`,
+          503
+        );
+        response.headers.set('Retry-After', '2');
+        return response;
+      }
+      return unavailablePage(false, null, null, appSignInHref(environment));
     }
     if (read === null) return refusalPage('invalid_link', null, null, appSignInHref(environment));
     const sameBrowser = binder !== null && sameBytes(await sha256(binder), read.binderHash);

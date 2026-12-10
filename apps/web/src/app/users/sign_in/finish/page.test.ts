@@ -14,8 +14,9 @@ const confirmed = { outcome: 'browser_session_signed_in', location, offerChatGpt
 
 async function mount(
   response: Response,
-  check: (container: HTMLElement, assign: jest.Mock) => void,
-  holdResponse = false
+  check: (container: HTMLElement, assign: jest.Mock) => void | Promise<void>,
+  holdResponse = false,
+  retryResponse?: Response
 ) {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
@@ -40,11 +41,14 @@ async function mount(
   const originals = [...Object.keys(globals), 'location'].map(
     name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
   );
-  const fetch = jest
-    .spyOn(globalThis, 'fetch')
-    .mockImplementationOnce(
-      holdResponse ? () => new Promise<Response>(() => undefined) : async () => response
-    );
+  const fetch = jest.spyOn(globalThis, 'fetch');
+  if (holdResponse) {
+    fetch.mockImplementationOnce(() => new Promise<Response>(() => undefined));
+  } else if (retryResponse !== undefined) {
+    fetch.mockResolvedValueOnce(response).mockResolvedValueOnce(retryResponse);
+  } else {
+    fetch.mockImplementationOnce(async () => response);
+  }
   let root: Root | undefined;
   try {
     document.oninput = null;
@@ -73,7 +77,7 @@ async function mount(
       '/api/auth/uts/legacy-complete?attempt=fixture',
       expect.objectContaining({ method: 'POST', mode: 'same-origin' })
     );
-    check(container, assign);
+    await check(container, assign);
   } finally {
     if (root) await React.act(async () => root?.unmount());
     for (const [name, descriptor] of originals) {
@@ -137,17 +141,32 @@ test('a pending check shows Checking this browser with a disabled button', async
   );
 });
 
-test('an unavailable result shows Retry-After guidance and a safe Try again', async () => {
+test('an unavailable result shows Retry-After guidance, and Try again retries exactly once', async () => {
   await mount(
     Response.json({ error: 'unavailable' }, { status: 503, headers: { 'Retry-After': '7' } }),
-    container => {
+    async (container, assign) => {
       expect(container.textContent).toContain('Sign-in could not be confirmed.');
       expect(container.textContent).toContain('Wait 7 seconds, then try again.');
-      expect(container.querySelector('button')?.textContent).toBe('Try again');
       expect(container.querySelector('a[href="/users/sign_in"]')?.textContent).toContain(
         'Back to sign-in'
       );
-    }
+      const tryAgain = container.querySelector('button');
+      if (!tryAgain || tryAgain.textContent !== 'Try again')
+        throw new Error('Expected the Try again button');
+      // A rapid double-click issues one retry POST, which succeeds and navigates.
+      await React.act(async () => {
+        tryAgain.click();
+        tryAgain.click();
+      });
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+      expect(assign).toHaveBeenCalledWith(new URL(`${origin}${location}`));
+    },
+    false,
+    Response.json({
+      outcome: 'browser_session_signed_in',
+      location,
+      offerChatGptConnection: false,
+    })
   );
 });
 

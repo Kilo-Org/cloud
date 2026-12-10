@@ -519,12 +519,21 @@ export async function handleOAuthRequest(
     }
     case UTS_DEVICE_VERIFICATION_PATH: {
       const device = servedDevice(secret.device);
-      if (device === 'unavailable') return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+      if (device === 'unavailable') {
+        // Preserve a validated tab flow code: the retry must hand the typed code back to the
+        // device page (src/signin/device/continuation.ts owns the same format).
+        const flow = new URL(request.url).searchParams.get('flow');
+        const retryPath =
+          flow !== null && /^[0-9a-f]{32}$/.test(flow)
+            ? `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`
+            : UTS_DEVICE_VERIFICATION_PATH;
+        return unavailablePage(true, retryPath);
+      }
       return device === null ? null : await handleDevicePage(request, device.pages);
     }
     case UTS_DEVICE_DECISION_PATH: {
       const device = servedDevice(secret.device);
-      if (device === 'unavailable') return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+      if (device === 'unavailable') return temporarilyUnavailable();
       return device === null ? null : await handleDeviceDecision(request, device.pages);
     }
     case UTS_DEVICE_SIGN_OUT_PATH:

@@ -1,7 +1,6 @@
-import { NextRequest } from 'next/server';
-import { config } from '@/proxy';
+import { NextRequest, type NextFetchEvent } from 'next/server';
+import { config, proxy } from '@/proxy';
 import { PROXY_MATCHER, proxyMatcherMatches } from './proxy-matcher';
-
 type EnvKey = 'VERCEL' | 'ADMIN_ALLOWED_NETWORKS';
 const ENV_KEYS: EnvKey[] = ['VERCEL', 'ADMIN_ALLOWED_NETWORKS'];
 const env = process.env as Record<string, string | undefined>;
@@ -44,4 +43,44 @@ describe('proxy matcher', () => {
     expect(config.matcher).toEqual([...PROXY_MATCHER]);
     expect(config.matcher).toContain('/api/:path*');
   });
+});
+
+describe('proxy CSP on self-contained UTS HTML routes', () => {
+  const event = {} as NextFetchEvent;
+  const priorCspMode = process.env.CSP_MODE;
+
+  beforeEach(() => {
+    process.env.CSP_MODE = 'enforce';
+  });
+
+  afterEach(() => {
+    if (priorCspMode === undefined) delete process.env.CSP_MODE;
+    else process.env.CSP_MODE = priorCspMode;
+  });
+
+  async function run(pathname: string) {
+    const request = Object.assign(new NextRequest(`http://localhost:3000${pathname}`), {
+      nextauth: { token: null },
+    });
+    return proxy(request, event);
+  }
+
+  test.each([
+    '/api/auth/uts/start',
+    '/api/auth/uts/callback',
+    '/api/auth/uts/sso/initiate',
+    '/pages-auth',
+  ])('skips the generic CSP on %s', async pathname => {
+    const response = await run(pathname);
+    expect(response?.headers.get('content-security-policy')).toBeNull();
+    expect(response?.headers.get('content-security-policy-report-only')).toBeNull();
+  });
+
+  test.each(['/api/auth/uts/session', '/api/trpc/foo', '/profile', '/users/sign_in'])(
+    'keeps the generic CSP on %s',
+    async pathname => {
+      const response = await run(pathname);
+      expect(response?.headers.get('content-security-policy')).toContain("default-src 'self'");
+    }
+  );
 });

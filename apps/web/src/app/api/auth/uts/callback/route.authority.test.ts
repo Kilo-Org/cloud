@@ -447,3 +447,21 @@ test('a reauth callback uses only the reauth subject and the existing issue clai
   expect(lastReservation).toMatchObject({ kind: 'ready', reauthSubject: launchedSubject });
   expect(readBrowserContinuation).not.toHaveBeenCalled();
 });
+
+test('a reauth refusal that did not confirm the signed-in account returns to its settings page', async () => {
+  jest.mocked(completeBrowserSignIn).mockImplementationOnce(async () => ({
+    kind: 'failed',
+    reason: 'account_refused',
+    code: 'reauth_not_confirmed',
+    returnPath: '/organizations/org-123',
+    setCookies: [],
+  }));
+  const response = await callback();
+  expect(response.status).toBe(403);
+  const html = await response.text();
+  expect(html).toContain('Verify your current account');
+  expect(html).toContain('verify the currently signed-in account');
+  expect(html).toContain('href="/organizations/org-123"');
+  expect(html).toContain('Return to account page');
+  expect(html).not.toContain('Use another account');
+});

@@ -1240,16 +1240,21 @@ export function unavailablePage(
   fallbackHref: string | null = null,
   fallbackLabel = 'Return to Kilo'
 ): Response {
+  // A retryable failure retries where the step started; a permanent one must never loop back to
+  // the failing URL, so it prefers the safe exit and only then the step's own page.
+  const target = retryable ? (back ?? fallbackHref) : (fallbackHref ?? back);
+  const fromBack = back !== null && target === back && (retryable || fallbackHref === null);
   const link =
-    back !== null
-      ? `\n<p><a href="${escapeHtml(back)}" class="back-link">Back</a></p>`
-      : fallbackHref === null
-        ? ''
-        : `\n<p><a href="${escapeHtml(fallbackHref)}" class="back-link">${escapeHtml(fallbackLabel)}</a></p>`;
+    target === null
+      ? ''
+      : `\n<p><a href="${escapeHtml(target)}" class="back-link">${escapeHtml(fromBack ? 'Back' : fallbackLabel)}</a></p>`;
+  const copy = retryable
+    ? 'Sign-in is not available right now. Try again in a moment.'
+    : 'Sign-in could not complete because of a server error. Start again to continue.';
   const response = page(
     'Kilo sign-in',
     'unavailable',
-    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
+    `<p class="notice notice-error" role="alert">${escapeHtml(copy)}</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
     retryable ? 503 : 500
   );
   if (retryable) response.headers.set('Retry-After', '2');

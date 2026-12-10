@@ -169,13 +169,12 @@ const nextConfig = {
         ],
       },
       {
-        // Apply to all routes
+        // Apply to all routes. X-Frame-Options and Referrer-Policy live in the sibling rule
+        // below: the four self-contained UTS HTML documents own their exact DENY/no-referrer
+        // (or same-origin Continue) values, which Next's `sendResponse` would otherwise
+        // overwrite with these generic ones.
         source: '/(.*)',
         headers: [
-          {
-            key: 'X-Frame-Options',
-            value: 'SAMEORIGIN',
-          },
           {
             key: 'X-Content-Type-Options',
             value: 'nosniff',
@@ -193,10 +192,6 @@ const nextConfig = {
             value: '0',
           },
           {
-            key: 'Referrer-Policy',
-            value: 'strict-origin-when-cross-origin',
-          },
-          {
             key: 'Permissions-Policy',
             value: 'geolocation=(self), camera=(), microphone=()',
           },
@@ -207,6 +202,19 @@ const nextConfig = {
           {
             key: 'Cross-Origin-Embedder-Policy-Report-Only',
             value: 'require-corp',
+          },
+        ],
+      },
+      {
+        source: '/((?!api/auth/uts/(?:start|callback|sso/initiate)$|pages-auth$).*)',
+        headers: [
+          {
+            key: 'X-Frame-Options',
+            value: 'SAMEORIGIN',
+          },
+          {
+            key: 'Referrer-Policy',
+            value: 'strict-origin-when-cross-origin',
           },
         ],
       },

@@ -175,6 +175,27 @@ export type AuthorizeDeps = {
   attestation: AttestationService;
 };
 
+/** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
+function withVary(response: Response): Response {
+  response.headers.set('Vary', 'Accept, Sec-Fetch-Mode');
+  return response;
+}
+
+const DIRECT_ERROR_COPY: Partial<Record<OAuthErrorCode, string>> = {
+  invalid_request:
+    'This sign-in request is malformed or names a return address Kilo does not trust, so it cannot continue. Return to Kilo and start sign-in again from the app.',
+  invalid_client:
+    'This app is not recognized by Kilo. Return to Kilo, and contact the app developer if you expected it to work.',
+  unauthorized_client:
+    'This app cannot sign in with a browser in this environment. Return to Kilo, and contact the app developer if you expected it to work.',
+  invalid_scope:
+    'This app asked for permissions Kilo cannot grant. Return to Kilo and start sign-in again, or contact the app developer.',
+  unsupported_response_type:
+    'This app asked for a sign-in response Kilo does not grant. Return to Kilo and start sign-in again from the app.',
+  invalid_target:
+    'This app asked to sign in to a service Kilo cannot grant. Return to Kilo and start sign-in again from the app.',
+};
+
 /** An error before the redirect URI is trusted: shown, never redirected. */
 function directError(
   request: Request,
@@ -184,7 +205,12 @@ function directError(
   status = 400,
   headers: Record<string, string> = {}
 ): Response {
-  if (!prefersHtml(request)) return oauthError(error, status, description, headers);
+  if (!prefersHtml(request)) return withVary(oauthError(error, status, description, headers));
+  const explanation =
+    status === 405
+      ? 'This sign-in request uses a method Kilo does not accept. Open it from the app that started sign-in, or return to Kilo and start again.'
+      : (DIRECT_ERROR_COPY[error] ??
+        'This sign-in request cannot continue. Return to Kilo and start sign-in again from the app.');
   const home =
     appOrigin === null
       ? ''
@@ -192,11 +218,12 @@ function directError(
   const response = page(
     'Sign-in request',
     'message',
-    `<p>This sign-in request cannot continue.</p>${home}`,
+    `<p>${escapeHtml(explanation)}</p>${home}`,
     status
   );
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
-  return response;
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
 }
 
 /** A retryable pre-trust failure for a browser navigation: same status and `Retry-After`, a retry. */
@@ -206,14 +233,20 @@ function retryPage(
   retryAfterSeconds: number,
   message: string
 ): Response {
+  const retryHref = `${UTS_AUTHORIZE_PATH}${new URL(request.url).search}`;
+  const wait =
+    retryAfterSeconds >= 60
+      ? `Wait ${Math.floor(retryAfterSeconds / 60)} minute(s)${retryAfterSeconds % 60 === 0 ? '' : ` and ${retryAfterSeconds % 60} second(s)`}, then try again.`
+      : `Wait ${retryAfterSeconds} second(s), then try again.`;
   const response = page(
     'Sign-in unavailable',
     'message',
-    `<p>${escapeHtml(message)}</p>\n<p><a class="button" href="${escapeHtml(request.url)}">Try again</a></p>`,
+    `<p>${escapeHtml(message)} ${escapeHtml(wait)}</p>\n<p><a class="button" href="${escapeHtml(retryHref)}">Try again</a></p>`,
     status
   );
   response.headers.set('Retry-After', String(retryAfterSeconds));
-  return response;
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
 }
 
 function redirect(location: URL): Response {
@@ -296,25 +329,17 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     const resolved = await deps.clients(identity.clientId, requestNetwork(request).clientIp);
     if (resolved.kind === 'unavailable') {
       return prefersHtml(request)
-        ? retryPage(
-            request,
-            503,
-            resolved.retryAfterSeconds,
-            'Sign-in is not available right now. Wait a moment and try again.'
-          )
-        : temporarilyUnavailable(resolved.retryAfterSeconds);
+        ? retryPage(request, 503, resolved.retryAfterSeconds, 'Sign-in is not available right now.')
+        : withVary(temporarilyUnavailable(resolved.retryAfterSeconds));
     }
     if (resolved.kind === 'rate_limited') {
       return prefersHtml(request)
-        ? retryPage(
-            request,
-            429,
-            resolved.retryAfterSeconds,
-            'Too many requests. Wait a moment and try again.'
-          )
-        : oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
-            'Retry-After': String(resolved.retryAfterSeconds),
-          });
+        ? retryPage(request, 429, resolved.retryAfterSeconds, 'Too many requests.')
+        : withVary(
+            oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
+              'Retry-After': String(resolved.retryAfterSeconds),
+            })
+          );
     }
     if (resolved.kind === 'refused')
       return directError(
@@ -360,13 +385,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready')
       return prefersHtml(request)
-        ? retryPage(
-            request,
-            503,
-            60,
-            'Sign-in is not available right now. Wait a moment and try again.'
-          )
-        : webClientUnavailable();
+        ? retryPage(request, 503, 60, 'Sign-in is not available right now.')
+        : withVary(webClientUnavailable());
     webKeys = keySet.keys;
     client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };
   } else {

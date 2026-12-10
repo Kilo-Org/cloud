@@ -166,8 +166,17 @@ export async function handleSsoRequest(
   if (request.method !== 'GET') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
   }
-  if (sso.status === 'unavailable')
-    return unavailablePage(true, null, null, appSignInHref(methods.config.environment));
+  if (sso.status === 'unavailable') {
+    // A transient settings outage leaves the provider code unspent, so this same GET callback
+    // can retry; a fresh sign-in remains the escape if the retry fails permanently.
+    const callback = new URL(request.url);
+    return unavailablePage(
+      true,
+      `${UTS_SSO_CALLBACK_PATH}${callback.search}`,
+      null,
+      appSignInHref(methods.config.environment)
+    );
+  }
   if (sso.status === 'misconfigured') {
     logMisconfigured('workos', sso.missing);
     return messagePage(

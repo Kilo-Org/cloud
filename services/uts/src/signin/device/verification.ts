@@ -500,7 +500,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
         );
         if (client instanceof Response) {
           return client.status === 503 || client.status === 429
-            ? unavailablePage(true)
+            ? unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH)
             : deviceCodeEntryPage(UNKNOWN_CODE, null);
         }
         const lines = consentLines(read.scopes, deps.scopes);
@@ -609,11 +609,15 @@ export async function handleDeviceSignOut(
       if (binding?.status === 'present' && binding.value === (await approvalSession(cookie))) {
         const hash = await sha256(cookie);
         const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
-        if ((await publish(entries)) === 'unpublished') return unavailablePage(true);
+        if ((await publish(entries)) === 'unpublished')
+          return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
         headers.set('Set-Cookie', endSessionCookie());
       }
     } catch (error) {
-      return unavailablePage(classifyFailure(error, 'device_sign_out') === 'retryable');
+      return unavailablePage(
+        classifyFailure(error, 'device_sign_out') === 'retryable',
+        UTS_DEVICE_VERIFICATION_PATH
+      );
     }
   }
   return new Response(null, { status: 303, headers });

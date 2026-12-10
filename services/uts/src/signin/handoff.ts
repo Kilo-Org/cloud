@@ -175,7 +175,7 @@ async function idpResponse(
  * The answer to a request whose return target the issuer must not round-trip: the page never
  * echoes it, so the user returns to the app and starts again.
  */
-function tooLongSignInRequest(nextHref: string | null = null): {
+function tooLongSignInRequest(nextHref: string): {
   status: 'interaction';
   response: Response;
 } {
@@ -458,7 +458,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       target.searchParams.delete('provider');
       const requested = `${target.pathname}${target.search}`;
       const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) return tooLongSignInRequest();
+      if (returnTo !== requested)
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       const start = `${utsProviderStartPath(hint.provider)}?return_to=${encodeURIComponent(returnTo)}`;
       return {
         status: 'interaction',
@@ -486,7 +487,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         // A provider, SSO or email sign-in returns to this authorization request.
         const requested = `${url.pathname}${url.search}`;
         const returnTo = returnPathOf(requested);
-        if (returnTo !== requested) return tooLongSignInRequest();
+        if (returnTo !== requested)
+          return tooLongSignInRequest(appSignInHref(deps.config.environment));
         const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
         if (response !== null) return { status: 'interaction', response };
       }
@@ -499,10 +501,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       url.searchParams.delete('domain');
       const requested = `${url.pathname}${url.search}`;
       const returnTo = returnPathOf(requested);
-      if (returnTo !== requested) return tooLongSignInRequest();
+      if (returnTo !== requested)
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       const hintedReturnTo = hintedRequested === null ? undefined : returnPathOf(hintedRequested);
       if (hintedRequested !== null && hintedReturnTo !== hintedRequested) {
-        return tooLongSignInRequest();
+        return tooLongSignInRequest(appSignInHref(deps.config.environment));
       }
       const choices = signInChoices(
         deps.methods,

@@ -62,7 +62,10 @@ function startUnavailable(
       message: 'Could not start the sign-in. Reload this page to try again.',
       tone: 'warning',
       primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-      secondaryAction: { label: 'Sign in with SSO', href: '/users/sign_in?sso=true' },
+      secondaryAction: {
+        label: 'Sign in with SSO',
+        href: appOrigin ? `${appOrigin}/users/sign_in?sso=true` : '/users/sign_in?sso=true',
+      },
       appOrigin: appOrigin ?? null,
     },
   });
@@ -70,7 +73,7 @@ function startUnavailable(
 
 export async function GET(request: NextRequest): Promise<Response> {
   const setup = browserSessionSetup();
-  const retryHref = `${request.nextUrl.pathname}${request.nextUrl.search}`;
+  const retryHref = `/api/auth/uts/sso/initiate${request.nextUrl.search}`;
   // No UTS browser sign-in in this deployment (off, or an emergency rollback): the app's
   // Enterprise SSO page signs the employee in, on the canonical app origin (never the Host).
   if (setup === null) return signInPage(null);
@@ -81,8 +84,12 @@ export async function GET(request: NextRequest): Promise<Response> {
         title: 'Sign in from Kilo',
         message: 'Start the sign-in from the app.',
         tone: 'error',
-        primaryAction: { kind: 'link', label: 'Sign in with SSO', href: '/users/sign_in?sso=true' },
-        secondaryAction: { label: 'Return to Kilo', href: '/' },
+        primaryAction: {
+          kind: 'link',
+          label: 'Sign in with SSO',
+          href: `${setup.appOrigin}/users/sign_in?sso=true`,
+        },
+        secondaryAction: { label: 'Return to Kilo', href: `${setup.appOrigin}/` },
         appOrigin: setup.appOrigin,
       },
     });
@@ -113,7 +120,10 @@ export async function GET(request: NextRequest): Promise<Response> {
         message: 'Could not check your sign-in. Reload this page to try again.',
         tone: 'warning',
         primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-        secondaryAction: { label: 'Sign in with SSO', href: '/users/sign_in?sso=true' },
+        secondaryAction: {
+          label: 'Sign in with SSO',
+          href: `${setup.appOrigin}/users/sign_in?sso=true`,
+        },
         appOrigin: setup.appOrigin,
       },
     });

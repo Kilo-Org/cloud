@@ -23,7 +23,7 @@ import {
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { GET } from './route';
+import { GET, POST } from './route';
 
 const state = jest.mocked(getBrowserSessionState);
 const store = jest.mocked(storeBrowserContinuation);
@@ -121,6 +121,31 @@ describe('start liveness', () => {
     expect(html).toContain('href="/api/auth/uts/start?callbackPath=%2Fprofile"');
     expect(html).toContain('href="/"');
     expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('a POST liveness failure retries by POST, not by GET link', async () => {
+    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 9 });
+    const response = await POST(
+      new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          origin: APP,
+          'sec-fetch-site': 'same-origin',
+          cookie: 'kilo-web-session=handle',
+        },
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('9');
+    expect(response.headers.get('referrer-policy')).toBe('same-origin');
+    expect(response.headers.get('content-security-policy')).toContain(`form-action 'self' ${APP};`);
+    const html = await response.text();
+    expect(html).toContain('Could not check your sign-in');
+    expect(html).toContain(
+      `<form method="post" action="${APP}/api/auth/uts/start?callbackPath=%2Fprofile">`
+    );
+    expect(html).toContain('>Try again</button>');
   });
 
   test('a signed-out browser starts a flow', async () => {

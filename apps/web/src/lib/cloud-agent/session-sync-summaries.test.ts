@@ -20,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/service-sender-auth', () => {
 import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import {
   collectSessionSummaryPages,
+  getHostedSessionSummaries,
   listHostedSessionSummaries,
   withTransientSummaryRetry,
   type HostedListPage,
@@ -292,5 +293,86 @@ describe('listHostedSessionSummaries credential classification', () => {
       ok: false,
       failure: { reason: 'credential_unavailable', status: null },
     });
+  });
+});
+
+describe('cumulative default deadlines across pages and chunks', () => {
+  const originalVercelEnv = process.env.VERCEL_ENV;
+  const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+
+  beforeEach(() => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    mockServiceSenderHeaders.mockResolvedValue({ Authorization: 'Bearer test-token' });
+  });
+
+  afterEach(() => {
+    if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalVercelEnv;
+    if (originalVercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = originalVercelTargetEnv;
+    mockServiceSenderHeaders.mockReset();
+    jest.restoreAllMocks();
+  });
+
+  it('shares one default deadline across sequential list pages and stops when exhausted', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let clock = 10_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    const timeouts: number[] = [];
+    jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      timeouts.push(ms);
+      return new AbortController().signal;
+    });
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => {
+        clock += 3_500;
+        return Response.json({
+          summaries: [summary('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa')],
+          nextCursor: 'page-2',
+        });
+      })
+      .mockImplementationOnce(async () => {
+        clock += 1_500;
+        return Response.json({
+          summaries: [summary('ses_bbbbbbbbbbbbbbbbbbbbbbbbbb')],
+          nextCursor: 'page-3',
+        });
+      });
+
+    const result = await listHostedSessionSummaries({
+      userId: 'user-1',
+      organizationId: null,
+    });
+
+    expect(result).toEqual({ ok: false, failure: { reason: 'timeout', status: null } });
+    // Page 1 gets the full 5s default; page 2 gets only the remaining 1.5s; page 3 never fetches.
+    expect(timeouts).toEqual([5_000, 1_500]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one default deadline across sequential getHostedSessionSummaries chunk batches', async () => {
+    let clock = 20_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => clock);
+    const timeouts: number[] = [];
+    jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      timeouts.push(ms);
+      return new AbortController().signal;
+    });
+    let calls = 0;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls += 1;
+      if (calls === 4) clock += 3_800;
+      return Response.json({ summaries: [] });
+    });
+
+    // 801 unique ids => 5 chunks (200 each + 1), split into 2 sequential batches of 4 and 1.
+    const ids = Array.from({ length: 801 }, (_, i) => `ses_${String(i).padStart(26, '0')}`);
+    const result = await getHostedSessionSummaries({ userId: 'user-1', organizationId: null }, ids);
+
+    expect(result).toEqual({ ok: true, value: [] });
+    // Batch 1 (4 chunks) starts with 5s; batch 2 (5th chunk) gets only the remaining 1.2s.
+    expect(timeouts).toEqual([5_000, 5_000, 5_000, 5_000, 1_200]);
   });
 });

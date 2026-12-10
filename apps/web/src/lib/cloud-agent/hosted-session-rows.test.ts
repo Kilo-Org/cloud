@@ -117,6 +117,13 @@ describe('readHostedSessionCandidates', () => {
     expect(result.candidates.map(candidate => candidate.summary.sessionID).sort()).toEqual(
       [ORG_SESSION, PERSONAL_SESSION].sort()
     );
+    // Both tenant scopes share one cumulative default deadline computed before the loop.
+    const deadlines = listHostedSessionSummaries.mock.calls.map(
+      call => (call[0] as { deadlineAt?: number }).deadlineAt
+    );
+    expect(deadlines).toHaveLength(2);
+    expect(typeof deadlines[0]).toBe('number');
+    expect(deadlines[1]).toBe(deadlines[0]);
     expect(
       result.candidates.find(candidate => candidate.summary.sessionID === ORG_SESSION)
     ).toMatchObject({

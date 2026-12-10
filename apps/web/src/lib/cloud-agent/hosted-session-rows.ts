@@ -127,6 +127,9 @@ export async function readHostedSessionCandidates(
     }
   };
   const exactId = query.search === undefined ? null : sessionIdSchema.safeParse(query.search);
+  // Share one cumulative deadline across every accessible tenant scope and search lookup so
+  // multi-org accounts degrade within one read budget when Session Sync is slow.
+  const deadlineAt = query.deadlineAt ?? Date.now() + 5_000;
 
   for (const scope of scopes) {
     const read = await listHostedSessionSummaries({
@@ -138,7 +141,7 @@ export async function readHostedSessionCandidates(
       ...(query.activeOrRecentSince === undefined
         ? {}
         : { activeOrRecentSince: query.activeOrRecentSince }),
-      ...(query.deadlineAt === undefined ? {} : { deadlineAt: query.deadlineAt }),
+      deadlineAt,
     });
     if (!read.ok) return { ok: false, failure: read.failure, candidates: [] };
     addSummaries(read.value);
@@ -149,17 +152,13 @@ export async function readHostedSessionCandidates(
         await readWorktreeSessionIdsMatching(database, scope, query.search)
       ).filter(id => !known.has(id));
       if (workspaceIds.length > 0) {
-        const extra = await getHostedSessionSummaries(scope, workspaceIds, {
-          deadlineAt: query.deadlineAt,
-        });
+        const extra = await getHostedSessionSummaries(scope, workspaceIds, { deadlineAt });
         if (!extra.ok) return { ok: false, failure: extra.failure, candidates: [] };
         addSummaries(extra.value);
       }
       // The index searches titles only, so a full session id is looked up directly.
       if (exactId !== null && exactId.success && !summaries.has(exactId.data)) {
-        const exact = await getHostedSessionSummaries(scope, [exactId.data], {
-          deadlineAt: query.deadlineAt,
-        });
+        const exact = await getHostedSessionSummaries(scope, [exactId.data], { deadlineAt });
         if (!exact.ok) return { ok: false, failure: exact.failure, candidates: [] };
         addSummaries(exact.value);
       }

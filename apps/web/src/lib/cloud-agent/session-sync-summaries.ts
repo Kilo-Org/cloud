@@ -330,6 +330,9 @@ export async function listHostedSessionSummaries(
     logDegraded('list', resolved.failure, scope);
     return { ok: false, failure: resolved.failure };
   }
+  // One cumulative deadline bounds every page and any retry so sequential pagination never
+  // compounds timeouts on a slow upstream.
+  const deadlineAt = query.deadlineAt ?? Date.now() + DEFAULT_READ_TIMEOUT_MS;
   return collectSessionSummaryPages(async cursor => {
     const read = await withTransientSummaryRetry(
       timeoutMs =>
@@ -344,7 +347,7 @@ export async function listHostedSessionSummaries(
           ...(query.limit === undefined ? {} : { limit: query.limit }),
           ...(cursor === undefined ? {} : { cursor }),
         }),
-      { deadlineAt: query.deadlineAt }
+      { deadlineAt }
     );
     if (!read.ok) {
       logDegraded('list', read.failure, scope);
@@ -377,6 +380,8 @@ export async function getHostedSessionSummaries(
     chunks.push(ids.slice(index, index + SESSION_SYNC_SUMMARY_IDS_MAX));
   }
   const summaries: SessionSummary[] = [];
+  // One cumulative deadline bounds every sequential batch and any retry.
+  const deadlineAt = options.deadlineAt ?? Date.now() + DEFAULT_READ_TIMEOUT_MS;
   // A workspace read passes every chat id the account owns, so the chunks run a few at a time:
   // one tenant Durable Object must not receive dozens of simultaneous five-second reads.
   for (let index = 0; index < chunks.length; index += CONCURRENT_SUMMARY_BATCHES) {
@@ -389,7 +394,7 @@ export async function getHostedSessionSummaries(
               tenant,
               sessionIds: chunk,
             }),
-          { deadlineAt: options.deadlineAt }
+          { deadlineAt }
         )
       )
     );

@@ -3018,8 +3018,8 @@ export function cancelActiveReviewsForPRInTransaction(
  * the same row.
  *
  * Prompt continuation is automatic-only (the default). The fixed-thread binding
- * passes `includeManualReviews` because a manual review that publishes to the
- * provider can follow an earlier manual review.
+ * passes `includeManualReviews` because a manual review that publishes to GitHub
+ * can follow an earlier manual review.
  */
 export async function findPreviousCompletedReview(
   scope: IntegrationReviewScope & { gitLabLegacyReview?: GitLabLegacyReviewIdentity },

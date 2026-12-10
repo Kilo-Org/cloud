@@ -2226,12 +2226,17 @@ describe('findPreviousCompletedReview', () => {
   });
 
   it('excludes a completed manual review unless manual reviews are requested', async () => {
+    const automaticId = await createReview('sha-automatic-older');
+    await updateCodeReviewStatus(automaticId, 'completed');
+    // Keep the two rows' created_at values distinct so the newest row wins.
+    await new Promise(resolve => setTimeout(resolve, 10));
     const manualId = await createManualReview('sha-manual-newest');
     await updateCodeReviewStatus(manualId, 'completed');
 
-    const automaticOnly = await findPreviousCompletedReview(githubReviewScope(), 'other-sha');
-    expect(automaticOnly).not.toBeNull();
-    expect(automaticOnly!.head_sha).not.toBe('sha-manual-newest');
+    await expect(findPreviousCompletedReview(githubReviewScope(), 'other-sha')).resolves.toEqual({
+      head_sha: 'sha-automatic-older',
+      session_id: null,
+    });
 
     await expect(
       findPreviousCompletedReview(githubReviewScope(), 'other-sha', {

@@ -84,6 +84,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  agent_configs,
   cloud_agent_code_reviews,
   kilocode_users,
   organizations,
@@ -299,6 +300,7 @@ describe('prepareReviewPayload', () => {
   });
 
   afterEach(async () => {
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, testUser.id));
     await db
       .delete(cloud_agent_code_reviews)
       .where(
@@ -1655,7 +1657,7 @@ describe('prepareReviewPayload', () => {
     );
   });
 
-  it('binds fixed-thread resolution for a manual review that publishes to the provider', async () => {
+  it('binds fixed-thread resolution for a manual review that publishes to GitHub', async () => {
     const previousHeadSha = '1'.repeat(40);
     const pinnedHeadSha = '2'.repeat(40);
     const candidate = {
@@ -1672,6 +1674,13 @@ describe('prepareReviewPayload', () => {
       session_id: null,
     });
     mockSelectGitHubCandidates.mockReturnValue([candidate]);
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      created_by: testUser.id,
+      config: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
+    });
 
     const [review] = await db
       .insert(cloud_agent_code_reviews)
@@ -1727,6 +1736,127 @@ describe('prepareReviewPayload', () => {
         threadResolutionCandidates: [candidate],
       })
     );
+  });
+
+  it('uses current owner settings, not the manual snapshot, for eligibility', async () => {
+    mockFindPreviousCompletedReview.mockResolvedValue({
+      head_sha: '1'.repeat(40),
+      session_id: null,
+    });
+    mockSelectGitHubCandidates.mockReturnValue([]);
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      created_by: testUser.id,
+      config: {
+        ...baseAgentConfig,
+        auto_resolve_fixed_threads: true,
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [999],
+      },
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, integration.id, {
+          provider_repository_id: '12345',
+          head_sha: '2'.repeat(40),
+          manual_config: {
+            agentConfig: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
+            instructions: null,
+            outputMode: 'provider',
+          },
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+
+    expect(payload.threadResolution).toBeUndefined();
+    expect(mockReadGitHubThreadResolutionState).not.toHaveBeenCalled();
+    expect(mockSelectGitHubCandidates).not.toHaveBeenCalled();
+    expect(logExceptInTest).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'repository_not_selected' })
+    );
+  });
+
+  it('emits a stable reason when the manual prior-head lookup fails', async () => {
+    mockFindPreviousCompletedReview.mockRejectedValue(new Error('database unavailable'));
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      created_by: testUser.id,
+      config: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, integration.id, {
+          provider_repository_id: '12345',
+          head_sha: '2'.repeat(40),
+          manual_config: {
+            agentConfig: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
+            instructions: null,
+            outputMode: 'provider',
+          },
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+
+    expect(payload.threadResolution).toBeUndefined();
+    expect(mockReadGitHubThreadResolutionState).not.toHaveBeenCalled();
+    expect(logExceptInTest).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'prior_head_lookup_failed' })
+    );
+  });
+
+  it('leaves thread state untouched for a manual GitLab review that publishes', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, gitlabIntegration.id, {
+          platform: 'gitlab',
+          platform_project_id: 456,
+          provider_repository_id: '1:' + REPO,
+          pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
+          head_sha: '2'.repeat(40),
+          manual_config: {
+            agentConfig: { ...baseAgentConfig, auto_resolve_fixed_threads: true },
+            instructions: null,
+            outputMode: 'provider',
+          },
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'gitlab',
+    });
+
+    expect(payload.threadResolution).toBeUndefined();
+    expect(mockFindPreviousCompletedReview).not.toHaveBeenCalled();
+    expect(mockReadGitHubThreadResolutionState).not.toHaveBeenCalled();
   });
 
   it('leaves provider thread state untouched for a Kilo-only manual review', async () => {

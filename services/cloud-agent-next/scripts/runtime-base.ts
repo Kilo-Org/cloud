@@ -102,7 +102,7 @@ async function runBoundedTool(
     finish(new Error(command + ' runtime publication command failed'));
   }, timeoutMs);
   child.stdout.setEncoding('utf8');
-  child.stdout.on('data', chunk => {
+  child.stdout.on('data', (chunk: string) => {
     if (stdout.length + chunk.length > 1024 * 1024) {
       killGroup();
       finish(new Error(command + ' runtime publication command failed'));

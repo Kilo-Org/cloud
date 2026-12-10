@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SnapshotAdmission, SnapshotResolution } from '../../environment-build/coordinator.js';
+import { SNAPSHOT_LOOKUP_BUDGET_MS } from '../../environment-build/policy.js';
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
 import {
+  assertEnvironmentSnapshotUsableAtCreate,
   environmentLaunchCandidate,
   environmentSnapshotDecision,
   environmentSnapshotStartBlock,
@@ -641,4 +643,128 @@ describe('BYOC environment snapshot provider identity', () => {
       });
     }
   );
+});
+
+describe('assertEnvironmentSnapshotUsableAtCreate', () => {
+  const BLOCKED: SnapshotResolution = {
+    snapshot: null,
+    reason: 'missing',
+    admission: { status: 'admitted', buildId: BUILD_ID },
+    build: { buildId: BUILD_ID, state: 'queued', outcome: null, failureReason: null },
+  };
+
+  function namespaceResolving(resolution: SnapshotResolution) {
+    return {
+      getByName: () => ({ resolveSnapshot: async () => resolution }),
+    } as unknown as DurableObjectNamespace<never>;
+  }
+
+  function namespaceFailing() {
+    return {
+      getByName: () => ({
+        resolveSnapshot: async () => {
+          throw new Error('transient');
+        },
+      }),
+    } as unknown as DurableObjectNamespace<never>;
+  }
+
+  it('returns without a lookup when there is nothing to check', async () => {
+    const namespace = namespaceFailing();
+    await expect(
+      assertEnvironmentSnapshotUsableAtCreate({
+        namespace,
+        reference: REFERENCE,
+        actorUserId: 'user-1',
+        buildCommands: 0,
+        provider: 'cloudflare-containers',
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      assertEnvironmentSnapshotUsableAtCreate({
+        namespace,
+        reference: undefined,
+        actorUserId: 'user-1',
+        buildCommands: 1,
+        provider: 'cloudflare-containers',
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      assertEnvironmentSnapshotUsableAtCreate({
+        namespace,
+        reference: REFERENCE,
+        actorUserId: 'user-1',
+        buildCommands: 1,
+        provider: undefined,
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('refuses a create when the environment snapshot is blocked', async () => {
+    await expect(
+      assertEnvironmentSnapshotUsableAtCreate({
+        namespace: namespaceResolving(BLOCKED),
+        reference: REFERENCE,
+        actorUserId: 'user-1',
+        buildCommands: 1,
+        provider: 'cloudflare-containers',
+      })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: 'Environment is building. Retry when it finishes.',
+    });
+  });
+
+  it('allows a create when the environment snapshot is usable', async () => {
+    await expect(
+      assertEnvironmentSnapshotUsableAtCreate({
+        namespace: namespaceResolving(RESOLVED),
+        reference: REFERENCE,
+        actorUserId: 'user-1',
+        buildCommands: 1,
+        provider: 'cloudflare-containers',
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('allows a create when the lookup is transiently unavailable', async () => {
+    await expect(
+      assertEnvironmentSnapshotUsableAtCreate({
+        namespace: namespaceFailing(),
+        reference: REFERENCE,
+        actorUserId: 'user-1',
+        buildCommands: 1,
+        provider: 'cloudflare-containers',
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      assertEnvironmentSnapshotUsableAtCreate({
+        namespace: undefined,
+        reference: REFERENCE,
+        actorUserId: 'user-1',
+        buildCommands: 1,
+        provider: 'cloudflare-containers',
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('allows a create when the lookup times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const namespace = {
+        getByName: () => ({ resolveSnapshot: () => new Promise(() => undefined) }),
+      } as unknown as DurableObjectNamespace<never>;
+      const pending = assertEnvironmentSnapshotUsableAtCreate({
+        namespace,
+        reference: REFERENCE,
+        actorUserId: 'user-1',
+        buildCommands: 1,
+        provider: 'cloudflare-containers',
+      });
+      await vi.advanceTimersByTimeAsync(SNAPSHOT_LOOKUP_BUDGET_MS + 1);
+      await expect(pending).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

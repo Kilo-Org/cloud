@@ -282,6 +282,72 @@ it('terminates grandchild credential processes when a registry credential attemp
   }
 });
 
+it('terminates detached credential children and cleans up DOCKER_CONFIG when interrupted by SIGTERM', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-sigterm-'));
+  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  try {
+    const bin = path.join(root, 'bin');
+    const pidFile = path.join(root, 'grandchild.pid');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'pnpm'),
+      '#!' +
+        process.execPath +
+        `\nconst { spawn } = require("node:child_process");` +
+        `const fs = require("node:fs");` +
+        `const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });` +
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));` +
+        `setTimeout(() => {}, 60000);`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    const pending = withRuntimeRegistry(root, async () => 'unreachable', {
+      maxLoginAttempts: 3,
+      retryDelayMs: 5_000,
+      commandTimeoutMs: 10_000,
+      authDeadlineMs: 30_000,
+    });
+    let grandchildPid = 0;
+    for (let i = 0; i < 40; i += 1) {
+      try {
+        grandchildPid = Number(await fs.readFile(pidFile, 'utf8'));
+        if (grandchildPid > 0) break;
+      } catch {
+        // Wait until the fake pnpm writes the grandchild PID file.
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    expect(grandchildPid).toBeGreaterThan(0);
+    const isolatedDir = process.env.DOCKER_CONFIG;
+    expect(isolatedDir).toBeDefined();
+    process.emit('SIGTERM', 'SIGTERM');
+    await expect(pending).rejects.toThrow(
+      'Runtime registry credential command interrupted by SIGTERM'
+    );
+    expect(process.env.DOCKER_CONFIG).toBe(saved.DOCKER_CONFIG);
+    if (isolatedDir) {
+      await expect(fs.stat(isolatedDir)).rejects.toHaveProperty('code', 'ENOENT');
+    }
+    let alive = true;
+    for (let i = 0; i < 20; i += 1) {
+      try {
+        process.kill(grandchildPid, 0);
+        await new Promise(resolve => setTimeout(resolve, 25));
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    expect(alive).toBe(false);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it('checks the published image for every required base command and no baked runtime', () => {
   const script = runtimeBaseCheckScript();
   expect(script).toContain(baseBinaryCheckScript());

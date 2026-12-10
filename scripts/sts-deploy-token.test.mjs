@@ -547,7 +547,7 @@ test('mint honors an explicit bounded rate-limit retry ceiling and refuses out-o
     ['/oidc', MINT_PATH]
   );
 
-  for (const bad of ['', '-1', '421', 'abc']) {
+  for (const bad of ['', '-1', '421', '18446744073709551616', 'abc']) {
     const invalid = await runAgainst(stsAnswers(MINT_PATH, 200, ISSUED), ['mint'], {
       env: { STS_DEPLOY_TOKEN_RATE_LIMIT_RETRY_SECONDS: bad },
     });

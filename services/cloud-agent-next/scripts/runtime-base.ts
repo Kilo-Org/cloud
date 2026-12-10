@@ -64,7 +64,13 @@ export function runRuntimeTool(
   return result.stdout.trim();
 }
 
-/** Runs a command in its own process group and terminates the whole group on timeout. */
+class RuntimeToolCancelledError extends Error {
+  constructor(readonly signal: NodeJS.Signals) {
+    super(`Runtime registry credential command interrupted by ${signal}`);
+  }
+}
+
+/** Runs a command in its own process group and terminates the whole group on timeout or cancellation. */
 async function runBoundedTool(
   command: string,
   args: string[],
@@ -79,13 +85,6 @@ async function runBoundedTool(
   });
   let stdout = '';
   let settled = false;
-  const finish = (error?: Error, output?: string) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    if (error) reject(error);
-    else resolve(output ?? '');
-  };
   const killGroup = () => {
     if (child.pid !== undefined) {
       try {
@@ -97,6 +96,21 @@ async function runBoundedTool(
       }
     }
   };
+  const finish = (error?: Error, output?: string) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    if (error) reject(error);
+    else resolve(output ?? '');
+  };
+  const onSignal = (signal: NodeJS.Signals) => {
+    killGroup();
+    finish(new RuntimeToolCancelledError(signal));
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
   const timer = setTimeout(() => {
     killGroup();
     finish(new Error(command + ' runtime publication command failed'));
@@ -336,6 +350,7 @@ export async function withRuntimeRegistry<T>(
           lastError = new Error('Runtime registry credentials response was invalid');
         }
       } catch (error) {
+        if (error instanceof RuntimeToolCancelledError) throw error;
         lastError =
           error instanceof Error ? error : new Error('Runtime registry credential fetch failed');
       }

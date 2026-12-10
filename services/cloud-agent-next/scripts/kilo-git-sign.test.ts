@@ -42,6 +42,10 @@ function run(
       stderr += chunk;
     });
     child.on('close', status => resolve({ status, stdout, stderr }));
+    // A fast-exiting shim can close stdin before the write flushes.
+    child.stdin.on('error', error => {
+      if (!('code' in error && error.code === 'EPIPE')) throw error;
+    });
     child.stdin.end(options.stdin ?? '');
   });
 }

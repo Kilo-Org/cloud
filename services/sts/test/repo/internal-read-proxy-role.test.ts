@@ -146,6 +146,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
       try {
         await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
           await admin.query('REVOKE CREATE ON SCHEMA public FROM PUBLIC');
+          await admin.query('GRANT USAGE, CREATE ON SCHEMA public TO kilocode_app');
           await admin.query('CREATE SCHEMA drizzle AUTHORIZATION kilocode_app');
           await admin.query('CREATE SCHEMA custom_internal AUTHORIZATION kilocode_app');
 

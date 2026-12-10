@@ -299,7 +299,7 @@ describe('serving definition read', () => {
 
 describe('findConfiguredUnavailableModelIds', () => {
   it('reads and caches within TTL, and prevents an older read from overwriting a newer one', async () => {
-    let clock = 1_000_000;
+    const clock = 1_000_000;
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
     const held = Promise.withResolvers<void>();
     state.holdRead = held.promise;

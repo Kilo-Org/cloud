@@ -104,7 +104,7 @@ const NON_SECRET_SUFFIX =
   /_(URL|URI|HOST|HOSTNAME|DOMAIN|ENDPOINT|PORT|REGION|ENV|FLAG|ENABLED|DISABLED|TIMEOUT|TTL|LIMIT|MODEL|PROJECT_ID|ORG_ID)$/;
 
 const CREDENTIAL_BEARING_URL =
-  /(DATABASE_URL|POSTGRES_URL|REDIS_URL|MONGO.*(URL|URI)|CONNECTION_STRING|DSN|WEBHOOK_URL)/;
+  /(^|_)(DATABASE|POSTGRES|POSTGRESQL|PG|MYSQL|REDIS|MONGO|MONGODB|AMQP|RABBITMQ|KAFKA|CLICKHOUSE|NEON|DB)([A-Z0-9_]*)(URL|URI)$|CONNECTION_STRING|DSN|WEBHOOK_URL/i;
 
 const TOKENLESS_PATTERNS: readonly RegExp[] = [
   /^(GCP|GOOGLE)_/,
@@ -181,9 +181,9 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   undeclared_in_production_policy:
     'This key is not declared in the production STS policy yet. A new production secret must first be declared in services/sts/policy/<workload>.yaml (or declared for /shared readers) through a reviewed PR and deployed by STS before it can be created here. Ask a super-admin if OIDC / a dynamic grant fits better than a stored value.',
   folder_not_canonical_owner:
-    'This folder is not the canonical owner for this key. Create the secret in its workload folder (/workloads/<workload>) or in /shared if every reader shares it, and make sure services/sts/policy/<workload>.yaml declares the key for that folder.',
+    'This folder is not the canonical owner for this key. Create the secret in its workload folder (/workloads/<workload>), its CI folder (/ci/<workload>) for GitHub OIDC jobs, or in /shared if every reader shares it, and make sure services/sts/policy/<workload>.yaml declares the key for that folder.',
   minting_folder_blocked:
-    'The /ci/minting folder is never reachable through secret creation. Choose the workload folder (/workloads/<workload>) or /shared instead.',
+    'The /ci/minting folder is never reachable through secret creation. Choose the workload folder (/workloads/<workload>), the CI folder (/ci/<workload>), or /shared instead.',
   duplicate_of_shared:
     'A /shared secret already holds this value. Reference the shared secret instead of creating a duplicate, or ask a super-admin to confirm the duplicate is intentional.',
   reference_not_allowed:
@@ -222,7 +222,7 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   requester_limit_reached:
     'You already have 5 active production change requests. Wait for an existing request to settle (approved and executed, rejected, or expired) before submitting another one.',
   recent_reads_in_axiom:
-    'This delete was blocked because Axiom recorded a workload reading this key within the last 720 hours, so the key is still in use. Stop every workload from reading it, then wait until it has been unread for the full window before deleting it.',
+    'This delete was blocked because recent local delivery evidence shows a workload still reading this key: Axiom audit records and BundleDO delivery tails recorded reads within the last 744 hours (a 720-hour silence window plus a 24-hour revalidation margin). Stop every workload from reading it, then wait until it has been unread for the full window before deleting it.',
 };
 
 /**

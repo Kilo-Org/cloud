@@ -23,10 +23,13 @@ type MockRequest = {
 
 const mockPermissions = { resolved: true, isSuperadmin: false };
 const mockRefetch = jest.fn<() => Promise<unknown>>();
+const mockToastError = jest.fn();
 const mockValidateCalls: Array<{ enabled: boolean | undefined; input: unknown }> = [];
 const mockMutateCalls: Array<{ kind: string; variables: unknown }> = [];
-let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' = 'success';
+let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' | 'stepup' = 'success';
 let mockRequests: MockRequest[] = [];
+let mockRequestsLoading = false;
+let mockRequestsError: string | null = null;
 let mockActors: Record<string, { name: string; email: string }> = {};
 let mockDevSecrets: Array<{
   folder: string;
@@ -87,6 +90,9 @@ jest.mock('@tanstack/react-query', () => ({
       if (mockValidateKind === 'refusal') {
         return { ...base, isError: true, error: new Error('undeclared_in_production_policy') };
       }
+      if (mockValidateKind === 'stepup') {
+        return { ...base, isError: true, error: new Error('uts_step_up_required') };
+      }
       return { ...base, isError: true, error: new Error('network unavailable') };
     }
     if (kind === 'prodList') {
@@ -103,9 +109,9 @@ jest.mock('@tanstack/react-query', () => ({
           activeHasMore: false,
           activeCursor: null,
         },
-        isLoading: false,
-        isError: false,
-        error: null,
+        isLoading: mockRequestsLoading,
+        isError: mockRequestsError !== null,
+        error: mockRequestsError === null ? null : new Error(mockRequestsError),
       };
     }
     return { data: undefined, isLoading: false, isError: false, error: null };
@@ -119,7 +125,7 @@ jest.mock('@tanstack/react-query', () => ({
       activeCursor: null,
     })),
   }),
-  useMutation: (options: { __mockKind?: string; onSuccess?: unknown }) => ({
+  useMutation: (options: { __mockKind?: string; onSuccess?: unknown; onError?: unknown }) => ({
     isPending: false,
     mutate: (variables: unknown) => {
       mockMutateCalls.push({ kind: options.__mockKind ?? 'unknown', variables });
@@ -134,6 +140,10 @@ jest.mock('@tanstack/react-query', () => ({
           },
           variables
         );
+      }
+      if (options.__mockKind === 'executeDelete') {
+        const onError = options.onError as ((error: Error, variables: unknown) => void) | undefined;
+        onError?.(new Error('recent_reads_in_axiom'), variables);
       }
     },
   }),
@@ -190,7 +200,7 @@ jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => ({
 }));
 
 jest.mock('sonner', () => ({
-  toast: { success: jest.fn(), error: jest.fn(), message: jest.fn() },
+  toast: { success: jest.fn(), error: mockToastError, message: jest.fn() },
 }));
 
 function pendingRequest(overrides: Partial<MockRequest> = {}): MockRequest {
@@ -217,6 +227,7 @@ describe('AdminSecretsPage production creation guidance', () => {
   let container: HTMLElement;
   let root: Root | undefined;
   let cleanup: () => void;
+  let restoreDomOverrides: (() => void) | undefined;
   let Page: typeof AdminSecretsPageComponent;
 
   beforeEach(async () => {
@@ -228,6 +239,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockValidateCalls.length = 0;
     mockMutateCalls.length = 0;
     mockRequests = [];
+    mockRequestsLoading = false;
+    mockRequestsError = null;
     mockActors = {};
     mockDevSecrets = [];
     mockProdSecrets = [];
@@ -235,6 +248,12 @@ describe('AdminSecretsPage production creation guidance', () => {
       parseHTML: (html: string) => { window: typeof globalThis; document: Document };
     };
     const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+    const originalWindowLocation = Object.getOwnPropertyDescriptor(window, 'location');
+    const originalGlobalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+    const originalChecked = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'checked'
+    );
     if (!window.location) {
       Object.defineProperty(window, 'location', {
         configurable: true,
@@ -251,6 +270,16 @@ describe('AdminSecretsPage production creation guidance', () => {
         Reflect.set(this, '__checked', value);
       },
     });
+    restoreDomOverrides = () => {
+      if (originalWindowLocation) Object.defineProperty(window, 'location', originalWindowLocation);
+      else Reflect.deleteProperty(window, 'location');
+      if (originalGlobalLocation)
+        Object.defineProperty(globalThis, 'location', originalGlobalLocation);
+      else Reflect.deleteProperty(globalThis, 'location');
+      if (originalChecked)
+        Object.defineProperty(window.HTMLInputElement.prototype, 'checked', originalChecked);
+      else Reflect.deleteProperty(window.HTMLInputElement.prototype, 'checked');
+    };
     const globals = {
       React,
       window,
@@ -268,6 +297,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     );
     Object.assign(globalThis, globals);
     cleanup = () => {
+      restoreDomOverrides?.();
       for (const [key, descriptor] of previous) {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
         else Reflect.deleteProperty(globalThis, key);
@@ -629,16 +659,21 @@ describe('AdminSecretsPage production creation guidance', () => {
     renderPage();
     goProduction();
     openSlotForKey('FIRST_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), '  padded value\n');
 
     const textarea = textareaByLabel('Secret value');
     expect(textSecurity(textarea)).toBe('disc');
     toggleCheckbox(checkboxInLabel('Show while editing'));
     expect(textSecurity(textareaByLabel('Secret value'))).toBe('none');
+    toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
 
     openSlotForKey('SECOND_KEY');
     const reset = textareaByLabel('Secret value');
-    expect(textSecurity(reset)).toBe('disc');
     expect(reset.value).toBe('');
+    expect(textSecurity(reset)).toBe('disc');
+    typeIntoTextarea(reset, '  second padded\n');
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(false);
   });
 
   it('dev value shows no whitespace notice when clean and submits the exact value', () => {
@@ -649,7 +684,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(container.textContent).not.toContain('will be trimmed on save');
     expect(
       Array.from(container.querySelectorAll('label')).some(label =>
-        label.textContent?.includes('Keep exact whitespace')
+        label.textContent?.includes('Keep leading/trailing whitespace')
       )
     ).toBe(false);
 
@@ -663,19 +698,22 @@ describe('AdminSecretsPage production creation guidance', () => {
     typeIntoTextarea(textareaByLabel('Value'), '  spaced secret\n');
 
     expect(container.textContent).toContain(
-      'Leading or trailing whitespace/newlines detected — will be trimmed on save.'
+      'Leading or trailing whitespace/newlines detected — will be trimmed on save (line endings normalize to LF).'
     );
-    const keep = checkboxInLabel('Keep exact whitespace');
+    const keep = checkboxInLabel('Keep leading/trailing whitespace');
     expect(keep.checked).toBe(false);
 
     submitFormContaining('Create / update');
     expect(lastMutateVariables('devWrite')).toMatchObject({ value: 'spaced secret' });
 
-    typeIntoTextarea(textareaByLabel('Value'), '  exact secret\r\n');
-    toggleCheckbox(checkboxInLabel('Keep exact whitespace'));
-    expect(checkboxInLabel('Keep exact whitespace').checked).toBe(true);
+    typeIntoTextarea(textareaByLabel('Value'), '  line1\nline2\n  ');
+    toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
+    expect(container.textContent).toContain(
+      'Leading or trailing whitespace will be kept on save (line endings normalize to LF).'
+    );
     submitFormContaining('Create / update');
-    expect(lastMutateVariables('devWrite')).toMatchObject({ value: '  exact secret\r\n' });
+    expect(lastMutateVariables('devWrite')).toMatchObject({ value: '  line1\nline2\n  ' });
   });
 
   it('dev whitespace-only value warns and disables submit', () => {
@@ -711,20 +749,20 @@ describe('AdminSecretsPage production creation guidance', () => {
     typeIntoTextarea(textareaByLabel('Secret value'), '  blind secret\r\n');
 
     expect(container.textContent).toContain(
-      'Leading or trailing whitespace/newlines detected — will be trimmed on save.'
+      'Leading or trailing whitespace/newlines detected — will be trimmed on save (line endings normalize to LF).'
     );
     submitFormContaining('Submit blind write (single use)');
     expect(lastMutateVariables('executeWrite')).toMatchObject({ value: 'blind secret' });
   });
 
-  it('prod blind write preserves exact whitespace when Keep exact whitespace is checked', () => {
+  it('prod blind write preserves exact whitespace when Keep leading/trailing whitespace is checked', () => {
     mockRequests = [approvedRequest('77777777-7777-4777-8777-777777777777', 'BLIND_KEY')];
     renderPage();
     goProduction();
     openSlotForKey('BLIND_KEY');
     typeIntoTextarea(textareaByLabel('Secret value'), '  exact blind\n');
-    toggleCheckbox(checkboxInLabel('Keep exact whitespace'));
-    expect(checkboxInLabel('Keep exact whitespace').checked).toBe(true);
+    toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
 
     submitFormContaining('Submit blind write (single use)');
     expect(lastMutateVariables('executeWrite')).toMatchObject({ value: '  exact blind\n' });
@@ -739,5 +777,137 @@ describe('AdminSecretsPage production creation guidance', () => {
 
     expect(container.textContent).toContain('only whitespace and cannot be saved');
     expect(buttonByText('Submit blind write (single use)').disabled).toBe(true);
+  });
+
+  it('dev whitespace opt-out resets when the value becomes clean or whitespace-only', () => {
+    renderPage();
+    typeInto(inputByLabel('Key'), 'MY_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), '  padded\n');
+    toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
+
+    typeIntoTextarea(textareaByLabel('Value'), 'padded');
+    typeIntoTextarea(textareaByLabel('Value'), '  padded again\n');
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(false);
+
+    toggleCheckbox(checkboxInLabel('Keep leading/trailing whitespace'));
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(true);
+    typeIntoTextarea(textareaByLabel('Value'), '   ');
+    typeIntoTextarea(textareaByLabel('Value'), '  padded once more\n');
+    expect(checkboxInLabel('Keep leading/trailing whitespace').checked).toBe(false);
+  });
+
+  it('hides Approve, Reject, and Revoke approval buttons from non-super-admins', () => {
+    mockRequests = [
+      pendingRequest({
+        id: '99999999-9999-4999-8999-999999999999',
+        key: 'PENDING_KEY',
+        status: 'pending_approvals',
+      }),
+      approvedRequest('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'AWAITING_KEY'),
+    ];
+    renderPage();
+    goProduction();
+
+    const pending = sectionByHeading('Pending approvals').textContent ?? '';
+    expect(pending).not.toContain('Approve (super-admin)');
+    expect(pending).not.toContain('Revoke approval');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Reject'
+      )
+    ).toBe(false);
+  });
+
+  it('shows Approve, Reject, and Revoke approval buttons to resolved super-admins', () => {
+    mockPermissions.isSuperadmin = true;
+    mockRequests = [
+      pendingRequest({
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        key: 'PENDING_KEY',
+        status: 'pending_approvals',
+      }),
+      approvedRequest('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'AWAITING_KEY'),
+    ];
+    renderPage();
+    goProduction();
+
+    const pending = sectionByHeading('Pending approvals').textContent ?? '';
+    expect(pending).toContain('Approve (super-admin)');
+    expect(pending).toContain('Reject');
+    expect(pending).toContain('Revoke approval');
+  });
+
+  it('explains why a super-admin cannot submit a NEXT_PUBLIC key', () => {
+    mockPermissions.isSuperadmin = true;
+    renderPage();
+    goProduction();
+    fillCreateTarget('NEXT_PUBLIC_FOO');
+
+    expect(container.textContent).toContain('exposed to every browser visitor');
+    expect(container.textContent).toContain('Vercel environment variables instead of Infisical');
+    expect(submitButton().disabled).toBe(true);
+  });
+
+  it('routes a uts_step_up_required validate failure to re-authentication instead of Retry', async () => {
+    mockValidateKind = 'stepup';
+    renderPage();
+    goProduction();
+    fillCreateTarget('SOME_KEY');
+    await flushDebounce();
+
+    expect(container.textContent).toContain('re-authenticate with UTS');
+    expect(container.textContent).toContain('Re-authenticate with UTS Passkey');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Retry policy check'
+      )
+    ).toBe(false);
+  });
+
+  it('shows loading state instead of empty states while requests load', () => {
+    mockRequestsLoading = true;
+    renderPage();
+    goProduction();
+
+    const pending = sectionByHeading('Pending approvals').textContent ?? '';
+    expect(pending).toContain('Loading requests…');
+    expect(pending).not.toContain('No pending requests.');
+    const audit = sectionByHeading('Audit history').textContent ?? '';
+    expect(audit).toContain('Loading requests…');
+    expect(audit).not.toContain('No completed requests yet.');
+  });
+
+  it('shows error state instead of empty states when requests fail to load', () => {
+    mockRequestsError = 'boom';
+    renderPage();
+    goProduction();
+
+    const pending = sectionByHeading('Pending approvals').textContent ?? '';
+    expect(pending).toContain('Failed to load requests: boom');
+    expect(pending).not.toContain('No pending requests.');
+    const audit = sectionByHeading('Audit history').textContent ?? '';
+    expect(audit).toContain('Failed to load requests: boom');
+    expect(audit).not.toContain('No completed requests yet.');
+  });
+
+  it('surfaces the plain-English recent-reads explanation when a delete is refused', () => {
+    mockRequests = [
+      pendingRequest({
+        id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        key: 'DELETE_KEY',
+        status: 'approved_awaiting_write',
+        operation: 'delete',
+        approvals: 1,
+      }),
+    ];
+    renderPage();
+    goProduction();
+    act(() => buttonByText('Execute delete').click());
+
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('744 hours'));
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('request state refreshed; do not retry blindly')
+    );
   });
 });

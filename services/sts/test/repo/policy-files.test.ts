@@ -20,6 +20,27 @@ import {
   shippedRegistrationDocuments,
 } from './repo';
 
+function publicSecretNamesInPolicy(policy: {
+  secrets: readonly string[];
+  localOnlySecrets?: readonly string[];
+  environmentGrants: Record<
+    string,
+    { secrets: readonly string[]; aliases?: Readonly<Record<string, string>> } | undefined
+  >;
+}): string[] {
+  const publicName = /^NEXT_PUBLIC_/i;
+  const names: string[] = [...policy.secrets, ...(policy.localOnlySecrets ?? [])];
+  for (const grants of Object.values(policy.environmentGrants)) {
+    if (!grants) continue;
+    names.push(
+      ...grants.secrets,
+      ...Object.keys(grants.aliases ?? {}),
+      ...Object.values(grants.aliases ?? {})
+    );
+  }
+  return names.filter(name => publicName.test(name));
+}
+
 describe('policy files', () => {
   it('registers every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
@@ -44,20 +65,25 @@ describe('policy files', () => {
   });
 
   it('declares no NEXT_PUBLIC_* secret name or alias in any shipped policy', () => {
-    const publicName = /^NEXT_PUBLIC_/i;
     for (const { file, document } of shippedPolicyDocuments()) {
       const parsed = PolicySchema.safeParse(document);
       if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
-      const names: string[] = [...parsed.data.secrets, ...(parsed.data.localOnlySecrets ?? [])];
-      for (const grants of Object.values(parsed.data.environmentGrants)) {
-        if (!grants) continue;
-        names.push(...grants.secrets, ...Object.keys(grants.aliases ?? {}));
-      }
-      const offenders = names.filter(name => publicName.test(name));
+      const offenders = publicSecretNamesInPolicy(parsed.data);
       expect(offenders, `${file} declares public browser names: ${offenders.join(', ')}`).toEqual(
         []
       );
     }
+  });
+
+  it('flags a NEXT_PUBLIC_* alias target', () => {
+    expect(
+      publicSecretNamesInPolicy({
+        secrets: [],
+        environmentGrants: {
+          production: { secrets: [], aliases: { APP_TOKEN: 'NEXT_PUBLIC_APP_TOKEN' } },
+        },
+      })
+    ).toEqual(['NEXT_PUBLIC_APP_TOKEN']);
   });
 });
 

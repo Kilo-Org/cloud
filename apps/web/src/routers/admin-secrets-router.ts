@@ -167,15 +167,22 @@ export const adminSecretsRouter = createTRPCRouter({
       const uniqueSubs = collectRequestActorSubs(requests);
       let actors: SecretRequestActors = {};
       if (uniqueSubs.length > 0) {
-        const rows = await db
-          .select({
-            id: kilocode_users.id,
-            email: kilocode_users.google_user_email,
-            name: kilocode_users.google_user_name,
-          })
-          .from(kilocode_users)
-          .where(inArray(kilocode_users.id, uniqueSubs));
-        actors = actorsFromRows(rows);
+        try {
+          const rows = await db
+            .select({
+              id: kilocode_users.id,
+              email: kilocode_users.google_user_email,
+              name: kilocode_users.google_user_name,
+            })
+            .from(kilocode_users)
+            .where(inArray(kilocode_users.id, uniqueSubs));
+          actors = actorsFromRows(rows);
+        } catch {
+          console.warn(
+            'admin.secrets.listRequests: actor lookup failed; falling back to raw subjects'
+          );
+          actors = {};
+        }
       }
       return {
         requests,

@@ -40,6 +40,8 @@ describe('analyzeNewSecretKey', () => {
     'ANALYTICS_PROJECT_ID',
     'TENANT_ORG_ID',
     'REGION_ENV',
+    'APP_BASE_URL',
+    'PUBLIC_API_URL',
   ])('flags %s as likely non-secret config', key => {
     const hints = analyzeNewSecretKey(key);
     expect(hints).toContainEqual(
@@ -51,13 +53,21 @@ describe('analyzeNewSecretKey', () => {
     );
   });
 
-  it.each(['DATABASE_URL', 'POSTGRES_URL', 'REDIS_URL', 'WEBHOOK_URL', 'MONGO_URI', 'APP_DSN'])(
-    'does not flag credential-bearing %s as non-secret',
-    key => {
-      const hints = analyzeNewSecretKey(key);
-      expect(hints.some(hint => hint.code === 'likely_non_secret')).toBe(false);
-    }
-  );
+  it.each([
+    'DATABASE_URL',
+    'POSTGRES_URL',
+    'POSTGRES_REPLICA_US_URL',
+    'POSTGRES_REPLICA_EU_URL',
+    'FACTORY_DATABASE_URL',
+    'REDIS_URL',
+    'REDIS_CACHE_URL',
+    'WEBHOOK_URL',
+    'MONGO_URI',
+    'APP_DSN',
+  ])('does not flag credential-bearing %s as non-secret', key => {
+    const hints = analyzeNewSecretKey(key);
+    expect(hints.some(hint => hint.code === 'likely_non_secret')).toBe(false);
+  });
 
   it.each([
     'GCP_SERVICE_ACCOUNT_KEY',
@@ -171,11 +181,13 @@ describe('formatSecretCrudRefusal', () => {
     const message = formatSecretCrudRefusal('folder_not_canonical_owner', '/shared');
     expect(message).toContain('canonical owner');
     expect(message).toContain('/workloads/<workload>');
+    expect(message).toContain('/ci/<workload>');
   });
 
   it('explains the minting folder block', () => {
     const message = formatSecretCrudRefusal('minting_folder_blocked', '/ci/minting');
     expect(message).toContain('/ci/minting');
+    expect(message).toContain('/ci/<workload>');
   });
 
   it('explains the per-requester active request limit', () => {
@@ -186,8 +198,10 @@ describe('formatSecretCrudRefusal', () => {
 
   it('explains the recent Axiom reads delete block', () => {
     const message = formatSecretCrudRefusal('recent_reads_in_axiom', '/workloads/web');
-    expect(message).toContain('720 hours');
-    expect(message).toContain('still in use');
+    expect(message).toContain('744 hours');
+    expect(message).toContain('720-hour silence window');
+    expect(message).toContain('BundleDO delivery tails');
+    expect(message).toContain('still reading');
   });
 
   it('explains duplicate and reference refusals', () => {

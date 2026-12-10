@@ -748,7 +748,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
               )
             );
         }
-        await appendCloudAgentWorktreeSession(tx, parsed);
+        await appendCloudAgentWorktreeSession(tx, { ...parsed, cloudAgentSessionId });
         return { existingRow: undefined, persistedRow: created };
       }
 
@@ -791,7 +791,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         )
         .returning();
       // The replay names the same immutable session, so the membership entry stays as created.
-      await appendCloudAgentWorktreeSession(tx, parsed);
+      await appendCloudAgentWorktreeSession(tx, { ...parsed, cloudAgentSessionId });
       return { existingRow: existing, persistedRow: updated };
     });
   }

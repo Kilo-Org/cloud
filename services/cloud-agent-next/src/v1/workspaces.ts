@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { cloud_agent_worktrees, cli_sessions_v2 } from '@kilocode/db/schema';
 import { hashToSandboxId } from '../sandbox-id.js';
@@ -758,7 +759,12 @@ export async function stopSandbox(
   return { generation: result.generation, status: 'stopping' };
 }
 
-/** Deletes the whole workspace through the shared deletion journal. */
+/**
+ * Applies the shared deletion journal. A journal that remains pending is not a failure: the
+ * sandbox already answers `deleting` and the next request resumes the same journal. A transient
+ * infrastructure failure of a resumed delete is retryable, so a retried DELETE never answers a
+ * terminal internal error.
+ */
 export async function deleteSandbox(env: Env, auth: V1Auth, handle: SandboxHandle): Promise<void> {
   // An unreadable summary cannot prove whether the workspace adopted a spec. Running the
   // journal-only path would silently skip the Durable Object teardown, so the caller retries.
@@ -770,28 +776,52 @@ export async function deleteSandbox(env: Env, auth: V1Auth, handle: SandboxHandl
       { retryable: true, retryAfterSeconds: 2 }
     );
   }
-  if (handle.runtime?.workspace != null) {
-    await handle.control.deleteWorkspaceSandbox({
-      workspaceId: handle.row.worktreeId,
-      kiloUserId: auth.principal.userId,
-    });
-  }
-  // The content and tombstone phase is owned by Session Ingest; it also proves the tenant.
-  const { deleteWorktreeResources } = await import('../router/handlers/worktree-deletion.js');
-  await deleteWorktreeResources(
-    {
-      worktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
-      ...(auth.principal.orgId === null ? {} : { kilocodeOrganizationId: auth.principal.orgId }),
-    },
-    {
-      env,
-      userId: auth.principal.userId,
-      request: new Request('https://example.invalid/v1'),
-      authToken: auth.token,
-      ...(auth.principal.orgId === null
-        ? {}
-        : { hostedTenant: { organizationId: auth.principal.orgId } }),
+  const resuming = handle.row.deletionStartedAt !== null;
+  try {
+    if (handle.runtime?.workspace != null) {
+      await handle.control.deleteWorkspaceSandbox({
+        workspaceId: handle.row.worktreeId,
+        kiloUserId: auth.principal.userId,
+      });
     }
+    // The content and tombstone phase is owned by Session Ingest; it also proves the tenant.
+    const { deleteWorktreeResources } = await import('../router/handlers/worktree-deletion.js');
+    await deleteWorktreeResources(
+      {
+        worktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
+        ...(auth.principal.orgId === null ? {} : { kilocodeOrganizationId: auth.principal.orgId }),
+      },
+      {
+        env,
+        userId: auth.principal.userId,
+        request: new Request('https://example.invalid/v1'),
+        authToken: auth.token,
+        ...(auth.principal.orgId === null
+          ? {}
+          : { hostedTenant: { organizationId: auth.principal.orgId } }),
+      }
+    );
+  } catch (error) {
+    if (isPendingDeletion(error)) return;
+    if (resuming && !(error instanceof TRPCError)) {
+      throw new V1Failure(503, 'sandbox_deletion_pending', 'The deletion is still in progress', {
+        retryable: true,
+        retryAfterSeconds: 2,
+      });
+    }
+    throw error;
+  }
+}
+
+/** The shared journal's pending outcome: the deletion is resumable, not refused. */
+function isPendingDeletion(error: unknown): boolean {
+  if (!(error instanceof TRPCError)) return false;
+  const cause: unknown = error.cause;
+  return (
+    typeof cause === 'object' &&
+    cause !== null &&
+    'retryable' in cause &&
+    (cause as { retryable?: unknown }).retryable === true
   );
 }
 

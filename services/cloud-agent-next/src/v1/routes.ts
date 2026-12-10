@@ -980,7 +980,7 @@ function handleFailure(routeId: V1RouteId, error: unknown): Response {
         ? 403
         : error.code === 'NOT_FOUND'
           ? 404
-          : error.code === 'CONFLICT'
+          : error.code === 'CONFLICT' || error.code === 'PRECONDITION_FAILED'
             ? 409
             : error.code === 'BAD_REQUEST'
               ? 400

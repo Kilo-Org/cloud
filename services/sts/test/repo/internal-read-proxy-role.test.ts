@@ -81,8 +81,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     );
 
     const suspectColumn =
-      /(password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id)/i;
-
+      /(password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|account_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id|user_profile_id|safety_identifier|signup_ip)/i;
     // Parse each `pgTable('name', { ... })` block with real brace depth so columns declared after
     // nested option objects (e.g. `timestamp({ withTimezone: true })`) are never skipped.
     const tableHeader = /pgTable\(\s*'([^']+)'\s*,\s*\{/g;
@@ -125,6 +124,25 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     }
     expect(sawKilocodeUsersPepper).toBe(true);
     expect(unexcluded).toEqual([]);
+    // Pin critical sensitive columns (including neutral-named ones like `organizations.settings`)
+    // so deleting any of them from `kilo_irp_excluded_columns` fails CI.
+    for (const pinned of [
+      'kilocode_users.api_token_pepper',
+      'kilocode_users.web_session_pepper',
+      'kilocode_users.app_store_account_token',
+      'kilocode_users.anthropic_user_profile_id',
+      'kilocode_users.openrouter_upstream_safety_identifier',
+      'kilocode_users.openrouter_downstream_safety_identifier',
+      'kilocode_users.vercel_downstream_safety_identifier',
+      'kilocode_users.signup_ip',
+      'organizations.settings',
+      'organizations.anthropic_user_profile_id',
+      'auto_top_up_configs.stripe_payment_method_id',
+      'cli_sessions_v2.public_id',
+      'anthropic_user_profile_deletions.user_profile_id',
+    ]) {
+      expect(excludedColumns.has(pinned)).toBe(true);
+    }
   });
 });
 
@@ -492,6 +510,27 @@ function suiteFor(label: string, superUrl: string | undefined) {
             [dbName]
           );
           expect(after.rows[0]?.cnt).toBe('0');
+        });
+        // Fail-closed check 7: unpinned SECURITY DEFINER routine in `pgsodium` fails setup.
+        const superDbUrl = dbUrlFor(parsed.username, parsed.password);
+        await withClient(superDbUrl, async superAdmin => {
+          await superAdmin.query('CREATE SCHEMA IF NOT EXISTS pgsodium');
+          await superAdmin.query('GRANT USAGE ON SCHEMA pgsodium TO PUBLIC');
+          await superAdmin.query(
+            'CREATE FUNCTION pgsodium.get_key_by_name(text) RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT $1 $$'
+          );
+        });
+        runSetupSql(conn);
+        await withClient(superDbUrl, async superAdmin => {
+          await superAdmin.query(
+            'CREATE FUNCTION pgsodium.raw_secret_leak() RETURNS text LANGUAGE sql SECURITY DEFINER AS $$ SELECT current_user::text $$'
+          );
+        });
+        expect(() => runSetupSql(conn)).toThrow();
+        await withClient(superDbUrl, async superAdmin => {
+          await superAdmin.query('DROP FUNCTION pgsodium.raw_secret_leak()');
+          await superAdmin.query('DROP FUNCTION pgsodium.get_key_by_name(text)');
+          await superAdmin.query('DROP SCHEMA pgsodium');
         });
       } finally {
         await withClient(superUrl, async superAdmin => {

@@ -34,10 +34,11 @@
 -- - Grants ZERO privileges on views, materialized views, foreign tables, sequences, functions, or
 --   any non-system schema outside `public`.
 -- - Fails closed and rolls back if any excluded table, partition of an excluded table, excluded
---   column, write privilege, view/sequence privilege, non-public schema privilege, PUBLIC default
---   ACL, direct database TEMP grant, or non-system SECURITY DEFINER routine is reachable by
---   `kilocode_internal_read_proxy` (directly or through `PUBLIC`).
---
+--   column, write privilege, view/sequence privilege, non-public schema privilege (except Supabase
+--   `pgsodium`'s default PUBLIC USAGE with zero relation/sequence privileges and an explicit 8-name
+--   allowlist of Supabase's read-safe `pgsodium` SECURITY DEFINER metadata/write-blocked helpers),
+--   PUBLIC default ACL, direct database TEMP grant, or unpinned callable SECURITY DEFINER routine
+--   is reachable by `kilocode_internal_read_proxy` (directly or through `PUBLIC`).
 -- Never run with `psql -a` or `-e`. Re-running rotates the password and refreshes grants cleanly.
 
 \set ON_ERROR_STOP 1
@@ -265,7 +266,8 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('organizations', 'settings'),
   ('organizations', 'anthropic_user_profile_id'),
   ('auto_top_up_configs', 'stripe_payment_method_id'),
-  ('cli_sessions_v2', 'public_id');
+  ('cli_sessions_v2', 'public_id'),
+  ('anthropic_user_profile_deletions', 'user_profile_id');
 
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.
 DO $$
@@ -641,26 +643,40 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Zero effective table privileges on Supabase's `pgsodium` schema (where PUBLIC holds USAGE).
+  -- Zero effective privileges on any relation or sequence in Supabase's `pgsodium` schema (where
+  -- PUBLIC holds USAGE). Mirrors the full excluded-relation + sequence privilege check.
   FOR rel IN
-    SELECT c.oid::regclass AS fqname
+    SELECT c.oid::regclass AS fqname, c.relkind
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'pgsodium'
-      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
   LOOP
-    IF pg_catalog.has_table_privilege(proxy_role, rel.fqname, 'SELECT')
-      OR pg_catalog.has_any_column_privilege(proxy_role, rel.fqname, 'SELECT') THEN
-      RAISE EXCEPTION '% holds SELECT on pgsodium relation %', proxy_role, rel.fqname;
+    IF rel.relkind = 'S' THEN
+      FOREACH priv IN ARRAY ARRAY['USAGE', 'SELECT', 'UPDATE'] LOOP
+        IF pg_catalog.has_sequence_privilege(proxy_role, rel.fqname, priv) THEN
+          RAISE EXCEPTION '% holds % on pgsodium sequence %', proxy_role, priv, rel.fqname;
+        END IF;
+      END LOOP;
+    ELSE
+      FOREACH priv IN ARRAY ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] LOOP
+        IF pg_catalog.has_table_privilege(proxy_role, rel.fqname, priv) THEN
+          RAISE EXCEPTION '% holds % on pgsodium relation %', proxy_role, priv, rel.fqname;
+        END IF;
+      END LOOP;
+      IF pg_catalog.has_any_column_privilege(proxy_role, rel.fqname, 'SELECT, INSERT, UPDATE, REFERENCES') THEN
+        RAISE EXCEPTION '% holds column privilege on pgsodium relation %', proxy_role, rel.fqname;
+      END IF;
     END IF;
   END LOOP;
 
   -- Zero callable EXECUTE on SECURITY DEFINER routines across all non-system schemas (requiring
-  -- both schema USAGE and routine EXECUTE). Supabase's `pgsodium` ships PUBLIC-executable key-
-  -- metadata helpers (e.g. `valid_key` metadata without `raw_key`; write helpers are blocked by
-  -- read-only sessions and the replica), so `pgsodium` refuses any direct grant to `proxy_role`.
+  -- both schema USAGE and routine EXECUTE). Supabase's `pgsodium` ships exactly 8 PUBLIC-callable
+  -- SECURITY DEFINER helpers (metadata readers over `valid_key` without `raw_key`, plus write
+  -- helpers blocked by read-only sessions and the replica). Pin those 8 exact names so any other
+  -- or newly added `pgsodium` SECURITY DEFINER routine fails closed, and refuse any direct grant.
   FOR fn IN
-    SELECT p.oid, p.oid::regprocedure AS sig, n.nspname, p.proacl, p.proowner
+    SELECT p.oid, p.oid::regprocedure AS sig, n.nspname, p.proname, p.proacl, p.proowner
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
@@ -675,6 +691,21 @@ BEGIN
         WHERE acl.grantee = proxy_oid
       ) THEN
         RAISE EXCEPTION '% holds direct EXECUTE grant on pgsodium routine %', proxy_role, fn.sig;
+      END IF;
+      IF pg_catalog.has_schema_privilege(proxy_role, fn.nspname, 'USAGE')
+        AND pg_catalog.has_function_privilege(proxy_role, fn.oid, 'EXECUTE')
+        AND fn.proname NOT IN (
+          'create_key',
+          'disable_security_label_trigger',
+          'enable_security_label_trigger',
+          'get_key_by_id',
+          'get_key_by_name',
+          'get_named_keys',
+          'mask_role',
+          'update_mask'
+        ) THEN
+        RAISE EXCEPTION '% can execute unpinned pgsodium SECURITY DEFINER routine %',
+          proxy_role, fn.sig;
       END IF;
     ELSIF pg_catalog.has_schema_privilege(proxy_role, fn.nspname, 'USAGE')
       AND pg_catalog.has_function_privilege(proxy_role, fn.oid, 'EXECUTE') THEN

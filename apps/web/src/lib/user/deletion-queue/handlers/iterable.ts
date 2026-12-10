@@ -1,5 +1,7 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { DeletionHandler } from '@/lib/user/deletion-queue/handlers/common';
 import {
   classifyResponse,
@@ -8,6 +10,15 @@ import {
   deletionFetch,
   requireTargetEmail,
 } from '@/lib/user/deletion-queue/handlers/common';
+import type { DeletionHandlerOutcome } from '@/lib/user/deletion-queue/deletion-types';
+
+const ITERABLE_FAILURE_EVENT = 'user_deletion.iterable_failure';
+
+/**
+ * Secret read failures that can clear without a configuration change. Every other
+ * reason describes a missing or unusable configuration and stays a fail-closed stop.
+ */
+const TRANSIENT_SECRET_READ_REASONS: ReadonlySet<string> = new Set(['unavailable', 'transport']);
 
 /**
  * Iterable serves separate US and EU projects, so the region base is configured
@@ -35,34 +46,78 @@ export function resolveIterableApiBase(input: string): string | null {
   return `${url.protocol}//${url.host}`;
 }
 
+/** The stable code a failed Iterable step records, if the outcome is a failure. */
+export function iterableFailureCode(outcome: DeletionHandlerOutcome): string | null {
+  switch (outcome.kind) {
+    case 'rate_limited':
+      return 'rate_limited';
+    case 'retry':
+    case 'needs_attention':
+    case 'manual_action_required':
+      return outcome.errorCode;
+    case 'not_applicable':
+      return outcome.errorCode ?? null;
+    default:
+      return null;
+  }
+}
+
+async function readIterableApiKey(): Promise<string | DeletionHandlerOutcome> {
+  try {
+    return (await readServerSecret('ITERABLE_API_KEY')).trim();
+  } catch (error) {
+    if (TRANSIENT_SECRET_READ_REASONS.has(stsSecretReadFailureReason(error))) {
+      return { kind: 'retry', errorCode: 'secret_read_failed', httpStatusClass: 'error' };
+    }
+    return configurationMissing();
+  }
+}
+
+/**
+ * Writes one JSON line per failed step, so Axiom can count failures by code.
+ * The line carries the fixed code only: no address, key or response body.
+ */
+function reportIterableFailure(outcome: DeletionHandlerOutcome): DeletionHandlerOutcome {
+  const code = iterableFailureCode(outcome);
+  if (code !== null) {
+    logExceptInTest(JSON.stringify({ event: ITERABLE_FAILURE_EVENT, code }));
+  }
+  return outcome;
+}
+
 export const handleIterable: DeletionHandler = async ({ request, context }) => {
   const stop = continueIfLowTime(context);
   if (stop) return stop;
 
   const emailOrOutcome = requireTargetEmail(request);
-  if (typeof emailOrOutcome !== 'string') return emailOrOutcome;
+  if (typeof emailOrOutcome !== 'string') return reportIterableFailure(emailOrOutcome);
 
-  const apiKey = (await readServerSecret('ITERABLE_API_KEY').catch(() => '')).trim();
+  const apiKeyOrOutcome = await readIterableApiKey();
+  if (typeof apiKeyOrOutcome !== 'string') return reportIterableFailure(apiKeyOrOutcome);
+
   const apiBase = resolveIterableApiBase(getEnvVariable('ITERABLE_API_BASE'));
-  if (!apiKey || !apiBase) return configurationMissing();
+  if (!apiKeyOrOutcome || !apiBase) return reportIterableFailure(configurationMissing());
 
   const result = await deletionFetch(context, `${apiBase}/api/users/forget`, {
     method: 'POST',
     redirect: 'manual',
     headers: {
-      'Api-Key': apiKey,
+      'Api-Key': apiKeyOrOutcome,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ email: emailOrOutcome }),
   });
-  if ('outcome' in result) return result.outcome;
+  if ('outcome' in result) return reportIterableFailure(result.outcome);
 
   const { response } = result;
   if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-    return { kind: 'needs_attention', errorCode: 'iterable_redirect_blocked' };
+    return reportIterableFailure({
+      kind: 'needs_attention',
+      errorCode: 'iterable_redirect_blocked',
+    });
   }
   if (response.ok) {
     return { kind: 'succeeded' };
   }
-  return classifyResponse(response);
+  return reportIterableFailure(classifyResponse(response));
 };

@@ -235,7 +235,6 @@ function createDeletionProviderMockState(): {
   const contacts = new Map<string, Contact>();
   const issues = new Map<string, Issue>();
   const subscribers = new Map<string, Subscriber>();
-  const forgottenEmails = new Set<string>();
 
   function ensurePerson(email: string): Person {
     const id = personIdForEmail(email);
@@ -814,8 +813,6 @@ function createDeletionProviderMockState(): {
         res.end();
         return;
       }
-      forgottenEmails.add(email);
-      console.log(`forgot ${email} (${forgottenEmails.size} total)`);
       json(res, 200, { msg: '', code: 'Success', params: {} });
       return;
     }

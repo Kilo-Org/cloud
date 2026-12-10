@@ -1,5 +1,11 @@
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  logExceptInTest: jest.fn(),
+}));
+
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
 import { UserDeletionStepKey } from '@kilocode/db/schema-types';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import {
   handleIterable,
@@ -8,6 +14,7 @@ import {
 
 const API_BASE = 'http://127.0.0.1:4010';
 const TARGET_EMAIL = 'user-1@example.com';
+const failureLog = logExceptInTest as jest.Mock;
 
 describe('resolveIterableApiBase', () => {
   it('accepts an https origin and strips trailing slashes', () => {
@@ -38,6 +45,7 @@ describe('handleIterable', () => {
   beforeEach(() => {
     process.env.ITERABLE_API_BASE = API_BASE;
     process.env.ITERABLE_API_KEY = 'test-api-key';
+    failureLog.mockClear();
   });
 
   afterEach(() => {
@@ -190,6 +198,96 @@ describe('handleIterable', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('retries a transient secret read failure instead of failing as configuration', async () => {
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => {
+      throw new Error('sts transport down');
+    });
+    try {
+      const outcome = await handleIterable(handlerInput());
+
+      expect(outcome).toEqual({
+        kind: 'retry',
+        errorCode: 'secret_read_failed',
+        httpStatusClass: 'error',
+      });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+    }
+  });
+
+  it('succeeds on a later attempt after a transient secret read failure', async () => {
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    let failing = true;
+    installServerSecretRead(async (_name, fallback) => {
+      if (failing) throw new Error('sts transport down');
+      return fallback;
+    });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    try {
+      const first = await handleIterable(handlerInput());
+      expect(first).toEqual({
+        kind: 'retry',
+        errorCode: 'secret_read_failed',
+        httpStatusClass: 'error',
+      });
+
+      failing = false;
+      const second = await handleIterable(handlerInput());
+
+      expect(second).toEqual({ kind: 'succeeded' });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+    }
+  });
+
+  it('fails closed when the selected secret is reported absent', async () => {
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(async () => {
+      throw Object.assign(new Error('missing'), { reason: 'missing' });
+    });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    try {
+      const outcome = await handleIterable(handlerInput());
+
+      expect(outcome).toEqual({ kind: 'needs_attention', errorCode: 'configuration_missing' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+    }
+  });
+
+  it('emits one countable code per failure class without the address or key', async () => {
+    delete process.env.ITERABLE_API_KEY;
+    await handleIterable(handlerInput());
+    process.env.ITERABLE_API_KEY = 'test-api-key';
+
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValue(new Response(null, { status: 302 }));
+    await handleIterable(handlerInput());
+
+    fetchSpy.mockResolvedValue(new Response(null, { status: 429 }));
+    await handleIterable(handlerInput());
+
+    fetchSpy.mockResolvedValue(new Response(null, { status: 503 }));
+    await handleIterable(handlerInput());
+
+    fetchSpy.mockRejectedValue(new TypeError('fetch failed: network down'));
+    await handleIterable(handlerInput());
+
+    expect(failureLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { event: 'user_deletion.iterable_failure', code: 'configuration_missing' },
+      { event: 'user_deletion.iterable_failure', code: 'iterable_redirect_blocked' },
+      { event: 'user_deletion.iterable_failure', code: 'rate_limited' },
+      { event: 'user_deletion.iterable_failure', code: 'http_503' },
+      { event: 'user_deletion.iterable_failure', code: 'connection_failure' },
+    ]);
+    for (const [line] of failureLog.mock.calls) {
+      expect(String(line)).not.toContain(TARGET_EMAIL);
+      expect(String(line)).not.toContain('test-api-key');
+    }
+  });
+
   it('continues without fetching when the task has too little time left', async () => {
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
@@ -203,6 +301,14 @@ describe('handleIterable', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
+
+function handlerInput(email: string | null = TARGET_EMAIL) {
+  return {
+    request: { target_email: email } as UserDeletionRequest,
+    step: {} as UserDeletionStep,
+    context: handlerContext(),
+  };
+}
 
 function handlerContext(remainingMs = 60_000): DeletionHandlerContext {
   return {

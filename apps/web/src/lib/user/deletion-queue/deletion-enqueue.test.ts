@@ -53,8 +53,10 @@ describe('enqueueUserDeletionTargets', () => {
       .select()
       .from(user_deletion_steps)
       .where(eq(user_deletion_steps.request_id, result.requestId));
-    expect(steps.map(step => step.step_key)).toEqual(
-      catalogForVersion(USER_DELETION_CATALOG_VERSION).map(entry => entry.stepKey)
+    expect(steps.map(step => step.step_key).sort()).toEqual(
+      catalogForVersion(USER_DELETION_CATALOG_VERSION)
+        .map(entry => entry.stepKey)
+        .sort()
     );
     expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.Iterable);
   });

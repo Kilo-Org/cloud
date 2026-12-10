@@ -7828,25 +7828,55 @@ describe('auto routing with organization gateway settings', () => {
   });
 
   it('passes configured unavailable models in deniedModelIds and rejects routed configured unavailable models', async () => {
-    mockedGetConfiguredUnavailableModelIdSet.mockResolvedValueOnce(
-      new Set(['inception/mercury-3'])
-    );
-    mockedApplyResolvedAutoModel.mockImplementation(async (params, req) => {
-      await params.efficientDecision?.();
-      req.body.model = 'inception/mercury-3';
-      return { kind: 'ok', resolved: { model: 'inception/mercury-3' }, routingOutcome: 'auto' };
-    });
-    mockedIsConfiguredUnavailableModel.mockImplementationOnce(
+    mockedGetConfiguredUnavailableModelIdSet.mockResolvedValue(new Set(['inception/mercury-3']));
+    mockedIsConfiguredUnavailableModel.mockImplementation(
       async modelId => modelId === 'inception/mercury-3'
     );
+    try {
+      mockedApplyResolvedAutoModel.mockImplementation(async (params, req) => {
+        await params.efficientDecision?.();
+        req.body.model = 'inception/mercury-3';
+        return { kind: 'ok', resolved: { model: 'inception/mercury-3' }, routingOutcome: 'auto' };
+      });
 
-    const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
 
-    expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0].deniedModelIds).toContain(
-      'inception/mercury-3'
+      expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0].deniedModelIds).toContain(
+        'inception/mercury-3'
+      );
+      expect(response.status).toBe(404);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    } finally {
+      mockedGetConfiguredUnavailableModelIdSet.mockResolvedValue(new Set());
+      mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+    }
+  });
+
+  it('rejects a routed latest alias whose resolved target is configured unavailable', async () => {
+    mockedResolveOpenRouterModelAlias.mockImplementation(async modelId =>
+      modelId === '~inception/mercury-latest' ? 'inception/mercury-3' : modelId
     );
-    expect(response.status).toBe(404);
-    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    mockedIsConfiguredUnavailableModel.mockImplementation(
+      async modelId => modelId === 'inception/mercury-3'
+    );
+    try {
+      mockedApplyResolvedAutoModel.mockImplementation(async (_params, req) => {
+        req.body.model = '~inception/mercury-latest';
+        return {
+          kind: 'ok',
+          resolved: { model: '~inception/mercury-latest' },
+          routingOutcome: 'auto',
+        };
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+      expect(response.status).toBe(404);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    } finally {
+      mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
+      mockedIsConfiguredUnavailableModel.mockResolvedValue(false);
+    }
   });
 
   describe('a classifier decision outside the region', () => {

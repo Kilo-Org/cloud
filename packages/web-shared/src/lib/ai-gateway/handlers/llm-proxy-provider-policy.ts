@@ -388,10 +388,12 @@ export async function resolveProviderAndPolicy(
       );
     }
 
+    const unavailableCheck =
+      modelResolution.kind === 'direct' ? isUnavailableModel : isConfiguredUnavailableModel;
+    const resolvedUnavailableTarget = await resolveOpenRouterModelAlias(model);
     if (
-      modelResolution.kind === 'direct'
-        ? await isUnavailableModel(model)
-        : await isConfiguredUnavailableModel(model)
+      (await unavailableCheck(model)) ||
+      (resolvedUnavailableTarget !== model && (await unavailableCheck(resolvedUnavailableTarget)))
     ) {
       console.warn(`Request resolved to unavailable model ${model}; rejecting.`);
       return unavailableModelResponse();

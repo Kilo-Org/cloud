@@ -658,6 +658,44 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
       dataCollectionRequiredAutoRoutingCandidates(['openai/gpt-5'], { policy: orgPolicy })
     ).resolves.toEqual(['openai/gpt-5']);
   });
+
+  it('rescues a model with no compliant Kilo providers when an org direct-BYOK catalog key serves it', async () => {
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'minimax/minimax-m4': { nonTraining: [] },
+      })
+    );
+    jest.mocked(getDirectByokCatalogModelIds).mockResolvedValue(new Set(['minimax/minimax-m4']));
+    jest.mocked(getStoredByokKeys).mockResolvedValue({
+      keys: [{ providerId: 'synthetic', isEnabled: true, serveCatalogModels: true } as ByokKeyState],
+      decrypt: jest.fn(),
+    } as unknown as StoredByokKeys);
+    const orgPolicy = policy({ memberGrant: { mode: 'organization_baseline' } });
+
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['minimax/minimax-m4'], { policy: orgPolicy })
+    ).resolves.toEqual([]);
+  });
+
+  it('does not falsely deny virtual-provider models when provider_allow_list or request only is set', async () => {
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['virtual']));
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(
+      privacyIndexOf({
+        'openrouter/auto': { nonTraining: ['virtual'], zdr: ['virtual'] },
+      })
+    );
+    const restrictedPolicy = policy({
+      organizationProviderCeiling: ['anthropic'],
+      memberGrant: { mode: 'organization_baseline' },
+    });
+
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['openrouter/auto'], {
+        policy: restrictedPolicy,
+        requestProvider: { only: ['anthropic'] },
+      })
+    ).resolves.toEqual([]);
+  });
 });
 
 describe('deniedAutoRoutingModelIdsForMember', () => {
@@ -788,6 +826,8 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
 
   beforeEach(() => {
     jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(policy());
+    jest.mocked(getModelPrivacyProviderSlugsIndex).mockResolvedValue(new Map());
+    jest.mocked(getConfiguredUnavailableModelIdSet).mockResolvedValue(new Set());
     jest.mocked(getStoredByokKeys).mockReset();
     jest.mocked(isNonTrialEnterpriseOrganization).mockClear();
     jest.mocked(gatewaySettingsIneligibleCandidates).mockReset();

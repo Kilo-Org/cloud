@@ -233,8 +233,56 @@ describe('POST /v1/environments/:id/builds', () => {
     );
     expect(response.status).toBe(202);
     expect(response.headers.get('idempotent-replayed')).toBe('true');
+    expect(response.headers.get('location')).toBe(
+      `/v1/environments/${environmentId}/builds/${buildId}`
+    );
     expect(assertBillableBalance).not.toHaveBeenCalled();
     expect(requestBuild).not.toHaveBeenCalled();
+  });
+
+  it('replays the accepted Location and starts only one build', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency
+      .mockResolvedValueOnce({
+        kind: 'fresh',
+        resourceId: 'request-1',
+        complete,
+        fail: vi.fn(),
+      })
+      .mockResolvedValueOnce({
+        kind: 'replay',
+        status: 202,
+        body: { status: 'accepted', buildId, created: false },
+        resourceId: buildId,
+      });
+    requestBuild.mockResolvedValue({ status: 'accepted', buildId, created: true });
+    const send = () =>
+      request(
+        context(
+          `https://x.test/v1/environments/${environmentId}/builds`,
+          { id: environmentId },
+          { expectedRevision: 2 },
+          { 'idempotency-key': 'k1' }
+        )
+      );
+
+    const first = await send();
+    const second = await send();
+    const location = `/v1/environments/${environmentId}/builds/${buildId}`;
+    expect(first.status).toBe(202);
+    expect(second.status).toBe(202);
+    expect(first.headers.get('location')).toBe(location);
+    expect(second.headers.get('location')).toBe(location);
+    expect(first.headers.get('idempotent-replayed')).toBeNull();
+    expect(second.headers.get('idempotent-replayed')).toBe('true');
+    expect(requestBuild).toHaveBeenCalledTimes(1);
+
+    getBuild.mockResolvedValue(buildSummary);
+    const followed = await environmentBuildHandlers['GET /v1/environments/:id/builds/:buildId'](
+      context(`https://x.test${location}`, { id: environmentId, buildId })
+    );
+    expect(followed.status).toBe(200);
+    expect(await followed.json()).toEqual(buildSummary);
   });
 
   it('refuses a configuration whose target cannot build', async () => {

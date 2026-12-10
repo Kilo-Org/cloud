@@ -63,7 +63,16 @@ export const environmentBuildHandlers = {
       intent: { expectedRevision: body.expectedRevision },
       activeForMs: BUILD_CLAIM_MS,
     });
-    if (claim.kind === 'replay') return replayResponse(claim);
+    if (claim.kind === 'replay') {
+      // The first accepted answer carries the immutable build id; a replay must serve the same
+      // Location so a client that lost the response can follow it.
+      return replayResponse(
+        claim,
+        claim.status === 202 && claim.resourceId !== null
+          ? `/v1/environments/${id}/builds/${claim.resourceId}`
+          : undefined
+      );
+    }
     try {
       await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
       const database = configDb(c.env);

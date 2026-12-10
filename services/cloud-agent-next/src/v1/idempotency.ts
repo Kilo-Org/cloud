@@ -267,9 +267,16 @@ function freshClaim(
 }
 
 /** A replayed answer is served as stored, marked so a caller can tell it was not recomputed. */
-export function replayResponse(claim: Extract<IdempotencyClaim, { kind: 'replay' }>): Response {
+export function replayResponse(
+  claim: Extract<IdempotencyClaim, { kind: 'replay' }>,
+  location?: string
+): Response {
   return Response.json(claim.body, {
     status: claim.status,
-    headers: { 'cache-control': 'no-store', 'idempotent-replayed': 'true' },
+    headers: {
+      'cache-control': 'no-store',
+      'idempotent-replayed': 'true',
+      ...(location === undefined ? {} : { location }),
+    },
   });
 }

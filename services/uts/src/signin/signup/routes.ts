@@ -192,9 +192,12 @@ async function readCard(request: Request, methods: SignInMethods): Promise<Respo
   try {
     pending = await loadPending(request, id.data, methods);
   } catch (error) {
+    const retryable = classifyFailure(error, 'signup_card') === 'retryable';
     return unavailablePage(
-      classifyFailure(error, 'signup_card') === 'retryable',
-      cardPath({ id: id.data })
+      retryable,
+      retryable ? cardPath({ id: id.data }) : null,
+      null,
+      appSignInHref(methods.config.environment)
     );
   }
   if (pending === null)

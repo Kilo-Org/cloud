@@ -42,7 +42,11 @@ function baseProxy(request: NextRequestWithAuth) {
     response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
   }
 
-  const cspHeaderName = UTS_SELF_CONTAINED_HTML_PATHS[request.nextUrl.pathname]
+  const normalizedPath = request.nextUrl.pathname.replace(/\/+$/, '') || '/';
+  const skipGenericCsp =
+    UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath] ||
+    (request.method === 'GET' && /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath));
+  const cspHeaderName = skipGenericCsp
     ? null
     : getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
   if (cspHeaderName) {

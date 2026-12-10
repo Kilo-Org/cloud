@@ -58,8 +58,8 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     else process.env.CSP_MODE = priorCspMode;
   });
 
-  async function run(pathname: string) {
-    const request = Object.assign(new NextRequest(`http://localhost:3000${pathname}`), {
+  async function run(pathname: string, method: 'GET' | 'POST' = 'GET') {
+    const request = Object.assign(new NextRequest(`http://localhost:3000${pathname}`, { method }), {
       nextauth: { token: null },
     });
     return proxy(request, event);
@@ -67,20 +67,37 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
 
   test.each([
     '/api/auth/uts/start',
+    '/api/auth/uts/start/',
     '/api/auth/uts/callback',
+    '/api/auth/uts/callback/',
     '/api/auth/uts/sso/initiate',
+    '/api/auth/uts/sso/initiate/',
     '/pages-auth',
+    '/pages-auth/',
+    '/api/auth/callback/google',
+    '/api/auth/callback/google/',
+    '/api/auth/callback',
   ])('skips the generic CSP on %s', async pathname => {
     const response = await run(pathname);
     expect(response?.headers.get('content-security-policy')).toBeNull();
     expect(response?.headers.get('content-security-policy-report-only')).toBeNull();
   });
 
-  test.each(['/api/auth/uts/session', '/api/trpc/foo', '/profile', '/users/sign_in'])(
-    'keeps the generic CSP on %s',
-    async pathname => {
-      const response = await run(pathname);
-      expect(response?.headers.get('content-security-policy')).toContain("default-src 'self'");
-    }
-  );
+  test('keeps the generic CSP on POST /api/auth/callback/credentials', async () => {
+    const response = await run('/api/auth/callback/credentials', 'POST');
+    expect(response?.headers.get('content-security-policy')).toContain("default-src 'self'");
+  });
+
+  test.each([
+    '/api/auth/uts/session',
+    '/api/auth/session',
+    '/api/auth/csrf',
+    '/api/auth/providers',
+    '/api/trpc/foo',
+    '/profile',
+    '/users/sign_in',
+  ])('keeps the generic CSP on %s', async pathname => {
+    const response = await run(pathname);
+    expect(response?.headers.get('content-security-policy')).toContain("default-src 'self'");
+  });
 });

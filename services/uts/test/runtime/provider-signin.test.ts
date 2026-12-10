@@ -3907,4 +3907,51 @@ describe('transient callback and link failures', () => {
     expect(html).toContain('Sign-in request too long');
     expect(html).toContain('/users/sign_in');
   });
+
+  it('retries a transient session-read failure review-only on POST and exactly on GET', async () => {
+    const pending: PendingAuthorization = {
+      client: {
+        kind: 'first_party',
+        redirectKind: 'https',
+        clientClass: 'desktop',
+        clientId: 'kilo-cli',
+        name: 'Kilo CLI',
+      },
+      redirectUri: 'https://client.example.com/cb',
+      orgHint: null,
+      audiences: ['kilo-api'],
+      scopes: ['kilo-chat:messages.read'],
+    };
+    const signIn = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const { methods } = methodsWith({});
+    const handoff = signInHandoff({ ...signIn.deps, methods }, null);
+    const cookie = `${SESSION_COOKIE}=${'B'.repeat(43)}`;
+    const post = await handoff(
+      new Request(`${ISSUER}/authorize?client_id=kilo-cli&state=s`, {
+        method: 'POST',
+        headers: { Cookie: cookie, Origin: ISSUER },
+      }),
+      pending
+    );
+    if (post.status !== 'interaction') throw new Error('expected a page');
+    expect(post.response.status).toBe(503);
+    expect(await post.response.text()).toContain(
+      'href="/authorize?client_id=kilo-cli&amp;state=s&amp;prompt=consent"'
+    );
+
+    const get = await handoff(
+      new Request(`${ISSUER}/authorize?client_id=kilo-cli&state=s`, {
+        headers: { Cookie: cookie },
+      }),
+      pending
+    );
+    if (get.status !== 'interaction') throw new Error('expected a page');
+    const getHtml = await get.response.text();
+    expect(getHtml).toContain('href="/authorize?client_id=kilo-cli&amp;state=s"');
+    expect(getHtml).not.toContain('prompt=consent');
+  });
 });

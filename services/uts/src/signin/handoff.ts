@@ -4,6 +4,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
   UTS_SIGNIN_MODE_PARAM,
@@ -362,14 +363,20 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     try {
       session = await requestSession(request, deps, selectedOrganization);
     } catch (error) {
+      const retryable = classifyFailure(error, 'authorize') === 'retryable';
+      const u = new URL(request.url);
+      // A POST retry must review again (`prompt=consent`), never replay as a bare GET that could
+      // auto-approve an existing consent; a GET retries its own URL exactly.
+      if (retryable && request.method === 'POST') u.searchParams.set('prompt', 'consent');
+      const retryPath =
+        retryable && request.method === 'POST'
+          ? `${UTS_AUTHORIZE_PATH}${u.search}`
+          : `${u.pathname}${u.search}`;
       return {
         status: 'interaction',
         response: unavailablePage(
-          classifyFailure(error, 'authorize') === 'retryable',
-          (() => {
-            const u = new URL(request.url);
-            return `${u.pathname}${u.search}`;
-          })(),
+          retryable,
+          retryPath,
           null,
           appSignInHref(deps.config.environment)
         ),

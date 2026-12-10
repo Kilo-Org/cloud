@@ -42,7 +42,8 @@ import type { ScopeRegistry } from '../scopes/policy';
 import type { SignInDeps } from '../signin/deps';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
-import { userCodeSecret } from '../signin/device/user-code';
+import { isDeviceFlow, newContinuation } from '../signin/device/continuation';
+import { normalizeUserCode, userCodeSecret } from '../signin/device/user-code';
 import {
   handleDeviceDecision,
   handleDevicePage,
@@ -520,14 +521,38 @@ export async function handleOAuthRequest(
     case UTS_DEVICE_VERIFICATION_PATH: {
       const device = servedDevice(secret.device);
       if (device === 'unavailable') {
-        // Preserve a validated tab flow code: the retry must hand the typed code back to the
-        // device page (src/signin/device/continuation.ts owns the same format).
-        const flow = new URL(request.url).searchParams.get('flow');
-        const retryPath =
-          flow !== null && /^[0-9a-f]{32}$/.test(flow)
-            ? `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`
-            : UTS_DEVICE_VERIFICATION_PATH;
-        return unavailablePage(true, retryPath);
+        if (request.method === 'GET') {
+          const url = new URL(request.url);
+          // Preserve a validated tab flow code: the retry must hand the typed code back to the
+          // device page (src/signin/device/continuation.ts owns the same format).
+          const flow = url.searchParams.get('flow');
+          if (flow !== null && isDeviceFlow(flow)) {
+            return unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`);
+          }
+          // A legacy admitted `?user_code=` link mints a continuation (no secret needed) so the
+          // raw code never appears in the page, its retry URL, or asset Referer headers.
+          const site = request.headers.get('Sec-Fetch-Site');
+          const rawCode = url.searchParams.get('user_code');
+          const normalized = rawCode === null ? null : normalizeUserCode(rawCode);
+          if (normalized !== null && (site === 'none' || site === 'same-origin')) {
+            const next = newContinuation(normalized);
+            const response = unavailablePage(
+              true,
+              next.location,
+              null,
+              UTS_DEVICE_VERIFICATION_PATH
+            );
+            response.headers.append('Set-Cookie', next.cookie);
+            response.headers.set('Referrer-Policy', 'no-referrer');
+            return response;
+          }
+          if (rawCode !== null) {
+            const response = unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+            response.headers.set('Referrer-Policy', 'no-referrer');
+            return response;
+          }
+        }
+        return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
       }
       return device === null ? null : await handleDevicePage(request, device.pages);
     }

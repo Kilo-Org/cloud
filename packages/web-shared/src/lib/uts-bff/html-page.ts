@@ -240,11 +240,14 @@ export function utsHtmlSecurityHeaders(
     'appOrigin' | 'formActionOrigin' | 'formActionOrigins' | 'referrerPolicy'
   >
 ): Record<string, string> {
-  const origin = spec?.formActionOrigin ?? spec?.appOrigin ?? null;
   return {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': utsHtmlContentSecurityPolicy(origin, spec?.formActionOrigins),
+    'Content-Security-Policy': utsHtmlContentSecurityPolicy(null, [
+      spec?.formActionOrigin ?? '',
+      spec?.appOrigin ?? '',
+      ...(spec?.formActionOrigins ?? []),
+    ]),
     'X-Frame-Options': 'DENY',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': spec?.referrerPolicy ?? 'no-referrer',

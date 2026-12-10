@@ -257,7 +257,10 @@ async function retiredSignupEmailLink(request: NextRequest): Promise<string | nu
   }
 }
 
-async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
+async function handlerInner(
+  request: NextRequest,
+  context: { params: Promise<{ nextauth: string[] }> }
+) {
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
@@ -411,6 +414,32 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     },
     issuesNextAuthSession
   );
+}
+
+/**
+ * Every `/api/auth/callback/*` answer — the styled HTML errors, a NextAuth redirect, or the
+ * JSON `{ url }` a POST callback returns — refuses framing and leaks no referrer. The generic
+ * header rules exclude callback paths (their HTML pages own strict values), so the route sets
+ * these itself whenever the response did not already; body and status never change.
+ */
+async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
+  const response = await handlerInner(request, context);
+  const { nextauth } = await context.params;
+  if (nextauth[0] === 'callback') {
+    const needsXfo = !response.headers.has('x-frame-options');
+    const needsRp = !response.headers.has('referrer-policy');
+    if (needsXfo || needsRp) {
+      const headers = new Headers(response.headers);
+      if (needsXfo) headers.set('X-Frame-Options', 'DENY');
+      if (needsRp) headers.set('Referrer-Policy', 'no-referrer');
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    }
+  }
+  return response;
 }
 
 export { handler as GET, handler as POST };

@@ -206,7 +206,8 @@ const nextConfig = {
         ],
       },
       {
-        source: '/((?!api/auth/uts/(?:start|callback|sso/initiate)$|pages-auth$).*)',
+        source:
+          '/((?!api/auth/uts/(?:start|callback|sso/initiate)/?$|pages-auth/?$|api/auth/callback(?:/.*)?$).*)',
         headers: [
           {
             key: 'X-Frame-Options',

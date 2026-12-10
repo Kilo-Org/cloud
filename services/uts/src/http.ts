@@ -35,6 +35,13 @@ import {
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
+  UTS_NATIVE_EMAIL_START_PATH,
+  UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
+  UTS_NATIVE_SIGNIN_TOKEN_PATH,
+  UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_VERIFY_PATH,
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
   UTS_INTROSPECT_PATH,
@@ -447,6 +454,15 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
     pathname === UTS_TICKETS_PATH ||
+    pathname === UTS_NATIVE_SIGNIN_CHALLENGE_PATH ||
+    pathname === UTS_NATIVE_SIGNIN_TOKEN_PATH ||
+    pathname === UTS_NATIVE_EMAIL_START_PATH ||
+    pathname === UTS_PASSKEY_OPTIONS_PATH ||
+    pathname === UTS_PASSKEY_VERIFY_PATH ||
+    pathname === '/signin/passkey/step-up/options' ||
+    pathname === '/signin/passkey/step-up/verify' ||
+    pathname === UTS_SECRET_CRUD_CONFIRM_START_PATH ||
+    pathname === UTS_SECRET_CRUD_CONFIRM_FINISH_PATH ||
     pathname.startsWith('/.well-known/') ||
     pathname.startsWith('/internal/') ||
     pathname.startsWith('/account/') ||

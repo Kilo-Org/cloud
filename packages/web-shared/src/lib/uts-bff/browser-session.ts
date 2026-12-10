@@ -1233,6 +1233,7 @@ export function browserSessionResponse(init: {
   setCookies?: readonly string[];
   retryAfterSeconds?: number | null;
 }): Response {
+  const retryAfterSeconds = init.retryAfterSeconds ?? init.html?.retryAfterSeconds ?? null;
   const referrerPolicy = init.html?.referrerPolicy ?? init.referrerPolicy ?? 'no-referrer';
   const headers =
     init.handoff !== undefined
@@ -1241,20 +1242,15 @@ export function browserSessionResponse(init: {
         ? new Headers(utsHtmlSecurityHeaders({ ...init.html, referrerPolicy }))
         : new Headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': referrerPolicy });
   if (init.location !== undefined) headers.set('Location', init.location);
-  if (init.retryAfterSeconds !== undefined && init.retryAfterSeconds !== null) {
-    headers.set('Retry-After', String(init.retryAfterSeconds));
+  if (retryAfterSeconds !== null) {
+    headers.set('Retry-After', String(retryAfterSeconds));
   }
   for (const value of init.setCookies ?? []) headers.append('Set-Cookie', value);
   let body: string | null = null;
   if (init.handoff !== undefined) {
     body = renderUtsHandoffPage(init.handoff);
   } else if (init.html !== undefined) {
-    body = renderUtsHtmlPage({
-      ...init.html,
-      ...(init.html.retryAfterSeconds === undefined
-        ? { retryAfterSeconds: init.retryAfterSeconds ?? null }
-        : {}),
-    });
+    body = renderUtsHtmlPage({ ...init.html, retryAfterSeconds });
   } else if (init.json !== undefined) {
     headers.set('Content-Type', 'application/json');
     body = JSON.stringify(init.json);

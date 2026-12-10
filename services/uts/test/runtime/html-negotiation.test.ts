@@ -1,6 +1,11 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
-import { UTS_SIGNIN_SCRIPT_PATH, UTS_TOKEN_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_CALLBACK_PATH,
+  UTS_SIGNIN_SCRIPT_PATH,
+  UTS_TOKEN_PATH,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { handleRequest } from '../../src/http';
 import { prefersHtml } from '../../src/http-negotiation';
@@ -9,6 +14,10 @@ import { consentStep, handleAppsPage } from '../../src/third-party/consent';
 import { handleSsoRequest } from '../../src/signin/sso/routes';
 import { SIGNIN_STYLE_PATH } from '../../src/signin/style';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { approvalSession } from '../../src/signin/device/continuation';
+import { handleDeviceSignOut } from '../../src/signin/device/verification';
+import { handleProviderRequest } from '../../src/signin/providers/routes';
+import { fakeSignIn } from './signin-support';
 import {
   fakeGrants,
   oauthDeps,
@@ -389,5 +398,174 @@ describe('sso callback while settings are unavailable', () => {
     expect(response?.status).toBe(503);
     const html = await response?.text();
     expect(html).toContain('href="/signin/sso/callback?code=x&amp;state=y"');
+  });
+});
+
+describe('review findings round 2', () => {
+  const unprovisioned = { ...env, IDENTITY_STORE: undefined };
+
+  it('keeps every machine and ceremony path JSON while unprovisioned, even for HTML', async () => {
+    const paths = [
+      '/signin/native/challenge',
+      '/signin/native/token',
+      '/signin/native/email/start',
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+      '/signin/passkey/step-up/options',
+      '/signin/passkey/step-up/verify',
+      '/confirm/secret-crud/start',
+      '/confirm/secret-crud/finish',
+      '/token',
+      '/revoke',
+      '/introspect',
+      '/device_authorization',
+      '/device/decision',
+      '/tickets',
+    ];
+    for (const path of paths) {
+      const response = await handleRequest(
+        new Request(`${ISSUER}${path}`, { headers: HTML }),
+        unprovisioned,
+        createExecutionContext()
+      );
+      expect(response.headers.get('Content-Type'), path).toContain('application/json');
+      expect(await response.text(), path).not.toContain('Page not found');
+    }
+  });
+
+  it('answers an unconfigured web client as a terminal HTML fault, never a retry promise', async () => {
+    const response = await authorize(
+      authorizeRequest(
+        {
+          client_id: 'kilo-web',
+          redirect_uri: `http://127.0.0.1:3000${KILO_WEB_CALLBACK_PATH}`,
+        },
+        { headers: HTML }
+      )
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('60');
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
+    const html = await response.text();
+    expect(html).toContain('Sign-in is not configured on this environment');
+    expect(html).toContain('Return to Kilo');
+    expect(html).not.toContain('Try again');
+
+    const json = await authorize(
+      authorizeRequest({
+        client_id: 'kilo-web',
+        redirect_uri: `http://127.0.0.1:3000${KILO_WEB_CALLBACK_PATH}`,
+      })
+    );
+    expect(json.status).toBe(503);
+    expect(json.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
+    await expect(json.json()).resolves.toMatchObject({ error: 'temporarily_unavailable' });
+  });
+
+  it('adds prompt=consent to a POST retry, and never to a GET retry', async () => {
+    const params = {
+      client_id: THIRD_PARTY,
+      redirect_uri: 'https://client.example.com/cb',
+      response_type: 'code',
+      code_challenge: Buffer.alloc(32, 1).toString('base64url'),
+      code_challenge_method: 'S256',
+      state: 'state-1',
+    };
+    const post = await authorize(
+      authorizeRequest(params, { method: 'POST', headers: HTML }),
+      async () => ({
+        kind: 'unavailable',
+        retryAfterSeconds: 3,
+      })
+    );
+    expect(post.status).toBe(503);
+    expect(await post.text()).toContain('prompt=consent');
+  });
+
+  it('mints a continuation for an admitted legacy user_code on a /device outage, without echoing it', async () => {
+    const deps = oauthDeps(fakeGrants().access, { device: { status: 'unavailable' } });
+    const response = await handleOAuthRequest(
+      new Request(`${ISSUER}/device?user_code=BCDF-GHJK`, {
+        headers: { 'Sec-Fetch-Site': 'none' },
+      }),
+      '/device',
+      deps
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(response?.headers.get('Set-Cookie') ?? '').toContain('uts_device_');
+    const html = await response?.text();
+    expect(html).not.toContain('BCDF-GHJK');
+    expect(html).toContain('href="/device?flow=');
+
+    const crossSite = await handleOAuthRequest(
+      new Request(`${ISSUER}/device?user_code=BCDF-GHJK`, {
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+      }),
+      '/device',
+      deps
+    );
+    expect(crossSite?.headers.get('Set-Cookie')).toBeNull();
+    const crossHtml = await crossSite?.text();
+    expect(crossHtml).not.toContain('BCDF-GHJK');
+    expect(crossHtml).toContain('href="/device" class="back-link"');
+  });
+
+  it('re-posts a bound device sign-out after feed publication fails', async () => {
+    const cookie = 'B'.repeat(43);
+    const binding = await approvalSession(cookie);
+    const { deps } = fakeSignIn({ endSession: async () => [] });
+    const response = await handleDeviceSignOut(
+      new Request(`${ISSUER}/device/sign-out`, {
+        method: 'POST',
+        headers: {
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Cookie: `__Host-uts_session=${cookie}`,
+        },
+        body: `approval_session=${binding}`,
+      }),
+      deps,
+      async () => 'unpublished'
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    const html = await response.text();
+    expect(html).toContain('<form method="post" action="/device/sign-out"');
+    expect(html).toContain(`<input type="hidden" name="approval_session" value="${binding}">`);
+    expect(html).toContain('>Try signing out again</button>');
+    expect(html).toContain('href="/device" class="back-link">Open device sign-in</a>');
+  });
+
+  it('keeps the provider GET retry target and never replays an Apple POST by GET', async () => {
+    const methods = {
+      ...noSignInMethods,
+      settings: {
+        ...noSignInMethods.settings,
+        providers: {
+          ...noSignInMethods.settings.providers,
+          google: { status: 'unavailable' as const },
+          apple: { status: 'unavailable' as const },
+        },
+      },
+    };
+    const get = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/start?return_to=%2Fdevice`),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(get?.status).toBe(503);
+    expect(await get?.text()).toContain('href="/signin/oauth/google/start?return_to=%2Fdevice"');
+
+    const post = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/apple/callback`, { method: 'POST' }),
+      '/signin/oauth/apple/callback',
+      methods
+    );
+    expect(post?.status).toBe(503);
+    const postHtml = await post?.text();
+    expect(postHtml).not.toContain('href="/signin/oauth/apple/callback');
+    expect(postHtml).toContain('/users/sign_in');
   });
 });

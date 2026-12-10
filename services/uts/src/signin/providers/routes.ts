@@ -34,8 +34,18 @@ export async function handleProviderRequest(
   if (!provider.success) return null;
   const settings = methods.settings.providers[provider.data];
   if (settings.status === 'off') return null;
-  if (settings.status === 'unavailable')
+  if (settings.status === 'unavailable') {
+    if (request.method === 'GET') {
+      const url = new URL(request.url);
+      return unavailablePage(
+        true,
+        `${url.pathname}${url.search}`,
+        null,
+        appSignInHref(methods.config.environment)
+      );
+    }
     return unavailablePage(true, null, null, appSignInHref(methods.config.environment));
+  }
   if (settings.status === 'misconfigured') {
     logMisconfigured(provider.data, settings.missing);
     return messagePage(

@@ -1,6 +1,7 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_APPS_PAGE_PATH,
+  UTS_AUTHORIZE_PATH,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -194,17 +195,25 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         return failed(error);
       }
     };
-    const failed = (error: unknown): HandoffResult =>
-      // Never link back to `/authorize`: a GET there can auto-approve an existing consent for
-      // the pending organization. The safe exit is a fresh sign-in on the app.
-      interaction(
+    const failed = (error: unknown): HandoffResult => {
+      if (classifyFailure(error, 'consent') !== 'retryable') {
+        return interaction(
+          unavailablePage(false, null, null, appSignInHref(deps.config.environment))
+        );
+      }
+      // Retry the authorization request itself, but a POST retry must review again
+      // (`prompt=consent`) instead of replaying as a bare GET that could auto-approve.
+      const url = new URL(request.url);
+      if (request.method === 'POST') url.searchParams.set('prompt', 'consent');
+      return interaction(
         unavailablePage(
-          classifyFailure(error, 'consent') === 'retryable',
-          null,
+          true,
+          `${UTS_AUTHORIZE_PATH}${url.search}`,
           null,
           appSignInHref(deps.config.environment)
         )
       );
+    };
 
     const existing = () =>
       deps.thirdParty(store =>
@@ -243,6 +252,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     };
 
     if (request.method !== 'POST') {
+      if (new URL(request.url).searchParams.get('prompt') === 'consent') return await view('ask');
       let consentId: string | null;
       try {
         consentId = await existing();

@@ -233,7 +233,11 @@ function retryPage(
   retryAfterSeconds: number,
   message: string
 ): Response {
-  const retryHref = `${UTS_AUTHORIZE_PATH}${new URL(request.url).search}`;
+  const retryUrl = new URL(request.url);
+  // A POST retry must never replay as a bare GET `/authorize`, which could auto-approve an
+  // existing consent: `prompt=consent` forces the user to review it again (src/third-party/consent.ts).
+  if (request.method === 'POST') retryUrl.searchParams.set('prompt', 'consent');
+  const retryHref = `${UTS_AUTHORIZE_PATH}${retryUrl.search}`;
   const wait =
     retryAfterSeconds >= 60
       ? `Wait ${Math.floor(retryAfterSeconds / 60)} minute(s)${retryAfterSeconds % 60 === 0 ? '' : ` and ${retryAfterSeconds % 60} second(s)`}, then try again.`
@@ -245,6 +249,23 @@ function retryPage(
     status
   );
   response.headers.set('Retry-After', String(retryAfterSeconds));
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return withVary(response);
+}
+
+/** A fixed deployment fault (the web client's keys are unconfigured): terminal, never a retry promise. */
+function configFaultPage(appOrigin: string | null): Response {
+  const home =
+    appOrigin === null
+      ? ''
+      : `\n<p><a class="button" href="${escapeHtml(appOrigin)}">Return to Kilo</a></p>`;
+  const response = page(
+    'Sign-in unavailable',
+    'message',
+    `<p>Sign-in is not configured on this environment. Contact support or return to Kilo.</p>${home}`,
+    503
+  );
+  response.headers.set('Retry-After', '60');
   response.headers.set('Referrer-Policy', 'no-referrer');
   return withVary(response);
 }
@@ -385,7 +406,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     const keySet = await deps.web.keys();
     if (keySet.status !== 'ready')
       return prefersHtml(request)
-        ? retryPage(request, 503, 60, 'Sign-in is not available right now.')
+        ? configFaultPage(appOriginOf(deps.config.environment))
         : withVary(webClientUnavailable());
     webKeys = keySet.keys;
     client = { kind: 'confidential_web', clientId: webClient.clientId, name: webClient.name };

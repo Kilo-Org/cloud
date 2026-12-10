@@ -1935,3 +1935,64 @@ describe('the apps page', () => {
     expect(html).not.toContain('can no longer act for you');
   });
 });
+
+describe('prompt=consent review-only retries', () => {
+  const step = (store: ThirdPartyAccess) =>
+    consentStep({ config, thirdParty: store, scopes: testScopes }, noSignInMethods);
+
+  it('asks again instead of approving at once when prompt=consent is carried', async () => {
+    const store = fakeStore({ findConsent: async () => CONSENT_ID });
+    const result = await step(store.access)(
+      new Request(`${authorizeUrl}&prompt=consent`),
+      pending,
+      session
+    );
+    if (result.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    expect(confirmationOf(html)).toContain('-');
+  });
+
+  it('retries a transient POST failure through prompt=consent with a sign-in exit', async () => {
+    const store = fakeStore({
+      findConsent: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const confirmation = await confirmationFor(session);
+    const result = await step(store.access)(consentPost({ confirmation }), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected a page');
+    expect(result.response.status).toBe(503);
+    const html = await result.response.text();
+    expect(html).toContain('prompt=consent');
+    expect(html).toContain('href="/authorize?client_id=');
+  });
+
+  it('retries a transient existing-consent read on GET at the same authorize URL, unprompted', async () => {
+    const store = fakeStore({
+      findConsent: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const result = await step(store.access)(new Request(authorizeUrl), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected a page');
+    const html = await result.response.text();
+    expect(html).toContain('href="/authorize?client_id=');
+    expect(html).not.toContain('prompt=consent');
+    expect(html).toContain('class="back-link">Back</a>');
+  });
+
+  it('exits to a fresh sign-in after a permanent consent failure', async () => {
+    const store = fakeStore({
+      findConsent: async () => {
+        throw storeFailure('permanent');
+      },
+    });
+    const result = await step(store.access)(new Request(authorizeUrl), pending, session);
+    if (result.status !== 'interaction') throw new Error('expected a page');
+    expect(result.response.status).toBe(500);
+    const html = await result.response.text();
+    expect(html).not.toContain('href="/authorize');
+    expect(html).toContain('/users/sign_in');
+  });
+});

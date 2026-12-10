@@ -244,6 +244,30 @@ describe('browserSessionResponse html', () => {
     );
   });
 
+  test('an invalid formActionOrigin never shadows a valid appOrigin', () => {
+    const response = browserSessionResponse({
+      status: 200,
+      html: {
+        title: 'T',
+        message: 'M',
+        appOrigin: 'https://app.example.test',
+        formActionOrigin: 'not a url',
+      },
+    });
+    expect(response.headers.get('Content-Security-Policy')).toContain(
+      "form-action 'self' https://app.example.test;"
+    );
+  });
+
+  test('html retryAfterSeconds alone emits both the header and the wait guidance', async () => {
+    const response = browserSessionResponse({
+      status: 503,
+      html: { title: 'T', message: 'Not yet.', retryAfterSeconds: 7 },
+    });
+    expect(response.headers.get('Retry-After')).toBe('7');
+    expect(await response.text()).toContain('Wait 7 seconds, then try again.');
+  });
+
   test('json and text bodies keep their content types', async () => {
     const json = browserSessionResponse({ status: 200, json: { url: '/x' } });
     expect(json.headers.get('Content-Type')).toBe('application/json');

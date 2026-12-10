@@ -1,4 +1,8 @@
-import { UTS_DEVICE_VERIFICATION_PATH, UTS_MAX_TOKENS_PER_CALL } from '@kilocode/uts-contracts';
+import {
+  UTS_DEVICE_SIGN_OUT_PATH,
+  UTS_DEVICE_VERIFICATION_PATH,
+  UTS_MAX_TOKENS_PER_CALL,
+} from '@kilocode/uts-contracts';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
@@ -19,8 +23,10 @@ import {
   deviceCodeEntryPage,
   deviceMessagePage,
   deviceNoPasskeyBlocked,
+  escapeHtml,
   signInPage,
   unavailablePage,
+  page,
 } from '../pages';
 import type { SsoConfig } from '../providers/config';
 import { isSameOriginPost, readSameOriginJson } from '../requests';
@@ -587,6 +593,23 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
   }
 }
 
+/** The bound sign-out retry: re-posting the same binding ends the session once publishing recovers. */
+function deviceSignOutRetryPage(bindingValue: string): Response {
+  const response = page(
+    'Sign in on a device',
+    'message',
+    `<p class="notice notice-error" role="alert">Sign-in is not available right now. Try again in a moment.</p>
+<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-retry-form">
+<input type="hidden" name="approval_session" value="${escapeHtml(bindingValue)}">
+<button type="submit">Try signing out again</button>
+</form>
+<p><a href="${UTS_DEVICE_VERIFICATION_PATH}" class="back-link">Open device sign-in</a></p>`,
+    503
+  );
+  response.headers.set('Retry-After', '2');
+  return response;
+}
+
 /** POST from the approval form. End only the issuer session shown on that page. */
 export async function handleDeviceSignOut(
   request: Request,
@@ -603,21 +626,22 @@ export async function handleDeviceSignOut(
   });
   const cookie = sessionCookieValue(request);
   if (cookie !== null) {
+    let verifiedBinding: string | null = null;
     try {
       const form = await readForm(request);
       const binding = form.status === 'invalid' ? null : form.params.one('approval_session');
       if (binding?.status === 'present' && binding.value === (await approvalSession(cookie))) {
+        verifiedBinding = binding.value;
         const hash = await sha256(cookie);
         const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
         if ((await publish(entries)) === 'unpublished')
-          return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+          return deviceSignOutRetryPage(verifiedBinding);
         headers.set('Set-Cookie', endSessionCookie());
       }
     } catch (error) {
-      return unavailablePage(
-        classifyFailure(error, 'device_sign_out') === 'retryable',
-        UTS_DEVICE_VERIFICATION_PATH
-      );
+      const retryable = classifyFailure(error, 'device_sign_out') === 'retryable';
+      if (verifiedBinding !== null && retryable) return deviceSignOutRetryPage(verifiedBinding);
+      return unavailablePage(retryable, UTS_DEVICE_VERIFICATION_PATH);
     }
   }
   return new Response(null, { status: 303, headers });

@@ -939,9 +939,10 @@ export class SecretCrudDO extends DurableObject<Env> {
     requesterSub: string;
     attemptId: string;
     now: number;
-  }): Promise<void> {
+  }): Promise<void | { ok: false; reason: SecretCrudRefusalReason }> {
     const row = await this.#settlementRow(params);
-    if ('reason' in row || row.operation !== 'delete') return;
+    if ('reason' in row) return { ok: false, reason: row.reason };
+    if (row.operation !== 'delete') return;
     const result = applyReleaseDeleteClaim(row, params.attemptId, params.now);
     if (!result.ok) return;
     await this.#commitAudit(
@@ -987,10 +988,11 @@ export class SecretCrudDO extends DurableObject<Env> {
         const age = Date.now() - row.updatedAt;
         if (age < 0 || age > LEGACY_EXECUTED_READBACK_WINDOW_MS) return null;
       }
-    } else if (row.settlementAuthRequired && row.requesterSub !== params.staffSub) {
-      return { reason: 'not_requester' };
     }
-    return this.#refresh(row, params.now);
+    const current = await this.#refresh(row, params.now);
+    return params.staffSub !== undefined && params.staffSub !== row.requesterSub
+      ? { ...current, slotTokenHash: null, claimAttemptId: null }
+      : current;
   }
 
   async markExecuted(params: {
@@ -999,8 +1001,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     infisicalVersion: number | null;
     now: number;
   }): Promise<CrudDoResult> {
-    const row = await this.#settlementRow(params);
-    if ('reason' in row) return { ok: false, reason: row.reason };
+    // The manager already applied the mutation; access changes must not erase its audit.
+    const row = this.#get(params.requestId);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    if (params.requesterSub === undefined) {
+      if (row.settlementAuthRequired) return { ok: false, reason: 'not_staff' };
+    } else if (params.requesterSub !== row.requesterSub) {
+      return { ok: false, reason: 'not_requester' };
+    }
     if (row.status !== 'executing') {
       return { ok: false, reason: 'request_not_awaiting_write' };
     }

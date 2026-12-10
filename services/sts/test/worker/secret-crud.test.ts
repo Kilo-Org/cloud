@@ -2932,18 +2932,18 @@ describe('secret-crud serve flow', () => {
     });
   });
 
-  it('settlement recovery: a rejected failure RPC settles as execution_error', async () => {
+  it('settlement review: a poisoned failure RPC recovers on a fresh ledger', async () => {
     const d = deps([]);
     const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
     const stub = d.ledger;
     if (d.client === null) throw new Error('missing CRUD client');
     d.client.scanForDelete = async () => ({ status: 'unreachable', detail: 'scan unavailable' });
     d.ledger = ledgerWith(stub, {
-      markFailed: async params => {
-        if (params.failureCode === 'infisical_unavailable') throw new Error('lost RPC');
-        return stub.markFailed(params);
+      markFailed: async () => {
+        throw new Error('poisoned stub');
       },
     });
+    d.freshLedger = () => stub;
     await expect(
       serveSecretCrud(
         STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
@@ -2955,6 +2955,147 @@ describe('secret-crud serve flow', () => {
     await expect(
       stub.target({ requestId, staffSub: 'requester-delete', now: Date.now() })
     ).resolves.toMatchObject({ status: 'failed', failureCode: 'execution_error' });
+  });
+
+  it.each([
+    { name: 'staff removal', override: { SECRET_CRUD_STAFF: '' } },
+    { name: 'CRUD freeze', override: { CRUD_MANAGER_IDENTITY_ID: '' } },
+  ])('settlement review: a completed delete is recorded after $name', async ({ override }) => {
+    const d = deps([]);
+    d.axiomToken = 'fixture';
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    d.ledger = ledgerWith(stub, {
+      markExecuted: params =>
+        runInDurableObject(stub, (_instance, state) =>
+          new SecretCrudDO(state, { ...env, ...override }).markExecuted(params)
+        ),
+    });
+    stubAxiomOk();
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toMatchObject({ status: 'ok', request: { status: 'executed' } });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).toHaveBeenCalledOnce();
+    const last = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+        .one()
+    );
+    expect(JSON.parse(last.event)).toMatchObject({
+      type: 'ai.kilo.sts.secret_crud.executed',
+      data: { outcome: 'success', attributes: { requestId, status: 'executed' } },
+    });
+  });
+
+  it('settlement review: another staff member’s denial includes the claimed request metadata', async () => {
+    const d = deps([]);
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    const now = Date.now();
+    await expect(
+      stub.claimDelete({
+        requestId,
+        requesterSub: 'requester-delete',
+        attemptId: 'owner-attempt',
+        deadlineMs: now + 10_000,
+        now,
+        protocolVersion: 2,
+      })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'already_executing' });
+    const last = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+        .one()
+    );
+    expect(JSON.parse(last.event)).toMatchObject({
+      type: 'ai.kilo.sts.secret_crud.denied',
+      data: {
+        outcome: 'denied',
+        attributes: {
+          folder: '/workloads/fly-app',
+          key: 'CLAIM_KEY',
+          operation: 'delete',
+          reasonCode: 'decommission',
+          ticketRef: 'PR#8',
+          status: 'executing',
+        },
+      },
+    });
+  });
+
+  it('settlement review: an executing claim refuses settlement by a different active staff member', async () => {
+    const d = deps([]);
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = d.ledger;
+    const now = Date.now();
+    const params = {
+      requestId,
+      requesterSub: 'requester-delete',
+      attemptId: 'owner-attempt',
+      now,
+    };
+    await expect(
+      stub.claimDelete({ ...params, deadlineMs: now + 10_000, protocolVersion: 2 })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+    const other = { ...params, requesterSub: 'requester-serve' };
+    const refused = { ok: false, reason: 'not_requester' };
+    await expect(stub.markExecuted({ ...other, infisicalVersion: null })).resolves.toEqual(refused);
+    await expect(stub.markFailed({ ...other, failureCode: 'execution_error' })).resolves.toEqual(
+      refused
+    );
+    await expect(stub.releaseExecution(other)).resolves.toEqual(refused);
+    await expect(stub.releaseDeleteClaim(other)).resolves.toEqual(refused);
+    await expect(
+      stub.target({ requestId, now, staffSub: 'requester-delete' })
+    ).resolves.toMatchObject({ status: 'executing' });
+  });
+
+  it('settlement protocol wiring: a delete claimed through serve requires a subject', async () => {
+    const d = deps([]);
+    const stub = getSecretCrudStub(env, config);
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    if (d.client === null) throw new Error('missing CRUD client');
+    d.client.scanForDelete = async () => {
+      await runInDurableObject(stub, async instance => {
+        const now = Date.now();
+        await expect(
+          Reflect.apply(instance.target, instance, [{ requestId, now }])
+        ).resolves.toBeNull();
+        await expect(
+          Reflect.apply(instance.markExecuted, instance, [
+            { requestId, now, infisicalVersion: null },
+          ])
+        ).resolves.toEqual({ ok: false, reason: 'not_staff' });
+      });
+      return { status: 'fresh', referenced: false, imported: false, hidden: 1 };
+    };
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'incomplete_visibility' });
   });
 
   it.each(['releaseDeleteClaim', 'releaseExecution'] as const)(
@@ -3144,8 +3285,12 @@ describe('secret-crud serve flow', () => {
           failureCode: 'execution_error',
         };
         await expect(Reflect.apply(instance.target, instance, [params])).resolves.toBeNull();
-        await expect(instance.target({ requestId, now, staffSub: 'admin-1' })).resolves.toEqual({
-          reason: 'not_requester',
+        await expect(
+          instance.target({ requestId, now, staffSub: 'admin-1' })
+        ).resolves.toMatchObject({
+          status: 'executing',
+          claimAttemptId: null,
+          slotTokenHash: null,
         });
         for (const method of ['markExecuted', 'markFailed', 'releaseExecution'] as const) {
           await expect(Reflect.apply(instance[method], instance, [params])).resolves.toEqual({
@@ -3199,7 +3344,7 @@ describe('secret-crud serve flow', () => {
         };
         await Reflect.apply(ledger.releaseDeleteClaim, ledger, [params]);
         if (refusal !== null) {
-          for (const method of ['markExecuted', 'markFailed', 'releaseExecution'] as const) {
+          for (const method of ['markFailed', 'releaseExecution'] as const) {
             await expect(Reflect.apply(ledger[method], ledger, [params])).resolves.toEqual({
               ok: false,
               reason: refusal,
@@ -3345,7 +3490,7 @@ describe('secret-crud serve flow', () => {
     { method: 'markExecuted', status: 'executed' },
     { method: 'markFailed', status: 'failed' },
   ] as const)(
-    'stale config: $method cannot settle a removed requester’s claim',
+    'stale config: $method applies the correct settlement policy after staff removal',
     async ({ method, status }) => {
       const d = deps([]);
       const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
@@ -3354,7 +3499,7 @@ describe('secret-crud serve flow', () => {
       const now = Date.now();
       const params = { requestId, requesterSub, now };
       await expect(
-        d.ledger.claimDelete({ ...params, attemptId, deadlineMs: now + 10_000 })
+        d.ledger.claimDelete({ ...params, attemptId, deadlineMs: now + 10_000, protocolVersion: 2 })
       ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
       const settle = async (ledger: SecretCrudDO) => {
         switch (method) {
@@ -3378,6 +3523,10 @@ describe('secret-crud serve flow', () => {
             )
             .one().status;
         await settle(new SecretCrudDO(state, { ...env, SECRET_CRUD_STAFF: 'requester-serve' }));
+        if (method === 'markExecuted') {
+          expect(readStatus()).toBe('executed');
+          return;
+        }
         expect(readStatus(), `${method} must leave the claim unchanged`).toBe('executing');
         await settle(instance);
         expect(readStatus()).toBe(status);

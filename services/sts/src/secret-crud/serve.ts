@@ -721,7 +721,11 @@ async function serveSecretCrudRoutes(
         };
       } catch {
         // Every post-claim error settles the row: uncertain outcomes fail, never hang.
-        return settleFailed(settlement, UNAVAILABLE, 'execution_error');
+        return settleFailed(
+          { ...settlement, ledger: deps.freshLedger?.() ?? deps.ledger },
+          UNAVAILABLE,
+          'execution_error'
+        );
       }
     }
 
@@ -936,7 +940,11 @@ async function serveSecretCrudRoutes(
         if (settled.kind === 'unavailable') return UNAVAILABLE;
         return { status: 'ok', request: settled.request };
       } catch {
-        return settleFailed(settlement, UNAVAILABLE, 'execution_error');
+        return settleFailed(
+          { ...settlement, ledger: deps.freshLedger?.() ?? deps.ledger },
+          UNAVAILABLE,
+          'execution_error'
+        );
       }
     }
 

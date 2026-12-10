@@ -82,32 +82,26 @@ import {
   type GuardRoute,
 } from './secrets';
 
-import type { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
+import type { NotificationChannelDO } from './dos/NotificationChannelDO';
 
 export { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
 
 /**
- * The channel namespace a request routes to. Stage 1 keeps every call on the KV
- * class (`NOTIFICATION_CHANNEL_BACKEND` unset or `legacy`): a gradual rollout
- * leaves old isolates serving that name, and they do not implement the SQLite
- * class. Stage 2 flips the var to `sqlite`; both classes are bound in both
- * stages, so the flip is one variable change.
+ * The channel namespace a request routes to. Stage 3a binds
+ * `NOTIFICATION_CHANNEL_DO` to the SQLite class, so every call lands on it with
+ * no rollout variable. `NOTIFICATION_CHANNEL_SQL_DO` stays bound as a zero-cost
+ * alias until Stage 3b, so a Stage 2 isolate waking during the deferred cutover
+ * window still resolves its SQLite forwarding destination.
  */
 type ChannelRouteEnv = {
-  NOTIFICATION_CHANNEL_BACKEND?: string;
   NOTIFICATION_CHANNEL_DO: DurableObjectNamespace<NotificationChannelDO>;
-  NOTIFICATION_CHANNEL_SQL_DO?: DurableObjectNamespace<NotificationChannelSqlDO>;
 };
 
 function getNotificationChannelStub(
   env: ChannelRouteEnv,
   userId: string
 ): DurableObjectStub<NotificationChannelDO> {
-  const namespace: DurableObjectNamespace<NotificationChannelDO> =
-    env.NOTIFICATION_CHANNEL_BACKEND === 'sqlite' && env.NOTIFICATION_CHANNEL_SQL_DO !== undefined
-      ? env.NOTIFICATION_CHANNEL_SQL_DO
-      : env.NOTIFICATION_CHANNEL_DO;
-  return namespace.get(namespace.idFromName(userId));
+  return env.NOTIFICATION_CHANNEL_DO.get(env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
 }
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];

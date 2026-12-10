@@ -13,7 +13,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
  * undefined when unset. Until it is set, the payload and headers are stored in the row instead.
  *
  * Code only writes objects and never deletes them. The bucket's R2 lifecycle rule must delete
- * objects 60 days after upload: it matches the table's 60-day partition retention, and it is the
+ * objects 30 days after upload: it matches the table's 30-day partition retention, and it is the
  * only deletion for the objects of released events and of deleted users. See `apps/web/AGENTS.md`.
  */
 export function webhookEventsBucketName(): string | undefined {

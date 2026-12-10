@@ -15,7 +15,7 @@ When a shared web environment variable needs to be added or rotated, add or rota
 `R2_WEBHOOK_EVENTS_BUCKET_NAME` holds the `{ payload, headers }` of GitHub and
 GitLab `webhook_events_v2` rows at `YYYY/MM/DD/<id>.json` (UTC `created_at`).
 
-- Its R2 lifecycle rule must delete objects 60 days after upload, matching
+- Its R2 lifecycle rule must delete objects 30 days after upload, matching
   `WEBHOOK_EVENTS_RETENTION_DAYS`; change both together. The rule is Cloudflare
   configuration, not code.
 - Code never deletes these objects, including on release and user deletion.

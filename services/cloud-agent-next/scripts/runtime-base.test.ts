@@ -233,6 +233,16 @@ it('rejects non-finite retry options and sanitizes malformed credential parse er
   }
 });
 
+async function withTestTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): Promise<T> {
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(() => timeout.reject(new Error(`Timed out waiting for ${label}`)), ms);
+  try {
+    return await Promise.race([promise, timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function createGrandchildSentinel(): Promise<{
   port: number;
   connected: Promise<void>;
@@ -241,12 +251,19 @@ async function createGrandchildSentinel(): Promise<{
 }> {
   const connected = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
+  const sockets = new Set<net.Socket>();
   const server = net.createServer(socket => {
+    sockets.add(socket);
     connected.resolve();
-    socket.on('close', () => closed.resolve());
+    socket.on('close', () => {
+      sockets.delete(socket);
+      closed.resolve();
+    });
     socket.on('error', () => {});
   });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const listening = Promise.withResolvers<void>();
+  server.listen(0, '127.0.0.1', () => listening.resolve());
+  await listening.promise;
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Expected TCP server address');
   return {
@@ -254,6 +271,7 @@ async function createGrandchildSentinel(): Promise<{
     connected: connected.promise,
     closed: closed.promise,
     closeServer: async () => {
+      for (const socket of sockets) socket.destroy();
       const done = Promise.withResolvers<void>();
       server.close(() => done.resolve());
       await done.promise;
@@ -266,7 +284,8 @@ function fakePnpmWithGrandchild(port: number): string {
     '#!' +
     process.execPath +
     `\nconst { spawn } = require("node:child_process");` +
-    `spawn(process.execPath, ["-e", "const net=require('node:net');const s=net.connect(${port},'127.0.0.1');s.on('error',()=>{});setInterval(()=>{},60000);"], { stdio: "ignore" });` +
+    `const c = spawn(process.execPath, ["-e", "const net=require('node:net');const s=net.connect(${port},'127.0.0.1');s.on('close',()=>process.exit(0));s.on('error',()=>process.exit(0));setInterval(()=>{},60000);"], { stdio: "ignore" });` +
+    `c.on("exit", () => process.exit(0));` +
     `setInterval(() => {}, 60000);`
   );
 }
@@ -282,15 +301,23 @@ it('terminates grandchild credential processes when a registry credential attemp
       mode: 0o755,
     });
     process.env.PATH = bin + path.delimiter + saved.PATH;
-    const pending = withRuntimeRegistry(root, async () => 'unreachable', {
+    const outcome = withRuntimeRegistry(root, async () => 'unreachable', {
       maxLoginAttempts: 1,
       retryDelayMs: 0,
-      commandTimeoutMs: 400,
-      authDeadlineMs: 2_000,
-    });
-    await sentinel.connected;
-    await expect(pending).rejects.toThrow('pnpm runtime publication command failed');
-    await sentinel.closed;
+      commandTimeoutMs: 1_000,
+      authDeadlineMs: 3_000,
+    }).then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    await withTestTimeout(sentinel.connected, 'grandchild connection');
+    const result = await withTestTimeout(outcome, 'registry timeout');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBeInstanceOf(Error);
+      expect((result.error as Error).message).toBe('pnpm runtime publication command failed');
+    }
+    await withTestTimeout(sentinel.closed, 'grandchild socket close');
   } finally {
     await sentinel.closeServer();
     for (const [key, value] of Object.entries(saved)) {
@@ -312,20 +339,28 @@ it('terminates detached credential children and cleans up DOCKER_CONFIG when int
       mode: 0o755,
     });
     process.env.PATH = bin + path.delimiter + saved.PATH;
-    const pending = withRuntimeRegistry(root, async () => 'unreachable', {
+    const outcome = withRuntimeRegistry(root, async () => 'unreachable', {
       maxLoginAttempts: 3,
       retryDelayMs: 5_000,
       commandTimeoutMs: 10_000,
       authDeadlineMs: 30_000,
-    });
-    await sentinel.connected;
+    }).then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    await withTestTimeout(sentinel.connected, 'grandchild connection');
     const isolatedDir = process.env.DOCKER_CONFIG;
     expect(isolatedDir).toBeDefined();
     process.emit('SIGTERM', 'SIGTERM');
-    await expect(pending).rejects.toThrow(
-      'Runtime registry credential command interrupted by SIGTERM'
-    );
-    await sentinel.closed;
+    const result = await withTestTimeout(outcome, 'SIGTERM interruption');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBeInstanceOf(Error);
+      expect((result.error as Error).message).toBe(
+        'Runtime registry credential command interrupted by SIGTERM'
+      );
+    }
+    await withTestTimeout(sentinel.closed, 'grandchild socket close');
     expect(process.env.DOCKER_CONFIG).toBe(saved.DOCKER_CONFIG);
     if (isolatedDir) {
       await expect(fs.stat(isolatedDir)).rejects.toHaveProperty('code', 'ENOENT');

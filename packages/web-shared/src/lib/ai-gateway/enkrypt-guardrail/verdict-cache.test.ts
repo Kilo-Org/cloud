@@ -1224,7 +1224,7 @@ describe('scanRequestWithVerdictCache', () => {
       expect(result.cacheEntries).toEqual(allowed(keys));
     });
 
-    it('returns a short-lived allow entry without an API key', async () => {
+    it('caches nothing without an API key, since no call was made', async () => {
       const dependencies = deps(memoryStore());
       dependencies.apiKey = undefined;
 
@@ -1233,9 +1233,13 @@ describe('scanRequestWithVerdictCache', () => {
         dependencies
       );
 
-      expect(result.cacheEntries).toEqual(
-        allowedBriefly(keysFor(conversation, { config: logOnlyConfig }))
-      );
+      expect(dependencies.fetch).not.toHaveBeenCalled();
+      expect(result.report).toMatchObject({
+        error: 'missing_api_key',
+        attempts: 0,
+        failed_calls_cached: 0,
+      });
+      expect(result.cacheEntries).toEqual([]);
     });
 
     it('returns no entry to cache when the client disconnected', async () => {
@@ -1767,7 +1771,7 @@ describe('scanRequestWithVerdictCache', () => {
         return dependencies;
       }
 
-      it('fails open, makes no call once the deadline passed, and caches the allowed call for longer', async () => {
+      it('fails open, makes no call once the deadline passed, and caches only the call that timed out briefly', async () => {
         const store = memoryStore();
         const dependencies = deadlineDeps(store, enkryptResponse({ injection_attack: 0 }));
 
@@ -1782,28 +1786,29 @@ describe('scanRequestWithVerdictCache', () => {
           error: 'timeout',
           chunks: 3,
           attempts: 2,
-          failed_calls_cached: 2,
+          failed_calls_cached: 1,
           calls_skipped: 0,
         });
         expect(result.usageRecords.map(record => record.decision)).toEqual(['error', 'allowed']);
         const keys = keysFor(segments);
-        expect(result.cacheEntries).toEqual([
-          ...allowedBriefly([keys[0], keys[1]]),
-          ...allowed([keys[2]]),
-        ]);
+        // The first segment's call was never made, so nothing is cached for it.
+        expect(result.cacheEntries).toEqual([...allowedBriefly([keys[1]]), ...allowed([keys[2]])]);
 
         await remember([result], store);
-        const cached = deps(store);
-        await scanConversation(makeRequest(segments), cached);
+        const next = deps(store);
+        const nextResult = await scanConversation(makeRequest(segments), next);
 
-        expect(cached.fetch).not.toHaveBeenCalled();
+        // The next request scans the call that was never made, and only it.
+        expect(scannedTexts(next)).toEqual([chunkTexts[0]]);
+        await remember([nextResult], store);
 
         const expiry = Date.now() + (ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS + 1) * 1_000;
         jest.spyOn(Date, 'now').mockReturnValue(expiry);
         const retry = deps(store);
         await scanConversation(makeRequest(segments), retry);
 
-        expect(scannedTexts(retry)).toEqual([chunkTexts[1], chunkTexts[0]]);
+        // Once the brief allow of the call that timed out has expired, it is scanned again too.
+        expect(scannedTexts(retry)).toEqual([chunkTexts[1]]);
       });
 
       it('starts the newest call first, even when an older one is longer', async () => {
@@ -1824,7 +1829,7 @@ describe('scanRequestWithVerdictCache', () => {
         expect(result.cacheEntries).toEqual([...allowedBriefly([keys[0]]), ...allowed([keys[1]])]);
       });
 
-      it('caches a log-only call that timed out, and one that was never made, only briefly', async () => {
+      it('caches a log-only call that timed out only briefly, and one that was never made not at all', async () => {
         const dependencies = deadlineDeps(memoryStore(), enkryptResponse({ pii: 0 }));
 
         const result = await scanConversation(
@@ -1841,10 +1846,7 @@ describe('scanRequestWithVerdictCache', () => {
           attempts: 2,
         });
         const keys = keysFor(segments, { config: logOnlyConfig });
-        expect(result.cacheEntries).toEqual([
-          ...allowedBriefly([keys[0], keys[1]]),
-          ...allowed([keys[2]]),
-        ]);
+        expect(result.cacheEntries).toEqual([...allowedBriefly([keys[1]]), ...allowed([keys[2]])]);
       });
     });
 
@@ -1946,7 +1948,7 @@ describe('scanRequestWithVerdictCache', () => {
       const third = segment('tool result', numbered('c', 60_000));
       const queued = [first, second, third];
 
-      it('counts a log-only call that timed out after it was made, and one that never was', async () => {
+      it('counts a log-only call that timed out after it was made, but not one that never was', async () => {
         const dependencies = deps(memoryStore());
         dependencies.timeoutMs = 100;
         const hang = hangingFetch();
@@ -1965,16 +1967,16 @@ describe('scanRequestWithVerdictCache', () => {
         expect(result.report).toMatchObject({
           error: 'timeout',
           attempts: 2,
-          failed_calls_cached: 2,
+          failed_calls_cached: 1,
         });
         const keys = keysFor(queued, { config: logOnlyConfig });
         expect(result.cacheEntries).toEqual([
-          ...allowedBriefly([keys[0]!, keys[1]!]),
+          ...allowedBriefly([keys[1]!]),
           ...allowed([keys[2]!]),
         ]);
       });
 
-      it('counts a log-only call whose deadline passed before it was made', async () => {
+      it('does not count or cache a log-only call whose deadline passed before it was made', async () => {
         const tools = [tool('ls', 'Lists.')];
         const dependencies = deps(memoryStore());
         dependencies.deadline = AbortSignal.abort(new Error('timeout'));
@@ -1986,13 +1988,10 @@ describe('scanRequestWithVerdictCache', () => {
 
         expect(dependencies.fetch).not.toHaveBeenCalled();
         expect(results.map(result => result.report)).toEqual([
-          expect.objectContaining({ part: 'tools', attempts: 0, failed_calls_cached: 1 }),
-          expect.objectContaining({ part: 'conversation', attempts: 0, failed_calls_cached: 1 }),
+          expect.objectContaining({ part: 'tools', attempts: 0, failed_calls_cached: 0 }),
+          expect.objectContaining({ part: 'conversation', attempts: 0, failed_calls_cached: 0 }),
         ]);
-        expect(results.map(result => result.cacheEntries)).toEqual([
-          allowedBriefly([toolKey(tools[0]!, { config: logOnlyConfig })]),
-          allowedBriefly([keysFor([queued[0]!], { config: logOnlyConfig })[0]!]),
-        ]);
+        expect(results.map(result => result.cacheEntries)).toEqual([[], []]);
       });
     });
   });
@@ -3436,13 +3435,12 @@ describe('scanRequestWithVerdictCache', () => {
       toolText(short),
     ];
 
-    /** The short-lived allows of a request whose scans all ran out of time, a call made or not. */
+    /**
+     * The entries of a request whose scans all ran out of time: only the conversation's call was
+     * made, so only it is cached, briefly. The tools and the system prompt never got a call.
+     */
     function briefEntries(overrides: Partial<EnkryptGuardrailRequest> = {}) {
-      return [
-        allowedBriefly([toolKey(short, overrides), toolKey(long, overrides)]),
-        allowedBriefly(keysFor(mediumSystem, overrides, 'system')),
-        allowedBriefly(keysFor(mediumConversation, overrides)),
-      ];
+      return [[], [], allowedBriefly(keysFor(mediumConversation, overrides))];
     }
 
     function orderedRequest(overrides: Partial<EnkryptGuardrailRequest> = {}) {
@@ -3538,7 +3536,7 @@ describe('scanRequestWithVerdictCache', () => {
         attempts: 0,
         credits_cost: null,
         latency_ms: 0,
-        failed_calls_cached: 1,
+        failed_calls_cached: 0,
         calls_skipped: 0,
         scanned_characters: 0,
       });
@@ -3548,7 +3546,7 @@ describe('scanRequestWithVerdictCache', () => {
         error: 'timeout',
         attempts: 0,
         scanned_characters: 0,
-        failed_calls_cached: 2,
+        failed_calls_cached: 0,
         tools_scanned: 2,
         tools_flagged: 2,
         flagged_tools: [
@@ -3557,6 +3555,7 @@ describe('scanRequestWithVerdictCache', () => {
         ],
       });
       expect(toolsResult?.usageRecords).toEqual([]);
+      // Only the call that was made is cached; the calls never made are tried again next request.
       expect(results.map(result => result.cacheEntries)).toEqual(briefEntries());
     });
 
@@ -3578,13 +3577,14 @@ describe('scanRequestWithVerdictCache', () => {
         attempts: 3,
         calls_skipped: 0,
         calls_cached: 2,
-        failed_calls_cached: 3,
+        failed_calls_cached: 1,
         call_outcomes: { allowed: 2, flagged: 0, blocked: 0, failed: 1, not_sent: 2 },
       });
       const keys = keysFor(conversation);
-      expect(result.cacheEntries).toHaveLength(keys.length);
+      // The two calls never made, for the oldest segments, cache nothing.
+      expect(result.cacheEntries).toHaveLength(3);
       expect(result.cacheEntries).toEqual(
-        expect.arrayContaining([...allowed(keys.slice(3)), ...allowedBriefly(keys.slice(0, 3))])
+        expect.arrayContaining([...allowed(keys.slice(3)), ...allowedBriefly([keys[2]!])])
       );
     });
 
@@ -3608,12 +3608,12 @@ describe('scanRequestWithVerdictCache', () => {
         attempts: 2,
         calls_skipped: 0,
         calls_cached: 1,
-        failed_calls_cached: 2,
+        failed_calls_cached: 1,
         call_outcomes: { allowed: 1, flagged: 0, blocked: 0, failed: 1, not_sent: 1 },
       });
     });
 
-    it('caches a log-only scan that timed out, and those never made, only briefly', async () => {
+    it('caches a log-only scan that timed out only briefly, and those never made not at all', async () => {
       const dependencies = deps(memoryStore());
       dependencies.timeoutMs = 50;
       dependencies.fetch = hangingFetch();
@@ -3723,7 +3723,7 @@ describe('scanRequestWithVerdictCache', () => {
       ]);
     });
 
-    it('reports the calls a deadline cut off, and those never made, as allowed briefly', async () => {
+    it('reports the call a deadline cut off as allowed briefly, and nothing for those never made', async () => {
       const reported: EnkryptVerdictCacheEntry[] = [];
       const dependencies = deps(memoryStore());
       dependencies.timeoutMs = 50;
@@ -3737,7 +3737,7 @@ describe('scanRequestWithVerdictCache', () => {
       const newestFirst = keysFor(conversation).toReversed();
       expect(reported).toEqual([
         ...allowed(newestFirst.slice(0, 2)),
-        ...allowedBriefly(newestFirst.slice(2)),
+        ...allowedBriefly([newestFirst[2]!]),
       ]);
     });
 

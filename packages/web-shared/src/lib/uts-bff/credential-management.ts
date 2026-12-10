@@ -426,9 +426,13 @@ export async function manageDeviceGrants(
     const listed = await session.setup.client.listDevices(session.handle);
     if (listed.kind === 'invalid_session') return staleSession();
     if (listed.kind === 'retryable') return unavailable(listed.retryAfterSeconds);
-    if (listed.kind !== 'ok') return unavailable();
+    if (listed.kind !== 'ok') {
+      return listed.httpStatus === 404
+        ? unavailable()
+        : credentialError(502, 'credentials_invalid_response');
+    }
     const parsed = DeviceListSchema.safeParse({ devices: listed.value });
-    if (!parsed.success) return unavailable();
+    if (!parsed.success) return credentialError(502, 'credentials_invalid_response');
     const changed = await stillCurrent(session);
     if (changed !== null) return changed;
     return browserSessionResponse({ status: 200, json: parsed.data });
@@ -437,6 +441,10 @@ export async function manageDeviceGrants(
   const revoked = await session.setup.client.revokeDevice(session.handle, operation.id);
   if (revoked.kind === 'invalid_session') return staleSession();
   if (revoked.kind === 'retryable') return unavailable(revoked.retryAfterSeconds);
-  if (revoked.kind !== 'ok') return unavailable();
+  if (revoked.kind !== 'ok') {
+    return revoked.httpStatus === 404
+      ? unavailable()
+      : credentialError(502, 'credentials_invalid_response');
+  }
   return browserSessionResponse({ status: 204 });
 }

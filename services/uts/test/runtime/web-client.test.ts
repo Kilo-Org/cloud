@@ -1386,6 +1386,13 @@ describe('browser-session API', () => {
     const stale = await call(formRequest(listPath, await listFields()), webDeps(staleSessions));
     expect(stale.status).toBe(401);
     expect(await errorOf(stale)).toBe('invalid_session');
+    const heldSessions = fakeSessions({
+      listDevices: async () => ({ outcome: 'temporarily_unavailable' }),
+    });
+    const held = await call(formRequest(listPath, await listFields()), webDeps(heldSessions));
+    expect(held.status).toBe(503);
+    expect(await errorOf(held)).toBe('account_held');
+    expect(held.headers.get('Retry-After')).toBe('2');
   });
 
   it('answers 429 slow_down with Retry-After past 60 calls a minute for one handle', async () => {

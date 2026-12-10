@@ -465,8 +465,18 @@ describe('manageDeviceGrants', () => {
 
     mockListDevices.mockResolvedValue({ kind: 'ok', value: [{ sid: 'not-a-uuid' }] });
     const malformed = await manageDevices(deviceRequest('GET'), { action: 'list' });
-    expect(malformed.status).toBe(503);
-    expect(await malformed.json()).toEqual({ error: 'credentials_unavailable' });
+    expect(malformed.status).toBe(502);
+    expect(await malformed.json()).toEqual({ error: 'credentials_invalid_response' });
+
+    mockListDevices.mockResolvedValue({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+    const terminal = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(terminal.status).toBe(502);
+    expect(await terminal.json()).toEqual({ error: 'credentials_invalid_response' });
   });
 
   it('revokes a device grant with 204 and rejects a non-UUID id with 404 before calling UTS', async () => {

@@ -1818,8 +1818,40 @@ describe('end, end-all and device revoke', () => {
       expect(device.org).toBeNull();
       expect(device.expires_at).toBeGreaterThan(device.last_used_at);
     }
+    // signed_in_at reflects device_sessions.created_at rather than an older inherited auth_time.
+    await owner.query(
+      `UPDATE uts.device_sessions SET auth_time = created_at - interval '5 days' WHERE id = $1`,
+      [cli.deviceSessionId]
+    );
+    const dated = await sessions.listDevices(handleInput(handle));
+    if (dated.outcome !== 'listed') throw new Error(`answered ${dated.outcome}`);
+    const cliRow = dated.devices.find(d => d.sid === cli.grantId);
+    const {
+      rows: [dsTimes],
+    } = await owner.query<{ created_sec: number; auth_sec: number }>(
+      `SELECT floor(extract(epoch from created_at))::int AS created_sec,
+              floor(extract(epoch from auth_time))::int AS auth_sec
+       FROM uts.device_sessions WHERE id = $1`,
+      [cli.deviceSessionId]
+    );
+    expect(cliRow?.signed_in_at).toBe(dsTimes.created_sec);
+    expect(cliRow?.signed_in_at).not.toBe(dsTimes.auth_sec);
+
     // Replayed assertion jti is refused.
     expect(await sessions.listDevices(firstInput)).toEqual({ outcome: 'assertion_replay' });
+
+    // A prepared authority hold masks the active account as retryable temporarily_unavailable.
+    await owner.query(`UPDATE uts.accounts SET status = 'blocked' WHERE id = $1`, [accountId]);
+    await owner.query(
+      `INSERT INTO uts.authority_holds (subject, operation_id, state, saved_status, expires_at)
+       VALUES ($1, $2, 'prepared', 'active', now() + interval '5 minutes')`,
+      [accountId, randomUUID()]
+    );
+    expect(await sessions.listDevices(handleInput(handle))).toEqual({
+      outcome: 'temporarily_unavailable',
+    });
+    await owner.query(`DELETE FROM uts.authority_holds WHERE subject = $1`, [accountId]);
+    await owner.query(`UPDATE uts.accounts SET status = 'active' WHERE id = $1`, [accountId]);
 
     // Revoking a listed grant omits it from the next list without affecting siblings or foreign grants.
     expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toMatchObject(

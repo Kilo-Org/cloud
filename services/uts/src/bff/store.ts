@@ -129,7 +129,7 @@ export type DeviceRevokeResult =
 /** The caller's live device sign-ins, or the reason the handle names none. */
 export type DeviceListResult =
   | { outcome: 'listed'; devices: DeviceGrant[] }
-  | { outcome: 'invalid_session' | 'assertion_replay' };
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
 
 export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;

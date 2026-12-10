@@ -657,7 +657,8 @@ describe('device grant endpoints', () => {
     const ok = await clientWith('production', okFetch).listDevices(HANDLE);
     expect(ok).toEqual({ kind: 'ok', value: devices });
 
-    const tooBig = JSON.stringify({ devices, pad: 'x'.repeat(65 * 1024) });
+    const tooBig = `${okBody.slice(0, -1)}${' '.repeat(65 * 1024)}}`;
+    expect(Buffer.byteLength(tooBig, 'utf8')).toBeGreaterThan(64 * 1024);
     const bigFetch = jest.fn(
       async () =>
         new Response(tooBig, {

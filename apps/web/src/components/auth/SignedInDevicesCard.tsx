@@ -112,7 +112,7 @@ export function SignedInDevicesCard({
         retire();
         return { status: 'stale' };
       }
-      if (response.status === 429 || response.status >= 500) {
+      if (response.status === 429 || response.status === 503) {
         return {
           status: 'retryable',
           message: 'Signed-in apps are temporarily unavailable. Try again.',
@@ -185,11 +185,11 @@ export function SignedInDevicesCard({
         return;
       }
       if (response.status === 204) {
-        setDisconnect({ status: 'idle' });
         await query.refetch();
+        if (!signal?.aborted) setDisconnect({ status: 'idle' });
         return;
       }
-      if (response.status === 429 || response.status >= 500) {
+      if (response.status === 429 || response.status === 503) {
         setDisconnect({
           status: 'failed',
           sid,
@@ -221,6 +221,11 @@ export function SignedInDevicesCard({
     typeof window === 'undefined' ? '/profile' : (window.location?.pathname ?? '/profile');
   const signInHref = credentialSignInPath(false, sessionRef, pathname, freshSetupPath);
   const pending = disconnect.status === 'pending';
+  const orphanDisconnectFailure =
+    disconnect.status === 'failed' &&
+    (load.status !== 'ready' || !load.devices.some(d => d.sid === disconnect.sid))
+      ? disconnect
+      : null;
 
   return (
     <Card className="w-full text-left">
@@ -288,6 +293,25 @@ export function SignedInDevicesCard({
             <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
               Reload account page
             </Button>
+          </div>
+        )}
+
+        {orphanDisconnectFailure && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
+            <p className="text-destructive flex items-center gap-2 text-sm">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              {orphanDisconnectFailure.message}
+            </p>
+            {orphanDisconnectFailure.retryable && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pending}
+                onClick={() => void runDisconnect(orphanDisconnectFailure.sid)}
+              >
+                Try again
+              </Button>
+            )}
           </div>
         )}
 

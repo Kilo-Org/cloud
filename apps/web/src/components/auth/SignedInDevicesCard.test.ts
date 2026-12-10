@@ -235,4 +235,48 @@ describe('SignedInDevicesCard', () => {
       expect(container.textContent).toContain('Your session changed.');
     });
   });
+
+  it('keeps a failed disconnect retryable at card level even after the row leaves the list', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    mockFetch
+      .mockResolvedValueOnce(Response.json({ error: 'credentials_unavailable' }, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      );
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const confirmBtn = [
+        ...(container.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? []),
+      ].find(btn => btn.textContent === 'Disconnect');
+      await act(async () => {
+        confirmBtn?.click();
+      });
+      expect(container.textContent).toContain('Try again');
+
+      // Simulate a list refresh that omits the already-committed grant while publication was 503.
+      mockQueryResult.data = { status: 'empty' };
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      expect(container.textContent).toContain('No apps or devices are signed in.');
+      expect(container.textContent).toContain('Couldn’t disconnect this sign-in right now.');
+      const retryBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Try again'
+      );
+      expect(retryBtn).toBeDefined();
+      await act(async () => {
+        retryBtn?.click();
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockRefetch).toHaveBeenCalledTimes(1);
+      expect(container.textContent).not.toContain('Couldn’t disconnect');
+    });
+  });
 });

@@ -201,8 +201,7 @@ describe('third-party device approval and redemption', () => {
       owner.query(
         `UPDATE uts.device_codes
          SET created_at = now() - make_interval(mins => $2::int + 10),
-             expires_at = now() - make_interval(mins => $2::int),
-             approved_at = now() - make_interval(mins => $2::int + 9)
+             expires_at = now() - make_interval(mins => $2::int)
          WHERE id = $1`,
         [abandoned.deviceCodeId, minutes]
       );

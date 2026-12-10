@@ -2,7 +2,7 @@
 // Usage: node .kilo/skills/user-agent-labels/report.ts <export.json> [baseline-user-agent.ts]
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 type Row = { http_user_agent: string; request_count: number | string };
 type Labeler = (userAgent: string) => string;
@@ -12,7 +12,10 @@ if (!exportPath) throw new Error('Usage: report.ts <export.json> [baseline-user-
 
 const load = async (path: string): Promise<Labeler> =>
   (await import(pathToFileURL(resolve(path)).href)).getUserAgentName;
-const current = await load(new URL('../../../apps/web/src/lib/user-agent.ts', import.meta.url).pathname);
+const currentPath = fileURLToPath(
+  new URL('../../../apps/web/src/lib/user-agent.ts', import.meta.url)
+);
+const current = await load(currentPath);
 const baseline = baselinePath ? await load(baselinePath) : undefined;
 
 const { rows } = JSON.parse(readFileSync(exportPath, 'utf8')) as { rows: Row[] };

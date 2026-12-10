@@ -21,16 +21,17 @@ these rules in order:
 
 ## Refresh workflow
 
-1. Export the last 24 hours of agents read-only with the Supabase CLI. Work in a
-   unique directory under `$TMPDIR/kilo2`, never in the repository:
+1. Export recent agents read-only with the Supabase CLI. Work in a unique
+   directory under the temporary directory, never in the repository:
 
    ```bash
-   dir=$(mktemp -d "$TMPDIR/kilo2/ua-refresh.XXXX")
+   mkdir -p "${TMPDIR:-/tmp}/kilo2"
+   dir=$(mktemp -d "${TMPDIR:-/tmp}/kilo2/ua-refresh.XXXX")
    cat > "$dir/query.sql" <<'SQL'
    WITH counts AS (
      SELECT m.http_user_agent_id, COUNT(*) AS request_count
      FROM microdollar_usage_metadata AS m
-     WHERE m.created_at >= NOW() - INTERVAL '24 hours'
+     WHERE m.created_at >= NOW() - INTERVAL '1 hour'
        AND m.created_at < NOW()
      GROUP BY m.http_user_agent_id
    )
@@ -41,13 +42,15 @@ these rules in order:
    LIMIT 2000;
    SQL
    supabase projects list   # production is kilocode-backend-production
-   supabase db query --remote=<project-ref> --read-only \
+   supabase db query --remote=<replica-url-or-project-ref> --read-only \
      -f "$dir/query.sql" --output-format json > "$dir/export.json"
    ```
 
-   `--read-only` rejects anything but a single read statement, including
-   `SET statement_timeout`. Aggregating by ID before the join keeps the query
-   cheap.
+   `microdollar_usage_metadata` has one row per request, and `--read-only`
+   rejects `SET statement_timeout`, so the time window is the only bound on the
+   scan. Prefer a read-replica connection URL. Against the primary (the project
+   ref), keep the window at 1 hour, which uses the `created_at` index and already
+   covers the common agents; widen it to 24 hours only on a replica.
 
 2. Save a baseline copy of the classifier before editing:
    `cp apps/web/src/lib/user-agent.ts "$dir/baseline.ts"`.

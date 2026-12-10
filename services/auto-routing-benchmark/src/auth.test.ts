@@ -25,7 +25,7 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from './test-support/sts-token-fixture';
+} from '@kilocode/sts-contracts/testing';
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;

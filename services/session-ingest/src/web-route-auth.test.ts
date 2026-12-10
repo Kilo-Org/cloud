@@ -12,7 +12,12 @@ import { app } from './app';
 import { getUserConnectionDO, type UserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO, type SessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},

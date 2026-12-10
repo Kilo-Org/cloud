@@ -6,6 +6,7 @@ describe('deriveAdminPermissions', () => {
     canViewSessions: true,
     canManageCredits: true,
     canExportApiRequestLogs: true,
+    canExportOrgUsage: true,
   };
 
   it('retains successful permission data during a background refetch', () => {
@@ -21,6 +22,7 @@ describe('deriveAdminPermissions', () => {
       canViewSessions: true,
       canManageCredits: true,
       canExportApiRequestLogs: true,
+      canExportOrgUsage: true,
     });
   });
 
@@ -31,6 +33,7 @@ describe('deriveAdminPermissions', () => {
       canViewSessions: false,
       canManageCredits: false,
       canExportApiRequestLogs: false,
+      canExportOrgUsage: false,
     });
     expect(
       deriveAdminPermissions(false, {
@@ -43,6 +46,7 @@ describe('deriveAdminPermissions', () => {
       canViewSessions: false,
       canManageCredits: false,
       canExportApiRequestLogs: false,
+      canExportOrgUsage: false,
     });
   });
 });

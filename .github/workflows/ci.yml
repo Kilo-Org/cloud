@@ -508,19 +508,21 @@ jobs:
       # The script chain behind `pnpm run test:scripts`. Every entry below comes
       # from what a suite in that chain imports or reads: scripts/** for the
       # mobile-artifacts, mobile-sbom, kilo-app-release, kilo-mcp-release and
-      # kilo-extension-release suites; dev/** for dev-local; tools/oxlint/** for
+      # kilo-extension-release suites; dev/** for dev-local and the policy
+      # sources it imports; tools/oxlint/** for
       # enumerates the route directories of both apps, the dev-local suites read
       # the mobile design-gate sources and the mobile route files (the coverage
       # map needs a row per route), the web env example, the auto-routing and
       # meter dev-vars examples, the fake LLM used by the tunnel tests, the
-      # native build workflow, the web load-env module and three workspace
-      # packages. The extension suite pins the store build's sources allowlist in
-      # apps/extension/wxt.config.ts, and the store release workflow is the other
-      # caller of the notes script it tests, so a change to either starts the
-      # chain. None of this is web source outside those paths, so a web-only diff
-      # no longer starts the chain. Add an entry here when a suite starts reading
-      # a new path: a missing entry stops its suite silently on the change it
-      # protects.
+      # native build workflow, the web load-env module and four workspace
+      # packages (including the `@kilocode/sts-contracts` the dev-local policy
+      # runner imports). The extension suite pins the store build's sources
+      # allowlist in apps/extension/wxt.config.ts, and the store release workflow
+      # is the other caller of the notes script it tests, so a change to either
+      # starts the chain. None of this is web source outside those paths, so a
+      # web-only diff no longer starts the chain. Add an entry here when a suite
+      # starts reading a new path: a missing entry stops its suite silently on the
+      # change it protects.
       - name: Detect script-suite changes
         id: filter_test_scripts
         continue-on-error: true
@@ -541,9 +543,9 @@ jobs:
               - 'services/*/package.json'
               - 'services/*/wrangler.jsonc'
               - 'services/notifications/src/secrets.ts'
-              - 'services/sts/policy/notifications.yaml'
-              - 'services/sts/policy/ci-kilo-mcp-release.yaml'
-              - 'services/sts/src/policy/registry.ts'
+              - 'services/sts/policy/**'
+              - 'services/sts/src/policy/schema.ts'
+              - 'services/sts/src/policy/local.ts'
               - 'services/auto-routing/.dev.vars.example'
               - 'services/container-usage-meter/.dev.vars.example'
               - 'services/cloud-agent-next/test/e2e/**'
@@ -555,6 +557,7 @@ jobs:
               - 'packages/db/**'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
+              - 'packages/sts-contracts/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
@@ -579,9 +582,9 @@ jobs:
               - 'services/*/package.json'
               - 'services/*/wrangler.jsonc'
               - 'services/notifications/src/secrets.ts'
-              - 'services/sts/policy/notifications.yaml'
-              - 'services/sts/policy/ci-kilo-mcp-release.yaml'
-              - 'services/sts/src/policy/registry.ts'
+              - 'services/sts/policy/**'
+              - 'services/sts/src/policy/schema.ts'
+              - 'services/sts/src/policy/local.ts'
               - 'services/auto-routing/.dev.vars.example'
               - 'services/container-usage-meter/.dev.vars.example'
               - 'services/cloud-agent-next/test/e2e/**'
@@ -593,6 +596,7 @@ jobs:
               - 'packages/db/**'
               - 'packages/worker-utils/**'
               - 'packages/session-ingest-contracts/**'
+              - 'packages/sts-contracts/**'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'

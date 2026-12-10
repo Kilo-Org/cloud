@@ -544,6 +544,7 @@ export const kilocode_users = pgTable(
     can_view_sessions: boolean().default(false).notNull(),
     can_manage_credits: boolean().default(false).notNull(),
     can_export_api_request_logs: boolean().default(false).notNull(),
+    can_export_org_usage: boolean().default(false).notNull(),
     total_microdollars_acquired: bigint({ mode: 'number' })
       .default(sql`'0'`)
       .notNull(),

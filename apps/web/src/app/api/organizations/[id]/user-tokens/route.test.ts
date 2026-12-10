@@ -83,21 +83,12 @@ async function post(body?: string, headers?: Record<string, string>) {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  delete process.env.ORG_RESOURCE_TOKEN_ISSUER;
   delete process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY;
   jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
   mockGetAuthorizedOrgContext.mockResolvedValue(orgContext());
 });
 
-afterEach(() => {
-  delete process.env.ORG_RESOURCE_TOKEN_ISSUER;
-});
-
 describe('UTS issuer', () => {
-  beforeEach(() => {
-    process.env.ORG_RESOURCE_TOKEN_ISSUER = 'uts';
-  });
-
   it('refuses the retired signed body and mints only the scoped contract', async () => {
     const retired = await post(JSON.stringify({ resource: 'api' }));
     expect(retired.status).toBe(400);

@@ -1,23 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { STS_DENIED_PROBE_APL_EXCLUSION, STS_ENVIRONMENTS } from '@kilocode/sts-contracts';
+import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { POLICY_FILES } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
-import { POLICY_FILES } from '../../src/policy/registry';
-import {
-  PolicySchema,
-  PolicySnapshotSchema,
-  RegistrationSchema,
-  policyFileProblems,
-} from '../../src/policy/schema';
+import { PolicySchema, PolicySnapshotSchema, policyFileProblems } from '../../src/policy/schema';
 import {
   policyFileNames,
   repoRoot,
   serviceRoot,
   shippedPolicyDocuments,
   shippedPolicySources,
-  shippedRegistrationDocuments,
 } from './repo';
 
 function publicSecretNamesInPolicy(policy: {
@@ -48,7 +42,7 @@ const KWF_SUBJECT = '110554538817887462695';
 const KWF_SOURCE = readFileSync(join(serviceRoot, 'policy', KWF_FILE), 'utf8');
 
 describe('policy files', () => {
-  it('registers every file in the policy directory and no other', () => {
+  it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
   });
 
@@ -68,6 +62,11 @@ describe('policy files', () => {
       audiences: expect.arrayContaining(['uts']),
       scopes: expect.arrayContaining(['uts:token-exchange', 'uts:delegation-renew']),
     });
+  });
+
+  it('lists no ai-gateway-secure-proxy policy, so it mints no outbound workload token', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    expect(policies.get('production', 'ai-gateway-secure-proxy')).toBeNull();
   });
 
   it('grants the KWF refresher only the production UTS mint scope under its two Google pins', () => {
@@ -178,66 +177,6 @@ describe('policy files', () => {
       'NEXT_PUBLIC_ALIAS_KEY',
       'NEXT_PUBLIC_ALIAS_VALUE',
     ]);
-  });
-});
-
-describe('registration files', () => {
-  it('name each file after its workload, pass the strict schema and share no name with a policy', () => {
-    const policies = new Set(
-      shippedPolicyDocuments().map(({ document }) => PolicySchema.parse(document).workload)
-    );
-    for (const { file, document } of shippedRegistrationDocuments()) {
-      const parsed = RegistrationSchema.safeParse(document);
-      if (!parsed.success) throw new Error(`${file}: ${z.prettifyError(parsed.error)}`);
-      expect(file).toBe(`${parsed.data.workload}.yaml`);
-      expect(policies.has(parsed.data.workload), file).toBe(false);
-    }
-  });
-
-  it('change nothing STS serves, admits, bundles, audits or hashes in any environment', async () => {
-    const sources = shippedPolicySources();
-    const registrationFiles = new Set(shippedRegistrationDocuments().map(({ file }) => file));
-    const shipped = loadPolicies(sources);
-    const policiesOnly = loadPolicies(
-      Object.fromEntries(Object.entries(sources).filter(([file]) => !registrationFiles.has(file)))
-    );
-    const registered = shipped.registered();
-    expect([...registered].sort()).toEqual(
-      [...registrationFiles].map(file => file.replace(/\.yaml$/, '')).sort()
-    );
-    expect(policiesOnly.registered()).toEqual([]);
-
-    // Identity admission matches tokens against every file as written.
-    expect(shipped.all()).toEqual(policiesOnly.all());
-    const active = shipped.all().map(policy => policy.workload);
-    expect(active.filter(workload => registered.includes(workload))).toEqual([]);
-    for (const environment of STS_ENVIRONMENTS) {
-      // The refresher's bundles, its policy.changed diff and the stored snapshot a rollback reads.
-      expect(shipped.forEnvironment(environment)).toEqual(policiesOnly.forEnvironment(environment));
-      const entries = shipped.snapshot(environment);
-      expect(entries).toEqual(policiesOnly.snapshot(environment));
-      expect(entries.map(entry => entry.workload)).toEqual(active);
-      expect(PolicySnapshotSchema.safeParse(JSON.parse(JSON.stringify(entries))).success).toBe(
-        true
-      );
-      expect(await shipped.hash(environment)).toBe(await policiesOnly.hash(environment));
-      for (const workload of active) {
-        expect(await shipped.workloadHash(environment, workload)).toBe(
-          await policiesOnly.workloadHash(environment, workload)
-        );
-      }
-      for (const workload of registered) {
-        // Mint, bundle, lease and deploy-token decisions: no policy, so `unknown_workload`.
-        expect(shipped.get(environment, workload)).toBeNull();
-        expect(
-          shipped.forEnvironment(environment).some(policy => policy.workload === workload)
-        ).toBe(false);
-        expect(await shipped.workloadHash(environment, workload)).toBe(
-          await policiesOnly.workloadHash(environment, workload)
-        );
-      }
-    }
-    for (const workload of registered) expect(shipped.has(workload)).toBe(false);
   });
 });
 

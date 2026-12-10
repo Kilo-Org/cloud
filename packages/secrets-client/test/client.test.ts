@@ -1,7 +1,7 @@
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KEEP_ALIVE_MS, createSecrets } from '../src/client';
-import { SecretUnavailableError } from '../src/errors';
+import { SecretTransportError, SecretUnavailableError } from '../src/errors';
 
 const ETAG_1 = '"0123456789abcdef"';
 const ETAG_2 = '"fedcba9876543210"';
@@ -617,10 +617,10 @@ describe('createSecrets', () => {
     expect(transport).toHaveBeenCalledTimes(3);
   });
 
-  it('rejects a bundle that does not match the contract', async () => {
-    const transport = vi.fn<Transport>(
-      async () => ({ status: 'ok', workload: 'o11y' }) as BundleResult
-    );
+  it('rejects a bundle a validating transport flags as malformed', async () => {
+    const transport = vi.fn<Transport>(async () => {
+      throw new SecretTransportError('malformed_response', 'broken contract');
+    });
     const secrets = createSecrets(transport);
 
     const error = await failureWithin(secrets.get(SECRET), 25);
@@ -824,8 +824,10 @@ describe('createSecrets', () => {
     expect(error).toMatchObject({ reason: 'not_granted', code: 'configuration' });
   });
 
-  it('classifies a binding result that breaks the contract as a malformed answer', async () => {
-    const transport = vi.fn<Transport>(async () => ({ status: 'ok' }) as unknown as BundleResult);
+  it('classifies a validating transport\u2019s malformed answer as malformed', async () => {
+    const transport = vi.fn<Transport>(async () => {
+      throw new SecretTransportError('malformed_response', 'broken contract');
+    });
     const secrets = createSecrets(transport);
 
     const error = await failureWithin(secrets.get(SECRET), 25);

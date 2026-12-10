@@ -250,7 +250,7 @@ The Worker's three secrets are read over the `STS` binding; no Worker secret is 
 handoff, the agent-token exchange and organization member search call the web app's pages-auth
 routes with scoped STS tokens (`web:pages-auth.exchange` and
 `web:pages-auth.organization-members.read`), so neither the Worker nor the web app holds a shared
-deployment secret. The web app admits these tokens under either known `PAGES_AUTH_ACCEPT` value.
+deployment secret.
 
 Rotating the session keyring replaces it in `/workloads/pages-dev`. Losing a valid keyring
 signs browser sessions out, and `/health` answers `500 server_misconfigured`

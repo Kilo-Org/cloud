@@ -31,7 +31,7 @@ const productionBindings = {
 import { app } from './app';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 vi.mock('./dos/UserConnectionDO', () => ({ getUserConnectionDO: vi.fn() }));
-import { serviceClaims, signToken, testSigner } from './sts-token.test-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 const call = (request: Request) => app.fetch(request, bindings);
 const stub = { closeDeviceSockets, closeAllSockets };
 vi.mocked(getUserConnectionDO).mockReturnValue(stub as never);

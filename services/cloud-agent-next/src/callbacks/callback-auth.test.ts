@@ -69,8 +69,6 @@ describe('callbackRouteOf', () => {
     [SECURITY_URL, 'web:security-analysis.callback'],
     [REVIEW_URL, 'web:code-review.agent-callback'],
     [WEBHOOK_URL, 'webhook-agent-ingest:execution.callback'],
-    [SAA_URL, 'security-auto-analysis:analysis.callback'],
-    [SAA_REMEDIATION_URL, 'security-auto-analysis:remediation.callback'],
   ])('maps %s to %s', (url, scope) => {
     expect(callbackRouteOf(url)?.scope).toBe(scope);
   });
@@ -86,7 +84,10 @@ describe('callbackRouteOf', () => {
     'https://hooks.kilosessions.ai/api/callbacks/execution/extra',
     'workspace:session-1',
     'not a url',
-    // The web app has no remediation callback route; phase 4 adds the entry if one lands.
+    // Security Auto Analysis callbacks go over the service binding, and the web app has no
+    // remediation callback route.
+    SAA_URL,
+    SAA_REMEDIATION_URL,
     WEB_REMEDIATION_URL,
   ])('maps nothing for %s', url => {
     expect(callbackRouteOf(url)).toBeNull();
@@ -113,6 +114,24 @@ describe('callbackAuth', () => {
     });
     expect(STS.mintTokens).not.toHaveBeenCalled();
   });
+
+  it.each([SAA_URL, SAA_REMEDIATION_URL])(
+    'keeps the stored headers of the retired Security Auto Analysis route %s',
+    async url => {
+      const STS = mintBinding();
+
+      expect(
+        await callbackAuth(
+          { ENVIRONMENT: 'production', STS, CALLBACK_SENDER_AUTH_WEB: 'sts' },
+          { url, headers: { 'X-Callback-Token': 'derived' } }
+        )
+      ).toEqual({
+        kind: 'headers',
+        headers: { 'Content-Type': 'application/json', 'X-Callback-Token': 'derived' },
+      });
+      expect(STS.mintTokens).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([undefined, '', 'legacy'])(
     'keeps the receiver-issued token and never mints when the switch is %j',
@@ -440,29 +459,6 @@ describe('callbackAuth', () => {
     }
   });
 
-  it('applies each receiver switch only to its own routes', async () => {
-    const STS = mintBinding();
-    const env = {
-      STS,
-      CALLBACK_SENDER_AUTH_WEB: undefined,
-      CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'sts',
-    };
-
-    expect(
-      await callbackAuth(env, { url: SECURITY_URL, headers: { 'X-Callback-Token': 'derived' } })
-    ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', 'X-Callback-Token': 'derived' },
-    });
-    expect(
-      await callbackAuth(env, { url: SAA_URL, headers: { 'X-Callback-Token': 'derived' } })
-    ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${MINTED}` },
-    });
-    expect(STS.mintTokens).toHaveBeenCalledTimes(1);
-  });
-
   it('switches Code Review independently and retains its private attempt proof', async () => {
     const STS = mintBinding();
     const headers = { 'X-Callback-Token': 'legacy', 'X-Code-Review-Attempt-Proof': 'proof' };
@@ -636,36 +632,6 @@ describe('deliverCallbackJob under sts', () => {
 
     expect(result).toEqual({ type: 'retry', delaySeconds: 60 });
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('mints the remediation scope only for the Security Auto Analysis route', async () => {
-    const STS = mintBinding();
-    const env = {
-      STS,
-      CALLBACK_SENDER_AUTH_WEB: 'sts',
-      CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'sts',
-    };
-
-    expect(
-      await callbackAuth(env, { url: SAA_REMEDIATION_URL, headers: { 'X-Callback-Token': 'd' } })
-    ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${MINTED}` },
-    });
-    expect(
-      await callbackAuth(env, { url: WEB_REMEDIATION_URL, headers: { 'X-Callback-Token': 'd' } })
-    ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', 'X-Callback-Token': 'd' },
-    });
-    expect(STS.mintTokens).toHaveBeenCalledWith({
-      tokens: [
-        {
-          audience: 'security-auto-analysis',
-          scope: 'security-auto-analysis:remediation.callback',
-        },
-      ],
-    });
   });
 });
 

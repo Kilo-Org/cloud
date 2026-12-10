@@ -18,6 +18,7 @@ import {
 import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { senderStsEnvironmentOf } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
@@ -41,14 +42,11 @@ export async function queryOrgPendingInteractions(
       message: 'Pending interactions are temporarily unavailable',
     });
   const worker = resourceOriginOf(environment, 'cloud-agent-next');
-  const local =
-    environment === 'development' &&
-    process.env.NODE_ENV === 'development' &&
-    process.env.VERCEL !== '1';
+  const senderEnvironment = senderStsEnvironmentOf(process.env);
+  const local = environment === 'development' && senderEnvironment === 'development';
   const production =
     environment === 'production' &&
-    process.env.VERCEL_ENV === 'production' &&
-    process.env.VERCEL_TARGET_ENV === 'production' &&
+    senderEnvironment === 'production' &&
     (process.env.KILO_STS_WORKLOAD ?? 'web') === 'web';
   if (worker === null || (!local && !production)) throw unavailable();
   const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);

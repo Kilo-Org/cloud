@@ -679,9 +679,6 @@ function stsBindingProblems(
   environment: 'production' | 'staging'
 ): string[] {
   const expectedBindings = [{ name: 'STS', caller: 'uts' }];
-  if (environment === 'production') {
-    expectedBindings.push({ name: 'STS_ROTATION', caller: 'uts-login-rotation' });
-  }
   return expectedBindings.flatMap(({ name, caller }) => {
     const bound = (bindings.services ?? [])
       .filter(binding => binding.binding === name)

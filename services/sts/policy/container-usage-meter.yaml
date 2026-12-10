@@ -6,7 +6,5 @@ environments:
 identity:
   kind: worker-binding
 secrets: [CONTAINER_BILLING_CLOUD_AGENT_USER_IDS]
-audiences:
-  - web
 scopes:
   - web:compute-balance-alert.send

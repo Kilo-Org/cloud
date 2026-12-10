@@ -42,7 +42,7 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from '../../src/sts-token.test-fixture';
+} from '@kilocode/sts-contracts/testing';
 import { lockSessionRetirement } from '../../src/services/session-row';
 import { sendWithSessionRetirementFence } from '../../src/services/session-creation-fence';
 import {

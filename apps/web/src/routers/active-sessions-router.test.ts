@@ -978,8 +978,6 @@ describe('active-sessions-router', () => {
     }
 
     beforeEach(() => {
-      delete process.env.LIVE_INSTANCES_READ_ISSUER;
-      delete process.env.LIVE_RELAY_TICKET_ISSUER;
       mockBrowserSessionSetup.mockReset();
       mockReadBrowserAuthority.mockReset();
       mockMintAccountToken.mockReset();
@@ -1004,8 +1002,6 @@ describe('active-sessions-router', () => {
     });
 
     afterEach(() => {
-      delete process.env.LIVE_INSTANCES_READ_ISSUER;
-      delete process.env.LIVE_RELAY_TICKET_ISSUER;
       delete process.env.SESSION_INGEST_LIVE_ROSTER;
       mockWorkerUrl = 'http://localhost:8821';
     });
@@ -1098,7 +1094,6 @@ describe('active-sessions-router', () => {
     });
 
     it('binds createWebTicket to the current browser grant', async () => {
-      process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
       const minted = await instancesToken({ scope: 'session-ingest:live.connect' });
       const expiresAt = nowSeconds() + 45;
       mockMintAccountToken.mockResolvedValue({
@@ -1131,7 +1126,6 @@ describe('active-sessions-router', () => {
     });
 
     it('keeps createWebTicket available to the compatibility cohort after browser activation', async () => {
-      process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
       const fetchSpy = jest
         .spyOn(global, 'fetch')
         .mockResolvedValue(
@@ -1151,7 +1145,6 @@ describe('active-sessions-router', () => {
     });
 
     it('refuses a ticket from a different grant without retrying with a legacy credential', async () => {
-      process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
       const minted = await instancesToken({ scope: 'session-ingest:live.connect' });
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
@@ -1174,7 +1167,6 @@ describe('active-sessions-router', () => {
     });
 
     it('does not fall back through createWebTicket when the browser grant expired', async () => {
-      process.env.LIVE_RELAY_TICKET_ISSUER = 'uts';
       mockMintAccountToken.mockResolvedValue({ kind: 'invalid_session' });
       const fetchSpy = jest.spyOn(global, 'fetch');
       const caller = await utsCaller();
@@ -1185,7 +1177,6 @@ describe('active-sessions-router', () => {
     });
 
     it('mints one account-wide instances.read bearer and sends it to the worker', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const minted = await instancesToken();
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
@@ -1234,7 +1225,6 @@ describe('active-sessions-router', () => {
     });
 
     it('stops a stalled authority lookup at the shared deadline with no mint and no Worker call', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const controller = new AbortController();
       const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
       mockReadBrowserAuthority.mockImplementation(async () => {
@@ -1257,7 +1247,6 @@ describe('active-sessions-router', () => {
     });
 
     it('refuses without a live UTS browser authority and never falls back', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockReadBrowserAuthority.mockResolvedValue({ kind: 'unbound' });
       const fetchSpy = jest.spyOn(global, 'fetch');
 
@@ -1270,7 +1259,6 @@ describe('active-sessions-router', () => {
     });
 
     it('refuses a request that also carries an Authorization bearer', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const fetchSpy = jest.spyOn(global, 'fetch');
 
       const caller = await utsCaller({
@@ -1285,7 +1273,6 @@ describe('active-sessions-router', () => {
     });
 
     it('treats an ended UTS session as a final refusal', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockMintAccountToken.mockResolvedValue({ kind: 'invalid_session' });
       const fetchSpy = jest.spyOn(global, 'fetch');
 
@@ -1298,7 +1285,6 @@ describe('active-sessions-router', () => {
 
     describe('a transient UTS mint', () => {
       beforeEach(() => {
-        process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
       });
 
@@ -1418,7 +1404,6 @@ describe('active-sessions-router', () => {
     });
 
     it('fails closed when this deployment has no browser-session setup', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockBrowserSessionSetup.mockReturnValue(null);
       const fetchSpy = jest.spyOn(global, 'fetch');
 
@@ -1430,7 +1415,6 @@ describe('active-sessions-router', () => {
     });
 
     it('refuses a minted token that outlives the browser session', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const now = Math.floor(Date.now() / 1000);
       mockReadBrowserAuthority.mockResolvedValue({
         kind: 'current',
@@ -1456,7 +1440,6 @@ describe('active-sessions-router', () => {
     });
 
     it('refuses a mint that does not report a session deadline', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const now = nowSeconds();
       // A far-future browser authority must not stand in for the mint's own deadline.
       mockReadBrowserAuthority.mockResolvedValue({
@@ -1483,7 +1466,6 @@ describe('active-sessions-router', () => {
     });
 
     it('reports a refused scope or target as BAD_GATEWAY', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockMintAccountToken.mockResolvedValue({
         kind: 'failed',
         reason: 'refused',
@@ -1500,7 +1482,6 @@ describe('active-sessions-router', () => {
     });
 
     it('reports a malformed mint success as BAD_GATEWAY, not a retryable outage', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockMintAccountToken.mockResolvedValue({
         kind: 'failed',
         reason: 'malformed_response',
@@ -1517,7 +1498,6 @@ describe('active-sessions-router', () => {
     });
 
     it('refuses before minting when the Worker URL is not the registered origin', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockWorkerUrl = 'https://wrong.example.com';
       const fetchSpy = jest.spyOn(global, 'fetch');
 
@@ -1530,7 +1510,6 @@ describe('active-sessions-router', () => {
     });
 
     it('keeps the legacy token for a transition UTS session without interactive provenance', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
         new Response(JSON.stringify({ instances: [] }), {
           status: 200,
@@ -1554,7 +1533,6 @@ describe('active-sessions-router', () => {
     });
 
     it('keeps a failed upstream mint retryable', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockMintAccountToken.mockResolvedValue({
         kind: 'failed',
         reason: 'upstream_error',
@@ -1571,7 +1549,6 @@ describe('active-sessions-router', () => {
     });
 
     it('does not retry with the legacy token when the worker refuses the UTS bearer', async () => {
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const minted = await instancesToken();
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
@@ -1616,7 +1593,6 @@ describe('active-sessions-router', () => {
         await createCallerForUser(regularUser.id)
       ).activeSessions.listInstances();
 
-      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
         value: { token: await instancesToken(), sessionDeadline: nowSeconds() + 600 },

@@ -40,8 +40,6 @@ jest.mock('./cloud-agent-client', () => ({
   },
 }));
 
-const flag = 'CLOUD_AGENT_ENVIRONMENT_BUILD_READ_TOKEN_ISSUER';
-const originalFlag = process.env[flag];
 const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-user' } as User;
 const sid = randomUUID();
@@ -97,7 +95,6 @@ function answer(path: string) {
 
 beforeEach(async () => {
   jest.resetAllMocks();
-  process.env[flag] = 'uts';
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',
@@ -116,8 +113,6 @@ beforeEach(async () => {
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (originalFlag === undefined) delete process.env[flag];
-  else process.env[flag] = originalFlag;
 });
 
 it.each([
@@ -158,9 +153,7 @@ it.each([
 it.each([
   ['organization', 'uts', 'synthetic-org', read],
   ['unscoped browser session', 'uts', undefined, { webSessionId: sid, webSessionPepper: null }],
-] as const)('keeps the customer control token for %s', async (_name, value, orgId, context) => {
-  if (value === undefined) delete process.env[flag];
-  else process.env[flag] = value;
+] as const)('keeps the customer control token for %s', async (_name, _value, orgId, context) => {
   const client = await environmentBuildClientFor(user, headers, orgId, context);
   await expect(client.status({ environmentId })).resolves.toEqual(status);
   expect(mockLegacyMint).toHaveBeenCalledWith(user, 'cloud-agent-next', {

@@ -11,10 +11,6 @@ environments:
 identity:
   kind: worker-binding
 secrets: []
-audiences:
-  - web
-  - github-egress-rest
-  - github-egress-git
 scopes:
   - web:security-notifications.dispatch
   - github-egress-rest:cloudflare-security-sync

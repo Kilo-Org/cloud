@@ -22,10 +22,6 @@ const queryOf = (audience: string, state: string) =>
 
 describe('GET /pages-auth', () => {
   beforeEach(() => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      PAGES_AUTH_ACCEPT: 'sts-only',
-    });
     jest.clearAllMocks();
     mockedGetUser.mockResolvedValue({ id: 'user-1' } as never);
   });
@@ -91,34 +87,6 @@ describe('GET /pages-auth', () => {
       state: STATE,
       challenge,
     });
-  });
-
-  test('a deployment is admitted under legacy-and-sts too', async () => {
-    process.env.PAGES_AUTH_ACCEPT = 'legacy-and-sts';
-
-    const response = await enter(queryOf(PAGES_DEV, STATE));
-    expect(response.status).toBe(303);
-  });
-
-  test('an unknown acceptance mode answers 503 before judging the link', async () => {
-    process.env.PAGES_AUTH_ACCEPT = 'dual';
-
-    for (const query of ['', queryOf(PAGES_DEV, STATE)]) {
-      const response = await enter(query);
-      expect(response.status).toBe(503);
-      const html = await response.text();
-      expect(html).toContain('This deployment is not configured to accept sign-ins.');
-      expect(html).toContain('Sign-in not configured');
-      expect(html).not.toContain('temporarily unavailable');
-      expect(html).toContain('Contact the deployment owner to finish setup');
-      expect(html).not.toContain('Try again');
-      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
-      expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
-      expect(response.headers.get('x-frame-options')).toBe('DENY');
-      expect(response.headers.get('referrer-policy')).toBe('no-referrer');
-      expect(response.headers.get('cache-control')).toBe('no-store');
-    }
-    expect(mockedGetUser).not.toHaveBeenCalled();
   });
 
   test.each([

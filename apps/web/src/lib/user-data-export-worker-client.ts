@@ -19,7 +19,6 @@ import {
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
@@ -44,7 +43,6 @@ import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/in
 const LOCAL_EXPORT_WORKER_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const DEPLOYED_EXPORT_WORKER_HOST = 'user-data-export.kilosessions.ai';
 const REQUEST_TIMEOUT_MS = 10_000;
-const SENDER_AUTH = 'USER_DATA_EXPORT_SENDER_AUTH';
 const EXPORT_REQUEST_SCOPES = {
   '/internal/exports/dispatch': STS_USER_DATA_EXPORT_DISPATCH,
   '/internal/exports/download': STS_USER_DATA_EXPORT_DOWNLOAD,
@@ -190,21 +188,15 @@ async function postExportWorker(
   if (!baseUrl) return null;
   const credential = await serviceSenderHeaders({
     sender: resolveServiceSenderAuth({
-      // Confirmed production resolves `sts` itself; staging keeps the shared-secret profile.
-      auth: process.env[SENDER_AUTH],
+      auth: 'sts',
       url: configuredUrl,
       productionOrigin: `https://${DEPLOYED_EXPORT_WORKER_HOST}`,
       runtime: process.env,
     }),
     label: 'User Data Export',
-    variable: SENDER_AUTH,
+    variable: 'USER_DATA_EXPORT_WORKER_URL',
     request: EXPORT_REQUEST_SCOPES[path],
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-    legacyHeaders: async () => {
-      const secret = await readInternalApiSecret();
-      if (!secret) throw new Error('User Data Export key is not configured');
-      return { 'x-internal-api-key': secret };
-    },
   }).catch(() => null);
   if (credential === null) return null;
 

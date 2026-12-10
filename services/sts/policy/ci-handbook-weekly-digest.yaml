@@ -10,7 +10,6 @@ identity:
   jobWorkflowRefs: [Kilo-Org/handbook/.github/workflows/weekly-digest.yml@refs/heads/main]
   events: [schedule, workflow_dispatch]
   directWorkflow: true
-audiences: [uts]
 scopes: [uts:bot-token.mint]
 secrets: []
 dynamic:

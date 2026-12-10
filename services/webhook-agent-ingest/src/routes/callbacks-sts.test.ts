@@ -12,7 +12,7 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from '../../test/unit/sts-token-fixture';
+} from '@kilocode/sts-contracts/testing';
 import {
   CALLBACK_CAPABILITY_HEADER,
   hashCallbackCapability,

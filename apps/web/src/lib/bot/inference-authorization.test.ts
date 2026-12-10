@@ -38,8 +38,6 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     NODE_ENV: 'development',
     STS_URL: sts,
-    SLACK_BOT_INFERENCE_TOKEN_ISSUER: 'uts',
-    GITHUB_BOT_INFERENCE_TOKEN_ISSUER: 'uts',
   });
   jest.clearAllMocks();
   now = 1_800_000_000_000;

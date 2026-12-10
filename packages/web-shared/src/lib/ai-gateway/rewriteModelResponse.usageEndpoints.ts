@@ -98,6 +98,11 @@ export function rewriteBilledUsageEndpointBody(
   rewriteResponseId(body, responseIds);
 }
 
+function captureHeaderId(response: Response, responseIds: ResponseIdRewrite) {
+  const headerId = response.headers.get('x-generation-id');
+  if (headerId) responseIds.onUpstreamId(headerId);
+}
+
 /**
  * Builds the response of an endpoint that is not streamed from the body its accounting already
  * read, so the body is read and parsed once. A successful JSON body reports the requested model
@@ -105,7 +110,22 @@ export function rewriteBilledUsageEndpointBody(
  * `rewriteUsageEndpointBody` computes. An error response keeps its body but for the response id, and
  * a body that is not JSON or not an object passes through.
  */
-export async function rewriteBilledResponse_UsageEndpoint({
+export async function rewriteBilledResponse_UsageEndpoint(params: {
+  response: Response;
+  body: Promise<ReadResponseBody | null>;
+  billed: Promise<Pick<JustTheCostsUsageStats, 'cost_mUsd'> | null>;
+  usageContext: ResponseUsageContext;
+  responseIds: ResponseIdRewrite;
+  vercelRequestId: string | null;
+}): Promise<NextResponse> {
+  const rewritten = await rewriteBilledBody(params);
+  // The accounting also takes the upstream id from this header, which stands in for a body that
+  // carries none. A body id is captured first and wins.
+  if (params.response.ok) captureHeaderId(params.response, params.responseIds);
+  return rewritten;
+}
+
+async function rewriteBilledBody({
   response,
   body,
   billed,
@@ -165,9 +185,6 @@ export async function rewriteModelResponse_UsageEndpoint({
   vercelRequestId: string | null;
 }): Promise<NextResponse> {
   if (!response.ok) return forwardErrorResponse(response, responseIds);
-  // The id also arrives in a header, which stands in for a body that carries none. A body id is
-  // captured first and wins.
-  const headerId = response.headers.get('x-generation-id');
   // `response_format` can ask for a plain-text body, which is never rewritten.
   const rewritten = response.headers.get('content-type')?.includes('application/json')
     ? await rewriteJsonResponse<UsageEndpointBody>({
@@ -179,6 +196,6 @@ export async function rewriteModelResponse_UsageEndpoint({
         mutate: body => rewriteUsageEndpointBody(body, usageContext, responseIds),
       })
     : wrapInSafeNextResponse(response);
-  if (headerId) responseIds.onUpstreamId(headerId);
+  captureHeaderId(response, responseIds);
   return rewritten;
 }

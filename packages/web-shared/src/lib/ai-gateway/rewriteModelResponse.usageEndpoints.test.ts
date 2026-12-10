@@ -8,7 +8,7 @@ import {
 } from './rewriteModelResponse.usageEndpoints';
 import type { ResponseUsageContext } from './rewriteModelResponse.shared';
 import type { MicrodollarUsageContext } from './processUsage.types';
-import { parseJson } from './processUsage.shared';
+import { parseJson, type ReadResponseBody } from './processUsage.shared';
 
 const context = {
   requested_model: 'openai/text-embedding-3-small',
@@ -116,6 +116,76 @@ describe('response id', () => {
       error: {},
     });
     expect(upstreamIds).toEqual(['gen-failed']);
+  });
+
+  describe('rewriteBilledResponse_UsageEndpoint header id', () => {
+    const billedInput = (response: Response, body: Promise<ReadResponseBody | null>) => ({
+      response,
+      body,
+      billed: Promise.resolve(null),
+      usageContext: context,
+      responseIds,
+      vercelRequestId: null,
+    });
+    const readBody = (text: string) => Promise.resolve({ text, json: parseJson(text) });
+    const withHeader = (response: Response) => {
+      response.headers.set('x-generation-id', 'gen-from-header');
+      return response;
+    };
+
+    test('archives the header id of a body that has none, without forwarding the header', async () => {
+      const text = JSON.stringify({ model: 'upstream/model' });
+      const rewritten = await rewriteBilledResponse_UsageEndpoint(
+        billedInput(withHeader(jsonResponse(JSON.parse(text))), readBody(text))
+      );
+      expect(await rewritten.json()).toEqual({ model: context.requested_model });
+      expect(rewritten.headers.has('x-generation-id')).toBe(false);
+      expect(upstreamIds).toEqual(['gen-from-header']);
+    });
+
+    test('prefers the body id over the header id', async () => {
+      const text = JSON.stringify({ id: 'gen-from-body', model: 'upstream/model' });
+      const rewritten = await rewriteBilledResponse_UsageEndpoint(
+        billedInput(withHeader(jsonResponse(JSON.parse(text))), readBody(text))
+      );
+      expect((await rewritten.json()).id).toBe(responseIds.usageId);
+      expect(upstreamIds).toEqual(['gen-from-body', 'gen-from-header']);
+    });
+
+    test.each([
+      [
+        'not JSON',
+        () => withHeader(new Response('x', { headers: { 'content-type': 'text/plain' } })),
+        'x',
+      ],
+      ['missing', () => withHeader(new Response(null)), null],
+    ])('archives the header id of a body that is %s', async (_name, response, text) => {
+      const rewritten = await rewriteBilledResponse_UsageEndpoint(
+        billedInput(
+          response(),
+          Promise.resolve(text === null ? null : { text, json: parseJson(text) })
+        )
+      );
+      expect(rewritten.status).toBe(200);
+      expect(upstreamIds).toEqual(['gen-from-header']);
+    });
+
+    test('archives the header id of a body that cannot be read', async () => {
+      const readError = new DOMException('Synthetic upstream interruption', 'ResponseAborted');
+      const rewritten = await rewriteBilledResponse_UsageEndpoint(
+        billedInput(withHeader(jsonResponse({})), Promise.reject(readError))
+      );
+      expect(rewritten.status).toBe(503);
+      expect(upstreamIds).toEqual(['gen-from-header']);
+    });
+
+    test('ignores the header of an error response', async () => {
+      const text = JSON.stringify({ error: {} });
+      await rewriteBilledResponse_UsageEndpoint(
+        billedInput(withHeader(jsonResponse(JSON.parse(text), { status: 422 })), readBody(text))
+      );
+      expect(upstreamIds).toEqual([]);
+    });
   });
 
   test('rewriteBilledResponse_UsageEndpoint answers with the usage id', async () => {

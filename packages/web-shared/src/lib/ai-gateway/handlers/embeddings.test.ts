@@ -1471,6 +1471,24 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       });
     });
 
+    it('archives the header id of a body that has none', async () => {
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+      mockedFetch.mockResolvedValue(
+        Response.json(bodyWithoutId, { headers: { 'x-generation-id': 'gen-from-header' } })
+      );
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(makeRequest());
+      const json = await response.json();
+      await jest.mocked(countAndStoreEmbeddingUsage).mock.results[0]?.value.usagePromise;
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+
+      expect(json).not.toHaveProperty('id');
+      expect(response.headers.has('x-generation-id')).toBe(false);
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')).toMatchObject({
+        upstream_id: 'gen-from-header',
+      });
+    });
+
     it('answers normally when the archive upload fails', async () => {
       jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 is down'));
 

@@ -740,7 +740,6 @@ describe('codeReviewRouter.get role-gated ids', () => {
     });
     await db.insert(microdollar_usage_metadata).values({
       id: usageId,
-      message_id: `msg_${usageId}`,
       session_id: sessionId,
       created_at: '2026-06-18T10:00:00.000Z',
     });
@@ -3056,7 +3055,6 @@ describe('codeReviewRouter attempts', () => {
     });
     await db.insert(microdollar_usage_metadata).values({
       id: usageId,
-      message_id: `msg_${usageId}`,
       session_id: sessionId,
       created_at: '2026-06-18T10:00:00.000Z',
     });

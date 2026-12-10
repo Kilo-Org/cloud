@@ -98,6 +98,7 @@ export const gitLabReviewRecoveryWarningSchema = z.enum([
   'unverified',
   'submission_rejected',
   'submission_timeout',
+  'recovery_failed',
 ]);
 export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
 

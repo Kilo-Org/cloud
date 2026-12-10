@@ -15,7 +15,11 @@ const TARGET = {
   mergeRequestIid: 7,
 };
 
-function shellTool(command: string | undefined, exit: number | undefined): ActivityTool {
+function shellTool(
+  command: string | undefined,
+  exit: number | undefined,
+  output?: string
+): ActivityTool {
   return {
     callId: 'call_1',
     name: 'bash',
@@ -23,6 +27,7 @@ function shellTool(command: string | undefined, exit: number | undefined): Activ
     interactive: false,
     ...(command === undefined ? {} : { command }),
     ...(exit === undefined ? {} : { exit }),
+    ...(output === undefined ? {} : { output }),
   };
 }
 
@@ -171,17 +176,28 @@ describe('Bitbucket publication classification', () => {
     pullRequestId: 42,
     expectedHeadSha: 'a'.repeat(40),
   };
+  const SUMMARY_RESPONSE = JSON.stringify({
+    id: 501,
+    content: { raw: '## Code Review Summary\n\n**Status:** No Issues Found' },
+    user: { kind: 'workspace_access_token' },
+  });
+  const INLINE_RESPONSE = JSON.stringify({
+    id: 502,
+    content: { raw: '**WARNING:** Changed line' },
+    inline: { path: 'src/widget.ts', to: 42 },
+    user: { kind: 'workspace_access_token' },
+  });
 
   it('accepts the cue create and update commands', () => {
     expect(
       classifyBitbucketPublicationToolPart(
-        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0),
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0, SUMMARY_RESPONSE),
         TARGET
       )
     ).toEqual({ kind: 'verified-bitbucket' });
     expect(
       classifyBitbucketPublicationToolPart(
-        shellTool(`bb comments update 42 99 --input - < ${SCRATCH}`, 0),
+        shellTool(`bb comments update 42 99 --input - < ${SCRATCH}`, 0, SUMMARY_RESPONSE),
         TARGET
       )
     ).toEqual({ kind: 'verified-bitbucket' });
@@ -191,12 +207,42 @@ describe('Bitbucket publication classification', () => {
     expect(
       classifyBitbucketPublicationToolPart(
         {
-          ...shellTool(`  bb   comments create 42 --input -  <  ${SCRATCH}  `, 0),
+          ...shellTool(`  bb   comments create 42 --input -  <  ${SCRATCH}  `, 0, SUMMARY_RESPONSE),
           name: 'shell',
         },
         TARGET
       )
     ).toEqual({ kind: 'verified-bitbucket' });
+  });
+
+  it('ignores a create whose provider response is an inline finding', () => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0, INLINE_RESPONSE),
+        TARGET
+      )
+    ).toBeNull();
+  });
+
+  it.each([
+    ['no output', undefined],
+    ['unparseable output', 'not json'],
+    [
+      'a reply',
+      JSON.stringify({ id: 503, parent: { id: 1 }, content: { raw: '## Code Review Summary' } }),
+    ],
+    [
+      'a top-level body without the summary heading',
+      JSON.stringify({ id: 504, content: { raw: 'A note about the pull request' } }),
+    ],
+    ['a response with no body', JSON.stringify({ id: 505, content: {} })],
+  ])('ignores a create with %s', (_label, output) => {
+    expect(
+      classifyBitbucketPublicationToolPart(
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, 0, output),
+        TARGET
+      )
+    ).toBeNull();
   });
 
   it.each([
@@ -214,7 +260,9 @@ describe('Bitbucket publication classification', () => {
     ],
     ['a comment id with no positive integer', `bb comments update 42 0 --input - < ${SCRATCH}`],
   ])('ignores %s', (_label, command) => {
-    expect(classifyBitbucketPublicationToolPart(shellTool(command, 0), TARGET)).toBeNull();
+    expect(
+      classifyBitbucketPublicationToolPart(shellTool(command, 0, SUMMARY_RESPONSE), TARGET)
+    ).toBeNull();
   });
 
   it.each([
@@ -223,7 +271,7 @@ describe('Bitbucket publication classification', () => {
   ])('ignores %s', (_label, exit) => {
     expect(
       classifyBitbucketPublicationToolPart(
-        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, exit),
+        shellTool(`bb comments create 42 --input - < ${SCRATCH}`, exit, SUMMARY_RESPONSE),
         TARGET
       )
     ).toBeNull();

@@ -1520,8 +1520,14 @@ the legacy profile restrictions.
   own command is one canonical `bb comments create <pr> --input - < <file>`, or `bb comments update
   <pr> <comment-id> --input - < <file>`, for the released pull request and the cue's scratch JSON
   path, exiting 0. Another pull request, a batch create, a here-doc, a pipe, a second command or a
-  nonzero exit keeps no signal. A missing signal buys the same single recovery prompt as GitLab, with
-  Bitbucket wording; the prompt still defers to the skill's head and completeness rules.
+  nonzero exit keeps no signal. A create counts only when the provider response stores a top-level
+  comment whose body starts with the summary heading, so the same command carrying an inline finding
+  keeps no signal. A missing signal buys the same single recovery prompt as GitLab, with Bitbucket
+  wording; the prompt still defers to the skill's head and completeness rules. A failure of that
+  recovery turn keeps the review completed, because its own turn already completed: the wrapper logs
+  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed` and completes the
+  review, which the callback then classifies as missing or published. Failures of the review's own
+  turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
   `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
   `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`

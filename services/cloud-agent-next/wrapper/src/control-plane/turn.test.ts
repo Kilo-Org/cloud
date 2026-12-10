@@ -4934,7 +4934,18 @@ describe('Bitbucket review publication recovery', () => {
         }),
       },
     });
-  const bitbucketPost = (command: string, exit: number, key: string) => ({
+  const SUMMARY_RESPONSE = JSON.stringify({
+    id: 501,
+    content: { raw: '## Code Review Summary\n\n**Status:** No Issues Found' },
+    user: { kind: 'workspace_access_token' },
+  });
+  const INLINE_RESPONSE = JSON.stringify({
+    id: 502,
+    content: { raw: '**WARNING:** Changed line' },
+    inline: { path: 'src/widget.ts', to: 42 },
+    user: { kind: 'workspace_access_token' },
+  });
+  const bitbucketPost = (command: string, exit: number, key: string, output?: string) => ({
     activity: {
       type: 'part' as const,
       part: {
@@ -4949,6 +4960,7 @@ describe('Bitbucket review publication recovery', () => {
           interactive: false,
           command,
           exit,
+          ...(output === undefined ? {} : { output }),
         },
       },
     },
@@ -5011,13 +5023,152 @@ describe('Bitbucket review publication recovery', () => {
         nativeRuntimeId: 'rt',
         runtimeKey: runtimeKey(spec),
       });
-      h.manager.observeActivity(bitbucketPost(command, 0, runtimeKey(spec)));
+      h.manager.observeActivity(bitbucketPost(command, 0, runtimeKey(spec), SUMMARY_RESPONSE));
       h.manager.observeKiloEvent(completedKiloTurn());
       await settle();
       expect(h.client(spec).prompts).toHaveLength(1);
       expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
     }
   });
+
+  it('keeps the nudge when the create response is an inline finding', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        INLINE_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
+
+  it('fails the review when its own turn reports an assistant error', async () => {
+    for (const nativeDrain of [true, false]) {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(
+        kiloEvent('message.updated', {
+          info: {
+            sessionID: KILO_SESSION,
+            id: 'msg_failed',
+            role: 'assistant',
+            error: {
+              name: 'APIError',
+              data: { statusCode: 503, message: 'Assistant service is unavailable' },
+            },
+          },
+        })
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(1);
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed' }]);
+    }
+  });
+
+  it.each([true, false])(
+    'keeps the completed review when the recovery turn reports an assistant error (nativeDrain=%s)',
+    async nativeDrain => {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      h.manager.observeKiloEvent(
+        kiloEvent('message.updated', {
+          info: {
+            sessionID: KILO_SESSION,
+            id: 'msg_recovery',
+            role: 'assistant',
+            error: {
+              name: 'APIError',
+              data: { statusCode: 503, message: 'Assistant service is unavailable' },
+            },
+          },
+        })
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+      expect(
+        eventFrames(h.frames).filter(
+          event => event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+        )
+      ).toEqual([
+        {
+          type: 'error',
+          properties: {
+            error: 'Review publication recovery failed',
+            fatal: false,
+            gitLabReviewRecoveryWarning: 'recovery_failed',
+            reviewPublicationRecoveryProvider: 'bitbucket',
+          },
+        },
+      ]);
+    }
+  );
+
+  it.each([true, false])(
+    'keeps the completed review when the recovery turn reports a native error (nativeDrain=%s)',
+    async nativeDrain => {
+      const h = createHarness({ nativeDrain });
+      const spec = bitbucketReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      h.manager.observeKiloEvent(
+        kiloEvent('session.error', {
+          sessionID: KILO_SESSION,
+          error: {
+            name: 'APIError',
+            data: { statusCode: 503, message: 'Assistant service is unavailable' },
+          },
+        })
+      );
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+      expect(
+        eventFrames(h.frames).filter(
+          event => event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+        )
+      ).toEqual([
+        {
+          type: 'error',
+          properties: {
+            error: 'Review publication recovery failed',
+            fatal: false,
+            gitLabReviewRecoveryWarning: 'recovery_failed',
+            reviewPublicationRecoveryProvider: 'bitbucket',
+          },
+        },
+      ]);
+    }
+  );
 
   it('keeps the nudge when the summary write targets another pull request', async () => {
     const h = createHarness();

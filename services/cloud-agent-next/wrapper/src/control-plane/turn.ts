@@ -1325,6 +1325,21 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
+    // A Bitbucket recovery prompt runs only after the review's own turn completed
+    // without a summary. Its failure cannot fail that review, or the completion
+    // callback would skip publication verification and report a failed review
+    // that produced valid output. Record the failed recovery and keep the
+    // completion; failures of the review's own turn are unchanged.
+    if (turn.publication?.bitbucketRecoveryOwnsTurn() === true) {
+      emitWarning(
+        turn.route.sessionId,
+        'Review publication recovery failed',
+        'recovery_failed',
+        'bitbucket'
+      );
+      sendOutcome(turn, 'completed');
+      return;
+    }
     const failure = classifyAssistantFailure(properties.error ?? properties);
     sendOutcome(turn, 'failed', failure.safeMessage, {
       assistantReason: failure.reason,

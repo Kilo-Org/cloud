@@ -1074,13 +1074,17 @@ async function assertOrganizationsSso(
   }
 }
 
+export async function resolveOrganizationMemberAccess(ctx: TRPCContext, organizationId: string) {
+  assertSignedOrganizationTarget(ctx, organizationId);
+  return resolveOrganizationAccess(ctx, organizationId, {
+    membershipRows: await loadReplicaMembershipRows(ctx, organizationId),
+  });
+}
+
 export const organizationMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input, type, path }) => {
-    assertSignedOrganizationTarget(ctx, input.organizationId);
-    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
-      membershipRows: await loadReplicaMembershipRows(ctx, input.organizationId),
-    });
+    const organizationAccess = await resolveOrganizationMemberAccess(ctx, input.organizationId);
     const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
     if (type === 'mutation' && organizationAccess.kind !== 'member') {
       return runOrganizationMutationAudit(

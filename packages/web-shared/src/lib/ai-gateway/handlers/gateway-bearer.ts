@@ -1,5 +1,5 @@
 import 'server-only';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
@@ -442,28 +442,40 @@ async function authorizePresentedBearer(
   return auth;
 }
 
-async function getGatewayLegacyAuth(headers: Headers) {
-  const organizationHeader = requestedOrganizationId(headers);
-  const token =
-    organizationHeader === null ? null : extractBearerToken(headers.get('authorization'));
-  if (token === null || token === 'anonymous') return getUserFromAuth(LEGACY_AUTH);
-
+export async function refuseVerifiedLegacyGatewayOrganization(organizationId: string | undefined) {
   const configuredPolicy = process.env.LEGACY_GATEWAY_ORG_HEADER_POLICY;
   const policy =
     configuredPolicy === 'reject_sso_orgs' || configuredPolicy === 'reject_all'
       ? configuredPolicy
       : 'allow';
-  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
-  // Resolve SSO for the authorized payer: a signed organization takes precedence over the header.
-  const ssoPolicy =
-    auth.user && auth.organizationId !== undefined
-      ? await findEffectiveOrganizationSsoStatus(readDb, auth.organizationId).catch(
-          () => 'unavailable' as const
-        )
-      : 'not_checked';
-  console.info(JSON.stringify({ event: 'legacy_gateway_org_header', policy, ssoPolicy }));
+  const readSsoPolicy = async () => {
+    const ssoPolicy =
+      organizationId === undefined
+        ? 'not_checked'
+        : await findEffectiveOrganizationSsoStatus(readDb, organizationId).catch(
+            () => 'unavailable' as const
+          );
+    console.info(JSON.stringify({ event: 'legacy_gateway_org_header', policy, ssoPolicy }));
+    return ssoPolicy;
+  };
+  if (policy !== 'reject_sso_orgs') {
+    after(async () => {
+      await readSsoPolicy();
+    });
+    if (policy === 'reject_all') {
+      return refuse({
+        status: 403,
+        error: 'access_denied',
+        reason: 'legacy_organization_bearer',
+        guidance: 'Sign in again to use this organization.',
+      });
+    }
+    return;
+  }
 
-  if (policy === 'reject_sso_orgs' && ssoPolicy === 'unavailable') {
+  const ssoPolicy = await readSsoPolicy();
+
+  if (ssoPolicy === 'unavailable') {
     return refuse({
       status: 503,
       error: 'temporarily_unavailable',
@@ -471,21 +483,27 @@ async function getGatewayLegacyAuth(headers: Headers) {
       retryAfter: '60',
     });
   }
-  if (
-    policy === 'reject_all' ||
-    (policy === 'reject_sso_orgs' && (ssoPolicy === 'required' || ssoPolicy === 'misconfigured'))
-  ) {
+  if (ssoPolicy === 'required' || ssoPolicy === 'misconfigured') {
     return refuse({
       status: 403,
       error: 'access_denied',
-      reason: policy === 'reject_all' ? 'legacy_organization_bearer' : 'sso_required',
-      guidance:
-        policy === 'reject_all'
-          ? 'Sign in again to use this organization.'
-          : 'Sign in again using your organization’s SSO.',
+      reason: 'sso_required',
+      guidance: 'Sign in again using your organization’s SSO.',
     });
   }
-  return auth;
+  return undefined;
+}
+
+async function getGatewayLegacyAuth(headers: Headers) {
+  const organizationHeader = requestedOrganizationId(headers);
+  const token =
+    organizationHeader === null ? null : extractBearerToken(headers.get('authorization'));
+  if (token === null || token === 'anonymous') return getUserFromAuth(LEGACY_AUTH);
+
+  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
+  if (!auth.user) return auth;
+  // The authorized payer can come from the signed token rather than the header.
+  return (await refuseVerifiedLegacyGatewayOrganization(auth.organizationId)) ?? auth;
 }
 
 export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayBearer) {

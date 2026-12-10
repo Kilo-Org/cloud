@@ -22,9 +22,11 @@ jest.mock('@kilocode/worker-utils/organization-sso', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
+import { setImmediate } from 'node:timers/promises';
 import {
   admitsInteractiveOrganizationCredential,
   findEffectiveOrganizationSsoStatus,
@@ -155,6 +157,7 @@ describe('legacy gateway organization header policy', () => {
   beforeEach(() => {
     legacyAuth.mockReset().mockResolvedValue(orgAuth);
     ssoStatus.mockReset().mockResolvedValue('required');
+    jest.mocked(after).mockClear();
   });
 
   afterEach(() => {
@@ -162,14 +165,25 @@ describe('legacy gateway organization header policy', () => {
   });
 
   test.each([undefined, 'allow'])(
-    'observes SSO traffic without changing the payer (%s)',
+    'returns the caller without waiting for the observe-only SSO lookup (%s)',
     async policy => {
       setPolicy(policy);
       const log = jest.spyOn(console, 'info').mockImplementation(() => {});
+      const lookup = Promise.withResolvers<'required'>();
+      ssoStatus.mockReturnValue(lookup.promise);
       const headers = legacyHeaders(ORG);
 
-      await expect(getGatewayUserFromAuth(headers)).resolves.toBe(orgAuth);
+      await expect(
+        Promise.race([getGatewayUserFromAuth(headers), setImmediate('still waiting for SSO')])
+      ).resolves.toBe(orgAuth);
       expect(legacyAuth).toHaveBeenCalledWith(expect.objectContaining({ requestHeaders: headers }));
+      expect(ssoStatus).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+      const work = jest.mocked(after).mock.calls.at(-1)?.[0];
+      if (typeof work !== 'function') throw new Error('Expected deferred SSO telemetry');
+      const done = work();
+      lookup.resolve('required');
+      await done;
       expect(ssoStatus).toHaveBeenCalledWith(readDb, ORG);
       expect(log.mock.calls).toEqual([
         [

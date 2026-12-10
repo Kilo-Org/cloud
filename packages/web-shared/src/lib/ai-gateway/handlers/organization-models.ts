@@ -24,6 +24,16 @@ import { CATALOG_CACHE_HEADERS } from './catalog-cache-headers';
 import { authorizeBotCatalog } from './bot-catalog-auth';
 import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import {
+  OrganizationIdInputSchema,
+  resolveOrganizationMemberAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  getGatewayUserFromAuth,
+  refuseVerifiedLegacyGatewayOrganization,
+  resolveGatewayBearer,
+} from './gateway-bearer';
 
 const AudienceSchema = z.enum(ORGANIZATION_MODEL_AUDIENCES).optional();
 
@@ -103,9 +113,6 @@ async function handleCiBotCatalog(
       { status: 403, headers }
     );
   }
-  // Lazy, like the bearer's own verifier: keep the STS/feed transport unloaded on catalog
-  // routes until a CI bot bearer actually arrives.
-  const { resolveGatewayBearer, getGatewayUserFromAuth } = await import('./gateway-bearer');
   const bearer = await resolveGatewayBearer(request.headers, 'ci-chat');
   if (bearer.kind === 'refused') {
     // Preserve the verifier's refusal as-is (in particular a 503 with its Retry-After hint),
@@ -282,6 +289,18 @@ export async function handleOrganizationModelsRequest(
     {
       scope: KILO_API_UTS_SCOPES.organizationsRead,
       ...(namesSignedOrganization(request.headers.get('authorization')) && { organizationId }),
+    },
+    async ctx => {
+      if (!ctx.authViaToken || ctx.userBearerFamily === 'uts') return;
+      if (!request.headers.get(ORGANIZATION_ID_HEADER)?.trim()) return;
+      const target = OrganizationIdInputSchema.safeParse({ organizationId });
+      if (!target.success) return;
+      // Context auth checked its selected payer, which need not be the catalog target.
+      if (ctx.organizationId?.toLowerCase() !== target.data.organizationId) {
+        await resolveOrganizationMemberAccess(ctx, target.data.organizationId);
+      }
+      const refusal = await refuseVerifiedLegacyGatewayOrganization(target.data.organizationId);
+      return refusal?.authFailedResponse;
     }
   );
 }

@@ -142,9 +142,12 @@ describe('GET /api/organizations/[id]/models', () => {
     // The route takes a UTS bearer for the organization's catalog read, not only the legacy one.
     // A request naming no signed organization (a personal token) is admitted
     // on the scope alone; the procedure's membership check decides.
-    expect(mockedHandleTRPCRequest).toHaveBeenCalledWith(expect.anything(), expect.any(Function), {
-      scope: 'kilo-api:organizations.read',
-    });
+    expect(mockedHandleTRPCRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Function),
+      { scope: 'kilo-api:organizations.read' },
+      expect.any(Function)
+    );
     await expect(response.json()).resolves.toEqual({
       data: [{ ...efficientModel, autoRouting: { models: [allowedModel.id] } }, allowedModel],
     });
@@ -163,10 +166,12 @@ describe('GET /api/organizations/[id]/models', () => {
       { params: Promise.resolve({ id: organizationId }) }
     );
 
-    expect(mockedHandleTRPCRequest).toHaveBeenCalledWith(expect.anything(), expect.any(Function), {
-      scope: 'kilo-api:organizations.read',
-      organizationId,
-    });
+    expect(mockedHandleTRPCRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Function),
+      { scope: 'kilo-api:organizations.read', organizationId },
+      expect.any(Function)
+    );
   });
 
   test('preserves organization custom routers for both organization target pickers', async () => {

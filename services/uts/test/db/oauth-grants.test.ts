@@ -438,6 +438,50 @@ describe('authorization codes', () => {
       orgRole: null,
     });
   });
+
+  it('caps codes at the grant limit for a public client but not for the web client', async () => {
+    const accountId = await insertAccount(owner);
+    const existing = await firstPartyGrant(accountId);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, idle_expires_at, expires_at
+       )
+       SELECT account_id, device_session_id, client_id, client_class,
+              sha256(uuid_send(gen_random_uuid())), dpop_jkt, allowed_scopes,
+              idle_expires_at, expires_at
+       FROM uts.refresh_grants CROSS JOIN generate_series(1, 29)
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    const input = {
+      environment,
+      accountId,
+      browserSessionId: null,
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      codeChallenge: sha256(token()).toString('base64url'),
+      authTime: new Date(),
+      amr: ['passkey'],
+    } satisfies Omit<IssueCodeInput, 'codeHash' | 'client' | 'redirectUri'>;
+    expect(
+      await grants.issueCode({
+        ...input,
+        codeHash: sha256(token()),
+        client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: randomBytes(32) },
+        redirectUri: 'http://127.0.0.1:4100/callback',
+      })
+    ).toEqual({ outcome: 'grant_limit' });
+    expect(
+      await grants.issueCode({
+        ...input,
+        codeHash: sha256(token()),
+        client: { kind: 'confidential_web', clientId: 'kilo-web' },
+        redirectUri: 'http://localhost:3000/api/auth/uts/callback',
+      })
+    ).toEqual({ outcome: 'issued', orgRole: null });
+  });
 });
 
 describe('code exchange', () => {

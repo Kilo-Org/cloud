@@ -748,6 +748,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     // registry lists for a requested scope (`uts.scope_org_roles`).
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
   }
+  if (outcome.outcome === 'grant_limit') {
+    return fail('access_denied', 'too many grants; disconnect an existing sign-in and retry');
+  }
   if (outcome.outcome !== 'issued') {
     return outcome.outcome === 'consent_required'
       ? fail('access_denied', 'consent is required')

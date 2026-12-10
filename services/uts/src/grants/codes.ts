@@ -129,6 +129,12 @@ export async function issueCode(
   if (!(await codeIssuanceAllowed(tx, accountId, client.clientId))) {
     return { outcome: 'rate_limited' };
   }
+  if (
+    client.kind !== 'confidential_web' &&
+    !(await grantIssuanceAllowed(tx, accountId, client.clientId))
+  ) {
+    return { outcome: 'grant_limit' };
+  }
   let consentActivation: string | null = null;
   if (mcp) {
     const { rows } =

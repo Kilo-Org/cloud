@@ -21,12 +21,10 @@ partition:
 
    `C` is 00:00 UTC on the first day of a month, set in code. Ship readers with
    the same change that read the old tables and v2 with the same predicates.
-3. Move readers that need full raw history to rollups or to a per-account
-   checkpoint.
+3. Move readers to rollups where that is cheaper than reading raw rows.
 4. Freeze the old tables once nothing can still write to them, at `C` plus the
-   deduplication window. Export them to the archive, verify the export, and drop
-   them. If a reader needs recent raw history, optionally copy the last N months
-   into v2 first; month-aligned `C` makes this an `ATTACH` with no scan.
+   deduplication window. They then stay in place, read-only, and readers that
+   need older history keep reading them.
 
 ### Why not attach the old table as a partition
 
@@ -40,8 +38,7 @@ partition:
   the comment on `microdollar_usage` in `packages/db/src/schema.ts`), so that
   is hours of `CREATE UNIQUE INDEX CONCURRENTLY` with no benefit afterwards.
 - **Attach scan.** Attaching needs a validated `CHECK` on `created_at` that
-  matches the partition bound, or `ATTACH` scans the whole table. The partition
-  would also be one huge "month" that never ages out.
+  matches the partition bound, or `ATTACH` scans the whole table.
 - **Foreign keys.** A foreign key to the old `id` would need `created_at`. Only
   one is left, and it is dropped anyway (see
   [Foreign keys](#foreign-keys)).
@@ -53,8 +50,8 @@ partition:
   writes and redeliveries.
 - **Readers.** Most readers need hours to 90 days, and the long-range ones can
   read rollups (see [Inventory](#inventory)).
-- **Retention.** Whatever history must be kept is kept in the archive. The
-  decision is an open question.
+- **History stays available.** The old tables stay in place, read-only, so no
+  history is lost.
 
 ### What v2 buys
 
@@ -64,8 +61,6 @@ partition:
 - **One row per request.** It drops a second tuple header, the duplicated id
   and `created_at`, and the metadata indexes. There is no join (see
   [One table](#one-table-for-usage-and-metadata)).
-- **Retention is a metadata operation.** `DETACH PARTITION CONCURRENTLY`, then
-  export, then `DROP`, instead of deleting rows from a single table.
 - **Cheaper vacuum and freeze.** Old months stop changing and stay frozen. Only
   the current partition needs the aggressive insert-vacuum settings that
   migrations `0384` and `0436` put on the whole table today.
@@ -270,7 +265,7 @@ Core readers (billing, spend alerts, the general rollup) never touch it.
 
 **Candidates.** Nothing in PostgreSQL reads `routing_candidates` or
 `routing_candidate_count`; they are only written and checked on the way in.
-The per-request R2 object already archives routing diagnostics keyed by usage
+The per-request R2 object already stores routing diagnostics keyed by usage
 id, but it expires after 30 days. If 30 days is enough for the people working
 on auto-routing visibility, move candidates to that object and keep only
 `routing_candidate_count` in the companion table. This is an open question.
@@ -292,9 +287,9 @@ Test files and local-only seeds are listed separately.
 |---|---|---|---|
 | Usage writer `insertUsageAndMetadataWithBalanceUpdate` (via `insertUsageRecord`) | `packages/web-shared/src/lib/ai-gateway/processUsage.ts` | usage + metadata INSERT, `kilocode_users` UPDATE, repair enqueue | Route by `created_at`. Below `C`, keep both inserts; at or above `C`, insert one v2 row. Use the v2 insert and pre-check described in [Cutover mechanics](#cutover-mechanics). Callers: the gateway (direct and SFO handoff), `/api/internal/usage/record` (usage-ingest consumer, auto-routing classifier, benchmark grader), the admin dev insert route, `scripts/usage/benchmark-worker.ts`. |
 | Sales demo seeding | `apps/web/src/lib/organizations/sales-demo-usage.ts` | usage + metadata INSERT, `microdollar_usage_daily` upsert | Route by `created_at`. Write one v2 row per usage, with the metadata columns. |
-| Sales demo reset | `apps/web/src/lib/organizations/sales-demo.ts` (`sales-demo-reset` cron) | metadata + usage DELETE by organization | Delete from the old tables and v2 until the old ones are dropped. |
+| Sales demo reset | `apps/web/src/lib/organizations/sales-demo.ts` (`sales-demo-reset` cron) | metadata + usage DELETE by organization | Delete from both until Phase 4. Demo rows are backdated at most 30 days, so none remain in the old tables after `C + 30 days`. |
 | Dev consume credits | `apps/web/src/app/api/dev/consume-credits/route.ts` | usage INSERT | Dev only. Write v2. |
-| Local seeds and scripts | `dev/seed/usage/usage-rows.ts`, `dev/seed/app/org-request-logs.ts`, `apps/web/src/scripts/db/seed-fake-usage-for-org.ts`, `apps/web/src/scripts/usage/lib/generate-mock-usage.ts`, `apps/web/src/scripts/usage/benchmark-insert-usage.ts`, `dev/seed/app/usage-evidence.ts` (reader) | INSERT, DELETE, TRUNCATE, SELECT | Switch to v2 when the old tables are dropped. |
+| Local seeds and scripts | `dev/seed/usage/usage-rows.ts`, `dev/seed/app/org-request-logs.ts`, `apps/web/src/scripts/db/seed-fake-usage-for-org.ts`, `apps/web/src/scripts/usage/lib/generate-mock-usage.ts`, `apps/web/src/scripts/usage/benchmark-insert-usage.ts`, `dev/seed/app/usage-evidence.ts` (reader) | INSERT, DELETE, TRUNCATE, SELECT | Switch to v2 in Phase 2. |
 | Test helper | `packages/web-shared/src/tests/helpers/microdollar-usage.helper.ts` | INSERT | Parameterize by table during the transition. |
 
 These do not write the ledger:
@@ -321,7 +316,7 @@ These do not write the ledger:
 | Daily-rollup repair `repairClaimedDailyUsageRollup` | `packages/web-shared/src/lib/ai-gateway/usage-daily-rollup-repairs.ts` (hourly cron) | owner, UTC day, primary | Bounded (one day, any age) | Union both. The repair recomputes from scratch, so it stays idempotent. |
 | `/api/up` | `apps/web/src/app/api/up/route.ts` | created_at, primary | Recent (5 min) | Union, then v2 only. |
 | Auto-routing benchmark production profile | `apps/web/src/app/api/internal/auto-routing-benchmark/production-profile/route.ts` | metadata created_at + auto model | Recent (6 h) | Union both. |
-| Request log list | `apps/web/src/lib/request-logs/request-log-queries.ts`, personal and organization routers | scope + 1 h window | Bounded (1 h window at any start) | Union both. A window can sit anywhere in retained history. Task filters semi-join `auto_routing_decision_v2` within the same window. |
+| Request log list | `apps/web/src/lib/request-logs/request-log-queries.ts`, personal and organization routers | scope + 1 h window | Bounded (1 h window at any start) | Union both. A window can sit anywhere in history. Task filters semi-join `auto_routing_decision_v2` within the same window. |
 | Request log details | same | id + scope | Any age (by id) | Pass the row's `created_at` from the list. Fall back to an id-only probe of both tables, one primary-key descent per partition. Routing fields come from one `auto_routing_decision_v2` row by `(id, created_at)`. |
 | Enkrypt request details | `apps/web/src/routers/organizations/organization-request-logs-router.ts` | id from `enkrypt_usage_v2.microdollar_usage_id` | Any age (by id) | Bound by the Enkrypt row's `created_at` (minted before the usage row), with the id-only fallback. |
 | Benchmark usage receipts | `packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts` | `id IN (...)`, primary | Recent (by id) | Bound by the v7 id timestamp. The Worker mints these ids just before the call. |
@@ -333,62 +328,45 @@ These do not write the ledger:
 | Autocomplete November usage | `apps/web/src/lib/autocomplete-november-usage.ts` | user, fixed month | Bounded | Union both (it is a fixed past month, so the old table only). |
 | Profile usage chart | `apps/web/src/app/api/profile/usage/route.ts` | user (+ organization), period | Period, with `all` = **full** | Move to `usage_daily` plus the raw tail and partial-day edges. Keep its scopes (personal, one organization, or both for the `all` view) and its `COALESCE(requested_model, model)` grouping. The `all` period starts at `USAGE_HOURLY_START` unless the rollup is backfilled earlier. |
 | Autocomplete metrics | `user-router.ts` `getAutocompleteMetrics` | user, model, period | Period, with `all` = **full** | Same as the profile chart. Filter on the stored `model` id for the autocomplete model, as the raw query filters on `model`, not `requested_model`. |
-| User balance recomputation | `apps/web/src/lib/user/recompute-balances.ts` (admin) | user, `ORDER BY created_at`, primary | **Full**, row order | Merge both tables in `created_at` order until archive. Then use a checkpoint (see [Full-history readers](#full-history-readers)). |
+| User balance recomputation | `apps/web/src/lib/user/recompute-balances.ts` (admin) | user, `ORDER BY created_at`, primary | **Full**, row order | Merge both tables in `created_at` order (see [Full-history readers](#full-history-readers)). |
 | Organization balance recomputation | `apps/web/src/lib/recomputeOrganizationBalances.ts` (admin) | organization, `ORDER BY created_at`, primary | **Full**, row order | Same as the user recomputation. |
-| Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query. `all` becomes "retained history". The generation id (`message_id`) comes from the R2 provider-metadata object, so it is shown only for rows from the last 30 days. |
+| Admin raw usage (`microdollar_usage_view`) | `apps/web/src/app/admin/api/users/heuristic-analysis/raw/route.ts` | user, `since` up to `all`, paged | Period, with `all` = **full** | Replace the view with a two-table query. `all` reads both tables. The generation id (`message_id`) comes from the R2 provider-metadata object, so it is shown only for rows from the last 30 days. |
 | Admin provider-metadata download | `apps/web/src/app/admin/api/provider-metadata/download/route.ts` | id / user / organization / range / session, keyset | **Full** in SQL | The R2 objects it fetches expire after 30 days (lifecycle rule in `packages/web-shared/AGENTS.md`), so bound the range to about 35 days and union both. |
 | Benchmark scoreboard | `services/auto-routing-benchmark/src/scoreboard/production.ts`, `scripts/scoreboard-prod.ts` (psql on a replica) | session, created_at windows | Bounded | Union both. |
-| One-off scripts | `apps/web/src/scripts/d2025-08-22_grant-sonic-usage-compensation.ts`, `scripts/usage/analyze-usage-metadata.ts` | various | Historic | Leave as is. They stop working when the old table is dropped, which is fine for completed one-off scripts. |
+| One-off scripts | `apps/web/src/scripts/d2025-08-22_grant-sonic-usage-compensation.ts`, `scripts/usage/analyze-usage-metadata.ts` | various | Historic | Leave as is. They keep reading the old tables. |
 | User data export | `services/user-data-export/src/source-adapters.ts` | Warehouse copies of `microdollar_usage_metadata` and derived usage tables, by owner | Full | It reads the warehouse, not PostgreSQL. The external sync that loads the warehouse must read v2 before `C`. |
-| Outside the repo | Warehouse sync or CDC; PostHog saved queries (`apps/web/src/scripts/posthog/audit-microdollar-usage.ts` searches them); the production-only `microdollar_usage_with_metadata` view (mentioned in `services/sts/sql/harden-runtime-db-roles.sql`) | n/a | n/a | Inventory them before Phase 2, switch them to v2 before `C`, and drop or recreate the view before the drop. See the open questions. |
+| Outside the repo | Warehouse sync or CDC; PostHog saved queries (`apps/web/src/scripts/posthog/audit-microdollar-usage.ts` searches them); the production-only `microdollar_usage_with_metadata` view (mentioned in `services/sts/sql/harden-runtime-db-roles.sql`) | n/a | n/a | Inventory them before Phase 2 and switch them to read v2 as well before `C`. See the open questions. |
 
 `softDeleteUser` (`apps/web/src/lib/user/index.ts`) keeps ledger rows as billing
 records and touches neither table. The only usage-derived erasure is nulling
 `user_numeric_id` in `auto_routing_usage_hourly`. v2 changes nothing here and
-stores no new PII. The archive inherits the old table's retention and erasure
-obligations; see [Open questions](#open-questions).
+stores no new PII. The old tables stay as they are.
 
 ### Full-history readers
 
-Each has a path that does not need raw rows forever.
+The old tables stay in place, read-only, so every full-history reader keeps
+working by reading both tables. Some move to rollups for speed, not because
+raw history goes away.
 
 #### Balance recomputation (user and organization)
 
-Today it walks every usage row in `created_at` order and interleaves it with
-credit transactions. It records the cumulative usage before each transaction as
-`original_baseline_microdollars_used`. A daily sum is not enough, because
-transactions land mid-day.
-
-Proposal: before the archive, write one checkpoint row per account to a new
-table:
-
-- the horizon `H`
-- the exact sum of usage with `created_at < H`
-- the baseline before every credit transaction older than `H`
-
-Recomputation then starts from the checkpoint and reads raw rows from `H` on.
-This needs a decision from the billing owners (see
-[Open questions](#open-questions)).
-
-`microdollar_usage_daily` cannot stand in yet, for three reasons:
-
-- It has no backfill code in the repository.
-- It has no completeness marker.
-- Repairs fire only for owner-days that get new usage.
-
-Its only reader reads three calendar months and treats missing sums as zero, so even that window is unverified until it is reconciled against raw sums. A complete daily sum still could not rebuild intra-day credit baselines.
+It walks every usage row in `created_at` order and interleaves it with credit
+transactions. It records the cumulative usage before each transaction as
+`original_baseline_microdollars_used`, so it needs raw rows, not daily sums. It
+merges the old tables and v2 in `created_at` order. Both return the same
+timestamp text format, which matters because the walk compares timestamps as
+strings.
 
 #### Profile chart and autocomplete metrics, `all` period
 
 `usage_daily` has day, model, tokens, cost and request count. `query.ts` already
 combines it with a raw tail. The gap is history before `USAGE_HOURLY_START`.
-Either backfill the rollup further back from the old table before the archive,
-or define `all` as "since `USAGE_HOURLY_START`".
+Either backfill the rollup further back from the old table, or define `all` as
+"since `USAGE_HOURLY_START`".
 
 #### Admin raw usage `all`
 
-This is an investigation tool. It reads retained raw history, and the archive
-covers the rest.
+This is an investigation tool. It pages through both tables.
 
 #### Admin provider-metadata download
 
@@ -446,15 +424,13 @@ clock:
 Readers never filter by `C`. They read both tables with the requested window,
 so routing can change, for example on rollback, without hiding committed rows.
 
-That gives three properties:
+That gives two properties:
 
 - **Fixed partitions.** v2 needs partitions only from `month(C)` on, and every
   row has exactly one possible home.
 - **Clean old-table end.** No old-table row has `created_at >= C`. The old
   table stops receiving writes once no sender can produce a row with
   `created_at < C`. The [age bound](#age-bound) makes that point `C + W`.
-- **Simple optional copy.** Copying recent old months is a standalone-table
-  load plus `ATTACH`.
 
 `C` must be at least a day after both apps run the routing code in production.
 That leaves time for 30-minute gateway functions from the previous release to
@@ -603,7 +579,6 @@ guarantee and the age bound.
 | Phase 1 migration (create v2, drop the repair FK) | Previous release | It adds only new, unused tables. Dropping the FK removes a check. |
 | Phase 2 release (routing code, with `C` in the future; readers union both tables) | Phase 1 schema | v2 stays empty until `C`. The readers' empty branch costs one probe. |
 | `C` passes | Phase 2 release | No deploy is needed. New `created_at` values land in v2, and late ones still land in the old table. |
-| Phase 5 drop migration | A release that no longer references the old tables | A drop runs only after the release that stopped reading has been promoted. That takes two deploys. |
 
 ### Rollback
 
@@ -613,9 +588,6 @@ guarantee and the age bound.
   - Rows already in v2 stay there.
   - Readers union both tables, so totals stay correct.
   - The cross-table pre-check keeps deduplication exact.
-  - The month-aligned invariant no longer holds for `[C, C')`. Re-establish it
-    before the optional copy: move those v2 rows back, or choose the copy
-    boundary after `C'`.
 - **Phase 1 schema rollback.** Drop the empty v2 tables. Re-adding the FK is
   possible with `NOT VALID` and then `VALIDATE`, but only if no v2 ids were
   enqueued.
@@ -625,8 +597,8 @@ guarantee and the age bound.
 - **Partitions.**
   - Names: `microdollar_usage_v2_YYYY_MM` and `auto_routing_decision_v2_YYYY_MM`.
   - Bounds: UTC with an explicit `+00` offset, as in migration `0437`.
-  - No default partition. One would block `DETACH PARTITION CONCURRENTLY`, and
-    the cron already keeps three months ahead.
+  - No default partition, as in `enkrypt_usage_v2`. The cron keeps three months
+    ahead.
 - **Creation.**
   - The Phase 1 migration creates `month(C)` and the two months after it.
   - Add both tables to `apps/web/src/lib/usage-partitions.ts`.
@@ -655,24 +627,14 @@ guarantee and the age bound.
   - Phase 1 must measure both parents on staging. `auto_routing_decision_v2`
     holds only auto-routed rows, so the ledger dominates. The cost grows by one
     partition a month.
-  - If it outgrows the budget, there are three options:
+  - If it outgrows the budget, there are two options:
     - give the ledger its own cron run
     - analyze the partitions directly (autovacuum already does) and accept
       default estimates on the parent, since PostgreSQL 15 has no
       `ANALYZE ONLY`
-    - rely on retention to keep the partition count bounded
   - Rollup and report readers filter by partition key, so stale parent
     statistics mostly affect joins and grouping.
-- **Retention.**
-  - None by default: the usage-partition cron keeps ledgers forever because
-    balance recomputation needs full history.
-  - Once recomputation uses checkpoints, monthly retention can be:
-    1. `DETACH PARTITION CONCURRENTLY`, which cannot run inside a transaction
-       block. If it is interrupted, finish it with `DETACH PARTITION ... FINALIZE`.
-    2. export the partition
-    3. verify row count and cost sum against the export
-    4. `DROP`
-  - Choosing the horizon is an open question.
+- **Retention.** None. Partitions are kept, like the other usage ledgers.
 
 ## Replica-lag and lock safety
 
@@ -684,39 +646,7 @@ Every step follows `packages/db/AGENTS.md`.
 | Drop the repair FK | `microdollar_usage_daily_repairs` and `microdollar_usage` | None | Own transaction, `SET LOCAL lock_timeout`, bounded retry, `IF EXISTS` (as `0438_drop_legacy_enkrypt_usage.sql`). |
 | Monthly partition creation | `ACCESS EXCLUSIVE` on the parent, briefly | Negligible | `lock_timeout` with retry, or standalone table plus `ATTACH`. |
 | `has_usage` backfill | Row locks on `kilocode_users` | Proportional to the number of users | Batches keyed by user id, sleeps between batches, watch `pg_stat_replication` replay lag, resumable. |
-| Optional copy of recent months | Standalone table during load; `SHARE UPDATE EXCLUSIVE` on the parent to attach | One month of WAL per load | Throttled batches with replica-lag checks; see below. |
-| Export of the old tables | None (reads on a replica, or a snapshot) | None on the primary | Export from a replica or warehouse snapshot. Verify per-month counts and sums. |
-| Drop the old tables, view and indexes | `ACCESS EXCLUSIVE` on the dropped tables | Small (catalog only) | Drop dependent views first. Drop the old metadata table's five lookup foreign keys, each in its own transaction. Then drop each table in its own transaction with `lock_timeout` and `IF EXISTS`. No `CASCADE`. |
-
-### Optional copy of recent months
-
-Run this only if a reader needs N months of raw rows after the archive. Start
-after `C + W`, so the old table is frozen. Work newest first, from `month(C) - 1`:
-
-1. `CREATE TABLE microdollar_usage_v2_YYYY_MM (LIKE microdollar_usage_v2)` with
-   the storage parameters, and the same for `auto_routing_decision_v2`.
-2. Load the month with `INSERT ... SELECT` from the old usage table, left-joined
-   to old metadata on `id`. Match metadata whose `created_at` is in the same
-   month's window or is null; sales demo metadata has no `created_at`. Work in
-   throttled `(created_at, id)` batches, resolving numeric and lookup ids, and
-   load the decision columns of auto-routed rows into the companion table.
-   Pause while replica replay lag is above a threshold.
-3. Build the primary key and every index of the parent after loading. They
-   must be equivalent to the parent's indexes, because `ATTACH` builds any
-   missing one while holding `ACCESS EXCLUSIVE` on the child. Use
-   `CREATE INDEX CONCURRENTLY` with the
-   retry-safe pattern.
-4. `ALTER TABLE ... ADD CONSTRAINT ... CHECK (created_at >= ... AND created_at <
-   ...) NOT VALID`, then `VALIDATE CONSTRAINT`. The check matches the partition
-   bounds exactly.
-5. In one transaction:
-   - attach the partition, with no scan thanks to the validated check;
-   - redefine the old-table read path to exclude that month, for example with a
-     `microdollar_usage_legacy` view of `WHERE created_at < <month start>` that
-     all old-table reads go through;
-   - drop the now-redundant `CHECK`.
-
-   Readers then never see a month in both tables.
+| Revoke writes on the old tables | Brief lock on each old table for the `REVOKE` | None | Own transaction with `SET LOCAL lock_timeout` and bounded retry. |
 
 ## Phased rollout
 
@@ -791,61 +721,32 @@ Wait until `C + W`.
     are left in the old tables.
   - The reset's old-table delete is removed in the same PR.
 - Remove the first-usage probe's old branch once every user is flagged.
-- Ship balance-recomputation checkpoints, if approved.
-- Optionally, copy N recent months.
+- Update `packages/db/AGENTS.md` and the schema comments: the old tables are
+  read-only history, and new code writes and reads v2.
 
-- **Verification.** `pg_stat_user_tables` shows no inserts into the old tables. Recomputation with checkpoints matches full recomputation for sample accounts.
+- **Verification.** `pg_stat_user_tables` shows no inserts into the old tables.
 - **Rollback.** Re-grant the privileges; the code branches are revertible.
-
-### Phase 5: archive and drop
-
-1. Export both old tables per month to the chosen archive.
-2. Verify row counts and cost sums per month against the source.
-3. Remove the old-table branches from every reader, `microdollar_usage_view`
-   and its by-name grant, existence check, ownership check and privilege check in
-   `harden-runtime-db-roles.sql`, then deploy.
-4. Ship a drop migration, following `0438_drop_legacy_enkrypt_usage.sql`. Old
-   metadata has five outgoing foreign keys to lookup tables (`http_user_agent`,
-   `http_ip`, `vercel_ip_city`, `vercel_ip_country`, `ja4_digest`) that the
-   writer touches on every request. Drop each in its own transaction with
-   `lock_timeout`, before dropping the tables.
-5. Update `packages/db/AGENTS.md` and the schema comments.
-
-- **Verification.** The archive is readable, and spot checks match. Production deploys cleanly.
-- **Rollback.** Before the drop, revert the code. After the drop, restore from the archive into standalone tables. That is slow, which is why the export must be verified first.
 
 ## Open questions
 
-1. **Raw-ledger retention.** How long must raw per-request rows stay queryable
-   in PostgreSQL, and how long in the archive? Billing disputes, audit, legal
-   holds and tax rules all apply. Does the archive need per-user erasure, or do
-   billing-record exemptions cover it?
-2. **`microdollar_usage_daily` completeness.** Was a historical backfill run,
-   and do its totals match raw sums for all history? If not, balance
-   recomputation cannot use it, and the checkpoint table is needed.
-3. **Balance recomputation semantics.** Is a per-account checkpoint (sum and
-   per-transaction baselines before horizon `H`) acceptable to the billing
-   owners? Alternatively, must recomputation always replay from the first row?
-4. **Archive destination.** Is it the warehouse, R2 Parquet, or both? Who owns
-   it, and where is restore documented?
-5. **Deduplication window and age bound `W`.** Is 35 days right? It must
+1. **Deduplication window and age bound `W`.** Is 35 days right? It must
    cover DLQ replay and sales demo backdating. Records older than `W` are
    rejected, including grader payloads settled late. Is that acceptable for the
    benchmark grader, or should grader settlement get its own expiry?
-6. **External consumers.** Which warehouse sync or CDC reads
+2. **External consumers.** Which warehouse sync or CDC reads
    `microdollar_usage*` today, including the source of the user data export
    warehouse? Does the production-only `microdollar_usage_with_metadata` view
    still have users?
-7. **Profile `all` before `USAGE_HOURLY_START`.** Backfill the rollup further
+3. **Profile `all` before `USAGE_HOURLY_START`.** Backfill the rollup further
    back, or redefine `all`?
-8. **Organization deletion.** Are organizations ever hard-deleted while usage
+4. **Organization deletion.** Are organizations ever hard-deleted while usage
    for them can still arrive? This determines whether an unresolved organization
    can fail the write forever.
-9. **`ANALYZE` budget.** If the staging measurement exceeds the weekly budget,
+5. **`ANALYZE` budget.** If the staging measurement exceeds the weekly budget,
    which mitigation is preferred?
-10. **Routing candidates.** Does anyone need `routing_candidates` for longer
-    than the 30-day R2 retention? If not, it moves to the R2 provider-metadata
-    object and leaves PostgreSQL.
-11. **Generation id retention.** Moving `message_id` to R2 limits it to 30 days
-    for requests without an `api_request_log_2` row. Does any support,
-    billing-dispute or provider-reconciliation process need it longer?
+6. **Routing candidates.** Does anyone need `routing_candidates` for longer
+   than the 30-day R2 retention? If not, it moves to the R2 provider-metadata
+   object and leaves PostgreSQL.
+7. **Generation id retention.** Moving `message_id` to R2 limits it to 30 days
+   for requests without an `api_request_log_2` row. Does any support,
+   billing-dispute or provider-reconciliation process need it longer?

@@ -525,6 +525,10 @@ export function isSandboxV1Scope(scope: string): scope is SandboxV1Scope {
   return Object.values<string>(SANDBOX_V1_SCOPES).includes(scope);
 }
 
+/** Audience and staff scope for `services/internal-read-proxy` token management. */
+export const INTERNAL_READ_PROXY_AUDIENCE = 'internal-read-proxy';
+export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = 'internal-read-proxy:staff.manage';
+
 /** The parsed `SANDBOX_V1_ENABLED_IDS` list: every principal, or exact user and organization ids. */
 export type SandboxV1Allowlist = {
   /** `*` admits every caller. */
@@ -599,6 +603,18 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // itself gated on the ceremony. Privileged so every mint is a high-severity audit event.
   'sts:secret-crud.approve': {
     ...firstPartyScope('sts', [BFF], { requiresSession: true, lifetimeSeconds: 300 }),
+    stepUp: true,
+    privileged: true,
+  },
+  // Self-serve internal read-proxy token management: minted by the web BFF from a live admin
+  // browser session behind an issuer-enforced WebAuthn passkey step-up (within 10 minutes),
+  // account-only, 5 minutes, and never carried by a PAT, bot key, or third-party client.
+  [INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE]: {
+    ...firstPartyScope(INTERNAL_READ_PROXY_AUDIENCE, [BFF], {
+      requiresSession: true,
+      lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+      accountOnly: true,
+    }),
     stepUp: true,
     privileged: true,
   },

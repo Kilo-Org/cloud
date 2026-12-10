@@ -9,3 +9,4 @@ export * from './github-app-token';
 export * from './canary';
 export * from './db-migration-lease';
 export * from './secret-crud';
+export * from './internal-read-proxy';

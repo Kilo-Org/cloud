@@ -956,6 +956,33 @@ describe('worker config rules', () => {
     ]);
   });
 
+  it('refuses an internal-read-proxy audit queue or DLQ paired with the wrong queue', () => {
+    const forward = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
+      name: 'audit-relay',
+      ...NO_TRACES,
+      queues: {
+        consumers: [
+          { queue: 'kilo-audit-internal-read-proxy', dead_letter_queue: 'kilo-audit-dlq' },
+        ],
+      },
+    });
+    const reverse = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
+      name: 'audit-relay',
+      ...NO_TRACES,
+      queues: {
+        consumers: [
+          { queue: 'kilo-audit', dead_letter_queue: 'kilo-audit-internal-read-proxy-dlq' },
+        ],
+      },
+    });
+    expect(problemsOf(forward)).toContain(
+      'services/audit-relay/wrangler.jsonc (top level): kilo-audit-internal-read-proxy must use only its own internal-read-proxy dead-letter queue'
+    );
+    expect(problemsOf(reverse)).toContain(
+      'services/audit-relay/wrangler.jsonc (top level): kilo-audit must use only its own internal-read-proxy dead-letter queue'
+    );
+  });
+
   it('refuses another config deploying under an STS or relay name', () => {
     const config = consumer({
       env: {

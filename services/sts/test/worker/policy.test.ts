@@ -13,6 +13,9 @@ import {
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
+  STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -241,6 +244,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'github-egress-rest',
   'github-egress-git',
   'sts',
+  'internal-read-proxy',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -319,6 +323,8 @@ const WEB_PRODUCTION_SCOPES = [
   'github-egress-rest:web',
   'github-egress-git:web',
   'sts:secret-crud',
+  STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,
+  STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope,
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -2235,11 +2241,17 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     [STS_GITHUB_APP_RELAY_STS_MINT.scope]:
       'STS internal relay mint; never granted to external policies',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
+    [STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope]:
+      'internal-read-proxy token management; granted to web in production only',
+    [STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope]:
+      'internal-read-proxy demotion revocation; granted to web in production only',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
+    [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
+      'reverse eligibility callback; granted to internal-read-proxy in PR 2',
   };
 
   it('grants Security Sync the Web dispatch audience and the two egress audiences', () => {
@@ -2551,6 +2563,32 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(policyIndex.get('production', 'web')?.scopes).toContain(scope);
     expect(policyIndex.get('staging', 'web', 'preview')?.scopes ?? []).not.toContain(scope);
     expect(policyIndex.get('production', 'web', 'preview')?.scopes ?? []).not.toContain(scope);
+  });
+
+  it('grants internal-read-proxy scopes only to web in production, never staging or previews', () => {
+    for (const entry of [
+      STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+      STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+    ]) {
+      expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
+      expect(policyIndex.get('production', 'web')?.scopes).toContain(entry.scope);
+      expect(
+        policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b')?.scopes ?? []
+      ).not.toContain(entry.scope);
+      expect(policyIndex.get('staging', 'web', 'preview')?.scopes ?? []).not.toContain(entry.scope);
+      expect(policyIndex.get('production', 'web', 'preview')?.scopes ?? []).not.toContain(
+        entry.scope
+      );
+      expect(
+        policyIndex
+          .forEnvironment('production')
+          .filter(policy => policy.scopes.includes(entry.scope))
+          .map(policy => policy.workload)
+      ).toEqual(['web']);
+      expect(
+        policyIndex.forEnvironment('staging').filter(policy => policy.scopes.includes(entry.scope))
+      ).toEqual([]);
+    }
   });
 });
 

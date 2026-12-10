@@ -195,6 +195,8 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   // Staff secret CRUD: forwarded to STS, which verifies the staff member itself (Step 14).
   'sts:secret-crud',
   'sts:secret-crud.approve',
+  // Self-serve internal read-proxy token management: issuer-enforced passkey step-up.
+  'internal-read-proxy:staff.manage',
 ]);
 
 /**

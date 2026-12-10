@@ -174,6 +174,7 @@ environmentGrants:
       - github-egress-rest
       - github-egress-git
       - sts
+      - internal-read-proxy
     scopes:
       - byok-kms:envelope.create
       - byok-kms:envelope.decrypt
@@ -267,6 +268,9 @@ environmentGrants:
       # Self-serve secret CRUD (Step 14): `/admin/secrets` calls STS's internal secret-crud
       # routes with this scope alone; STS verifies the token and the staff actor metadata.
       - sts:secret-crud
+      # Self-serve internal read-proxy (`/admin/read-access`): token lifecycle and demotion hook.
+      - internal-read-proxy:tokens.manage
+      - internal-read-proxy:subjects.revoke
     dynamic:
       - grant: github-app-token
         installation: kilo-maintainer

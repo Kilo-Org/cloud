@@ -73,10 +73,13 @@ const VERIFIER_ONLY_CALLERS: Record<string, true> = {
   sts: true,
   'sts-staging': true,
   'sts-local': true,
+  'internal-read-proxy': true,
+  'internal-read-proxy-local': true,
 };
 const PRODUCTION_VERIFIER_ONLY_CALLERS: Record<string, true> = {
   'kilo-ai-attribution': true,
   sts: true,
+  'internal-read-proxy': true,
 };
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
@@ -109,10 +112,14 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     }
     const { caller } = props.data;
     if (Object.hasOwn(VERIFIER_ONLY_CALLERS, caller)) {
-      const allowed =
-        (this.env.UTS_ENVIRONMENT !== 'production' ||
-          Object.hasOwn(PRODUCTION_VERIFIER_ONLY_CALLERS, caller)) &&
-        Object.hasOwn(VERIFIER_ONLY_METHODS, method);
+      const envMatch =
+        caller === 'internal-read-proxy'
+          ? this.env.UTS_ENVIRONMENT === 'production'
+          : caller === 'internal-read-proxy-local'
+            ? this.env.UTS_ENVIRONMENT === 'development'
+            : this.env.UTS_ENVIRONMENT !== 'production' ||
+              Object.hasOwn(PRODUCTION_VERIFIER_ONLY_CALLERS, caller);
+      const allowed = envMatch && Object.hasOwn(VERIFIER_ONLY_METHODS, method);
       if (allowed) return true;
       console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
       return false;

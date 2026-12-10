@@ -2119,6 +2119,7 @@ jobs:
           --config vitest.node.config.ts
           --no-file-parallelism
           test/repo/db-migration-lease-pg17.test.ts
+          test/repo/internal-read-proxy-role.test.ts
           test/repo/prod-operator-entrypoints.test.ts
 
   webhook-execution-callbacks:

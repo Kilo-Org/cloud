@@ -400,6 +400,7 @@ describe('FeedReader entrypoint', () => {
     'session-sync',
     'sts',
     'user-data-export',
+    'internal-read-proxy',
   ];
 
   it.each([
@@ -425,6 +426,8 @@ describe('FeedReader entrypoint', () => {
     { environment: 'production', caller: 'sts' },
     { environment: 'staging', caller: 'sts-staging' },
     { environment: 'development', caller: 'sts-local' },
+    { environment: 'production', caller: 'internal-read-proxy' },
+    { environment: 'development', caller: 'internal-read-proxy-local' },
   ])(
     'serves $caller its verifier methods in $environment but refuses widgetRevocations',
     async ({ environment, caller }) => {
@@ -485,6 +488,7 @@ describe('FeedReader entrypoint', () => {
     'session-sync-staging',
     'sts-staging',
     'sts-local',
+    'internal-read-proxy-local',
     'constructor',
   ])('refuses production caller %s on every method before reading', async caller => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

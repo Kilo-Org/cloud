@@ -508,4 +508,84 @@ describe('audit-relay direct hot path', () => {
       expect(await readDirect(key)).toEqual(sample.batch);
     }
   }, 120_000);
+
+  it('accepts valid internal-read-proxy batches on its dedicated queue and quarantines refused ones with metadata only', async () => {
+    const stream = 'internal-read-proxy:production:query:0';
+    const validBatch: AuditBatch = {
+      schemaVersion: 1,
+      stream,
+      fromSeq: 1,
+      toSeq: 1,
+      events: [
+        {
+          specversion: '1.0',
+          id: '11111111-1111-4111-8111-111111111111',
+          source: 'kilo:internal-read-proxy:production',
+          type: 'ai.kilo.internal_read_proxy.query.executed',
+          time: '2026-12-10T00:00:00.000Z',
+          datacontenttype: 'application/json',
+          data: {
+            classUid: 6003,
+            activityId: 2,
+            outcome: 'success',
+            actor: { kind: 'user', id: 'user-1' },
+            attributes: {
+              service: 'db',
+              tokenId: '22222222-2222-4222-8222-222222222222',
+              sqlSha256: 'a'.repeat(64),
+              sqlLength: 10,
+              sqlPreview: 'SELECT 1',
+              durationMs: 5,
+              rowCount: 1,
+              truncated: false,
+              bytesOut: 64,
+            },
+          },
+        },
+      ],
+    };
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const counters = emptyCounters();
+    const target = instrumentR2(env, counters);
+    const { result } = await runDelivery(
+      'kilo-audit-internal-read-proxy',
+      [{ body: await encodeAuditBatch(validBatch), attempts: 1 }],
+      target
+    );
+    expect(result.explicitAcks).toHaveLength(1);
+    expect(result.retryMessages).toEqual([]);
+    expect(sink.posts).toHaveLength(1);
+
+    // A batch carrying a forbidden raw `token` attribute must be quarantined with metadata only.
+    const forbiddenBatch: AuditBatch = {
+      ...validBatch,
+      fromSeq: 2,
+      toSeq: 2,
+      events: [
+        {
+          ...validBatch.events[0],
+          id: '33333333-3333-4333-8333-333333333333',
+          data: {
+            ...validBatch.events[0].data,
+            attributes: { service: 'db', token: 'kilo_irp_db_secret_never_persist' },
+          },
+        },
+      ],
+    };
+    const bad = await runDelivery(
+      'kilo-audit-internal-read-proxy',
+      [{ body: await encodeAuditBatch(forbiddenBatch), attempts: 1, id: 'bad-irp-1' }],
+      target
+    );
+    expect(bad.result.explicitAcks).toHaveLength(1);
+    const quarantined = await listObjectKeys('dead-letter/unknown/');
+    expect(quarantined.length).toBeGreaterThan(0);
+    for (const key of quarantined) {
+      const stored = await target.AUDIT_ARCHIVE.get(key);
+      const text = await stored?.text();
+      expect(text).not.toContain('kilo_irp_db_secret_never_persist');
+      expect(text).toContain('refused_invalid_internal_read_proxy_event');
+    }
+  });
 });

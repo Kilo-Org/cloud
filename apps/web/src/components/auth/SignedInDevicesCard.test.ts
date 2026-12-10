@@ -263,8 +263,8 @@ describe('SignedInDevicesCard', () => {
       // Simulate a list refresh that omits the already-committed grant while a sibling remains.
       const otherDevice = {
         ...DEVICE,
-        sid: '22222222-2222-4222-8222-222222222222',
-        label: 'Other Mac',
+        sid: '33333333-3333-4333-8333-333333333333',
+        device_label: 'Other Mac',
       };
       mockQueryResult.data = { status: 'ready', devices: [otherDevice] };
       await act(async () => {

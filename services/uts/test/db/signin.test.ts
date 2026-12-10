@@ -1968,9 +1968,7 @@ describe('device grant with an organization', () => {
     ).toBe('approved');
     authorityFixture.removeMember(accountId, orgId);
     expect(
-      await signIn.exchangeDeviceCode(
-        exchangeInput(code, { proof: proofOf(randomBytes(32)) })
-      )
+      await signIn.exchangeDeviceCode(exchangeInput(code, { proof: proofOf(randomBytes(32)) }))
     ).toMatchObject({ outcome: 'invalid_grant' });
     const minted = await owner.query<{ count: number }>(
       'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE account_id = $1',
@@ -2157,9 +2155,7 @@ describe('device grant with an organization', () => {
       })
     ).toBe('approved');
     expect(
-      await signIn.exchangeDeviceCode(
-        exchangeInput(code, { proof: proofOf(randomBytes(32)) })
-      )
+      await signIn.exchangeDeviceCode(exchangeInput(code, { proof: proofOf(randomBytes(32)) }))
     ).toMatchObject({ outcome: 'issued', orgId, orgRole: 'member' });
   });
 });

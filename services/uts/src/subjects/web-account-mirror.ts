@@ -642,6 +642,7 @@ export async function reconcileWebAccount(
         ...operation,
         operationId: randomUUID(),
         primaryEmail: email,
+        source: 'mirror',
       },
       ssoRequired,
       authority.unmirrored

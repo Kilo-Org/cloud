@@ -310,7 +310,12 @@ export function identityStoreSubjects(
       const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
       const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
       return await store.transaction(async tx => {
-        const result = await syncPrimaryEmail(tx, input, required.kind === 'required', unmirrored);
+        const result = await syncPrimaryEmail(
+          tx,
+          { ...input, source: 'subject-operation' },
+          required.kind === 'required',
+          unmirrored
+        );
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,

@@ -10,6 +10,7 @@ import {
   deviceSessions,
   pendingMailboxMoves,
   refreshGrants,
+  revocations,
   signInMethods,
   subjectOperations,
   subjectTombstones,
@@ -53,8 +54,16 @@ const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'scim_mailbox_move'` };
 
 type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
+type MailboxSyncInput = EmailSyncInput & { source: 'subject-operation' | 'mirror' };
 
-async function revokeMailboxAccess(tx: UtsDb, subject: string, environment: string) {
+const noDerivedRevocations = {
+  revokedEmailPats: 0,
+  flaggedEmailBotKeys: 0,
+  endedWorkflowGrants: 0,
+};
+
+async function revokeMailboxAccess(tx: UtsDb, input: MailboxSyncInput) {
+  const { subject, environment } = input;
   const b = browserSessions;
   const browser = await tx
     .update(b)
@@ -106,6 +115,22 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string, environment: stri
   const auth = await tx
     .delete(ac)
     .where(and(eq(ac.accountId, subject), eq(ac.status, 'issued'), sql`${ac.amr} && ${emailAmr}`));
+  // The mirror importer cannot read gate-pass provenance or update workflow grants.
+  const derived =
+    input.source === 'subject-operation'
+      ? await revokeDerivedEmailAccess(tx, subject, environment)
+      : noDerivedRevocations;
+  return {
+    endedEmailSessions: browser.rowCount,
+    endedEmailDeviceGrants,
+    endedEmailThirdPartyFamilies,
+    deniedEmailDeviceCodes: codes.rowCount,
+    removedEmailAuthorizationCodes: auth.rowCount,
+    ...derived,
+  };
+}
+
+async function revokeDerivedEmailAccess(tx: UtsDb, subject: string, environment: string) {
   const credentials = await revokeEmailCredentials(tx, subject, environment);
   // Browser-created workflow grants have no durable session binding. End all of them, but
   // keep server-migrated grants, which never derive from a mailbox session.
@@ -120,6 +145,13 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string, environment: stri
       )
     )
     .returning({ id: workflowGrants.id });
+  if (workflows.length !== 0)
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      SELECT 'workflow_grant', id, now() + interval '20 minutes'
+      FROM unnest(${sql.param(workflows.map(row => row.id))}::text[]) AS ids(id)
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
   for (const { id } of workflows) {
     await writeAuditEvent(tx, {
       environment,
@@ -133,11 +165,6 @@ async function revokeMailboxAccess(tx: UtsDb, subject: string, environment: stri
     });
   }
   return {
-    endedEmailSessions: browser.rowCount,
-    endedEmailDeviceGrants,
-    endedEmailThirdPartyFamilies,
-    deniedEmailDeviceCodes: codes.rowCount,
-    removedEmailAuthorizationCodes: auth.rowCount,
     ...credentials,
     endedWorkflowGrants: workflows.length,
   };
@@ -164,7 +191,7 @@ function auditEmail(
 
 async function settleEmailRemoval(
   tx: UtsDb,
-  input: EmailSyncInput,
+  input: MailboxSyncInput,
   ssoRequired: boolean,
   unmirrored: UnmirroredWorkos
 ) {
@@ -178,13 +205,11 @@ async function settleEmailRemoval(
     endedEmailThirdPartyFamilies: 0,
     deniedEmailDeviceCodes: 0 as number | null,
     removedEmailAuthorizationCodes: 0 as number | null,
-    revokedEmailPats: 0,
-    flaggedEmailBotKeys: 0,
-    endedWorkflowGrants: 0,
+    ...noDerivedRevocations,
   };
   if (recoveryRequired)
     await containCredentialRecovery(tx, subject, 'scim_mailbox_move', input.environment);
-  else counts = await revokeMailboxAccess(tx, subject, input.environment);
+  else counts = await revokeMailboxAccess(tx, input);
   const feedEntries = await feedEntriesOfTransaction(tx);
   await auditEmail(
     tx,
@@ -221,7 +246,7 @@ function settledMailbox(
 
 export async function syncPrimaryEmail(
   tx: UtsDb,
-  request: EmailSyncInput,
+  request: MailboxSyncInput,
   ssoRequired = false,
   unmirrored: UnmirroredWorkos = new Map()
 ): Promise<SyncRow> {
@@ -341,7 +366,7 @@ export async function syncPrimaryEmail(
 
 async function syncMailboxRows(
   tx: UtsDb,
-  input: EmailSyncInput,
+  input: MailboxSyncInput,
   unconfirmed: boolean,
   ssoRequired: boolean,
   unmirrored: UnmirroredWorkos

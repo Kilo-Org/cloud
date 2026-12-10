@@ -1,6 +1,12 @@
 import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
-import { browserSessions, deviceCodes, refreshGrants, revocations, workflowGrants } from '../db/schema';
+import {
+  browserSessions,
+  deviceCodes,
+  refreshGrants,
+  revocations,
+  workflowGrants,
+} from '../db/schema';
 import { endGrant } from '../grants/end';
 import { StoredFeedEntrySchema } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';

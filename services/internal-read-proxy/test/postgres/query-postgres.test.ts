@@ -51,22 +51,27 @@ describe('sql-sanitize', () => {
     expect(hexPreview).not.toContain('DEADBEEF');
     expect(hexPreview).not.toContain('10101');
 
-    // Full token & DSN scrub (constructed from parts so no literal credential URI sits in source).
-    const fakeTok = ['kilo_irp', 'db', 'A'.repeat(43)].join('_');
+    // Full hyphenated token & DSN scrub (constructed from parts so no literal credential URI sits in source).
+    const fakeTok = ['kilo_irp', 'db', 'abc-def-ghi-' + 'A'.repeat(30)].join('_');
     const fakeDsn = ['postgres', '://', 'user', ':', 'secretpass', '@db.example/prod'].join('');
     const scrubbed = redactSqlPreview(`SELECT ${fakeTok}, ${fakeDsn} FROM t`);
     expect(scrubbed).not.toMatch(/kilo_irp_|postgresql?:\/\//i);
+    expect(scrubbed).not.toContain('def');
     expect(scrubbed).not.toContain('A'.repeat(10));
     expect(scrubbed).not.toContain('secretpass');
 
-    // Long padded SELECT projections preserve the trailing FROM clause via head+tail truncation.
-    const padded = `SELECT ${Array.from({ length: 200 }, () => `'x'`).join(', ')} FROM kilocode_users`;
-    const paddedPreview = redactSqlPreview(padded);
+    // Continued E-string literals preserve backslash escape mode across newlines.
+    const continuedE = redactSqlPreview("SELECT E'foo'\n'bar\\'secret_tail' FROM t");
+    expect(continuedE).not.toContain('secret_tail');
+
+    // Long SQL padded on BOTH sides still preserves referenced FROM/JOIN tables in `[tables: ...]`.
+    const paddedBoth = `SELECT ${Array.from({ length: 120 }, () => `'x'`).join(', ')} FROM secret_audit_table WHERE ${Array.from({ length: 120 }, () => `c = 'y'`).join(' AND ')}`;
+    const paddedPreview = redactSqlPreview(paddedBoth);
     expect(paddedPreview.length).toBeLessThanOrEqual(512);
-    expect(paddedPreview).toContain('FROM kilocode_users');
+    expect(paddedPreview).toContain('secret_audit_table');
   });
 
-  it('rejects multiple statements, forbidden backend/lock/sleep functions, and row-locking clauses', () => {
+  it('rejects multiple statements, forbidden backend/lock/sleep functions, U& escapes, CR-comment smuggling, unbalanced parens, and row-locking clauses', () => {
     expect(normalizeSingleStatementSql('SELECT 1;')).toEqual({ ok: true, sql: 'SELECT 1' });
     expect(normalizeSingleStatementSql('SELECT 1; SELECT 2').ok).toBe(false);
     expect(normalizeSingleStatementSql("SELECT 'a;b'").ok).toBe(true);
@@ -75,6 +80,9 @@ describe('sql-sanitize', () => {
     expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_activity').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT pg_advisory_lock(1)').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT pg_sleep(10)').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT U&"pg_\\0073leep"(1)').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT 1 -- comment\r, pg_sleep(1)').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT 1) AS x UNION SELECT (1').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT id FROM t FOR UPDATE').ok).toBe(false);
     expect(normalizeSingleStatementSql('SELECT id FROM t FOR SHARE').ok).toBe(false);
   });
@@ -133,18 +141,40 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         expect(capped.result.truncated).toBe(true);
       }
 
-      // Server-side 2 MB per-row cap rejects giant cell before transferring to Worker memory.
+      // Server-side 256 KiB wire-size per-row cap rejects giant text & bytea rows before transfer.
       const giant = await executeReadOnlyQuery(connStr, {
-        sql: "SELECT repeat('x', 3000000) AS blob",
+        sql: "SELECT repeat('x', 300000) AS blob",
       });
       expect(giant.result.status).toBe('response_too_large');
+
+      // Ordinary user division-by-zero returns query_error (NOT conflated with response_too_large).
+      const divZero = await executeReadOnlyQuery(connStr, {
+        sql: 'SELECT 1 / 0 AS boom',
+      });
+      expect(divZero.result.status).toBe('query_error');
+
+      // Trailing `--` line comment without semicolon works cleanly inside the cursor wrapper.
+      const trailingComment = await executeReadOnlyQuery(connStr, {
+        sql: 'SELECT id FROM items WHERE id = 1 -- trailing comment',
+      });
+      expect(trailingComment.result.status).toBe('ok');
+
+      // Oversized lookahead row at row `maxRows + 1` preserves valid prefix with `truncated: true`.
+      const lookaheadOversize = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT 1 AS k, 'small' AS v UNION ALL SELECT 2, repeat('z', 300000)",
+        maxRows: 1,
+      });
+      expect(lookaheadOversize.result.status).toBe('ok');
+      if (lookaheadOversize.result.status === 'ok') {
+        expect(lookaheadOversize.result.rowCount).toBe(1);
+        expect(lookaheadOversize.result.truncated).toBe(true);
+      }
 
       // READ ONLY transaction blocks writes and DDL.
       const writeAttempt = await executeReadOnlyQuery(connStr, {
         sql: "INSERT INTO items (id, label) VALUES (9999, 'hack') RETURNING id",
       });
       expect(writeAttempt.result.status).toBe('query_error');
-
       // Statement timeout cancels runaway query cleanly (without pg_sleep).
       const timedOut = await executeReadOnlyQuery(connStr, {
         sql: 'WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 50000000) SELECT count(*) FROM t',

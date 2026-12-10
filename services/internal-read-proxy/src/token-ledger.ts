@@ -344,9 +344,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
   }): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    const stream = await this.#ensureStream(input.service);
+    await this.#ensureStream(input.service);
 
-    // Count & update atomically inside transactionSync first, then emit exact audited count.
+    // Count, revoke, AND insert audit row atomically inside one synchronous SQLite transaction.
     const revokedCount = this.ctx.storage.transactionSync((): number => {
       const liveRows = this.#db
         .select({ tokenId: schema.readProxyToken.tokenId })
@@ -373,21 +373,21 @@ export class TokenLedgerDO extends DurableObject<Env> {
           )
         )
         .run();
+      const event = this.#buildEvent(
+        'ai.kilo.internal_read_proxy.token.revoked',
+        OCSF_CLASS.accountChange,
+        OCSF_API_ACTIVITY.delete,
+        'success',
+        { kind: 'user', id: input.subject },
+        { service: input.service, revokedCount: liveRows.length, reason: 'caller_all' },
+        now
+      );
+      this.#outbox.appendSync(event);
       return liveRows.length;
     });
 
     if (revokedCount === 0) return { status: 'revoked', revokedCount: 0 };
 
-    const event = this.#buildEvent(
-      'ai.kilo.internal_read_proxy.token.revoked',
-      OCSF_CLASS.accountChange,
-      OCSF_API_ACTIVITY.delete,
-      'success',
-      { kind: 'user', id: input.subject },
-      { service: input.service, revokedCount, reason: 'caller_all' },
-      now
-    );
-    await this.#outbox.append(stream, event);
     await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
     return { status: 'revoked', revokedCount };
   }
@@ -397,11 +397,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
     input: RevokeSubjectLedgerInput
   ): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    const stream = await this.#ensureStream(service);
+    await this.#ensureStream(service);
 
-    // Perform idempotency check, binding validation, floor raise, and revocation atomically inside
-    // one synchronous SQLite transaction so concurrent duplicates or conflicting operationIds
-    // never race or miscount revoked tokens.
+    // Perform idempotency check, binding validation, floor raise, revocation, AND audit insert
+    // atomically inside one synchronous SQLite transaction so state and audit never diverge.
     const txOutcome = this.ctx.storage.transactionSync(
       (): { kind: 'replay' } | { kind: 'conflict' } | { kind: 'applied'; revokedCount: number } => {
         const seen = this.#db
@@ -473,6 +472,24 @@ export class TokenLedgerDO extends DurableObject<Env> {
           })
           .run();
 
+        const event = this.#buildEvent(
+          'ai.kilo.internal_read_proxy.subject.revoked',
+          OCSF_CLASS.accountChange,
+          OCSF_API_ACTIVITY.delete,
+          'success',
+          { kind: 'service', id: 'web' },
+          {
+            service,
+            subject: input.subject,
+            operationId: input.operationId,
+            maxGeneration: input.maxGeneration,
+            revokedCount: liveTargets.length,
+            reason: input.reason,
+          },
+          now
+        );
+        this.#outbox.appendSync(event);
+
         return { kind: 'applied', revokedCount: liveTargets.length };
       }
     );
@@ -484,23 +501,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { status: 'revoked', revokedCount: 0 };
     }
 
-    const event = this.#buildEvent(
-      'ai.kilo.internal_read_proxy.subject.revoked',
-      OCSF_CLASS.accountChange,
-      OCSF_API_ACTIVITY.delete,
-      'success',
-      { kind: 'service', id: 'web' },
-      {
-        service,
-        subject: input.subject,
-        operationId: input.operationId,
-        maxGeneration: input.maxGeneration,
-        revokedCount: txOutcome.revokedCount,
-        reason: input.reason,
-      },
-      now
-    );
-    await this.#outbox.append(stream, event);
     await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_DELAY_MS);
     return { status: 'revoked', revokedCount: txOutcome.revokedCount };
   }

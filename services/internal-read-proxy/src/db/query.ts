@@ -15,7 +15,8 @@ import { normalizeSingleStatementSql } from './sql-sanitize';
 
 const CONNECT_TIMEOUT_MS = 5_000;
 const CURSOR_NAME = 'irp_cursor';
-const FETCH_BATCH_ROWS = 50;
+const FETCH_BATCH_ROWS = 4;
+const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size -> FETCH 4 <= 1 MiB
 const ENCODER = new TextEncoder();
 
 export type QueryExecutionOutput = {
@@ -43,11 +44,11 @@ function mapPgError(error: unknown): {
   if (sqlState === '55P03') {
     return { status: 'timeout', code: sqlState, message: 'Query exceeded lock timeout' };
   }
-  if (sqlState === '22012' && msg.includes('division by zero')) {
+  if (sqlState === '22P02' && msg.includes('IRP_ROW_TOO_LARGE')) {
     return {
       status: 'response_too_large',
       code: 'ROW_TOO_LARGE',
-      message: 'A single row exceeded the 2 MB response size cap',
+      message: 'A single row exceeded the 256 KiB wire size cap',
     };
   }
   if (sqlState === '42501') {
@@ -144,9 +145,13 @@ export async function executeReadOnlyQuery(
     await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
     await client.query(`SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'`);
 
-    // Wrap user SELECT in a subquery that divides by zero ONLY when an actual row exceeds the
-    // 2 MB budget (denominator depends on `_irp_q` so Postgres cannot constant-fold it at plan time).
-    const guardedSql = `SELECT _irp_q.* FROM (${normalized.sql}) AS _irp_q WHERE 1 / (CASE WHEN pg_catalog.pg_column_size(_irp_q) > ${INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES} THEN 0 ELSE 1 END) = 1`;
+    // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
+    // a random unguessable alias (so a user column cannot shadow the whole-row reference) and
+    // measure serialized wire text length (`octet_length(alias::text)` covers bytea hex expansion).
+    const randBytes = new Uint8Array(8);
+    crypto.getRandomValues(randBytes);
+    const alias = `_irp_${[...randBytes].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+    const guardedSql = `SELECT ${alias}.* FROM (\n${normalized.sql}\n) AS ${alias} WHERE CAST((CASE WHEN pg_catalog.octet_length(${alias}::text) > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN 'IRP_ROW_TOO_LARGE' ELSE '1' END) AS integer) = 1`;
 
     await client.query({
       name: 'irp_declare_cursor',
@@ -154,18 +159,39 @@ export async function executeReadOnlyQuery(
       values: [...(input.params ?? [])],
     });
 
+    const deadlineMs = startedAt + timeoutMs;
     let columns: Array<{ name: string; dataTypeId: number }> | null = null;
     const rows: unknown[][] = [];
     let truncated = false;
     let approxBytes = 0;
 
     while (rows.length <= maxRows) {
-      const remainingPlusOne = maxRows - rows.length + 1;
-      const batchSize = Math.min(FETCH_BATCH_ROWS, remainingPlusOne);
-      const fetched = await client.query({
-        text: `FETCH ${batchSize} FROM ${CURSOR_NAME}`,
-        rowMode: 'array',
-      });
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        const res: InternalReadProxyDbQueryResult = { status: 'timeout' };
+        return { result: res, bytesOut: ENCODER.encode(JSON.stringify(res)).byteLength };
+      }
+      await client.query(`SET LOCAL statement_timeout = '${Math.max(1, remainingMs)}ms'`);
+
+      // When we already collected `maxRows`, fetch 1 lookahead row separately so an oversized
+      // lookahead row sets `truncated: true` instead of aborting the valid prefix with 413.
+      const isLookaheadOnly = rows.length === maxRows;
+      const batchSize = isLookaheadOnly ? 1 : Math.min(FETCH_BATCH_ROWS, maxRows - rows.length);
+
+      let fetched: pg.QueryArrayResult;
+      try {
+        fetched = await client.query({
+          text: `FETCH ${batchSize} FROM ${CURSOR_NAME}`,
+          rowMode: 'array',
+        });
+      } catch (fetchErr) {
+        if (isLookaheadOnly && mapPgError(fetchErr).status === 'response_too_large') {
+          truncated = true;
+          break;
+        }
+        throw fetchErr;
+      }
+
       if (columns === null) {
         columns = fetched.fields.map((field: pg.FieldDef) => ({
           name: field.name,
@@ -175,14 +201,13 @@ export async function executeReadOnlyQuery(
       }
 
       if (fetched.rows.length === 0) break;
+      if (isLookaheadOnly) {
+        truncated = true;
+        break;
+      }
 
       let hitCap = false;
       for (const rawRow of fetched.rows) {
-        if (rows.length >= maxRows) {
-          truncated = true;
-          hitCap = true;
-          break;
-        }
         const serializedRow = (rawRow as unknown[]).map(serializeCell);
         const rowBytes = ENCODER.encode(JSON.stringify(serializedRow)).byteLength + 1;
         if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {

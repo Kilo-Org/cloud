@@ -283,11 +283,11 @@ export async function fetchWebEligibility(
 
 /**
  * Positive authority check on every query:
- * 1. Refreshes the signed UTS revocation feed via `checkBrowserSession` with a non-colliding
- *    synthetic sid (`irp:<tokenId>`) and `issuedAt = floor(createdAtMs / 1000)`. This enforces
- *    both `blockedAccounts` (within the feed keep window) AND subject-wide `revokedBefore` cutoffs
- *    written by UTS `account_recovery` / `account_reset`, without tying a 7d/30d token to an
- *    ephemeral browser session.
+ * 1. Refreshes the signed UTS revocation feed via `checkBrowserSession` with `sid = input.tokenId`
+ *    (a lowercase UUID matching `BrowserSessionRecordSchema`, disjoint from browser session IDs)
+ *    and `issuedAt = floor(createdAtMs / 1000)`. This enforces both `blockedAccounts` (within the
+ *    feed keep window) AND subject-wide `revokedBefore` cutoffs written by UTS `account_recovery`
+ *    / `account_reset`, without tying a 7d/30d token to an ephemeral browser session.
  * 2. Calls Web's reverse STS-authenticated eligibility endpoint (authoritative for blocks past the
  *    feed keep window, admin demotion, permission removal, and `permissionGeneration` equality).
  */
@@ -299,7 +299,7 @@ export async function verifyQueryAuthority(
   const feed = await deps.verifier.checkBrowserSession(
     {
       sub: input.subject,
-      sid: `irp:${input.tokenId}`,
+      sid: input.tokenId,
       issuedAt: Math.floor(input.createdAtMs / 1000),
     },
     { waitUntil, feed: 'refresh' }

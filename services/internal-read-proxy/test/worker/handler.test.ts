@@ -1,9 +1,9 @@
 import { INTERNAL_READ_PROXY_PATHS, UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/sts-contracts';
+import { createVerifier } from '@kilocode/verify';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
 import { handleRequest } from '../../src/index';
-
 function fakeAuthDeps(overrides: Partial<AuthDeps> = {}): AuthDeps {
   return {
     verifier: {
@@ -259,5 +259,235 @@ describe('internal-read-proxy HTTP handler', () => {
     await waitOnExecutionContext(ctx);
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ status: 'step_up_required' });
+  });
+
+  it('passes real @kilocode/verify checkBrowserSession and durably persists feed subject_revoked past feed expiry', async () => {
+    const b64url = (bytes: Uint8Array): string =>
+      btoa(String.fromCharCode(...bytes))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/g, '');
+
+    const keyPair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const jwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey;
+    const feedKid = 'uts-feed-test-key';
+    const tokenKid = `uts-token-00-${'A'.repeat(43)}`;
+    const jwksBody = {
+      keys: [
+        { kty: 'OKP', crv: 'Ed25519', x: jwk.x, kid: feedKid, alg: 'EdDSA', use: 'sig' },
+        { kty: 'OKP', crv: 'Ed25519', x: jwk.x, kid: tokenKid, alg: 'EdDSA', use: 'sig' },
+      ],
+    };
+    let revokedBefore: Record<string, number> = {};
+    let feedIat = Math.floor(Date.now() / 1000) - 3;
+    const signFeed = async () => {
+      const listBytes = new TextEncoder().encode(
+        JSON.stringify({
+          revoked_before: revokedBefore,
+          revoked_sids: [],
+          revoked_kids: [],
+          revoked_pat_ids: [],
+          blocked_accounts: [],
+        })
+      );
+      const hashBuf = await crypto.subtle.digest('SHA-256', listBytes);
+      const listHash = b64url(new Uint8Array(hashBuf));
+      const headerB64 = b64url(
+        new TextEncoder().encode(
+          JSON.stringify({ alg: 'EdDSA', kid: feedKid, typ: 'kilo-feed-head+jwt' })
+        )
+      );
+      const payloadB64 = b64url(
+        new TextEncoder().encode(JSON.stringify({ iat: feedIat, list_hash: listHash }))
+      );
+      const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+      const sig = new Uint8Array(
+        await crypto.subtle.sign({ name: 'Ed25519' }, keyPair.privateKey, signingInput)
+      );
+      return { head: `${headerB64}.${payloadB64}.${b64url(sig)}`, listBytes };
+    };
+
+    const realVerifier = createVerifier({
+      uts: {
+        issuer: 'http://localhost:8826',
+        jwks: async () => ({ body: jwksBody, age: 0, oldestAge: 0 }),
+        revocation: {
+          head: async () => (await signFeed()).head,
+          list: async () => new Uint8Array((await signFeed()).listBytes),
+        },
+        scopeRegistry: () => null,
+      },
+      audience: 'internal-read-proxy',
+      environment: 'development',
+    });
+
+    const baseAuth = fakeAuthDeps();
+    vi.mocked(baseAuth.verifier.verify).mockImplementation(async (_input, route) => {
+      const now = Math.floor(Date.now() / 1000);
+      if (route.issuer === 'sts') {
+        return {
+          ok: true as const,
+          issuerKind: 'sts' as const,
+          credential: 'access_token' as const,
+          caller: { kind: 'service' as const, workload: 'web' },
+          claims: {
+            iss: 'http://localhost:8825',
+            aud: 'internal-read-proxy',
+            sub: 'service:web',
+            client_id: 'web',
+            jti: 'jti-sts-real',
+            iat: now,
+            exp: now + 300,
+            env: 'development' as const,
+            scope: route.scope,
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        issuerKind: 'uts' as const,
+        credential: 'access_token' as const,
+        caller: {
+          kind: 'user' as const,
+          subject: 'admin-real',
+          clientId: 'kilo-web',
+          org: null,
+          sessionId: 'sid-real',
+          actor: null,
+        },
+        claims: {
+          iss: 'http://localhost:8826',
+          sub: 'admin-real',
+          aud: 'internal-read-proxy',
+          scope: 'internal-read-proxy:staff.manage',
+          client_id: 'kilo-web',
+          sid: 'sid-real',
+          jti: 'jti-real',
+          iat: now,
+          exp: now + 300,
+          env: 'development' as const,
+          auth_time: now - 30,
+          amr: ['passkey'],
+        },
+      };
+    });
+    const realSessionAuthDeps: AuthDeps = {
+      verifier: {
+        ...baseAuth.verifier,
+        checkBrowserSession: (
+          record: Parameters<AuthDeps['verifier']['checkBrowserSession']>[0],
+          ctx: Parameters<AuthDeps['verifier']['checkBrowserSession']>[1]
+        ) => realVerifier.checkBrowserSession(record, ctx),
+      } as unknown as AuthDeps['verifier'],
+      checkWebEligibility: vi.fn(async () => ({
+        ok: true as const,
+        response: { status: 'eligible' as const, permissionGeneration: 1 },
+      })),
+    };
+
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const executeQuery = vi.fn(async () => ({
+      result: {
+        status: 'ok' as const,
+        columns: [{ name: 'n', dataTypeId: 23 }],
+        rows: [[1]],
+        rowCount: 1,
+        truncated: false,
+        durationMs: 2,
+      },
+      bytesOut: 64,
+    }));
+
+    // Mint token
+    const mintCtx = createExecutionContext();
+    const mintRes = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer fake-sts',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer fake-uts',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          service: 'db',
+          name: 'Real verifier token',
+          ttlDays: 7,
+          permissionGeneration: 1,
+        }),
+      }),
+      testEnv,
+      mintCtx,
+      { authDeps: () => realSessionAuthDeps }
+    );
+    await waitOnExecutionContext(mintCtx);
+    expect(mintRes.status).toBe(201);
+    const minted = (await mintRes.json()) as { status: 'minted'; token: string };
+
+    // 1. Active token passes REAL checkBrowserSession (lowercase UUID sid accepted, zero invalid_session_record).
+    const q1Ctx = createExecutionContext();
+    const q1Res = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      q1Ctx,
+      { authDeps: () => realSessionAuthDeps, executeQuery }
+    );
+    await waitOnExecutionContext(q1Ctx);
+    expect(q1Res.status).toBe(200);
+
+    // 2. UTS feed adds `revoked_before` cutoff -> REAL checkBrowserSession denies with 403 subject_revoked
+    //    AND handler durably persists revocation in TokenLedgerDO.
+    feedIat += 1;
+    revokedBefore = { 'admin-real': Math.floor(Date.now() / 1000) + 60 };
+    const q2Ctx = createExecutionContext();
+    const q2Res = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      q2Ctx,
+      { authDeps: () => realSessionAuthDeps, executeQuery }
+    );
+    await waitOnExecutionContext(q2Ctx);
+    expect(q2Res.status).toBe(403);
+
+    // 3. Feed entry expires after 70 min (revokedBefore cleared) -> token stays permanently denied (401)!
+    feedIat += 1;
+    revokedBefore = {};
+    const q3Ctx = createExecutionContext();
+    const q3Res = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${minted.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      q3Ctx,
+      { authDeps: () => realSessionAuthDeps, executeQuery }
+    );
+    await waitOnExecutionContext(q3Ctx);
+    expect(q3Res.status).toBe(401);
   });
 });

@@ -1,4 +1,5 @@
 import {
+  AuditEventSchema,
   assertRelayable,
   encodeAuditBatch,
   relayAudit,
@@ -46,6 +47,20 @@ export class AuditOutbox {
   async append(stream: string, event: AuditEvent): Promise<void> {
     const commit = await this.prepareAppend(stream, [event]);
     commit();
+  }
+
+  /**
+   * Synchronously validates and inserts a small (<50 KB) audit event inside an active
+   * `transactionSync` so state mutations and their audit records commit atomically.
+   */
+  appendSync(event: AuditEvent): void {
+    if (!AuditEventSchema.safeParse(event).success) {
+      throw new Error('audit event failed schema validation');
+    }
+    if (new TextEncoder().encode(JSON.stringify(event)).byteLength >= 50_000) {
+      throw new Error('audit event exceeds synchronous append size bound');
+    }
+    this.#db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
   }
 
   async relay(stream: string): Promise<number> {

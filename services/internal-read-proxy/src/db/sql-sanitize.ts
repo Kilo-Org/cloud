@@ -26,7 +26,7 @@ const FORBIDDEN_RELATIONS = new Set(['pg_stat_activity']);
 
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
-  /kilo_irp_[A-Za-z0-9_-]+|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
+  /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
 
 type SqlToken =
   | { kind: 'word'; text: string; lower: string; start: number; end: number }
@@ -102,10 +102,10 @@ function lexPostgresSql(
       continue;
     }
 
-    // Line comment `-- ...`
+    // Line comment `-- ...` (PostgreSQL terminates line comments on either LF or CR)
     if (ch === '-' && next === '-') {
       i += 2;
-      while (i < sql.length && sql[i] !== '\n') i += 1;
+      while (i < sql.length && sql[i] !== '\n' && sql[i] !== '\r') i += 1;
       continue;
     }
 
@@ -128,46 +128,84 @@ function lexPostgresSql(
       continue;
     }
 
-    // Escape string literal `E'...'` / `e'...'` (backslash escapes honored)
-    if ((ch === 'E' || ch === 'e') && next === "'" && (i === 0 || !isIdentCont(sql[i - 1]))) {
-      const start = i;
-      i += 2;
-      let closed = false;
-      while (i < sql.length) {
-        if (sql[i] === '\\' && i + 1 < sql.length) {
-          i += 2;
-        } else if (sql[i] === "'" && sql[i + 1] === "'") {
-          i += 2;
-        } else if (sql[i] === "'") {
-          i += 1;
-          closed = true;
-          break;
-        } else {
-          i += 1;
-        }
-      }
-      if (!closed) return { ok: false, message: 'Unterminated string literal or comment in SQL' };
-      tokens.push({ kind: 'string_literal', start, end: i });
-      continue;
+    // Reject PostgreSQL Unicode escape strings/identifiers (`U&"..."` / `U&'...'`) so forbidden
+    // function/view names cannot be smuggled past the lexical check.
+    if (
+      (ch === 'U' || ch === 'u') &&
+      next === '&' &&
+      (sql[i + 2] === '"' || sql[i + 2] === "'") &&
+      (i === 0 || !isIdentCont(sql[i - 1]))
+    ) {
+      return { ok: false, message: 'Unicode escape strings/identifiers (U&...) are not allowed' };
     }
 
-    // Standard single-quoted string literal `'...'` (standard_conforming_strings = on: ONLY `''` escapes)
-    if (ch === "'") {
+    // Escape string literal `E'...'` / `e'...'` or standard `'...'` literal.
+    // PostgreSQL carries escape mode across newline-separated literal continuations (`E'a'\n'b\'c'`).
+    const isEscapeStart =
+      (ch === 'E' || ch === 'e') && next === "'" && (i === 0 || !isIdentCont(sql[i - 1]));
+    if (isEscapeStart || ch === "'") {
       const start = i;
-      i += 1;
-      let closed = false;
-      while (i < sql.length) {
-        if (sql[i] === "'" && sql[i + 1] === "'") {
-          i += 2;
-        } else if (sql[i] === "'") {
-          i += 1;
-          closed = true;
-          break;
-        } else {
-          i += 1;
+      const escapeMode = isEscapeStart;
+      i += isEscapeStart ? 2 : 1;
+      while (true) {
+        let closed = false;
+        while (i < sql.length) {
+          if (escapeMode && sql[i] === '\\' && i + 1 < sql.length) {
+            i += 2;
+          } else if (sql[i] === "'" && sql[i + 1] === "'") {
+            i += 2;
+          } else if (sql[i] === "'") {
+            i += 1;
+            closed = true;
+            break;
+          } else {
+            i += 1;
+          }
         }
+        if (!closed) {
+          return { ok: false, message: 'Unterminated string literal or comment in SQL' };
+        }
+        let j = i;
+        let sawNewline = false;
+        while (j < sql.length) {
+          const c = sql[j];
+          const n = j + 1 < sql.length ? sql[j + 1] : '';
+          if (c === '\n' || c === '\r') {
+            sawNewline = true;
+            j += 1;
+          } else if (c === ' ' || c === '\t' || c === '\f') {
+            j += 1;
+          } else if (c === '-' && n === '-') {
+            j += 2;
+            while (j < sql.length && sql[j] !== '\n' && sql[j] !== '\r') j += 1;
+          } else if (c === '/' && n === '*') {
+            let depth = 1;
+            j += 2;
+            while (j < sql.length && depth > 0) {
+              if (sql[j] === '/' && sql[j + 1] === '*') {
+                depth += 1;
+                j += 2;
+              } else if (sql[j] === '*' && sql[j + 1] === '/') {
+                depth -= 1;
+                j += 2;
+              } else {
+                if (sql[j] === '\n' || sql[j] === '\r') sawNewline = true;
+                j += 1;
+              }
+            }
+            if (depth > 0) {
+              return { ok: false, message: 'Unterminated string literal or comment in SQL' };
+            }
+          } else {
+            break;
+          }
+        }
+        if (sawNewline && sql[j] === "'") {
+          i = j + 1;
+          continue;
+        }
+        break;
       }
-      if (!closed) return { ok: false, message: 'Unterminated string literal or comment in SQL' };
       tokens.push({ kind: 'string_literal', start, end: i });
       continue;
     }
@@ -320,6 +358,22 @@ export function normalizeSingleStatementSql(
     return { ok: false, message: 'SQL statement must not be empty' };
   }
 
+  // Enforce balanced parentheses so the query can never break out of `FROM (\n<sql>\n) AS <alias>`.
+  let parenDepth = 0;
+  for (const tok of effectiveTokens) {
+    if (tok.kind === 'punct' && tok.text === '(') {
+      parenDepth += 1;
+    } else if (tok.kind === 'punct' && tok.text === ')') {
+      parenDepth -= 1;
+      if (parenDepth < 0) {
+        return { ok: false, message: 'Unbalanced parentheses in SQL statement' };
+      }
+    }
+  }
+  if (parenDepth !== 0) {
+    return { ok: false, message: 'Unbalanced parentheses in SQL statement' };
+  }
+
   // Reject dangerous backend-signaling, advisory-lock, sleep, config-mutation, or row-locking SQL.
   for (let idx = 0; idx < effectiveTokens.length; idx += 1) {
     const name = identLower(effectiveTokens[idx]);
@@ -341,7 +395,6 @@ export function normalizeSingleStatementSql(
       }
     }
   }
-
   if (trailingSemicolonStart !== -1) {
     const withoutTrailing = trimmed.slice(0, trailingSemicolonStart).trim();
     if (withoutTrailing.length === 0) {
@@ -353,16 +406,58 @@ export function normalizeSingleStatementSql(
   return { ok: true, sql: trimmed };
 }
 
+const RAW_CREDENTIAL_PATTERN = /kilo_irp_[A-Za-z0-9_-]+|postgres(?:ql)?:\/\/[^\s,;)'"]+/gi;
+const MAX_AUDIT_RELATIONS = 12;
+
+function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; overflow: number } {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  let overflow = 0;
+  for (let idx = 0; idx < tokens.length; idx += 1) {
+    const kw = identLower(tokens[idx]);
+    if (kw !== 'from' && kw !== 'join') continue;
+    const next = tokens[idx + 1];
+    if (!next) continue;
+    if (next.kind === 'punct' && next.text === '(') continue;
+    let name = identLower(next);
+    if (name === null) continue;
+    if (next.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(next.inner)) {
+      name = '"?"';
+    }
+    const dot = tokens[idx + 2];
+    const qual = tokens[idx + 3];
+    if (dot?.kind === 'punct' && dot.text === '.' && qual) {
+      const qName = identLower(qual);
+      if (qName !== null) {
+        const safeQual =
+          qual.kind === 'quoted_ident' && !SAFE_QUOTED_IDENT.test(qual.inner) ? '"?"' : qName;
+        name = `${name}.${safeQual}`;
+      }
+    }
+    if (seen.has(name)) continue;
+    seen.add(name);
+    if (names.length < MAX_AUDIT_RELATIONS) {
+      names.push(name);
+    } else {
+      overflow += 1;
+    }
+  }
+  return { names, overflow };
+}
+
 /**
  * Produces a deterministic, literal-redacted SQL preview capped at 512 characters for audit logs.
- * Uses the exact same Postgres-faithful lexer as `normalizeSingleStatementSql`:
+ * - Scrubs raw bearer tokens (`kilo_irp_*`) and Postgres DSNs BEFORE lexing so hyphens/punctuation
+ *   never split a secret across tokens or leak fragments from malformed SQL.
  * - Strips comments and replaces all string/dollar-quoted/numeric literals with `?`.
  * - Replaces non-simple double-quoted strings (e.g. `"alice@example.com"`) with `"?"`.
- * - Scrubs any full `kilo_irp_*` token or `postgres(ql)://...` DSN substring.
- * - Preserves trailing FROM/JOIN table context when long SELECT projections exceed 512 chars.
+ * - Captures referenced FROM/JOIN relations separately when truncated so padding on both sides
+ *   can never omit queried tables from the immutable audit record.
  */
 export function redactSqlPreview(sql: string): string {
-  const lexed = lexPostgresSql(sql);
+  // Scrub full bearer tokens and DSNs on raw SQL before tokenization so hyphens/slashes cannot split them.
+  const preScrubbed = sql.replace(RAW_CREDENTIAL_PATTERN, "'[redacted]'");
+  const lexed = lexPostgresSql(preScrubbed);
   if (!lexed.ok) {
     return '[unparseable sql]';
   }
@@ -398,8 +493,14 @@ export function redactSqlPreview(sql: string): string {
 
   if (collapsed.length <= INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS) return collapsed;
 
-  // Keep head + tail (so long literal-padded SELECT lists never hide the trailing FROM/JOIN clause).
-  const keepHead = Math.floor((INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS - 7) / 2);
-  const keepTail = INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS - 7 - keepHead;
-  return `${collapsed.slice(0, keepHead)} ... ${collapsed.slice(-keepTail)}`;
+  const rels = extractReferencedRelations(lexed.tokens);
+  const relSuffix =
+    rels.names.length > 0
+      ? ` [tables: ${rels.names.join(', ')}${rels.overflow > 0 ? ` +${rels.overflow}` : ''}]`
+      : '';
+  const boundedRelSuffix = relSuffix.slice(0, 160);
+  const bodyBudget = INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS - boundedRelSuffix.length;
+  const keepHead = Math.floor((bodyBudget - 5) / 2);
+  const keepTail = bodyBudget - 5 - keepHead;
+  return `${collapsed.slice(0, keepHead)} ... ${collapsed.slice(-keepTail)}${boundedRelSuffix}`;
 }

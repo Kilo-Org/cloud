@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { readProfileUsage, type ProfileUsageDimension } from '@/lib/profile-usage';
+import { readProfileUsage } from '@/lib/profile-usage';
 import { getUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { timedUsageQuery } from '@/lib/usage-query';
 import type {
@@ -18,18 +18,15 @@ import { parseTimeWindow, timeWindowSince } from '../timeWindow';
 const MAX_GROUPS = 500;
 
 const TIME_DIMENSIONS: readonly GroupByDimension[] = ['day', 'week', 'month'];
-const OTHER_DIMENSIONS = {
-  model: 'servedModel',
-  feature: 'feature',
-} as const satisfies Partial<Record<GroupByDimension, ProfileUsageDimension>>;
-type OtherDimension = keyof typeof OTHER_DIMENSIONS;
+const OTHER_DIMENSIONS = ['model', 'feature'] as const satisfies readonly GroupByDimension[];
+type OtherDimension = (typeof OTHER_DIMENSIONS)[number];
 
 function isTimeDimension(dimension: string | undefined): dimension is TimeDimension {
   return TIME_DIMENSIONS.includes(dimension as GroupByDimension);
 }
 
 function isOtherDimension(dimension: string): dimension is OtherDimension {
-  return Object.hasOwn(OTHER_DIMENSIONS, dimension);
+  return (OTHER_DIMENSIONS as readonly string[]).includes(dimension);
 }
 
 function capGroups(groups: GroupedData[]): GroupedDataResponse {
@@ -97,7 +94,10 @@ async function readGroups({
         userId,
         scope: { kind: 'all' },
         since,
-        dimensions: otherDimensions.map(dimension => OTHER_DIMENSIONS[dimension]),
+        groupBy: {
+          model: otherDimensions.includes('model') ? 'served' : undefined,
+          feature: otherDimensions.includes('feature'),
+        },
         coverage,
       })
   );

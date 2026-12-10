@@ -63,7 +63,7 @@ export async function GET(request: NextRequest) {
         userId: user.id,
         scope,
         since,
-        dimensions: groupByModel ? ['requestedModel'] : [],
+        groupBy: groupByModel ? { model: 'requested' } : {},
         coverage,
       })
   );

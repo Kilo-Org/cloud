@@ -18,10 +18,11 @@ export type ProfileUsageScope =
   | { kind: 'organization'; organizationId: string };
 
 /**
- * What a read groups each day by, besides the day: the model requested (falling back to the
- * one served), the model served, or the feature.
+ * What a read groups each day by, besides the day. `model` is the model requested (falling back
+ * to the one served) or the model served; `feature` groups by feature. Rows carry each as a
+ * column of the same name.
  */
-export type ProfileUsageDimension = 'requestedModel' | 'servedModel' | 'feature';
+export type ProfileUsageGrouping = { model?: 'requested' | 'served'; feature?: boolean };
 
 export type ProfileUsageRow = {
   date: string;
@@ -51,8 +52,8 @@ function rollupWindow(since: string | null, coverage: UsageCoverage | null): Hou
 }
 
 /**
- * A user's usage per day, and per dimension in `dimensions`, since `since` (all of it when
- * null), newest day first.
+ * A user's usage per day, and per model and feature as `groupBy` asks, since `since` (all of it
+ * when null), newest day first.
  *
  * It sums only the usage rollups: whole UTC days from `usage_daily` where it is current and the
  * other built hours from `usage_hourly`. It never reads raw `microdollar_usage`, so its readers
@@ -75,13 +76,13 @@ export async function readProfileUsage(
     userId,
     scope,
     since,
-    dimensions,
+    groupBy,
     coverage,
   }: {
     userId: string;
     scope: ProfileUsageScope;
     since: string | null;
-    dimensions: readonly ProfileUsageDimension[];
+    groupBy: ProfileUsageGrouping;
     coverage: UsageCoverage | null;
   }
 ): Promise<ProfileUsageRow[]> {
@@ -101,30 +102,26 @@ export async function readProfileUsage(
   const { from } = usageSourceSql({ rollup: segments, live: null }, () => conditions);
 
   // Each dimension as the id column it groups by, then how its label is selected and joined.
-  const groups: { id: SQL; label: SQL; join: SQL }[] = dimensions.map((dimension, i) => {
-    const id = sql.raw(`dimension_${i}`);
-    const alias = sql.raw(`d${i}`);
-    switch (dimension) {
-      case 'requestedModel':
-      case 'servedModel':
-        return {
-          id: sql`${dimension === 'servedModel' ? sql`u.model_id` : sql`COALESCE(u.requested_model_id, u.model_id)`} AS ${id}`,
-          label: sql`${alias}.usage_model AS model`,
-          join: sql`LEFT JOIN usage_model ${alias} ON ${alias}.usage_model_id = agg.${id}`,
-        };
-      case 'feature':
-        return {
-          id: sql`u.feature_id AS ${id}`,
-          label: sql`${alias}.feature AS feature`,
-          join: sql`LEFT JOIN feature ${alias} ON ${alias}.feature_id = agg.${id}`,
-        };
-    }
-  });
+  const groups: { id: SQL; label: SQL; join: SQL }[] = [];
+  if (groupBy.model) {
+    groups.push({
+      id: sql`${groupBy.model === 'served' ? sql`u.model_id` : sql`COALESCE(u.requested_model_id, u.model_id)`} AS model_id`,
+      label: sql`m.usage_model AS model`,
+      join: sql`LEFT JOIN usage_model m ON m.usage_model_id = agg.model_id`,
+    });
+  }
+  if (groupBy.feature) {
+    groups.push({
+      id: sql`u.feature_id AS feature_id`,
+      label: sql`f.feature AS feature`,
+      join: sql`LEFT JOIN feature f ON f.feature_id = agg.feature_id`,
+    });
+  }
   const groupColumns = sql.raw(
-    Array.from({ length: dimensions.length + 1 }, (_, i) => String(i + 1)).join(', ')
+    Array.from({ length: groups.length + 1 }, (_, i) => String(i + 1)).join(', ')
   );
   const labelOrder = sql.raw(
-    Array.from({ length: dimensions.length }, (_, i) => `, ${i + 2}`).join('')
+    Array.from({ length: groups.length }, (_, i) => `, ${i + 2}`).join('')
   );
 
   const result = await tx.execute<ProfileUsageRow>(sql`

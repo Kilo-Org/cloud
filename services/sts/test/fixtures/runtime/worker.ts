@@ -1,14 +1,16 @@
 import {
+  AuditEventSchema,
   JWKS_PATH,
   type BundleRequest,
   type BundleResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
-import { decodeProtectedHeader } from 'jose';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { serveBundle, SecretsBroker } from '../../../src/broker';
+import { TOKEN_SIGNER_SHARDS } from '../../../src/constants';
 import { RefresherDO as StsRefresherDO } from '../../../src/dos/RefresherDO';
 import { SignerDO as StsSignerDO, type ManagerJwks } from '../../../src/dos/SignerDO';
-import { getBundleStub } from '../../../src/dos/stubs';
+import { getBundleStub, getTokenSignerId } from '../../../src/dos/stubs';
 import {
   TokenKeySetDO as StsTokenKeySetDO,
   type TokenKeySetRead,
@@ -48,6 +50,14 @@ export class TokenSignerDO extends StsTokenSignerDO {
     keySetCalls.shardGetJwks += 1;
     return await super.getJwks();
   }
+
+  issuedAudit() {
+    return this.ctx.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+      .toArray()
+      .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+      .filter(event => event.type === 'ai.kilo.sts.token.issued');
+  }
 }
 
 /**
@@ -57,10 +67,11 @@ export class TokenSignerDO extends StsTokenSignerDO {
  * own HTTP routes in this isolate. The Durable Object classes run in this isolate too, so the
  * counters below see their calls.
  */
-type ProbeEnv = Env & {
+type ProbeEnv = Omit<Env, 'STS_TOKEN_SIGNER_DO'> & {
   BROKER: Service<ProbeBroker>;
   MINTER: Service<ProbeMinter>;
   SELF: Fetcher;
+  STS_TOKEN_SIGNER_DO: DurableObjectNamespace<TokenSignerDO>;
 };
 
 /** The shipped scope registry is empty, so the minter checks against this one. */
@@ -488,6 +499,107 @@ environmentGrants:
   }
 }
 
+/** Local key material and no egress; the route, shipped policy, signer and audit are real. */
+async function probeGcpMint(env: ProbeEnv, ctx: ExecutionContext): Promise<Response> {
+  const config = readConfig(env);
+  const provider = await createProvider('https://accounts.google.com', config.issuer);
+  const otherKey = await createProvider(provider.issuer, config.issuer);
+  const subject = '110554538817887462695';
+  const claims = {
+    sub: subject,
+    azp: subject,
+    email: 'kwf-bot-token-refresh@kilocode.iam.gserviceaccount.com',
+    email_verified: true,
+  };
+  const requested = { audience: 'uts', scope: 'uts:bot-token.mint' };
+  const originalFetch = globalThis.fetch;
+  const urls: string[] = [];
+  let outage = true;
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    urls.push(url);
+    if (url !== 'https://www.googleapis.com/oauth2/v3/certs' || init?.redirect !== 'manual') {
+      return new Response(null, { status: 404 });
+    }
+    return outage ? new Response(null, { status: 503 }) : Response.json(provider.jwks);
+  };
+  const mint = async (source: typeof provider, ttl: number, expireDuringRead = false) => {
+    const attestationExp = Math.floor(Date.now() / 1000) + ttl;
+    const token = await signToken(source, claims, { expiresAt: attestationExp });
+    const originalNow = Date.now;
+    const json = JSON.stringify({ tokens: [requested] });
+    let bodyRead = false;
+    const body = expireDuringRead
+      ? new ReadableStream(
+          {
+            pull(controller) {
+              // Advance at the first read, after the route has verified the attestation.
+              bodyRead = true;
+              Date.now = () => attestationExp * 1000;
+              controller.enqueue(new TextEncoder().encode(json));
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      : json;
+    const response = await handleRequest(
+      new Request(`${config.issuer}/v1/token`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+        body,
+      }),
+      env,
+      ctx
+    ).finally(() => {
+      Date.now = originalNow;
+    });
+    const result: MintResult = await response.json();
+    const entries =
+      result.status === 'ok'
+        ? result.tokens.map(entry => {
+            if (entry.status !== 'issued') return entry;
+            const { token, ...metadata } = entry;
+            return { ...metadata, claims: decodeJwt(token) };
+          })
+        : [];
+    return {
+      attestationExp,
+      bodyRead,
+      status: response.status,
+      retryAfter: response.headers.get('retry-after'),
+      result: result.status,
+      entries,
+    };
+  };
+  try {
+    const unavailable = await mint(provider, 120);
+    outage = false;
+    const issued = await mint(provider, 120);
+    const expiring = await mint(provider, 59);
+    const badSignature = await mint(otherKey, 120);
+    const expiredDuringRead = await mint(provider, 120, true);
+    const audit = (
+      await Promise.all(
+        Array.from({ length: TOKEN_SIGNER_SHARDS }, (_, shard) =>
+          env.STS_TOKEN_SIGNER_DO.get(getTokenSignerId(env, config, shard)).issuedAudit()
+        )
+      )
+    ).flat();
+    return Response.json({
+      unavailable,
+      issued,
+      expiring,
+      badSignature,
+      expiredDuringRead,
+      urls,
+      audit,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
 /** Calls the broker's former `mintAuthority()` method through the binding, as any caller could. */
 async function authorityOverRpc(env: ProbeEnv): Promise<Response> {
   const binding = env.MINTER as unknown as { mintAuthority(): Promise<unknown> };
@@ -501,6 +613,9 @@ async function authorityOverRpc(env: ProbeEnv): Promise<Response> {
     });
   }
 }
+
+// Both mint probes override isolate globals and restore them before another probe can start.
+let mintProbeRunning = false;
 
 export default {
   async fetch(request: Request, env: ProbeEnv, ctx: ExecutionContext): Promise<Response> {
@@ -533,7 +648,16 @@ export default {
       case '/cold-tokens':
         return await coldTokens(env);
       case '/vercel-mint':
-        return await probeVercelMint(env, url.searchParams.get('fault'));
+      case '/gcp-mint':
+        if (mintProbeRunning) return new Response('mint probe already running', { status: 409 });
+        mintProbeRunning = true;
+        try {
+          return url.pathname === '/gcp-mint'
+            ? await probeGcpMint(env, ctx)
+            : await probeVercelMint(env, url.searchParams.get('fault'));
+        } finally {
+          mintProbeRunning = false;
+        }
       case '/mint-authority':
         return await authorityOverRpc(env);
       default:

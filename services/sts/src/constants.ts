@@ -56,6 +56,11 @@ export const BUNDLE_OBJECT_DEADLINE_MS = 20_000;
 /** Bound on one provider discovery or key-set fetch while verifying a workload token. */
 export const PROVIDER_FETCH_TIMEOUT_MS = 5_000;
 
+/** Google service-account ID tokens use one fixed issuer and key set. */
+export const GCP_OIDC_ISSUER = 'https://accounts.google.com';
+export const GCP_OIDC_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+export const GCP_OIDC_MAX_LIFETIME_SECONDS = 3600;
+
 /** A policy change after a deploy refreshes this soon, so new grants arrive without waiting. */
 export const POLICY_CHANGE_REFRESH_DELAY_MS = 5_000;
 

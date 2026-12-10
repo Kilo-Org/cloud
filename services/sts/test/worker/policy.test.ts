@@ -2376,6 +2376,7 @@ describe('Bouncer Watch credentials', () => {
         'ci-kilocode-landing-review-bot',
         'ci-kilocode-publish-version',
         'ci-kilocode-v2-port-tracker',
+        'kwf-bot-token-refresh',
       ],
       'web:bot-token.watch.mint': ['bouncer-watch'],
     };

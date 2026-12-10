@@ -502,6 +502,9 @@ Identity kinds:
 - `vercel-oidc`: `teamSlug`, `teamId`, `projectId`, `projectName`, and `environments`
   (`production`, `preview`, or `{ customEnvironmentId: env_... }`). See
   [Vercel callers](#vercel-callers).
+- `gcp-oidc`: `serviceAccountEmail` and `subject`, the quoted decimal IAM `uniqueId`. The Google
+  service-account token's verified email must match the lowercase email pin, and both `sub` and
+  `azp` must match the subject pin. The token must name this STS issuer as its sole audience.
 
 Token grants: `audiences` lists the services a workload may mint for and `scopes` the scopes it may
 hold; both default to empty, so a policy without them mints nothing. Every scope must be in

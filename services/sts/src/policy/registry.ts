@@ -64,6 +64,7 @@ export const POLICY_FILES = [
   'kilo-mcp.yaml',
   'kilo-ops.yaml',
   'kilocode-landing.yaml',
+  'kwf-bot-token-refresh.yaml',
   'community-contributions-dashboard.yaml',
   'kiloclaw-billing.yaml',
   'kiloclaw-inbound-email.yaml',

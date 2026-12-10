@@ -69,6 +69,7 @@ import kiloOpsPolicy from '../../policy/kilo-ops.yaml';
 import kiloclawBillingPolicy from '../../policy/kiloclaw-billing.yaml';
 import kiloclawInboundEmailPolicy from '../../policy/kiloclaw-inbound-email.yaml';
 import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
+import kwfBotTokenRefreshPolicy from '../../policy/kwf-bot-token-refresh.yaml';
 import latencyIngestPolicy from '../../policy/latency-ingest.yaml';
 import communityContributionsDashboardPolicy from '../../policy/community-contributions-dashboard.yaml';
 import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
@@ -156,6 +157,7 @@ const sources: Record<PolicyFile, string> = {
   'kiloclaw-billing.yaml': kiloclawBillingPolicy,
   'kiloclaw-inbound-email.yaml': kiloclawInboundEmailPolicy,
   'kilocode-landing.yaml': kilocodeLandingPolicy,
+  'kwf-bot-token-refresh.yaml': kwfBotTokenRefreshPolicy,
   'latency-ingest.yaml': latencyIngestPolicy,
   'ci-db-migrate-app.yaml': ciDbMigrateAppPolicy,
   'ci-prod-operator-read.yaml': ciProdOperatorReadPolicy,

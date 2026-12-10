@@ -6,6 +6,7 @@ const mockGetCustomerInfo = jest.fn();
 const mockSupportCard = jest.fn(() => null);
 const mockCustomRoutersCard = jest.fn(() => null);
 const mockAccountCredentialsCard = jest.fn(() => null);
+const mockSignedInDevicesCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
 const mockSandboxV1Enabled = jest.fn();
 
@@ -54,6 +55,9 @@ jest.mock('@/components/support/SupportCard', () => ({
 }));
 jest.mock('@/components/auth/AccountCredentialsCard', () => ({
   AccountCredentialsCard: mockAccountCredentialsCard,
+}));
+jest.mock('@/components/auth/SignedInDevicesCard', () => ({
+  SignedInDevicesCard: mockSignedInDevicesCard,
 }));
 jest.mock('@/components/profile/ProfileOrganizationsSection', () => ({
   ProfileOrganizationsSection: () => null,

@@ -5,6 +5,7 @@ import {
   CreatedBotKeySchema,
   CreatedPatSchema,
   CreatePatRequestSchema,
+  DeviceListSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
   PatListSchema,
@@ -28,6 +29,7 @@ import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-share
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import {
+  type BrowserSessionSetup,
   browserSessionResponse,
   browserSessionSetup,
   decodeBrowserSessionCookie,
@@ -196,6 +198,95 @@ async function accountAnswer(
   return unavailable();
 }
 
+type VerifiedCardSession = {
+  setup: BrowserSessionSetup;
+  handle: string;
+  userId: string;
+  webSessionId: string;
+  cookieHeader: string | null;
+  selectedCredential: string;
+  selectedGeneration: string;
+};
+
+async function verifiedCardSession(
+  request: Request,
+  mode: 'read' | 'write'
+): Promise<{ ok: true; session: VerifiedCardSession } | { ok: false; response: Response }> {
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (setup === null) return { ok: false, response: unavailable() };
+  const sameOrigin =
+    mode === 'read'
+      ? isAppOriginRequest(setup, request, new URL(request.url))
+      : isAppOriginSubmission(setup, request);
+  if (!sameOrigin) return { ok: false, response: credentialError(403, 'invalid_origin') };
+  const reference = request.headers.get(CREDENTIAL_SESSION_HEADER);
+  if (reference === null) return { ok: false, response: staleSession() };
+  const cookieHeader = request.headers.get('cookie');
+  const selected = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
+  if (selected.kind === 'unavailable') return { ok: false, response: unavailable() };
+  if (
+    selected.kind !== 'current' ||
+    selected.authority.family !== 'uts' ||
+    browserReservationIsLive(selected.authority) ||
+    reference !== credentialSessionRef(selected.authority.generation)
+  ) {
+    return { ok: false, response: staleSession() };
+  }
+
+  const auth = await getUserFromSessionForCredentialIssuance();
+  if (!auth.user) {
+    if (auth.sessionCheckUnavailable) {
+      return { ok: false, response: unavailable(auth.sessionCheckUnavailable.retryAfterSeconds) };
+    }
+    return {
+      ok: false,
+      response:
+        auth.authFailedResponse.status === 403
+          ? credentialError(403, 'credential_access_denied')
+          : staleSession(),
+    };
+  }
+  if (
+    auth.browserSessionFamily !== 'uts' ||
+    auth.webSessionId === undefined ||
+    auth.webSessionPepper === undefined ||
+    selected.authority.user_id !== auth.user.id
+  ) {
+    return { ok: false, response: staleSession() };
+  }
+  const credential = decodeBrowserSessionCookie(selected.credential);
+  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper)) {
+    return { ok: false, response: staleSession() };
+  }
+  return {
+    ok: true,
+    session: {
+      setup,
+      handle: credential.handle,
+      userId: auth.user.id,
+      webSessionId: auth.webSessionId,
+      cookieHeader,
+      selectedCredential: selected.credential,
+      selectedGeneration: selected.authority.generation,
+    },
+  };
+}
+
+async function stillCurrent(session: VerifiedCardSession): Promise<Response | null> {
+  const current = await readBrowserAuthority(session.cookieHeader, SECURE_BROWSER);
+  if (current.kind === 'unavailable') return unavailable();
+  if (
+    current.kind !== 'current' ||
+    current.authority.family !== 'uts' ||
+    browserReservationIsLive(current.authority) ||
+    current.credential !== session.selectedCredential ||
+    current.authority.generation !== session.selectedGeneration
+  ) {
+    return staleSession();
+  }
+  return null;
+}
+
 export async function manageAccountCredential(
   request: Request,
   target: Target,
@@ -206,43 +297,15 @@ export async function manageAccountCredential(
   if ('id' in operation && !UUID.safeParse(operation.id).success)
     return credentialError(404, 'not_found');
 
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
-  if (setup === null) return unavailable();
-  const sameOrigin =
-    operation.action === 'list'
-      ? isAppOriginRequest(setup, request, new URL(request.url))
-      : isAppOriginSubmission(setup, request);
-  if (!sameOrigin) return credentialError(403, 'invalid_origin');
-  const reference = request.headers.get(CREDENTIAL_SESSION_HEADER);
-  if (reference === null) return staleSession();
-  const cookieHeader = request.headers.get('cookie');
-  const selected = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
-  if (selected.kind === 'unavailable') return unavailable();
-  if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    browserReservationIsLive(selected.authority) ||
-    reference !== credentialSessionRef(selected.authority.generation)
-  )
-    return staleSession();
+  const verified = await verifiedCardSession(
+    request,
+    operation.action === 'list' ? 'read' : 'write'
+  );
+  if (!verified.ok) return verified.response;
+  const { session } = verified;
 
-  const auth = await getUserFromSessionForCredentialIssuance();
-  if (!auth.user) {
-    if (auth.sessionCheckUnavailable)
-      return unavailable(auth.sessionCheckUnavailable.retryAfterSeconds);
-    return auth.authFailedResponse.status === 403
-      ? credentialError(403, 'credential_access_denied')
-      : staleSession();
-  }
-  if (
-    auth.browserSessionFamily !== 'uts' ||
-    auth.webSessionId === undefined ||
-    auth.webSessionPepper === undefined
-  ) {
-    return staleSession();
-  }
   if (target.kind === 'bot') {
-    const rows = await loadEffectiveMembershipRowsWithOrganization(auth.user.id, target.orgId);
+    const rows = await loadEffectiveMembershipRowsWithOrganization(session.userId, target.orgId);
     if (!effectiveMembershipRole(rows, ORG_ROLES))
       return credentialError(403, 'credential_access_denied');
   }
@@ -271,7 +334,7 @@ export async function manageAccountCredential(
     if (
       target.kind === 'pat' &&
       isSandboxV1CredentialScope(expectedScope) &&
-      !sandboxV1Enabled(auth.user.id)
+      !sandboxV1Enabled(session.userId)
     ) {
       console.error(
         JSON.stringify({
@@ -287,16 +350,11 @@ export async function manageAccountCredential(
     body = JSON.stringify(parsed.data);
   }
 
-  if (selected.authority.user_id !== auth.user.id) return staleSession();
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper))
-    return staleSession();
-
-  const tokenTarget: Parameters<typeof setup.client.mintAccountToken>[1] =
+  const tokenTarget: Parameters<typeof session.setup.client.mintAccountToken>[1] =
     target.kind === 'pat'
       ? { scope: UTS_PATS_MANAGE_SCOPE }
       : { scope: UTS_BOT_KEYS_MANAGE_SCOPE, org: target.orgId };
-  const mint = await setup.client.mintAccountToken(credential.handle, tokenTarget);
+  const mint = await session.setup.client.mintAccountToken(session.handle, tokenTarget);
   if (mint.kind === 'invalid_session') return staleSession();
   if (mint.kind === 'retryable') return unavailable(mint.retryAfterSeconds);
   if (mint.kind !== 'ok')
@@ -305,14 +363,14 @@ export async function manageAccountCredential(
       : unavailable();
   const claims = claimsOf(mint.value);
   if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
+    claims?.iss !== session.setup.issuer ||
+    claims.env !== session.setup.environment ||
     claims.client_id !== KILO_WEB_CLIENT_ID ||
     claims.aud !== UTS_ACCOUNT_AUDIENCE ||
     claims.scope !== tokenTarget.scope ||
     claims.org !== tokenTarget.org ||
-    claims.sid !== auth.webSessionId ||
-    claims.sub !== auth.user.id ||
+    claims.sid !== session.webSessionId ||
+    claims.sub !== session.userId ||
     claims.act !== undefined ||
     claims.bot_user !== undefined ||
     claims.req !== undefined
@@ -324,7 +382,7 @@ export async function manageAccountCredential(
   const suffix =
     'id' in operation ? `/${operation.id}${operation.action === 'keep' ? '/keep' : ''}` : '';
   try {
-    const response = await fetch(`${setup.issuer}${endpoint}${suffix}`, {
+    const response = await fetch(`${session.setup.issuer}${endpoint}${suffix}`, {
       method:
         operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
       headers: {
@@ -339,19 +397,54 @@ export async function manageAccountCredential(
     });
     const answer = await accountAnswer(response, target, operation, expectedScope);
     if (answer.ok && (operation.action === 'create' || operation.action === 'list')) {
-      const current = await readBrowserAuthority(cookieHeader, SECURE_BROWSER);
-      if (current.kind === 'unavailable') return unavailable();
-      if (
-        current.kind !== 'current' ||
-        current.authority.family !== 'uts' ||
-        browserReservationIsLive(current.authority) ||
-        current.credential !== selected.credential ||
-        current.authority.generation !== selected.authority.generation
-      )
-        return staleSession();
+      const changed = await stillCurrent(session);
+      if (changed !== null) return changed;
     }
     return answer;
   } catch {
     return unavailable();
   }
+}
+
+type DeviceOperation = { action: 'list' } | { action: 'revoke'; id: string };
+
+export async function manageDeviceGrants(
+  request: Request,
+  operation: DeviceOperation
+): Promise<Response> {
+  if (operation.action === 'revoke' && !UUID.safeParse(operation.id).success) {
+    return credentialError(404, 'not_found');
+  }
+  const verified = await verifiedCardSession(
+    request,
+    operation.action === 'list' ? 'read' : 'write'
+  );
+  if (!verified.ok) return verified.response;
+  const { session } = verified;
+
+  if (operation.action === 'list') {
+    const listed = await session.setup.client.listDevices(session.handle);
+    if (listed.kind === 'invalid_session') return staleSession();
+    if (listed.kind === 'retryable') return unavailable(listed.retryAfterSeconds);
+    if (listed.kind !== 'ok') {
+      return listed.httpStatus === 404
+        ? unavailable()
+        : credentialError(502, 'credentials_invalid_response');
+    }
+    const parsed = DeviceListSchema.safeParse({ devices: listed.value });
+    if (!parsed.success) return credentialError(502, 'credentials_invalid_response');
+    const changed = await stillCurrent(session);
+    if (changed !== null) return changed;
+    return browserSessionResponse({ status: 200, json: parsed.data });
+  }
+
+  const revoked = await session.setup.client.revokeDevice(session.handle, operation.id);
+  if (revoked.kind === 'invalid_session') return staleSession();
+  if (revoked.kind === 'retryable') return unavailable(revoked.retryAfterSeconds);
+  if (revoked.kind !== 'ok') {
+    return revoked.httpStatus === 404
+      ? unavailable()
+      : credentialError(502, 'credentials_invalid_response');
+  }
+  return browserSessionResponse({ status: 204 });
 }

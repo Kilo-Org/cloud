@@ -28,7 +28,7 @@ export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
 const RETIRED_ENVIRONMENTS = new Set(['staging']);
 
 const PIN_WORKFLOW = '.github/workflows/worker-version-deploy.yml';
-const PIN_JOB = 'deploy / Deploy pinned sts';
+const PIN_JOB = 'deploy-sts / Deploy services/sts';
 const PIN_DEPLOY_STEP = 'Deploy and verify the pinned version';
 const PIN_RECEIPT = /^Record STS deployment ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 
@@ -46,9 +46,9 @@ const STS_DEPLOY_JOB = /(^|\/ )Deploy services\/sts$/;
  * The normal STS deploy and the authorized production pin path.
  */
 export const DEPLOY_OWNER =
-  'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-cloud`), ' +
+  'the `Deploy services/sts` job of `deploy-production.yml` (policy `ci-deploy-sts`), ' +
   'a production `deploy-workers.yml` dispatch, ' +
-  'or a production pin from `worker-version-deploy.yml` (policy `ci-deploy-cloud`)';
+  'or a production pin from `worker-version-deploy.yml` (policy `ci-deploy-sts`)';
 
 /** The public runbook for each page, and the first action it opens with. */
 export const UNEXPECTED_DEPLOY_RUNBOOK =

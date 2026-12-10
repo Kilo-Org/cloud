@@ -4,9 +4,8 @@ name: Deploy sts
 # is scoped to the `sts` script tag through `Individual Workers Editor`, so no other Worker's deploy
 # job can mint a token for it. The policy admits only this job file's OIDC identity.
 #
-# Staged for the Phase 2 cutover, which points deploy-workers.yml's ordered job and
-# worker-version-deploy.yml's pin at this workflow. Until then deploy-workers.yml deploys sts inline
-# under ci-deploy-cloud, so a production run never mints a token the live STS cannot verify.
+# Called by deploy-workers.yml's ordered sts-first job (and its manual single-Worker dispatch)
+# and directly by worker-version-deploy.yml for a pinned version.
 
 on:
   workflow_call:
@@ -98,10 +97,16 @@ jobs:
           if [ -f wrapper/package.json ]; then
             filters+=(--filter '@kilocode/cloud-agent-wrapper...')
           fi
+          # A rollback pin never runs install hooks: it only needs the wrangler binary, and
+          # no lifecycle script may execute (or fail) on the recovery path.
+          install_args=()
+          if [ -n "$PINNED_VERSION_ID" ]; then
+            install_args+=(--ignore-scripts)
+          fi
           # A registry download that fails on the runner leaves a lifecycle script (such as the
           # workerd postinstall) failed; a plain rerun repeats it.
           for attempt in 1 2 3; do
-            pnpm install --frozen-lockfile "${filters[@]}" && exit 0
+            pnpm install --frozen-lockfile "${filters[@]}" "${install_args[@]}" && exit 0
             echo "::warning::pnpm install failed (attempt $attempt of 3)"
             [ "$attempt" -lt 3 ] && sleep $((attempt * 20))
           done
@@ -151,9 +156,29 @@ jobs:
           printf '::stop-commands::%s\n' "$commands_token"
           trap 'printf "::%s::\n" "$commands_token"' EXIT
           printf 'Deploying sts version %s at 100%%. Reason: %s\n' "$version_id" "$PINNED_REASON"
-          if ! "$wrangler" versions view "$version_id" --name sts --json | \
-            jq -es --arg id "$version_id" 'length == 1 and .[0].id == $id' >/dev/null; then
+          version_json=$("$wrangler" versions view "$version_id" --name sts --json) \
+            || { echo 'Could not read the requested version for sts' >&2; exit 1; }
+          if ! jq -es --arg id "$version_id" 'length == 1 and .[0].id == $id' >/dev/null <<<"$version_json"; then
             echo 'Could not verify that the requested version exists for sts' >&2
+            exit 1
+          fi
+          # Rollback floor: a version created before the first release that bundled
+          # ci-deploy-sts.yaml (d1598e05-9a5b-4883-bf6b-cae3a2f668d1) cannot verify this
+          # workflow's ci-deploy-sts token, so pinning it would strand STS without a deploy path.
+          # Wrangler (and the Cloudflare API it wraps) carries the creation time at
+          # `metadata.created_on`, never at the version's top level.
+          created_on=$(
+            jq -ers 'map(.metadata.created_on // .result.metadata.created_on // .result.created_on // empty) | map(select(type == "string" and length > 0)) | first // empty' <<<"$version_json"
+          ) || { echo 'Could not read the requested sts version creation time' >&2; exit 1; }
+          if [[ ! $created_on =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2} ]]; then
+            echo "sts version $version_id creation time is not an ISO-8601 timestamp: $created_on" >&2
+            exit 1
+          fi
+          created_epoch=$(date -u -d "$created_on" +%s) \
+            || { echo "sts version $version_id creation time is unparsable: $created_on" >&2; exit 1; }
+          floor_epoch=$(date -u -d '2026-12-09T20:07:00Z' +%s)
+          if (( created_epoch < floor_epoch )); then
+            echo "::error::sts version $version_id was created at $created_on, before the ci-deploy-sts rollback floor 2026-12-09T20:07:00Z" >&2
             exit 1
           fi
           WRANGLER_OUTPUT_FILE_PATH="$scratch/deploy.jsonl" \

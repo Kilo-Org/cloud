@@ -308,6 +308,7 @@ let originalClient: DbMigrationPostgresClient;
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
   originalClient = DbMigrationLeaseDO.postgresClient;
+  DbMigrationLeaseDO.policyIndexOverride = authority.policies;
 });
 
 beforeEach(async () => {
@@ -315,6 +316,7 @@ beforeEach(async () => {
   clearDenialBuffers();
   fakePg = new FakePostgresClient();
   DbMigrationLeaseDO.postgresClient = fakePg;
+  DbMigrationLeaseDO.policyIndexOverride = authority.policies;
   await resetDbMigrationLeaseObject(getDbMigrationLeaseStub(env, config));
   await resetDenialObject(getDenialStub(env, config));
   stubOfflineNetwork();
@@ -1341,6 +1343,29 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
       mode: 'hyperdrive',
       connectionString: hyperdriveConnectionString,
     });
+  });
+
+  it('refuses a workload with no compiled lease grant, never falling back to the request grant', async () => {
+    const result = await getDbMigrationLeaseStub(env, config).issue({
+      environment: config.environment,
+      caller: {
+        workload: 'ci-unknown',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: TEST_APP_WF, runId: '999002', runAttempt: '1' },
+      },
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 6,
+      },
+      ttlSeconds: 900,
+      requestedAt: Date.now(),
+    });
+    expect(result).toEqual({ status: 'refused', reason: 'grant_not_allowed' });
+    expect(fakePg.created).toHaveLength(0);
   });
 
   it('rejects sslMode other than verify-full for non-loopback hosts', () => {

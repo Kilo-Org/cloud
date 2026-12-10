@@ -185,6 +185,7 @@ export const STS_CLASS_NAMES: readonly string[] = [
 // Prefix matches, wider than the deployment lists on purpose: a binding to a name that only looks
 // like STS or the relay fails here instead of slipping past an exact-name list.
 const isStsName = (name: string) => name === 'sts' || name.startsWith('sts-');
+const isUtsName = (name: string) => name === 'uts' || name.startsWith('uts-');
 const isAuditRelayName = (name: string) =>
   name === 'audit-relay' || name.startsWith('audit-relay-');
 const isInternalName = (name: string) => isStsName(name) || isAuditRelayName(name);
@@ -1079,7 +1080,14 @@ function internalReferenceProblems(block: Block): string[] {
     );
   for (const object of bindings.durable_objects?.bindings ?? []) {
     const script = object.script_name;
-    if (script !== undefined && isInternalName(script)) {
+    // A cross-script Durable Object binding into sts or uts (any deployment of either) calls
+    // that Worker's exported objects directly, past every HTTP/OIDC/policy check: no other
+    // Worker's config may hold one. A self-reference names this block's own deployment.
+    if (
+      script !== undefined &&
+      script !== block.deployedName &&
+      (isInternalName(script) || isUtsName(script))
+    ) {
       problems.push(
         `${block.where}: ${object.name} binds Durable Object class ${object.class_name} of ${script}; its Durable Objects are internal`
       );

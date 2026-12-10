@@ -43,13 +43,11 @@ dynamic:
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
     # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
     # workflow and policy (ci-deploy-o11y.yaml) because it is the one Worker that needs the
-    # account-wide Workers Scripts Write group; uts and uts-feed deploy through their own workflows
-    # and policies (ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml) so their tokens are scoped to one
-    # script tag and no job here can ask for them.
-    # Phase 1 expand: sts still deploys inline from deploy-workers.yml under this policy, because a
-    # production run of that workflow cannot present a `ci-deploy-sts` token until this bundle is
-    # live. The follow-up cutover switches sts to deploy-sts.yml/ci-deploy-sts.yaml and removes sts
-    # from this file; never pin sts older than the release that adds ci-deploy-sts.
+    # account-wide Workers Scripts Write group; sts, uts and uts-feed deploy through their own
+    # workflows and policies (ci-deploy-sts.yaml, ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml) so
+    # their tokens are scoped to one script tag and no job here can ask for them. STS rollback floor:
+    # never pin sts to a version created before 2026-12-09T20:07:00Z (the first release that
+    # bundled ci-deploy-sts.yaml); deploy-sts.yml enforces that floor on every pin.
     # scripts/deployment-workflows.test.mjs holds these names plus the dedicated policies' to the
     # services/*/wrangler.jsonc ones it discovers.
     intendedScripts:
@@ -82,7 +80,6 @@ dynamic:
       - security-auto-analysis
       - session-ingest
       - session-sync
-      - sts
       - usage-ingest
       # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
       - user-data-export
@@ -120,7 +117,6 @@ dynamic:
       security-auto-analysis: '526d83d6de6f4c3399040eb22cae456f'
       session-ingest: '091660b37a55478bb50d404ae783bdee'
       session-sync: '1182b07e50c141a58735fb31ec200541'
-      sts: '1c85818c62ee49379f27b2592db9330a'
       usage-ingest: 'd55976fa42504a22ae2342b35136dff2'
       user-data-export: '1e0c3d78e3504347a8b9a493c6598266'
       web-health-check: 'e4bb9d4283c04cc081136dda49232229'

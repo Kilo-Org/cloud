@@ -81,7 +81,8 @@ export class AuditLog {
    */
   deliveryTail(
     key: string,
-    sinceMs: number
+    sinceMs: number,
+    ownFolderOnly = false
   ): {
     deliveriesNamingKey: number;
     unrelayed: number;
@@ -128,10 +129,25 @@ export class AuditLog {
       const attributes = row.event.data.attributes;
       const secrets = attributes.secrets;
       const sources = attributes.sources;
+      // `secrets` and `sources` are index-aligned (bundleDeliveredEvent): for an own-folder
+      // target only a direct shared fallback (`source === 'shared'`, the resolver serving
+      // `/shared/<key>` for a name this folder never held) is excluded. A `ref:/shared/...`
+      // source is this folder's local alias row being read and counts, as do missing and
+      // 'unknown' sources (fail closed). For a `/shared` target either array naming the
+      // key counts, as before.
       const namesKey =
-        (Array.isArray(secrets) && secrets.some(name => String(name).startsWith(`${key}:`))) ||
-        (Array.isArray(sources) && sources.some(source => source === `ref:/shared/${key}`));
-      if (namesKey) deliveriesNamingKey += 1;
+        Array.isArray(secrets) &&
+        secrets.some((name, index) => {
+          if (!String(name).startsWith(`${key}:`)) return false;
+          if (!ownFolderOnly) return true;
+          const source = Array.isArray(sources) ? sources[index] : undefined;
+          return source !== 'shared';
+        });
+      const referencesShared =
+        !ownFolderOnly &&
+        Array.isArray(sources) &&
+        sources.some(source => source === `ref:/shared/${key}`);
+      if (namesKey || referencesShared) deliveriesNamingKey += 1;
     }
     return {
       deliveriesNamingKey,

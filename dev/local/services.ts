@@ -38,9 +38,9 @@ const groups: ServiceGroup[] = [
     // and a missing binding logs a non-fatal failure on every session-ready.
     groupDependsOn: ['git-token-service', 'notifications'],
   },
-  // Companions a Cloud Agent turn does not call: SCIM directory sync, GitHub
-  // webhook agents and the event service. Keeping them out of the default stack
-  // removes three Workers from every local session; start them by name or with
+  // Companions a Cloud Agent turn does not call: SCIM directory sync and GitHub
+  // webhook agents. Keeping them out of the default stack removes two Workers
+  // from every local session; start them by name or with
   // `dev:start cloud-agent-extras`.
   { id: 'cloud-agent-extras', label: 'Cloud Agent Extras', alwaysOn: false },
   {
@@ -272,7 +272,10 @@ const serviceMeta: Record<string, ServiceMeta> = {
     dir: 'services/kiloclaw-billing',
   },
   'event-service': {
-    group: 'cloud-agent-extras',
+    // The app layout connects to Event Service on mount for presence
+    // subscriptions, and notifications asks it to suppress pushes while the
+    // user views a session.
+    group: 'cloud-agent',
     dependsOn: ['uts-feed'],
     dir: 'services/event-service',
   },

@@ -515,12 +515,25 @@ test('keeps auto routing package dev script compatible with local launcher flags
   assert.equal(launcherFlags.filter(part => part === '--ip').length, 1);
 });
 
+test('starts event-service with the default cloud-agent start', () => {
+  // The app layout opens its Event Service connection on mount for presence
+  // subscriptions, and notifications binds the Worker to suppress pushes while
+  // the user views a session.
+  assert.ok(resolveTargets(['cloud-agent']).includes('event-service'));
+  assert.ok(resolveTargets(['event-service']).includes('event-service'));
+
+  const worker = getService('event-service');
+  assert.equal(worker.group, 'cloud-agent');
+  assert.equal(worker.type, 'worker');
+  assert.equal(worker.dir, 'services/event-service');
+});
+
 test('keeps optional cloud-agent companions out of the default start', () => {
   // A Cloud Agent turn reads none of these. They used to start with the
   // cloud-agent group (or, for SCIM sync, with every core start), which made
-  // a local QA session pay for three Workers it never called.
+  // a local QA session pay for two Workers it never called.
   const targets = resolveTargets(['cloud-agent']);
-  const optional = ['cloudflare-scim-sync', 'cloudflare-webhook-agent-ingest', 'event-service'];
+  const optional = ['cloudflare-scim-sync', 'cloudflare-webhook-agent-ingest'];
   for (const name of optional) {
     assert.ok(
       !targets.includes(name),
@@ -531,7 +544,7 @@ test('keeps optional cloud-agent companions out of the default start', () => {
 
   // Each one stays reachable by name, and the extras group starts them together.
   const extras = resolveTargets(['cloud-agent-extras']);
-  for (const name of ['cloudflare-scim-sync', 'cloudflare-webhook-agent-ingest', 'event-service']) {
+  for (const name of ['cloudflare-scim-sync', 'cloudflare-webhook-agent-ingest']) {
     assert.equal(getService(name).group, 'cloud-agent-extras');
     assert.ok(resolveTargets([name]).includes(name));
     assert.ok(extras.includes(name));

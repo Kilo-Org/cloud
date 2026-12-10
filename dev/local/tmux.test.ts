@@ -9,7 +9,6 @@ import {
   breakPane,
   buildInteractiveShellCommand,
   captureServicePane,
-  findServicePane,
   listWindows,
   createSession,
   createWindow,
@@ -683,40 +682,27 @@ process.stdin.on('data', d => {
         PATH: `${tempDir}:${process.env.PATH ?? ''}`,
       });
       assert.equal(await supersededRestart, 'superseded');
-      assert.ok(
-        outcome === 'relaunched' || outcome === 'recreated',
-        `restart should settle with a relaunch, got '${outcome}'`
-      );
+      // The fixture owns the tty in raw mode, so the shell survives ctrl-c.
+      // This test covers the relaunch into that surviving shell; pane
+      // recreation has its own test below.
+      assert.equal(outcome, 'relaunched', 'the surviving shell should be relaunched');
 
-      // Depending on the wrapper shell's SIGINT semantics the pane either
-      // survives (relaunch typed into its shell) or closes with the process
-      // (service window recreated). Both count as a restart; the old fixed
-      // 1s delay produced neither — the keystrokes vanished into the dying
-      // process and the service stayed stopped.
-      //
-      // The typed relaunch carries the fake `node` on PATH, so its marker
-      // proves execution. A recreated window starts the command through a
-      // login shell, which may reorder PATH (developer zsh profiles load
-      // version managers), so there the recreated service window is the
-      // evidence. The swallowed-marker assertion above covers the wait in
-      // both branches.
+      // The old fixed delay fed the keystrokes into the dying process: the
+      // relaunch never ran and the service stayed stopped. The typed relaunch
+      // carries the fake `node` on PATH, so its marker proves execution.
       assert.ok(
         !fs.existsSync(swallowedMarker),
         'relaunch keystrokes must not be fed to the still-running process'
       );
-      const relaunchRan = () =>
-        fs.existsSync(relaunchMarker) ||
-        (outcome === 'recreated' && findServicePane(sessionName, serviceName) !== undefined);
-      let relaunched = relaunchRan();
+      let relaunched = fs.existsSync(relaunchMarker);
       const relaunchDeadline = startupDeadline();
       while (!relaunched && Date.now() < relaunchDeadline) {
         await sleep(250);
-        relaunched = relaunchRan();
+        relaunched = fs.existsSync(relaunchMarker);
       }
       assert.ok(
         relaunched,
-        `service should be relaunched after the slow shutdown completes (outcome=${outcome}, ` +
-          `marker=${fs.existsSync(relaunchMarker)}, pane=${JSON.stringify(findServicePane(sessionName, serviceName))}, ` +
+        `service should be relaunched after the slow shutdown completes (marker=${fs.existsSync(relaunchMarker)}, ` +
           `windows=${JSON.stringify(listWindows(sessionName))})`
       );
     } finally {

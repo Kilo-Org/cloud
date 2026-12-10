@@ -650,46 +650,38 @@ async function serveSecretCrudRoutes(
       const consumed = await deps.ledger.consumeSlot({
         requestId: parsed.data.requestId,
         requesterSub: staff.sub,
+        protocolVersion: 2,
         slotTokenHash: await sha256Hex(parsed.data.slotToken),
         now: now(),
       });
       if (!consumed.ok) return refused(consumed.reason);
       // The slot is non-renewable: every post-claim refusal settles the request as failed,
       // so one approval can never be reused to probe /shared equality more than once.
-      const fail = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
-        const settled = await deps.ledger.markFailed({
-          requestId: parsed.data.requestId,
-          requesterSub: staff.sub,
-          failureCode: result.status === 'refused' ? result.reason : result.status,
-          now: now(),
-        });
-        if (
-          !settled.ok &&
-          (settled.reason === 'not_staff' || settled.reason === 'not_configured')
-        ) {
-          return refused(settled.reason);
-        }
-        return result;
+      const settlement = {
+        ledger: deps.ledger,
+        requestId: parsed.data.requestId,
+        requesterSub: staff.sub,
+        now,
       };
       try {
         // Re-run every gate at write time: policy may have changed since approval.
         const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
-        if (!gate.ok) return fail(refused(gate.reason));
+        if (!gate.ok) return settleFailed(settlement, refused(gate.reason));
         const shared = await client.readFolderForCrud(prodSlug, '/shared');
-        if (shared.status !== 'fresh') return fail(UNAVAILABLE);
+        if (shared.status !== 'fresh') return settleFailed(settlement, UNAVAILABLE);
         const valueCheck = checkProductionValue(deps.policies, {
           folder: target.folder,
           key: target.key,
           value: parsed.data.value,
         });
-        if (!valueCheck.ok) return fail(refused(valueCheck.reason));
+        if (!valueCheck.ok) return settleFailed(settlement, refused(valueCheck.reason));
         if (shared.hidden > 0 && !parsed.data.acknowledgeDuplicateOfShared) {
-          return fail(refused('incomplete_visibility'));
+          return settleFailed(settlement, refused('incomplete_visibility'));
         }
         const duplicate = await duplicateOfShared(shared.entries, parsed.data.value);
         if (duplicate !== null && !parsed.data.acknowledgeDuplicateOfShared) {
           // Boolean only: the matching key's name never leaves STS.
-          return fail({
+          return settleFailed(settlement, {
             status: 'refused',
             reason: 'duplicate_of_shared',
             duplicateOfShared: true,
@@ -704,17 +696,14 @@ async function serveSecretCrudRoutes(
         });
         if (written.status === 'conflict' || written.status === 'not_found') {
           // Nothing was written, but the slot stays burned: a fresh request is the retry.
-          return fail(refused(written.status === 'conflict' ? 'already_exists' : 'not_found'));
+          return settleFailed(
+            settlement,
+            refused(written.status === 'conflict' ? 'already_exists' : 'not_found')
+          );
         }
         if (written.status !== 'ok') {
           // Outcome unknown: never retry blindly. The requester files a fresh request.
-          await deps.ledger.markFailed({
-            requestId: parsed.data.requestId,
-            requesterSub: staff.sub,
-            failureCode: 'infisical_unavailable',
-            now: now(),
-          });
-          return UNAVAILABLE;
+          return settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
         }
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
@@ -732,13 +721,7 @@ async function serveSecretCrudRoutes(
         };
       } catch {
         // Every post-claim error settles the row: uncertain outcomes fail, never hang.
-        await deps.ledger.markFailed({
-          requestId: parsed.data.requestId,
-          requesterSub: staff.sub,
-          failureCode: 'execution_error',
-          now: now(),
-        });
-        return UNAVAILABLE;
+        return settleFailed(settlement, UNAVAILABLE, 'execution_error');
       }
     }
 
@@ -756,6 +739,7 @@ async function serveSecretCrudRoutes(
             deps.ledger.claimDelete({
               requestId: parsed.data.requestId,
               requesterSub: staff.sub,
+              protocolVersion: 2,
               attemptId,
               deadlineMs,
               now: now(),
@@ -789,6 +773,12 @@ async function serveSecretCrudRoutes(
       if (!claimed.ok) {
         return 'deadlineExceeded' in claimed ? UNAVAILABLE : refused(claimed.reason);
       }
+      const settlement = {
+        ledger: deps.ledger,
+        requestId: parsed.data.requestId,
+        requesterSub: staff.sub,
+        now,
+      };
       try {
         const target = claimed.request;
         const release = async (result: SecretCrudResult): Promise<SecretCrudResult> => {
@@ -833,15 +823,8 @@ async function serveSecretCrudRoutes(
               relativeToTargetFolder: true,
             }),
         });
-        if (scan.status !== 'fresh') {
-          await deps.ledger.markFailed({
-            requestId: parsed.data.requestId,
-            requesterSub: staff.sub,
-            failureCode: 'infisical_unavailable',
-            now: now(),
-          });
-          return UNAVAILABLE;
-        }
+        if (scan.status !== 'fresh')
+          return settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
         if (scan.hidden > 0) return release(refused('incomplete_visibility'));
         if (scan.referenced) return release(refused('still_referenced_in_policy'));
         // Reader workloads first: the Axiom check also proves each one's sequence coverage.
@@ -941,15 +924,8 @@ async function serveSecretCrudRoutes(
         });
         if (deleted.status === 'not_found') return release(refused('not_found'));
         if (deleted.status === 'conflict') return release(refused('already_exists'));
-        if (deleted.status !== 'ok') {
-          await deps.ledger.markFailed({
-            requestId: parsed.data.requestId,
-            requesterSub: staff.sub,
-            failureCode: 'infisical_unavailable',
-            now: now(),
-          });
-          return UNAVAILABLE;
-        }
+        if (deleted.status !== 'ok')
+          return settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
         const settled = await settleExecuted(deps, {
           requestId: parsed.data.requestId,
           requesterSub: staff.sub,
@@ -960,13 +936,7 @@ async function serveSecretCrudRoutes(
         if (settled.kind === 'unavailable') return UNAVAILABLE;
         return { status: 'ok', request: settled.request };
       } catch {
-        await deps.ledger.markFailed({
-          requestId: parsed.data.requestId,
-          requesterSub: staff.sub,
-          failureCode: 'execution_error',
-          now: now(),
-        });
-        return UNAVAILABLE;
+        return settleFailed(settlement, UNAVAILABLE, 'execution_error');
       }
     }
 
@@ -1080,6 +1050,22 @@ async function serveSecretCrudRoutes(
       return { status: 'ok' };
     }
   }
+}
+
+async function settleFailed(
+  {
+    ledger,
+    requestId,
+    requesterSub,
+    now,
+  }: { ledger: SecretCrudLedger; requestId: string; requesterSub: string; now: () => number },
+  result: SecretCrudResult,
+  failureCode: string = result.status === 'refused' ? result.reason : result.status
+): Promise<SecretCrudResult> {
+  const settled = await ledger.markFailed({ requestId, requesterSub, failureCode, now: now() });
+  return !settled.ok && (settled.reason === 'not_staff' || settled.reason === 'not_configured')
+    ? refused(settled.reason)
+    : result;
 }
 
 function sortMetadata<T extends { folder: string; key: string }>(secrets: T[]): T[] {

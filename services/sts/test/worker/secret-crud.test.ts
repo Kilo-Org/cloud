@@ -2901,6 +2901,181 @@ describe('secret-crud serve flow', () => {
     ).resolves.toEqual({ status: 'not_configured' });
   });
 
+  it('claim protocol: a delete scan failure after freeze returns and audits not_configured', async () => {
+    const d = deps([]);
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    if (d.client === null) throw new Error('missing CRUD client');
+    d.client.scanForDelete = async () => ({ status: 'unreachable', detail: 'scan unavailable' });
+    d.ledger = ledgerWith(stub, {
+      markFailed: params =>
+        runInDurableObject(stub, (_instance, state) =>
+          new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).markFailed(params)
+        ),
+    });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      )
+    ).resolves.toEqual({ status: 'not_configured' });
+    const last = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+        .one()
+    );
+    expect(JSON.parse(last.event)).toMatchObject({
+      type: 'ai.kilo.sts.secret_crud.denied',
+      data: { outcome: 'denied', attributes: { requestId, refusalReason: 'not_configured' } },
+    });
+  });
+
+  it.each(['delete', 'update'] as const)(
+    'claim protocol: a new Worker %s claim requires its requester on every settlement RPC',
+    async operation => {
+      const d = deps([]);
+      const stub = getSecretCrudStub(env, config);
+      const requesterSub = operation === 'delete' ? 'requester-delete' : 'requester-serve';
+      const requester = staff(requesterSub);
+      const now = Date.now();
+      const attemptId = 'new-attempt';
+      let requestId: string;
+      if (operation === 'delete') {
+        requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+        const params = {
+          requestId,
+          requesterSub,
+          attemptId,
+          deadlineMs: now + 10_000,
+          now,
+          protocolVersion: 2,
+        } as const;
+        await expect(stub.claimDelete(params)).resolves.toMatchObject({ ok: true });
+      } else {
+        const submitted = await serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'update',
+            folder: '/workloads/fly-app',
+            key: 'APP_SECRET',
+            reasonCode: 'config_fix',
+            ticketRef: 'PR#42',
+          },
+          requester,
+          d
+        );
+        if (submitted.status !== 'ok' || submitted.request === undefined)
+          throw new Error('submit failed');
+        requestId = submitted.request.id;
+        await approveVia(d, 'admin-1', requestId);
+        await approveVia(d, 'admin-2', requestId);
+        const slot = await serveSecretCrud(
+          STS_SECRET_CRUD_OPEN_SLOT_PATH,
+          { requestId },
+          requester,
+          d
+        );
+        if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('slot failed');
+        const params = {
+          requestId,
+          requesterSub,
+          slotTokenHash: await sha256Hex(slot.slotToken),
+          now,
+          protocolVersion: 2,
+        } as const;
+        await expect(stub.consumeSlot(params)).resolves.toMatchObject({ ok: true });
+      }
+      await runInDurableObject(stub, async instance => {
+        const params = {
+          requestId,
+          now,
+          attemptId,
+          infisicalVersion: null,
+          failureCode: 'execution_error',
+        };
+        await expect(Reflect.apply(instance.target, instance, [params])).resolves.toBeNull();
+        await expect(instance.target({ requestId, now, staffSub: 'admin-1' })).resolves.toEqual({
+          reason: 'not_requester',
+        });
+        for (const method of ['markExecuted', 'markFailed', 'releaseExecution'] as const) {
+          await expect(Reflect.apply(instance[method], instance, [params])).resolves.toEqual({
+            ok: false,
+            reason: 'not_staff',
+          });
+        }
+        await Reflect.apply(instance.releaseDeleteClaim, instance, [params]);
+        await expect(
+          instance.target({ requestId, now, staffSub: requesterSub })
+        ).resolves.toMatchObject({ status: 'executing' });
+        await expect(instance.markExecuted({ ...params, requesterSub })).resolves.toMatchObject({
+          ok: true,
+          request: { status: 'executed' },
+        });
+      });
+    }
+  );
+
+  it.each([
+    { name: 'active', configOverride: {}, refusal: null },
+    {
+      name: 'removed',
+      configOverride: { SECRET_CRUD_STAFF: 'requester-serve' },
+      refusal: 'not_staff',
+    },
+    { name: 'frozen', configOverride: { CRUD_MANAGER_IDENTITY_ID: '' }, refusal: 'not_configured' },
+  ] as const)(
+    'claim protocol: a pre-update delete drains only for $name staff',
+    async ({ configOverride, refusal }) => {
+      const d = deps([]);
+      const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+      const stub = getSecretCrudStub(env, config);
+      const now = Date.now();
+      const attemptId = 'legacy-attempt';
+      const requesterSub = 'requester-delete';
+      const claim = () =>
+        stub.claimDelete({ requestId, requesterSub, attemptId, deadlineMs: now + 10_000, now });
+      await expect(claim()).resolves.toMatchObject({ ok: true });
+      await runInDurableObject(stub, async (_instance, state) => {
+        const ledger = new SecretCrudDO(state, { ...env, ...configOverride });
+        const target = await Reflect.apply(ledger.target, ledger, [{ requestId, now }]);
+        if (refusal === null) expect(target).toMatchObject({ status: 'executing', requesterSub });
+        else expect(target).toBeNull();
+        const params = {
+          requestId,
+          now,
+          attemptId,
+          infisicalVersion: null,
+          failureCode: 'execution_error',
+        };
+        await Reflect.apply(ledger.releaseDeleteClaim, ledger, [params]);
+        if (refusal !== null) {
+          for (const method of ['markExecuted', 'markFailed', 'releaseExecution'] as const) {
+            await expect(Reflect.apply(ledger[method], ledger, [params])).resolves.toEqual({
+              ok: false,
+              reason: refusal,
+            });
+          }
+        }
+      });
+      await expect(stub.target({ requestId, now, staffSub: requesterSub })).resolves.toMatchObject({
+        status: refusal === null ? 'approved_awaiting_write' : 'executing',
+      });
+      if (refusal === null) {
+        await expect(claim()).resolves.toMatchObject({ ok: true });
+        await runInDurableObject(stub, async instance => {
+          await expect(
+            Reflect.apply(instance.markExecuted, instance, [
+              { requestId, now, infisicalVersion: null },
+            ])
+          ).resolves.toMatchObject({ ok: true, request: { status: 'executed' } });
+        });
+      }
+    }
+  );
+
   it('review regression: staff removal between metadata fetch and audit returns an audited denial', async () => {
     const d = deps([entry('/workloads/fly-app', 'APP_SECRET', 'fixture')]);
     const stub = getSecretCrudStub(env, config);

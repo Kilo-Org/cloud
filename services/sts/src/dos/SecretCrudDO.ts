@@ -67,6 +67,7 @@ type StoredRow = {
   approver2_at: number | null;
   rejected_by_sub: string | null;
   claim_attempt_id: string | null;
+  settlement_auth_required: number;
   slot_token_hash: string | null;
   slot_open_count: number;
   slot_expires_at: number | null;
@@ -89,7 +90,9 @@ export type CrudDoResult =
   | { ok: true; request: SecretChangeRequestView; fullyApproved?: boolean }
   | { ok: false; reason: SecretCrudRefusalReason };
 
-function fromStored(row: StoredRow): SecretChangeRow {
+type StoredChangeRow = SecretChangeRow & { settlementAuthRequired: boolean };
+
+function fromStored(row: StoredRow): StoredChangeRow {
   return {
     id: row.id,
     operation: row.operation as SecretChangeOperation,
@@ -105,6 +108,7 @@ function fromStored(row: StoredRow): SecretChangeRow {
     approver2At: row.approver2_at,
     rejectedBySub: row.rejected_by_sub ?? null,
     claimAttemptId: row.claim_attempt_id,
+    settlementAuthRequired: row.settlement_auth_required !== 0,
     slotTokenHash: row.slot_token_hash,
     slotOpenCount: row.slot_open_count,
     slotExpiresAt: row.slot_expires_at,
@@ -168,6 +172,7 @@ export class SecretCrudDO extends DurableObject<Env> {
           approver2_at INTEGER,
           rejected_by_sub TEXT,
           claim_attempt_id TEXT,
+          settlement_auth_required INTEGER NOT NULL DEFAULT 0,
           slot_token_hash TEXT,
           slot_open_count INTEGER NOT NULL DEFAULT 0,
           slot_expires_at INTEGER,
@@ -226,24 +231,32 @@ export class SecretCrudDO extends DurableObject<Env> {
       } catch {
         // The column already exists.
       }
+      const columns = ctx.storage.sql.exec<{ name: string }>(
+        'PRAGMA table_info(secret_change_requests)'
+      );
+      if (![...columns].some(column => column.name === 'settlement_auth_required')) {
+        ctx.storage.sql.exec(
+          'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_required INTEGER NOT NULL DEFAULT 0'
+        );
+      }
     });
   }
 
-  #get(id: string): SecretChangeRow | null {
+  #get(id: string): StoredChangeRow | null {
     const rows = this.ctx.storage.sql
       .exec<StoredRow>('SELECT * FROM secret_change_requests WHERE id = ?', id)
       .toArray();
     return rows.length === 0 ? null : fromStored(rows[0]);
   }
 
-  #save(row: SecretChangeRow): void {
+  #save(row: SecretChangeRow, settlementAuthRequired: number | null = null): void {
     this.ctx.storage.sql.exec(
       `INSERT INTO secret_change_requests (
          id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
          approver1_sub, approver1_at, approver2_sub, approver2_at, rejected_by_sub, claim_attempt_id, slot_token_hash,
          slot_open_count, slot_expires_at, slot_consumed_at, infisical_version,
-         failure_code, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         failure_code, created_at, updated_at, settlement_auth_required)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0))
        ON CONFLICT(id) DO UPDATE SET
          status = excluded.status, approver1_sub = excluded.approver1_sub,
          approver1_at = excluded.approver1_at, approver2_sub = excluded.approver2_sub,
@@ -251,7 +264,8 @@ export class SecretCrudDO extends DurableObject<Env> {
          slot_open_count = excluded.slot_open_count,
          slot_expires_at = excluded.slot_expires_at, slot_consumed_at = excluded.slot_consumed_at,
          infisical_version = excluded.infisical_version, failure_code = excluded.failure_code,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at,
+         settlement_auth_required = COALESCE(?, secret_change_requests.settlement_auth_required)`,
       row.id,
       row.operation,
       row.folder,
@@ -273,7 +287,9 @@ export class SecretCrudDO extends DurableObject<Env> {
       row.infisicalVersion,
       row.failureCode,
       row.createdAt,
-      row.updatedAt
+      row.updatedAt,
+      settlementAuthRequired,
+      settlementAuthRequired
     );
   }
 
@@ -412,9 +428,12 @@ export class SecretCrudDO extends DurableObject<Env> {
    * Loads a row with lazy expiry applied, persisted, and audited, so no caller sees a
    * stale slot and no expiry or interrupted execution leaves the stream silently.
    */
-  async #load(id: string, now: number, executingOnly = false): Promise<SecretChangeRow | null> {
+  async #load(id: string, now: number): Promise<SecretChangeRow | null> {
     const row = this.#get(id);
-    if (row === null || (executingOnly && row.status !== 'executing')) return null;
+    return row === null ? null : this.#refresh(row, now);
+  }
+
+  async #refresh(row: SecretChangeRow, now: number): Promise<SecretChangeRow> {
     const current = expireIfStale(row, now);
     if (current !== row) {
       const action = current.status === 'expired' ? 'expired' : 'failed';
@@ -834,6 +853,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     requestId: string;
     requesterSub: string;
     slotTokenHash: string;
+    protocolVersion?: 2;
     now: number;
   }): Promise<CrudDoResult> {
     const reason = this.#staffRefusal(params.requesterSub);
@@ -864,7 +884,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     // the slot token nor its hash ever enters the record.
     await this.#commitAudit(
       [this.#rowRecord('production_write_claimed', params.requesterSub, result.row, 'success')],
-      () => this.#save(result.row)
+      () => this.#save(result.row, params.protocolVersion === 2 ? 1 : 0)
     );
     return { ok: true, request: toView(result.row) };
   }
@@ -873,6 +893,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     requestId: string;
     requesterSub: string;
     attemptId: string;
+    protocolVersion?: 2;
     deadlineMs: number;
     now: number;
   }): Promise<CrudDoResult | { ok: false; deadlineExceeded: true }> {
@@ -899,7 +920,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (!deleteGate.ok) return { ok: false, reason: deleteGate.reason };
     await this.#commitAudit(
       [this.#rowRecord('production_delete_claimed', params.requesterSub, result.row, 'success')],
-      () => this.#save(result.row)
+      () => this.#save(result.row, params.protocolVersion === 2 ? 1 : 0)
     );
     return { ok: true, request: toView(result.row) };
   }
@@ -914,9 +935,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     attemptId: string;
     now: number;
   }): Promise<void> {
-    if (this.#staffRefusal(params.requesterSub) !== null) return;
-    const row = await this.#load(params.requestId, params.now);
-    if (row === null || row.requesterSub !== params.requesterSub) return;
+    const row = await this.#settlementRow(params);
+    if ('reason' in row) return;
     const result = applyReleaseDeleteClaim(row, params.attemptId, params.now);
     if (!result.ok) return;
     await this.#commitAudit(
@@ -950,12 +970,19 @@ export class SecretCrudDO extends DurableObject<Env> {
     requestId: string;
     staffSub: string;
     now: number;
-  }): Promise<SecretChangeRow | null | { reason: 'not_configured' | 'not_staff' }> {
-    // A pre-update Worker sends no subject and understands null as no target.
-    if (params.staffSub === undefined) return null;
+  }): Promise<SecretChangeRow | null | { reason: SecretCrudRefusalReason }> {
+    if (params.staffSub === undefined) {
+      const row = await this.#settlementRow({ requestId: params.requestId, now: params.now });
+      return 'reason' in row || row.status !== 'executing' ? null : row;
+    }
     const reason = this.#staffRefusal(params.staffSub);
     if (reason !== null) return { reason };
-    return this.#load(params.requestId, params.now);
+    const row = this.#get(params.requestId);
+    if (row === null) return null;
+    if (row.settlementAuthRequired && row.requesterSub !== params.staffSub) {
+      return { reason: 'not_requester' };
+    }
+    return this.#refresh(row, params.now);
   }
 
   async markExecuted(params: {
@@ -1003,18 +1030,24 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   async #settlementRow(params: {
     requestId: string;
-    requesterSub: string;
+    requesterSub?: string;
     now: number;
   }): Promise<SecretChangeRow | { reason: SecretCrudRefusalReason }> {
-    // Pre-update Workers can settle only an already authorized execution during the drain.
-    const legacy = params.requesterSub === undefined;
-    if (!legacy) {
+    // A legacy Worker can drain its own claim, but cannot settle one from the new protocol.
+    if (this.#crudDisabled()) return { reason: 'not_configured' };
+    if (params.requesterSub !== undefined) {
       const reason = this.#staffRefusal(params.requesterSub);
       if (reason !== null) return { reason };
     }
-    const row = await this.#load(params.requestId, params.now, legacy);
+    const row = this.#get(params.requestId);
     if (row === null) return { reason: 'not_found' };
-    if (!legacy && row.requesterSub !== params.requesterSub) return { reason: 'not_requester' };
-    return row;
+    if (params.requesterSub === undefined) {
+      if (row.status !== 'executing' || row.settlementAuthRequired) return { reason: 'not_staff' };
+      const reason = this.#staffRefusal(row.requesterSub);
+      if (reason !== null) return { reason };
+    } else if (row.requesterSub !== params.requesterSub) {
+      return { reason: 'not_requester' };
+    }
+    return this.#refresh(row, params.now);
   }
 }

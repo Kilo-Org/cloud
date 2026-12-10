@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --env local",
+    "dev": "wrangler dev",
     "test": "vitest run",
     "test:postgres": "vitest run --config vitest.node.config.ts",
     "typecheck": "tsgo --noEmit",

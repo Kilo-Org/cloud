@@ -69,15 +69,23 @@ export class AuditOutbox {
     return row !== undefined;
   }
 
-  pruneIfDue(nowMs: number): void {
+  hasAnyRows(): boolean {
+    const row = this.#db.select({ seq: auditEvent.seq }).from(auditEvent).limit(1).get();
+    return row !== undefined;
+  }
+
+  pruneIfDue(nowMs: number): { moreToPruneNow: boolean } {
     const last = this.#db
       .select({ prunedAt: auditPrune.prunedAt })
       .from(auditPrune)
       .where(eq(auditPrune.id, 1))
       .get();
-    if (last !== undefined && nowMs - last.prunedAt < AUDIT_PRUNE_INTERVAL_MS) return;
+    if (last !== undefined && nowMs - last.prunedAt < AUDIT_PRUNE_INTERVAL_MS) {
+      return { moreToPruneNow: false };
+    }
     const wm = this.#watermark();
     const cutoff = nowMs - AUDIT_RETENTION_MS;
+    let hitBatchCap = false;
     for (let i = 0; i < PRUNE_MAX_BATCHES; i += 1) {
       const candidates = this.#db
         .select({ seq: auditEvent.seq })
@@ -93,12 +101,16 @@ export class AuditOutbox {
         .where(and(lt(auditEvent.seq, maxSeq + 1), lt(auditEvent.createdAt, cutoff)))
         .run();
       if (candidates.length < PRUNE_BATCH_ROWS) break;
+      if (i === PRUNE_MAX_BATCHES - 1) hitBatchCap = true;
     }
-    this.#db
-      .insert(auditPrune)
-      .values({ id: 1, prunedAt: nowMs })
-      .onConflictDoUpdate({ target: auditPrune.id, set: { prunedAt: nowMs } })
-      .run();
+    if (!hitBatchCap) {
+      this.#db
+        .insert(auditPrune)
+        .values({ id: 1, prunedAt: nowMs })
+        .onConflictDoUpdate({ target: auditPrune.id, set: { prunedAt: nowMs } })
+        .run();
+    }
+    return { moreToPruneNow: hitBatchCap };
   }
 
   #watermark(): number {

@@ -148,6 +148,17 @@ describe('TokenLedgerDO', () => {
       })
     ).toEqual({ status: 'revoked', revokedCount: 0 });
 
+    // Reusing the same operationId for a different subject or generation returns conflict.
+    expect(
+      await stub.revokeSubject('db', {
+        operationId: opId,
+        subject: 'user-demoted',
+        maxGeneration: 3,
+        reason: 'admin_demoted',
+        nowMs: now + 3500,
+      })
+    ).toEqual({ status: 'forbidden', reason: 'operation_id_conflict' });
+
     const hashFresh = await sha256Hex(fresh.token);
     expect(
       (

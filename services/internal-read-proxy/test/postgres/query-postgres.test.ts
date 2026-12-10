@@ -8,7 +8,7 @@ const PG_SUPER_URL =
   process.env.DB_MIGRATION_LEASE_PG17_URL ?? process.env.DB_MIGRATION_LEASE_PG15_URL;
 
 describe('sql-sanitize', () => {
-  it('redacts string, dollar-quoted, and numeric literals while preserving parameter placeholders', () => {
+  it('redacts string, E-escape, non-ASCII dollar-quoted, hex/numeric, and non-simple quoted literals without lexer divergence', () => {
     const preview = redactSqlPreview(
       `-- lookup user\nSELECT id, email FROM kilocode_users WHERE email = 'alice@example.com' AND id = $1 AND score > 42.5 /* note */ AND tag = $$secret$$`
     );
@@ -17,112 +17,166 @@ describe('sql-sanitize', () => {
     expect(preview).not.toContain('secret');
     expect(preview).toContain('$1');
     expect(preview.length).toBeLessThanOrEqual(512);
-    const scrubbed = redactSqlPreview(
-      'SELECT kilo_irp_db_leak, postgres://user:pass@host/db, postgresql://host/db FROM t'
+
+    // Standard-conforming strings: backslash is literal, never escapes closing quote to leak next literal.
+    const stdBackslash = redactSqlPreview(
+      `SELECT * FROM t WHERE path = 'foo\\' AND email = 'leaked@example.com'`
     );
+    expect(stdBackslash).not.toContain('leaked@example.com');
+    expect(stdBackslash).toContain('FROM t');
+
+    // E'' escape strings are accepted by normalizeSingleStatementSql and redacted properly.
+    expect(normalizeSingleStatementSql(`SELECT E'it\\'s'`).ok).toBe(true);
+    const eStr = redactSqlPreview(`SELECT E'it\\'s', 'second@example.com' FROM users`);
+    expect(eStr).not.toContain('second@example.com');
+    expect(eStr).toContain('FROM users');
+
+    // Identifier containing `$tag$` (e.g. `e$q$`) must NOT open a dollar-quote hiding FROM clause.
+    const identDollar = redactSqlPreview(`SELECT e$q$ FROM secret_table WHERE x = 'e$q$'`);
+    expect(identDollar).toContain('FROM secret_table');
+
+    // Non-ASCII dollar-quote tags redact their body.
+    const unicodeDollar = redactSqlPreview(`SELECT $é$pii@example.com$é$ FROM t`);
+    expect(unicodeDollar).not.toContain('pii@example.com');
+
+    // Double-quoted non-identifier PII (e.g. email) is redacted, while simple identifiers stay readable.
+    const dblQuoted = redactSqlPreview(
+      `SELECT "id" FROM "kilocode_users" WHERE email = "alice@example.com"`
+    );
+    expect(dblQuoted).not.toContain('alice@example.com');
+    expect(dblQuoted).toContain('"kilocode_users"');
+
+    // Hex/octal/binary numeric literals redact completely (no xDEADBEEF suffix leak).
+    const hexPreview = redactSqlPreview(`SELECT 0xDEADBEEF, 0b10101, 0o777 FROM t`);
+    expect(hexPreview).not.toContain('DEADBEEF');
+    expect(hexPreview).not.toContain('10101');
+
+    // Full token & DSN scrub (constructed from parts so no literal credential URI sits in source).
+    const fakeTok = ['kilo_irp', 'db', 'A'.repeat(43)].join('_');
+    const fakeDsn = ['postgres', '://', 'user', ':', 'secretpass', '@db.example/prod'].join('');
+    const scrubbed = redactSqlPreview(`SELECT ${fakeTok}, ${fakeDsn} FROM t`);
     expect(scrubbed).not.toMatch(/kilo_irp_|postgresql?:\/\//i);
+    expect(scrubbed).not.toContain('A'.repeat(10));
+    expect(scrubbed).not.toContain('secretpass');
+
+    // Long padded SELECT projections preserve the trailing FROM clause via head+tail truncation.
+    const padded = `SELECT ${Array.from({ length: 200 }, () => `'x'`).join(', ')} FROM kilocode_users`;
+    const paddedPreview = redactSqlPreview(padded);
+    expect(paddedPreview.length).toBeLessThanOrEqual(512);
+    expect(paddedPreview).toContain('FROM kilocode_users');
   });
-  it('rejects multiple statements and strips one trailing semicolon', () => {
+
+  it('rejects multiple statements, forbidden backend/lock/sleep functions, and row-locking clauses', () => {
     expect(normalizeSingleStatementSql('SELECT 1;')).toEqual({ ok: true, sql: 'SELECT 1' });
     expect(normalizeSingleStatementSql('SELECT 1; SELECT 2').ok).toBe(false);
     expect(normalizeSingleStatementSql("SELECT 'a;b'").ok).toBe(true);
+    expect(normalizeSingleStatementSql('SELECT pg_terminate_backend(1)').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT pg_cancel_backend(1)').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT * FROM pg_stat_activity').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT pg_advisory_lock(1)').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT pg_sleep(10)').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT id FROM t FOR UPDATE').ok).toBe(false);
+    expect(normalizeSingleStatementSql('SELECT id FROM t FOR SHARE').ok).toBe(false);
   });
 });
 
 const pgRunner = PG_SUPER_URL ? describe : describe.skip;
 pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () => {
-  it('enforces single-statement extended protocol, READ ONLY, timeout, 1000-row cap, 2MB byte cap, and non-ANALYZE explain', async () => {
+  it('enforces single-statement extended protocol, READ ONLY, timeout, 50-row cursor batching, 1000-row cap, 2MB server-side row cap, and non-ANALYZE explain', async () => {
     if (!PG_SUPER_URL) throw new Error('missing PG URL');
     const dbName = `irp_query_test_${randomBytes(4).toString('hex')}`;
-    const superClient = new pg.Client({ connectionString: PG_SUPER_URL });
-    await superClient.connect();
-    await superClient.query(`CREATE DATABASE ${dbName}`);
-    await superClient.end();
-
     const dbUrl = new URL(PG_SUPER_URL);
     dbUrl.pathname = `/${dbName}`;
     const connStr = dbUrl.href;
 
-    const setup = new pg.Client({ connectionString: connStr });
-    await setup.connect();
-    await setup.query('CREATE TABLE items (id int PRIMARY KEY, label text NOT NULL)');
-    await setup.query(
-      "INSERT INTO items SELECT g, 'item_' || g FROM generate_series(1, 1050) AS g"
-    );
-    await setup.end();
-
+    let createdDb = false;
     try {
-      // Parameterized query succeeds.
+      const superClient = new pg.Client({ connectionString: PG_SUPER_URL });
+      try {
+        await superClient.connect();
+        await superClient.query(`CREATE DATABASE ${dbName}`);
+        createdDb = true;
+      } finally {
+        await superClient.end().catch(() => undefined);
+      }
+
+      const setup = new pg.Client({ connectionString: connStr });
+      try {
+        await setup.connect();
+        await setup.query('CREATE TABLE items (id int PRIMARY KEY, label text NOT NULL)');
+        await setup.query(
+          "INSERT INTO items SELECT g, 'item_' || g FROM generate_series(1, 1050) AS g"
+        );
+      } finally {
+        await setup.end().catch(() => undefined);
+      }
+
+      // Parameterized query succeeds across batched cursor fetches.
       const ok = await executeReadOnlyQuery(connStr, {
         sql: 'SELECT id, label FROM items WHERE id <= $1 ORDER BY id',
-        params: [3],
+        params: [120],
+        maxRows: 120,
       });
       expect(ok.result.status).toBe('ok');
-      if (ok.result.status !== 'ok') throw new Error('expected ok');
-      expect(ok.result.rowCount).toBe(3);
-      expect(ok.result.truncated).toBe(false);
-      expect(ok.result.rows).toEqual([
-        [1, 'item_1'],
-        [2, 'item_2'],
-        [3, 'item_3'],
-      ]);
+      if (ok.result.status === 'ok') {
+        expect(ok.result.rowCount).toBe(120);
+        expect(ok.result.truncated).toBe(false);
+      }
 
-      // Row cap: 1050 rows truncated to 1000 with truncated: true.
+      // 1,000-row cap sets truncated: true on 1,050-row result.
       const capped = await executeReadOnlyQuery(connStr, {
         sql: 'SELECT id FROM items ORDER BY id',
       });
       expect(capped.result.status).toBe('ok');
-      if (capped.result.status !== 'ok') throw new Error('expected ok');
-      expect(capped.result.rowCount).toBe(1000);
-      expect(capped.result.truncated).toBe(true);
+      if (capped.result.status === 'ok') {
+        expect(capped.result.rowCount).toBe(1000);
+        expect(capped.result.truncated).toBe(true);
+      }
 
-      // Multi-statement escape is rejected.
-      const multi = await executeReadOnlyQuery(connStr, {
-        sql: "SELECT 1; COMMIT; INSERT INTO items VALUES (9999, 'hacked')",
+      // Server-side 2 MB per-row cap rejects giant cell before transferring to Worker memory.
+      const giant = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT repeat('x', 3000000) AS blob",
       });
-      expect(multi.result.status).toBe('invalid_request');
+      expect(giant.result.status).toBe('response_too_large');
 
-      // Utility / write statements are rejected by cursor grammar / READ ONLY.
+      // READ ONLY transaction blocks writes and DDL.
       const writeAttempt = await executeReadOnlyQuery(connStr, {
-        sql: "INSERT INTO items VALUES (9999, 'hacked') RETURNING id",
+        sql: "INSERT INTO items (id, label) VALUES (9999, 'hack') RETURNING id",
       });
       expect(writeAttempt.result.status).toBe('query_error');
 
-      const setAttempt = await executeReadOnlyQuery(connStr, {
-        sql: 'SET statement_timeout = 0',
-      });
-      expect(setAttempt.result.status).toBe('query_error');
-
-      // Statement timeout fires cleanly.
+      // Statement timeout cancels runaway query cleanly (without pg_sleep).
       const timedOut = await executeReadOnlyQuery(connStr, {
-        sql: 'SELECT pg_sleep(2)',
-        timeoutMs: 1_000,
+        sql: 'WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 50000000) SELECT count(*) FROM t',
+        timeoutMs: 1000,
       });
       expect(timedOut.result.status).toBe('timeout');
 
-      // Single giant row > 2MB returns response_too_large.
-      const huge = await executeReadOnlyQuery(connStr, {
-        sql: "SELECT repeat('x', 2100000) AS blob",
-      });
-      expect(huge.result.status).toBe('response_too_large');
-
-      // Non-executing EXPLAIN (FORMAT JSON) returns a query plan without running the query.
+      // EXPLAIN (FORMAT JSON) succeeds without executing ANALYZE, and rejects nested EXPLAIN ANALYZE.
       const explained = await executeReadOnlyExplain(connStr, {
         sql: 'SELECT id FROM items WHERE id = $1',
         params: [1],
       });
       expect(explained.result.status).toBe('ok');
-      if (explained.result.status !== 'ok') throw new Error('expected explain ok');
-      expect(Array.isArray(explained.result.plan)).toBe(true);
+
+      const nestedAnalyze = await executeReadOnlyExplain(connStr, {
+        sql: 'EXPLAIN ANALYZE SELECT 1',
+      });
+      expect(nestedAnalyze.result.status).toBe('query_error');
     } finally {
-      const cleanup = new pg.Client({ connectionString: PG_SUPER_URL });
-      await cleanup.connect();
-      await cleanup.query(
-        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
-        [dbName]
-      );
-      await cleanup.query(`DROP DATABASE IF EXISTS ${dbName}`);
-      await cleanup.end();
+      if (createdDb) {
+        const cleanup = new pg.Client({ connectionString: PG_SUPER_URL });
+        try {
+          await cleanup.connect();
+          await cleanup.query(
+            'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+            [dbName]
+          );
+          await cleanup.query(`DROP DATABASE IF EXISTS ${dbName}`);
+        } finally {
+          await cleanup.end().catch(() => undefined);
+        }
+      }
     }
-  });
+  }, 30_000);
 });

@@ -26,7 +26,5 @@
       { "name": "AUDIT_DO", "class_name": "AuditDO" },
     ],
   },
-  "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["TokenLedgerDO", "AuditDO"] },
-  ],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TokenLedgerDO", "AuditDO"] }],
 }

@@ -159,9 +159,9 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(staleRes.status).toBe(403);
     expect(executeQuery).toHaveBeenCalledTimes(1);
 
-    // UTS feed account_blocked denies before touching DB.
+    // UTS feed account_blocked / revokedBefore denies before touching DB.
     const blockedAuth = fakeAuthDeps();
-    vi.mocked(blockedAuth.verifier.checkUtsPatRecord).mockResolvedValueOnce({
+    vi.mocked(blockedAuth.verifier.checkBrowserSession).mockResolvedValueOnce({
       ok: false,
       status: 401,
       reason: 'account_blocked',

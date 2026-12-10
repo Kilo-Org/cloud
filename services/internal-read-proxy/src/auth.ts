@@ -283,18 +283,25 @@ export async function fetchWebEligibility(
 
 /**
  * Positive authority check on every query:
- * 1. Refreshes the signed UTS revocation feed via `checkUtsPatRecord` (denies blocked accounts
- *    without tying a 7d/30d token to an ephemeral browser session `sid`), and
- * 2. Calls Web's reverse STS-authenticated eligibility endpoint to verify the caller is still an
- *    unblocked eligible admin at the token's current `permissionGeneration`.
+ * 1. Refreshes the signed UTS revocation feed via `checkBrowserSession` with a non-colliding
+ *    synthetic sid (`irp:<tokenId>`) and `issuedAt = floor(createdAtMs / 1000)`. This enforces
+ *    both `blockedAccounts` (within the feed keep window) AND subject-wide `revokedBefore` cutoffs
+ *    written by UTS `account_recovery` / `account_reset`, without tying a 7d/30d token to an
+ *    ephemeral browser session.
+ * 2. Calls Web's reverse STS-authenticated eligibility endpoint (authoritative for blocks past the
+ *    feed keep window, admin demotion, permission removal, and `permissionGeneration` equality).
  */
 export async function verifyQueryAuthority(
-  input: { subject: string; tokenId: string; permissionGeneration: number },
+  input: { subject: string; tokenId: string; permissionGeneration: number; createdAtMs: number },
   deps: AuthDeps,
   waitUntil: WaitUntil
 ): Promise<QueryAuthorityResult> {
-  const feed = await deps.verifier.checkUtsPatRecord(
-    { sub: input.subject, patId: input.tokenId },
+  const feed = await deps.verifier.checkBrowserSession(
+    {
+      sub: input.subject,
+      sid: `irp:${input.tokenId}`,
+      issuedAt: Math.floor(input.createdAtMs / 1000),
+    },
     { waitUntil, feed: 'refresh' }
   );
   if (!feed.ok) {

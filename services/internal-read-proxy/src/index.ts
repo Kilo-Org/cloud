@@ -98,7 +98,7 @@ function queryHttpStatus(
 
 async function readBoundedJson(
   request: Request
-): Promise<{ ok: true; value: unknown } | { ok: false; status: 400 | 413; message: string }> {
+): Promise<{ ok: true; value: unknown } | { ok: false; status: 400 | 408 | 413; message: string }> {
   const contentLength = request.headers.get('content-length');
   if (
     contentLength !== null &&
@@ -110,9 +110,22 @@ async function readBoundedJson(
   if (reader === undefined) return { ok: true, value: {} };
   const chunks: Uint8Array[] = [];
   let total = 0;
+  const deadline = Date.now() + 10_000;
   try {
     while (true) {
-      const step = await reader.read();
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, status: 408, message: 'request body read timed out' };
+      }
+      const timeoutGate = Promise.withResolvers<'timeout'>();
+      const timer = setTimeout(() => timeoutGate.resolve('timeout'), remainingMs);
+      const step = await Promise.race([reader.read(), timeoutGate.promise]);
+      clearTimeout(timer);
+      if (step === 'timeout') {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, status: 408, message: 'request body read timed out' };
+      }
       if (step.done) break;
       const chunk: unknown = step.value;
       if (!(chunk instanceof Uint8Array)) {
@@ -214,6 +227,13 @@ export async function handleRequest(
     url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke ||
     url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevokeAll
   ) {
+    const bodyRead = await readBoundedJson(request);
+    if (!bodyRead.ok) {
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
+    }
     const auth = await verifyManageRequest(request, authDeps.verifier, waitUntil);
     if (!auth.ok) {
       const body: InternalReadProxyManageResult =
@@ -222,14 +242,6 @@ export async function handleRequest(
           : { status: auth.kind };
       return jsonResponse(body, manageHttpStatus(body), auth.retryAfterSeconds);
     }
-    const bodyRead = await readBoundedJson(request);
-    if (!bodyRead.ok) {
-      return jsonResponse(
-        { status: 'invalid_request', message: bodyRead.message },
-        bodyRead.status
-      );
-    }
-
     const ledger = tokenLedgerStub(env, config, 'db');
     if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint) {
       const parsed = InternalReadProxyMintRequestSchema.safeParse(bodyRead.value);
@@ -281,6 +293,13 @@ export async function handleRequest(
 
   // --- Demotion / offboarding revocation hook (Web STS workload token only) ---
   if (url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke) {
+    const bodyRead = await readBoundedJson(request);
+    if (!bodyRead.ok) {
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
+    }
     const auth = await verifyRevokeSubjectRequest(request, authDeps.verifier, waitUntil);
     if (!auth.ok) {
       const body: InternalReadProxyManageResult =
@@ -288,13 +307,6 @@ export async function handleRequest(
           ? { status: 'unavailable', retryAfterSeconds: auth.retryAfterSeconds ?? 15 }
           : { status: 'identity_rejected' };
       return jsonResponse(body, manageHttpStatus(body), auth.retryAfterSeconds);
-    }
-    const bodyRead = await readBoundedJson(request);
-    if (!bodyRead.ok) {
-      return jsonResponse(
-        { status: 'invalid_request', message: bodyRead.message },
-        bodyRead.status
-      );
     }
     const parsed = InternalReadProxyRevokeSubjectRequestSchema.safeParse(bodyRead.value);
     if (!parsed.success) {
@@ -318,6 +330,22 @@ export async function handleRequest(
     if (rawToken === null || !INTERNAL_READ_PROXY_TOKEN_PATTERN.test(rawToken)) {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
+    // Read and validate the bounded request body BEFORE checking ledger/feed/eligibility so a
+    // slow-dripped body cannot hold a stale authorization decision past revocation or demotion.
+    const bodyRead = await readBoundedJson(request);
+    if (!bodyRead.ok) {
+      return jsonResponse(
+        { status: 'invalid_request', message: bodyRead.message },
+        bodyRead.status
+      );
+    }
+    const parsed = isExplain
+      ? InternalReadProxyDbExplainRequestSchema.safeParse(bodyRead.value)
+      : InternalReadProxyDbQueryRequestSchema.safeParse(bodyRead.value);
+    if (!parsed.success) {
+      return jsonResponse({ status: 'invalid_request', message: 'invalid DB query body' }, 400);
+    }
+
     const tokenHash = await sha256Hex(rawToken);
     const ledger = tokenLedgerStub(env, config, 'db');
     const authToken = await ledger.authenticateAndConsumeRate({ tokenHash, service: 'db' });
@@ -336,6 +364,7 @@ export async function handleRequest(
         subject: authToken.subject,
         tokenId: authToken.tokenId,
         permissionGeneration: authToken.permissionGeneration,
+        createdAtMs: authToken.createdAt,
       },
       authDeps,
       waitUntil
@@ -371,22 +400,6 @@ export async function handleRequest(
           : { status: 'unauthorized' };
       return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
     }
-
-    const bodyRead = await readBoundedJson(request);
-    if (!bodyRead.ok) {
-      return jsonResponse(
-        { status: 'invalid_request', message: bodyRead.message },
-        bodyRead.status
-      );
-    }
-
-    const parsed = isExplain
-      ? InternalReadProxyDbExplainRequestSchema.safeParse(bodyRead.value)
-      : InternalReadProxyDbQueryRequestSchema.safeParse(bodyRead.value);
-    if (!parsed.success) {
-      return jsonResponse({ status: 'invalid_request', message: 'invalid DB query body' }, 400);
-    }
-
     const connectionString = env.DB_REPLICA?.connectionString;
     if (!connectionString) {
       return jsonResponse({ status: 'unavailable', retryAfterSeconds: 30 }, 503, 30);

@@ -9,6 +9,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../drizzle.audit/migrations';
 import {
+  AUDIT_PRUNE_INTERVAL_MS,
   AUDIT_RELAY_DELAY_MS,
   AUDIT_RELAY_RETRY_MS,
   AuditOutbox,
@@ -39,14 +40,15 @@ export class AuditDO extends DurableObject<Env> {
       throw new Error('invalid internal-read-proxy audit event');
     }
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
-    this.ctx.storage.kv.put(SHARD_KEY, shard);
+    // Persist the shard synchronously before appending so alarm() can never observe a missing shard.
+    await this.ctx.storage.put(SHARD_KEY, shard);
     await this.#outbox.append(stream, event);
     await scheduleAlarmAt(this.ctx.storage, Date.now() + AUDIT_RELAY_DELAY_MS);
     return { ok: true };
   }
 
   override async alarm(): Promise<void> {
-    const shard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
+    const shard = await this.ctx.storage.get<0 | 1 | 2 | 3>(SHARD_KEY);
     if (shard === undefined) return;
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
     let failed = false;
@@ -63,9 +65,13 @@ export class AuditDO extends DurableObject<Env> {
       );
     }
     const now = Date.now();
-    this.#outbox.pruneIfDue(now);
+    const pruneResult = this.#outbox.pruneIfDue(now);
     if (failed || this.#outbox.hasPending()) {
       await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_RETRY_MS);
+    } else if (pruneResult.moreToPruneNow) {
+      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_RETRY_MS);
+    } else if (this.#outbox.hasAnyRows()) {
+      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_PRUNE_INTERVAL_MS);
     }
   }
 }

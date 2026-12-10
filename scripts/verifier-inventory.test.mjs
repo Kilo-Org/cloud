@@ -176,7 +176,7 @@ const SURFACES = [
   {
     entry: 'services/internal-read-proxy',
     dir: 'services/internal-read-proxy',
-    evidence: [['services/internal-read-proxy/src/auth.ts', 'primitive']],
+    evidence: [['services/internal-read-proxy/src/auth.ts', 'verify-library']],
   },
   {
     entry: 'services/usage-ingest',

@@ -474,15 +474,8 @@
     {
       "idx": 67,
       "version": "7",
-      "when": 1796927729131,
-      "tag": "0067_sign_in_signup_ja4",
-      "breakpoints": true
-    },
-    {
-      "idx": 68,
-      "version": "7",
-      "when": 1796927732441,
-      "tag": "0068_sign_in_signup_ja4_access",
+      "when": 1796924302259,
+      "tag": "0067_kwf_internal_bot_accounts",
       "breakpoints": true
     }
   ]

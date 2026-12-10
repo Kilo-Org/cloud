@@ -7,19 +7,20 @@ import {
 } from '@kilocode/verify';
 import {
   BOUNCER_WATCH_BOT,
-  gatewayCiBotAccountId,
-  gatewayCiBotMaxLifetimeSeconds,
-  isGatewayCiBotWorkload,
+  GATEWAY_CI_BOTS,
+  type InternalBotGrant,
   isInteractiveUserUtsGrant,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
+  KWF_INTERNAL_BOT_GRANT,
+  matchesInternalBotGrant,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
   THIRD_PARTY_CLIENTS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { isBenchmarkBotGrant } from '../../user/benchmark-bot-grant';
+import { BENCHMARK_BOT_GRANT } from '../../user/benchmark-bot-grant';
 import type { GatewayInteractiveSso } from './gateway-interactive-sso';
 import { z } from 'zod';
 
@@ -84,7 +85,62 @@ export type GatewayChatContext = {
   allowCi?: boolean;
   allowCiBot?: boolean;
   watch?: boolean;
+  allowBenchmarkBot?: boolean;
+  allowInternalBot?: boolean;
 };
+
+export type GatewayInternalBotBearer = {
+  kind: 'uts-ci-bot' | 'uts-watch' | 'uts-benchmark' | 'uts-internal-bot';
+  subject: string;
+  organizationId: string;
+};
+
+type GatewayInternalBotPolicy = {
+  grant: InternalBotGrant;
+  kind: GatewayInternalBotBearer['kind'];
+  orgMismatch: string;
+  admits: (route: GatewayChatContext) => boolean;
+};
+
+const gatewayInternalBotPolicies = new Map<string, GatewayInternalBotPolicy>(
+  (
+    [
+      {
+        grant: {
+          ...BOUNCER_WATCH_BOT,
+          subjects: [BOUNCER_WATCH_BOT.userId],
+          maxLifetimeSeconds: UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+        },
+        kind: 'uts-watch',
+        orgMismatch: 'watch_org',
+        admits: route => route.watch === true,
+      },
+      {
+        grant: BENCHMARK_BOT_GRANT,
+        kind: 'uts-benchmark',
+        orgMismatch: 'benchmark_org',
+        admits: route => route.allowBenchmarkBot !== false,
+      },
+      {
+        grant: KWF_INTERNAL_BOT_GRANT,
+        kind: 'uts-internal-bot',
+        orgMismatch: 'internal_bot_payer',
+        admits: route => route.allowInternalBot === true,
+      },
+      ...Object.entries(GATEWAY_CI_BOTS).map(([workload, bot]): GatewayInternalBotPolicy => ({
+        grant: {
+          workload,
+          organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          subjects: [bot.accountId],
+          maxLifetimeSeconds: bot.lifetimeSeconds,
+        },
+        kind: 'uts-ci-bot',
+        orgMismatch: 'ci_payer',
+        admits: route => route.allowCi === true || route.allowCiBot === true,
+      })),
+    ] satisfies GatewayInternalBotPolicy[]
+  ).map(policy => [policy.grant.workload, policy])
+);
 
 /**
  * The scope a request selects: the bot hints when the route admits them, else the inference scope.
@@ -239,31 +295,34 @@ export async function decideGatewayUtsAccess(
     }
     return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
   }
-  if ('bot_user' in claims && claims.bot_user === true && isGatewayCiBotWorkload(clientId)) {
-    const organizationId = org === null ? null : canonicalUuid(org);
-    if (
-      !ci ||
-      !(ci.allowCi || ci.allowCiBot) ||
-      organizationId !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||
-      subject !== gatewayCiBotAccountId(clientId) ||
-      claims.req !== clientId ||
-      actor !== null ||
-      claims.scope !== SCOPE ||
-      claims.sid !== undefined ||
-      claims.auth_time !== undefined ||
-      claims.amr !== undefined ||
-      claims.exp - claims.iat > gatewayCiBotMaxLifetimeSeconds(clientId)
-    ) {
-      return insufficientScope('ci_bot_grant');
+  if (claims.bot_user === true) {
+    const policy = gatewayInternalBotPolicies.get(clientId);
+    if (policy !== undefined || scope === SCOPE) {
+      if (
+        ci === undefined ||
+        policy === undefined ||
+        !policy.admits(ci) ||
+        scope !== SCOPE ||
+        claims.scope !== SCOPE ||
+        !matchesInternalBotGrant(claims, policy.grant)
+      ) {
+        return insufficientScope(policy?.kind === 'uts-ci-bot' ? 'ci_bot_grant' : 'non_user_grant');
+      }
+      if (claims.exp * 1000 <= Date.now()) {
+        return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+      }
+      const { organizationId } = policy.grant;
+      const requested = ci.requestedOrganizationId;
+      if (requested !== null && canonicalUuid(requested) !== organizationId) {
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: policy.orgMismatch,
+        } as const;
+      }
+      return { kind: policy.kind, subject, organizationId } as const;
     }
-    if (claims.exp * 1000 <= Date.now()) {
-      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
-    }
-    const requested = ci.requestedOrganizationId;
-    if (requested !== null && canonicalUuid(requested) !== organizationId) {
-      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'ci_payer' } as const;
-    }
-    return { kind: 'uts-ci-bot', subject, organizationId } as const;
   }
   if (scope !== SCOPE) {
     const target = installationTarget.safeParse(claims.target);
@@ -355,45 +414,6 @@ export async function decideGatewayUtsAccess(
     claims.req !== undefined ||
     'bot_user' in claims
   ) {
-    if (
-      ci?.watch &&
-      claims.bot_user === true &&
-      subject === BOUNCER_WATCH_BOT.userId &&
-      org === BOUNCER_WATCH_BOT.organizationId &&
-      clientId === BOUNCER_WATCH_BOT.workload &&
-      claims.req === clientId &&
-      actor === null &&
-      claims.sid === undefined &&
-      claims.auth_time === undefined &&
-      claims.amr === undefined &&
-      claims.exp - claims.iat <= UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS
-    ) {
-      if (claims.exp * 1000 <= Date.now()) {
-        return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
-      }
-      const requested = ci.requestedOrganizationId;
-      if (requested !== null && canonicalUuid(requested) !== org) {
-        return {
-          kind: 'refused',
-          status: 403,
-          error: 'org_mismatch',
-          reason: 'watch_org',
-        } as const;
-      }
-      return { kind: 'uts-watch', subject, organizationId: org } as const;
-    }
-    if (ci && isBenchmarkBotGrant(claims)) {
-      const requested = ci.requestedOrganizationId;
-      if (requested !== null && canonicalUuid(requested) !== claims.org) {
-        return {
-          kind: 'refused',
-          status: 403,
-          error: 'org_mismatch',
-          reason: 'benchmark_org',
-        } as const;
-      }
-      return { kind: 'uts-benchmark', subject, organizationId: claims.org } as const;
-    }
     return insufficientScope('non_user_grant');
   }
   // The issuer's canonical HTTPS client IDs name consent-based CIMD clients.

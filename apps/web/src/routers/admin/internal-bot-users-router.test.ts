@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import {
+  FixedInternalBotInputSchema,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KWF_INTERNAL_BOT_SLUGS,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+  UTS_INTERNAL_BOT_ACCOUNT_PATH,
 } from '@kilocode/uts-contracts';
-import { organization_user_limits, organizations } from '@kilocode/db/schema';
+import { kilocode_users, organization_user_limits, organizations } from '@kilocode/db/schema';
 import type * as InternalBotUsersRouterModule from './internal-bot-users-router';
 
 // @swc/jest does not hoist `jest.mock`, so the router must load after these `doMock` calls.
@@ -72,6 +75,10 @@ const provisionCiBots = adminInternalBotUsersRouter.provisionCiBots as unknown a
   };
 }) => Promise<ProvisionResult>;
 
+const ensureFixedBot = adminInternalBotUsersRouter.ensureInternalBot as unknown as (args: {
+  input: { bot: 'kwf-factory-control' };
+}) => Promise<unknown>;
+
 const select = jest.requireMock<{ db: { select: jest.Mock } }>('@kilocode/web-shared/lib/drizzle')
   .db.select;
 const botUserService = jest.requireMock<{
@@ -111,6 +118,7 @@ const originalMode = process.env.INTERNAL_BOT_ENSURE_MODE;
 let requireSeats = false;
 let organizationExists = true;
 let hasExistingLimit = false;
+let eligibleFixedBot = true;
 
 function mockSelects() {
   select.mockImplementation(() => {
@@ -120,6 +128,7 @@ function mockSelects() {
         table = fromTable;
         return chain;
       },
+      innerJoin: () => chain,
       where: () => chain,
       limit: async () => {
         if (table === organizations) {
@@ -128,6 +137,7 @@ function mockSelects() {
             : [];
         }
         if (table === organization_user_limits) return hasExistingLimit ? [{ id: 1 }] : [];
+        if (table === kilocode_users && eligibleFixedBot) return [{ id: 'existing-bot' }];
         return [];
       },
     };
@@ -142,6 +152,7 @@ beforeEach(() => {
   requireSeats = false;
   organizationExists = true;
   hasExistingLimit = false;
+  eligibleFixedBot = true;
   mockSelects();
   ensureInternal.mockResolvedValue({ user: { id: 'bot-user-id' }, created: true });
   insertLimitIfAbsent.mockImplementation(async () => !hasExistingLimit);
@@ -339,14 +350,12 @@ describe('admin internal bot users: provisionCiBots', () => {
     );
   });
 
-  it('keeps the legacy ensure input to the two fixed bots only', () => {
-    const { EnsureInternalBotInputSchema } = jest.requireActual<
-      typeof InternalBotUsersRouterModule
-    >('./internal-bot-users-router');
-    expect(EnsureInternalBotInputSchema.safeParse({ bot: 'bouncer-watch' }).success).toBe(true);
-    expect(EnsureInternalBotInputSchema.safeParse({ bot: 'benchmark' }).success).toBe(true);
-    for (const slug of Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug)) {
-      expect(EnsureInternalBotInputSchema.safeParse({ bot: slug }).success).toBe(false);
+  it('admits only fixed bots to the independent ensure action', () => {
+    for (const bot of ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS]) {
+      expect(FixedInternalBotInputSchema.safeParse({ bot }).success).toBe(true);
+    }
+    for (const bot of ['kwf-unlisted', ...Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug)]) {
+      expect(FixedInternalBotInputSchema.safeParse({ bot }).success).toBe(false);
     }
   });
 
@@ -363,5 +372,50 @@ describe('admin internal bot users: provisionCiBots', () => {
     }
     expect(select).not.toHaveBeenCalled();
     expect(ensureInternal).not.toHaveBeenCalled();
+  });
+});
+
+describe('admin internal bot users: ensureInternalBot', () => {
+  const input = { bot: 'kwf-factory-control' } as const;
+
+  it('ensures an eligible KWF bot in UTS without creating a Web account or changing its limit', async () => {
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        Response.json({ outcome: 'ensured', accountCreated: false, membershipCreated: false })
+      );
+    await expect(ensureFixedBot({ input })).resolves.toEqual({
+      bot: input.bot,
+      cloudEligible: true,
+      role: 'member',
+      utsAccountCreated: false,
+      utsMembershipCreated: false,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, request] = jest.mocked(fetch).mock.calls[0];
+    expect(new URL(String(url)).pathname).toBe(UTS_INTERNAL_BOT_ACCOUNT_PATH);
+    expect(request?.method).toBe('POST');
+    expect(request?.body).toBe(JSON.stringify(input));
+    expect(new Headers(request?.headers).get('authorization')).toBe('Bearer uts-service-token');
+    expect(ensureInternal).not.toHaveBeenCalled();
+    expect(updateLimit).not.toHaveBeenCalled();
+    expect(insertLimitIfAbsent).not.toHaveBeenCalled();
+  });
+
+  it('refuses an ineligible Web member before asking UTS to ensure it', async () => {
+    eligibleFixedBot = false;
+    await expect(ensureFixedBot({ input })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(serviceToken).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses if either enablement or admin step-up is off', async () => {
+    process.env.INTERNAL_BOT_ENSURE_MODE = 'off';
+    await expect(ensureFixedBot({ input })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    process.env.INTERNAL_BOT_ENSURE_MODE = 'on';
+    stepUpEnabled.mockReturnValue(false);
+    await expect(ensureFixedBot({ input })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(select).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

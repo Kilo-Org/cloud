@@ -2,11 +2,8 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
-import {
-  BOUNCER_WATCH_BOT,
+  ensurableInternalBotAccount,
+  FixedInternalBotInputSchema,
   GATEWAY_CI_BOT_SLUGS,
   type GatewayCiBot,
   InternalBotAccountResponseSchema,
@@ -33,7 +30,6 @@ import {
   CI_BOT_DEFAULT_DAILY_LIMIT_USD,
   CI_BOTS,
   INTERNAL_BOT_SLUG_PATTERN,
-  internalBotUserEmail,
 } from '@/lib/bot-users/types';
 import {
   addAdminAuditMetadata,
@@ -51,16 +47,6 @@ export const CreateInternalBotUserInputSchema = z.object({
     ),
   displayName: z.string().trim().min(1).max(100),
   organizationId: z.string().uuid(),
-});
-
-const internalBotTargets = {
-  'bouncer-watch': BOUNCER_WATCH_BOT,
-  benchmark: { userId: DEFAULT_BENCHMARK_USER_ID, organizationId: DEFAULT_BENCHMARK_ORG_ID },
-} as const;
-
-/** The legacy ensure serves only the two fixed internal bots; CI bots go through provisionCiBots. */
-export const EnsureInternalBotInputSchema = z.strictObject({
-  bot: z.enum(['bouncer-watch', 'benchmark']),
 });
 
 export const ProvisionCiBotsInputSchema = z.strictObject({
@@ -217,7 +203,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
   // Only UTS is written. Cloud is the authority for the already-enrolled bot and payer.
   ensureInternalBot: adminProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.ensure_internal_bot' } })
-    .input(EnsureInternalBotInputSchema)
+    .input(FixedInternalBotInputSchema)
     .mutation(async ({ input }) => {
       if (process.env.INTERNAL_BOT_ENSURE_MODE !== 'on') {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal bot ensure is off' });
@@ -225,7 +211,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       if (!isAdminStepUpEnabled()) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin step-up must be enabled' });
       }
-      const target = internalBotTargets[input.bot];
+      const target = ensurableInternalBotAccount(input.bot);
       setAdminAuditTarget(userActionTarget(target.userId));
       addAdminAuditMetadata({ bot: input.bot, organizationId: target.organizationId });
       const [eligible] = await db
@@ -239,7 +225,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         .where(
           and(
             eq(kilocode_users.id, target.userId),
-            eq(kilocode_users.google_user_email, internalBotUserEmail(input.bot)),
+            eq(kilocode_users.google_user_email, target.email),
             eq(kilocode_users.is_bot, true),
             eq(kilocode_users.is_admin, false),
             eq(kilocode_users.is_super_admin, false),

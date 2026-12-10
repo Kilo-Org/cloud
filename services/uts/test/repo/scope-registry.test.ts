@@ -11,6 +11,7 @@ import {
   KILO_API_MCP_READ_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
@@ -263,11 +264,17 @@ describe('the UTS scope registry', () => {
     KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
     KILO_API_BENCHMARK_CATALOG_SCOPE,
     KILO_API_WATCH_CATALOG_SCOPE,
+    KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
+    KILO_API_UTS_SCOPES.codeReviewsDispatch,
   ])('reserves %s for the organization-bound bot mint', scope => {
     expect(utsScopeEntry(scope)).toMatchObject({
       issuance: 'bot_mint',
       allowedClients: [],
       requiresOrgClaim: true,
+      maxLifetimeSeconds: 600,
+      requiresSession: false,
+      patEligible: false,
+      delegable: false,
       subjects: { kind: 'org_member', roles: ['owner', 'member'] },
     });
     expect(

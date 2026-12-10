@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import {
-  BOUNCER_WATCH_BOT,
+  ensurableInternalBotAccount,
   type EnsurableInternalBot,
   InternalBotAccountInputSchema,
   type InternalBotAccountResponse,
@@ -68,9 +68,11 @@ export function ensureInternalBotAccount(
   environment: string,
   bot: EnsurableInternalBot
 ): Promise<InternalBotAccountResponse | null> {
-  const orgId = BOUNCER_WATCH_BOT.organizationId;
-  const accountId = `bot-internal-${bot}`;
-  const primaryEmail = `${bot}-internal-bot@kilocode.internal`;
+  const {
+    userId: accountId,
+    email: primaryEmail,
+    organizationId: orgId,
+  } = ensurableInternalBotAccount(bot);
   return withIdentityStore(connectionString, context, store =>
     store.transaction(async tx => {
       const { ensured, accountCreated, membershipCreated } = await provisionBot(
@@ -107,7 +109,7 @@ async function provisionBot(tx: UtsDb, accountId: string, primaryEmail: string) 
     rows: [created],
   } = await tx.execute(sql`
     insert into ${accounts} (id, primary_email) values (${accountId}, ${primaryEmail})
-    on conflict (id) do nothing returning id
+    on conflict do nothing returning id
   `);
   const accountCreated = created !== undefined;
   await lockAccount(tx, accountId, 'update');

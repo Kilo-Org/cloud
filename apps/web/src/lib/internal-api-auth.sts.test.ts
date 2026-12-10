@@ -848,8 +848,9 @@ describe('the legacy secret as a bearer (production profile)', () => {
   };
 
   /**
-   * The route's legacy check, as `production-profile/route.ts` runs it: the bearer compared with
-   * the configured secret. `secret` stands in for that configured value.
+   * A legacy check shaped like one an edge that still keeps it runs: the bearer compared with the
+   * configured secret. The production-profile edge has no legacy arm, so this fixture stands in
+   * for the check an older client of the edge would have reached.
    */
   async function profile(headers: Record<string, string>, secret: string | Error) {
     const request = new Request(

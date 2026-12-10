@@ -540,6 +540,18 @@ async function legacyResult(
 }
 
 /**
+ * The legacy check of an edge that keeps one. An STS-only edge reaches here only by a programming
+ * error: its mode is `sts` in every environment, so no request path asks for its legacy check.
+ */
+function legacyCheckFor(
+  edge: InternalServiceEdge,
+  legacy: (() => Promise<Response | null>) | null
+): () => Promise<Response | null> {
+  if (legacy === null) throw new Error(`internal service edge ${edge} keeps no legacy check`);
+  return legacy;
+}
+
+/**
  * Authenticates one request to an internal route of `edge` before its body is read or any other
  * work starts. `route` is the fixed observation label of the call site. `legacy` is the route's
  * own legacy check, unchanged: the only code that ever reads or compares the legacy credential.
@@ -559,7 +571,28 @@ export async function authorizeInternalServiceRequest(
   route: string,
   legacy: () => Promise<Response | null>
 ): Promise<NextResponse | InternalServiceCaller> {
-  const config: ReceiverEdge = RECEIVER_EDGES[edge];
+  return admitInternalServiceRequest(request, RECEIVER_EDGES[edge], edge, route, legacy);
+}
+
+/**
+ * `authorizeInternalServiceRequest` for an edge that keeps no legacy credential at all: its only
+ * entry is a scoped STS token, and a deployment without STS refuses every request with 503.
+ */
+export function authorizeInternalStsOnlyRequest(
+  request: Request,
+  edge: InternalServiceEdge,
+  route: string
+): Promise<NextResponse | InternalServiceCaller> {
+  return admitInternalServiceRequest(request, RECEIVER_EDGES[edge], edge, route, null);
+}
+
+async function admitInternalServiceRequest(
+  request: Request,
+  config: ReceiverEdge,
+  edge: InternalServiceEdge,
+  route: string,
+  legacy: (() => Promise<Response | null>) | null
+): Promise<NextResponse | InternalServiceCaller> {
   const mode = receiverMode(config);
   if (mode === 'legacy') {
     if (
@@ -568,7 +601,7 @@ export async function authorizeInternalServiceRequest(
     ) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
-    return legacyResult(legacy);
+    return legacyResult(legacyCheckFor(edge, legacy));
   }
   if (mode === null) {
     log('internal_service_auth_misconfigured', { route });
@@ -590,14 +623,14 @@ export async function authorizeInternalServiceRequest(
     return NextResponse.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
   }
 
-  if (mode === 'dual' && !bearer) return legacyResult(legacy);
+  if (mode === 'dual' && !bearer) return legacyResult(legacyCheckFor(edge, legacy));
   if (mode === 'dual' && config.bearerSecret) {
     // The legacy secret and an STS token share `Authorization` here, so under `dual` the exact
     // legacy match decides the family, never the bearer's shape: the route's own check runs first
     // and admits exactly what it admitted before. Any other bearer must be a valid STS token, and
     // that refusal is final. This reads the legacy secret for every bearer, so under `dual` the
     // STS path of this edge also depends on that read; under `sts` it is never read.
-    const refusal = await legacy();
+    const refusal = await legacyCheckFor(edge, legacy)();
     if (refusal === null) return { credential: 'legacy' };
     // A dual-phase edge answers a bearer that cannot be an STS token with the route's own refusal,
     // never a deployment verdict: an external monitor's stale shared secret keeps its exact answer

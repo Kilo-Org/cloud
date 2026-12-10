@@ -117,6 +117,9 @@ export type InternalRouteContract = {
   legacyHeader?: string;
 };
 
+/** A route `admit()` may receive: its mixed-credential guard needs the legacy header's name. */
+export type LegacyInternalRouteContract = InternalRouteContract & { legacyHeader: string };
+
 /** Metadata document overrides: advertise exactly `scopes` instead of the receiver's own. */
 export type MetadataOptions = {
   /**
@@ -297,7 +300,7 @@ export type InternalServiceReceiver = {
   admit: (
     request: Request,
     env: InternalReceiverEnv,
-    route: InternalRouteContract,
+    route: LegacyInternalRouteContract,
     legacy: LegacyCheck,
     options: AdmitOptions
   ) => Promise<Response | null>;
@@ -499,11 +502,6 @@ export function createInternalServiceReceiver(
     stsProtectedResourceMetadata,
 
     async admit(request, env, route, legacy, options) {
-      if (route.legacyHeader === undefined) {
-        throw new Error(
-          `Route ${route.label} has no legacyHeader: admit() requires one; use admitSts() for STS-only routes`
-        );
-      }
       const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT, {
         production: config.production?.(env) ?? false,
       });

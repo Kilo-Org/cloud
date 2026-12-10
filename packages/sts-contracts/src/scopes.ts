@@ -459,10 +459,9 @@ export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
- * The web app calls Security Auto Analysis's web-called `/internal/*` routes, except the Cloud
- * Agent callbacks (`/internal/security-analysis-callback/*` and
- * `/internal/security-remediation-callback/*`), which accept only their own callback scopes. Only
- * the `web` workload may send it.
+ * The web app calls Security Auto Analysis's web-called `/internal/*` routes. The Cloud Agent
+ * callbacks go over the service binding instead, so no callback scope is granted. Only the `web`
+ * workload may send it.
  */
 export const STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL = {
   audience: 'security-auto-analysis',

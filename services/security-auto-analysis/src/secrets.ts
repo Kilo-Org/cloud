@@ -40,7 +40,7 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function secretsSource(
   env: Pick<SecurityAutoAnalysisSecretsEnv, 'ENVIRONMENT'>
 ): SecretsSource | undefined {
-  return sharedSecretsSource(env);
+  return sharedSecretsSource({ ENVIRONMENT: env.ENVIRONMENT });
 }
 
 /**

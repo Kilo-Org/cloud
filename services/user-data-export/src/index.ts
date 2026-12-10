@@ -43,16 +43,22 @@ const DOWNLOAD_EXPIRES_SECONDS = 300;
 const DOWNLOAD_CONTENT_DISPOSITION = 'attachment; filename="kilo-data-export.jsonl.gz"';
 const MAX_INTERNAL_REQUEST_BYTES = 16_384;
 
+/**
+ * Both routes accept only scoped STS tokens. `legacyHeader` is rejection-only: the receiver never
+ * admits the retired shared key, it refuses a request that carries both credentials.
+ */
 const SERVICE_ROUTES = {
   dispatch: {
     label: 'dispatch',
     scope: STS_USER_DATA_EXPORT_DISPATCH.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
   },
   download: {
     label: 'download',
     scope: STS_USER_DATA_EXPORT_DOWNLOAD.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
   },
 } satisfies Record<UserDataExportUtsRouteName, InternalRouteContract>;
 

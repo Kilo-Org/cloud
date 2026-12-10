@@ -1,7 +1,7 @@
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError } from '../src/errors';
-import { createWorkerSecrets, workerSecretsFor } from '../src/worker';
+import { createWorkerSecrets, secretsSource, workerSecretsFor } from '../src/worker';
 
 const ETAG = '"0123456789abcdef"';
 const SECRET = 'O11Y_CF_AE_API_TOKEN';
@@ -86,5 +86,11 @@ describe('createWorkerSecrets', () => {
 
   it('refuses a missing binding as a deploy error', () => {
     expect(() => workerSecretsFor(undefined)).toThrow(/STS service binding is missing/);
+  });
+});
+
+describe('secretsSource', () => {
+  it('fails closed on a selector its development deployment does not name', () => {
+    expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'legacy' })).toBeUndefined();
   });
 });

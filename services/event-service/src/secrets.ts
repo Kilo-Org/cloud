@@ -41,7 +41,7 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function secretsSource(
   env: Pick<EventServiceSecretsEnv, 'WORKER_ENV'>
 ): SecretsSource | undefined {
-  return sharedSecretsSource(env);
+  return sharedSecretsSource({ WORKER_ENV: env.WORKER_ENV });
 }
 
 /** The source as a fixed log label: an unsupported environment is `invalid`, never its text. */

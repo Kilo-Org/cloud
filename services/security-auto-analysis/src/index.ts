@@ -42,12 +42,17 @@ import { legacyCallbackRefusal } from './callback-credential.js';
 import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
 
-/** The web app's routes here: one scope, sent only by the `web` workload. */
+/**
+ * The web app's routes here: one scope, sent only by the `web` workload. `legacyHeader` is
+ * rejection-only: the receiver never admits the retired shared key, it refuses a request that
+ * carries both credentials.
+ */
 function webRoute(label: string): InternalRouteContract {
   return {
     label,
     scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL.scope,
     workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
   };
 }
 const WEB_ROUTES = {

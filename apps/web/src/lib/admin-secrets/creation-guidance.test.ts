@@ -232,6 +232,17 @@ describe('formatSecretCrudRefusal', () => {
     );
   });
 
+  it('explains a settled approval instead of asking for a new slot', () => {
+    for (const reason of ['slot_expired', 'slot_consumed', 'slot_invalid']) {
+      const message = formatSecretCrudRefusal(reason, '/workloads/web').toLowerCase();
+      expect(message).toContain('submit a new production change request');
+      expect(message).not.toContain('open a new slot');
+    }
+    expect(formatSecretCrudRefusal('not_requester', '/workloads/web')).toContain(
+      'Only the staff member who submitted this request'
+    );
+  });
+
   it('passes unknown reasons through unchanged', () => {
     expect(formatSecretCrudRefusal('some_new_failure', '/workloads/web')).toBe('some_new_failure');
   });

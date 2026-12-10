@@ -38,6 +38,9 @@
   "auto-routing-benchmark": {
     "secrets": ["INTERNAL_API_SECRET"]
   },
+  "cloud-agent-next": {
+    "scopes": ["uts:sandbox-grant.issue", "uts:sandbox-token.mint"]
+  },
   "kilo-code-review-worker": {
     "secrets": ["INTERNAL_API_SECRET"]
   },

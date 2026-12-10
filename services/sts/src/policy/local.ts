@@ -1,3 +1,5 @@
+import { STS_SCOPE_REGISTRY, scopeAudience, type StsScopeRegistry } from '@kilocode/sts-contracts';
+import { z } from 'zod';
 import type { Policy } from './schema';
 
 /**
@@ -8,6 +10,20 @@ import type { Policy } from './schema';
  * manager's fixtures, so the two cannot drift apart.
  */
 export type LocalGrants = { secrets: string[]; scopes: string[] };
+
+/**
+ * `dev/local/auth/workloads.json`: the local-only drivers, and the secrets and scopes a local
+ * Worker reads beside its STS bundle. Every real workload's grants come from its policy file.
+ */
+export const LocalWorkloadOverridesSchema = z.record(
+  z.string(),
+  z.strictObject({
+    secrets: z.array(z.string()).default([]),
+    scopes: z.array(z.string()).default([]),
+  })
+);
+
+export type LocalWorkloadOverrides = z.infer<typeof LocalWorkloadOverridesSchema>;
 
 function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
@@ -27,9 +43,69 @@ export function localGrants(policy: Policy): LocalGrants {
   };
 }
 
-export function mergeLocalGrants(left: LocalGrants, right: LocalGrants): LocalGrants {
+function mergeLocalGrants(left: LocalGrants, right: LocalGrants): LocalGrants {
   return {
     secrets: unique([...left.secrets, ...right.secrets]),
     scopes: unique([...left.scopes, ...right.scopes]),
+  };
+}
+
+/**
+ * What a local run serves, for the Worker's policies and the local manager's fixtures. A GitHub
+ * policy serves a CI job's `/ci/<workload>` bundle and no local Worker can assume its identity, so
+ * it is skipped: rewriting one as a `worker-binding` policy would refuse a bundle folder its
+ * workload name cannot use and emit a `/workloads/ci-*` fixture nothing reads. The overrides add
+ * the local-only drivers and the scopes a local Worker mints.
+ */
+export function buildLocalWorkloads(
+  policies: readonly Policy[],
+  overrides: unknown
+): Record<string, LocalGrants> {
+  const workloads = new Map<string, LocalGrants>();
+  for (const policy of policies) {
+    if (policy.identity.kind !== 'github-oidc') {
+      workloads.set(policy.workload, localGrants(policy));
+    }
+  }
+  for (const [workload, extra] of Object.entries(LocalWorkloadOverridesSchema.parse(overrides))) {
+    workloads.set(
+      workload,
+      mergeLocalGrants(workloads.get(workload) ?? { secrets: [], scopes: [] }, extra)
+    );
+  }
+  return Object.fromEntries(workloads);
+}
+
+/** The policy sources `loadPolicies` reads: each local workload bound to a Worker, in staging. */
+export function localPolicySources(
+  workloads: Readonly<Record<string, LocalGrants>>
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(workloads).map(([workload, { secrets, scopes }]) => [
+      `${workload}.yaml`,
+      JSON.stringify({
+        workload,
+        environments: ['staging'],
+        identity: { kind: 'worker-binding' },
+        secrets,
+        scopes,
+      }),
+    ])
+  );
+}
+
+/**
+ * The scope registry a local run checks its grants against: the shipped registry, plus the two
+ * audiences `dev-stack`'s fixtures name. No shipped policy grants their scopes, so a local run
+ * registers them from the override list or the loader refuses the grants.
+ */
+export function localScopeRegistry(overrides: LocalWorkloadOverrides): StsScopeRegistry {
+  const devStackScopes = overrides['dev-stack']?.scopes ?? [];
+  return {
+    ...STS_SCOPE_REGISTRY,
+    'fake-llm': { scopes: devStackScopes.filter(scope => scopeAudience(scope) === 'fake-llm') },
+    'cloud-agent-e2e': {
+      scopes: devStackScopes.filter(scope => scopeAudience(scope) === 'cloud-agent-e2e'),
+    },
   };
 }

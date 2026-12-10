@@ -77,7 +77,7 @@ let workerdModule: Promise<typeof WorkerdModule> | undefined;
 export function secretsSource(
   env: Pick<WebhookSecretsSelection, 'ENVIRONMENT'>
 ): WebhookSecretsSource | undefined {
-  return sharedSecretsSource(env);
+  return sharedSecretsSource({ ENVIRONMENT: env.ENVIRONMENT });
 }
 
 type StsReadResult = { ok: true; value: string } | { ok: false; reason: SecretRefusal };

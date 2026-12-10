@@ -4,10 +4,8 @@ import {
   JWKS_PATH,
   LOCAL_STS_ISSUER,
   STS_BUNDLE_HTTP_PATH,
-  STS_SCOPE_REGISTRY,
   STS_TOKEN_HTTP_PATH,
   WorkloadNameSchema,
-  scopeAudience,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import overrides from '../../../dev/local/auth/workloads.json';
@@ -17,7 +15,12 @@ import { RefresherDO as BrokerRefresher } from './dos/RefresherDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
 import { bundleResponse, handleRequest, mintResponse, readCappedText } from './http';
 import { policyIndex } from './policy';
-import { localGrants, mergeLocalGrants, type LocalGrants } from './policy/local';
+import {
+  LocalWorkloadOverridesSchema,
+  buildLocalWorkloads,
+  localPolicySources,
+  localScopeRegistry,
+} from './policy/local';
 import { loadPolicies } from './policy/load';
 
 export {
@@ -31,48 +34,11 @@ export {
   TokenSignerDO,
 } from './index';
 
-/** The local-only drivers and secret overrides; every other workload's grants come from policy. */
-const localOnly = z
-  .record(
-    z.string(),
-    z.strictObject({
-      secrets: z.array(z.string()).default([]),
-      scopes: z.array(z.string()).default([]),
-    })
-  )
-  .parse(overrides);
-
-const devStackScopes = localOnly['dev-stack']?.scopes ?? [];
-const scopes = {
-  ...STS_SCOPE_REGISTRY,
-  'fake-llm': {
-    scopes: devStackScopes.filter(scope => scopeAudience(scope) === 'fake-llm'),
-  },
-  'cloud-agent-e2e': {
-    scopes: devStackScopes.filter(scope => scopeAudience(scope) === 'cloud-agent-e2e'),
-  },
-};
-
-const workloads = new Map<string, LocalGrants>();
-for (const policy of policyIndex.all()) workloads.set(policy.workload, localGrants(policy));
-for (const [workload, extra] of Object.entries(localOnly)) {
-  const current = workloads.get(workload) ?? { secrets: [], scopes: [] };
-  workloads.set(workload, mergeLocalGrants(current, extra));
-}
-
+/** The local-only drivers and scopes of `dev/local/auth/workloads.json`, parsed once. */
+const localOnly = LocalWorkloadOverridesSchema.parse(overrides);
+const scopes = localScopeRegistry(localOnly);
 const policies = loadPolicies(
-  Object.fromEntries(
-    [...workloads].map(([workload, { secrets, scopes: workloadScopes }]) => [
-      `${workload}.yaml`,
-      JSON.stringify({
-        workload,
-        environments: ['staging'],
-        identity: { kind: 'worker-binding' },
-        secrets,
-        scopes: workloadScopes,
-      }),
-    ])
-  ),
+  localPolicySources(buildLocalWorkloads(policyIndex.all(), localOnly)),
   { scopeRegistry: scopes }
 );
 const authority = { policies, scopes };
@@ -91,13 +57,22 @@ type LocalEnv = Env & { LOCAL_STS_IDENTITIES: string };
 const identitiesSchema = z.record(WorkloadNameSchema, z.string().length(43));
 
 function localCaller(request: Request, env: LocalEnv): string | null {
-  const credentials = identitiesSchema.parse(JSON.parse(env.LOCAL_STS_IDENTITIES));
+  // A truncated or malformed identity file must answer the same refusal as a wrong key, not a
+  // 500: every caller of this function treats `null` as `identity_rejected`.
+  let document: unknown;
+  try {
+    document = JSON.parse(env.LOCAL_STS_IDENTITIES);
+  } catch {
+    return null;
+  }
+  const credentials = identitiesSchema.safeParse(document);
+  if (!credentials.success) return null;
   // The scheme is case-insensitive (RFC 9110); the caller name and key stay case-sensitive.
   const match = /^bearer\s+([a-z0-9-]+)\.([A-Za-z0-9_-]{43})$/i.exec(
     request.headers.get('authorization') ?? ''
   );
-  if (!match || !Object.hasOwn(credentials, match[1])) return null;
-  const key = credentials[match[1]];
+  if (!match || !Object.hasOwn(credentials.data, match[1])) return null;
+  const key = credentials.data[match[1]];
   if (key === undefined) return null;
   const expected = Buffer.from(key, 'utf8');
   const presented = Buffer.from(match[2], 'utf8');

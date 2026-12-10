@@ -157,7 +157,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'user-data-export': {
     caller: 'user-data-export',
     feed: true,
-    vars: { INTERNAL_CREDENTIAL_ACCEPT: 'sts-only', WEB_INTERNAL_AUTH: 'sts' },
+    vars: { WEB_INTERNAL_AUTH: 'sts' },
   },
 };
 

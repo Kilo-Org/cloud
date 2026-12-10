@@ -37,6 +37,7 @@ let mockPendingWriteOnError: ((error: Error, variables: unknown) => void) | null
 let mockPendingWriteOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
 let mockPendingWriteVariables: unknown = null;
 let mockActors: Record<string, { name: string; email: string }> = {};
+let mockViewerSub = 'sub-requester';
 let mockDevSecrets: Array<{
   folder: string;
   key: string;
@@ -113,6 +114,7 @@ jest.mock('@tanstack/react-query', () => ({
           actors: mockActors,
           activeHasMore: false,
           activeCursor: null,
+          viewerSub: mockViewerSub,
         },
         isLoading: mockRequestsLoading,
         isError: mockRequestsError !== null,
@@ -248,6 +250,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockRequestsLoading = false;
     mockRequestsError = null;
     mockActors = {};
+    mockViewerSub = 'sub-requester';
     mockDevSecrets = [];
     mockProdSecrets = [];
     const { parseHTML } = createRequire(__filename)('linkedom') as {
@@ -1189,5 +1192,63 @@ describe('AdminSecretsPage production creation guidance', () => {
     const secondVariables = lastMutateVariables('executeWrite');
     expect(secondVariables).toMatchObject({ value: 'replacement draft' });
     expect(secondVariables).not.toHaveProperty('slotToken');
+  });
+
+  it('does not offer the blind write to a staff member who did not submit the request', () => {
+    mockViewerSub = 'sub-other-staff';
+    mockRequests = [approvedRequest('24242424-2424-4424-8424-242424242424', 'SOMEONE_ELSES_KEY')];
+    renderPage();
+    goProduction();
+
+    const section = sectionByHeading('Pending approvals');
+    expect(section.textContent).toContain('/SOMEONE_ELSES_KEY');
+    expect(
+      Array.from(section.querySelectorAll('button')).some(candidate =>
+        candidate.textContent?.startsWith('Enter secret value')
+      )
+    ).toBe(false);
+    expect(container.textContent).not.toContain('Blind write — value is sent once');
+  });
+
+  it('keeps the blind-write form and explains a not_requester refusal', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [approvedRequest('25252525-2525-4525-8525-252525252525', 'REQUESTER_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('REQUESTER_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'requester draft');
+    submitFormContaining('Submit blind write (single use)');
+    const variables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => mockPendingWriteOnError?.(new Error('not_requester'), variables));
+
+    expect(textareaByLabel('Secret value').value).toBe('requester draft');
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('Only the staff member who submitted this request')
+    );
+    expect(mockToastError).not.toHaveBeenCalledWith(
+      expect.stringContaining('do not retry blindly')
+    );
+  });
+
+  it('explains a consumed approval instead of asking for a new slot', () => {
+    mockDeferredWriteError = new Error('write_failed');
+    mockRequests = [approvedRequest('26262626-2626-4626-8626-262626262626', 'SETTLED_KEY')];
+    renderPage();
+    goProduction();
+    enterSecretValueForKey('SETTLED_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'settled draft');
+    submitFormContaining('Submit blind write (single use)');
+    const variables = mockPendingWriteVariables as Record<string, unknown>;
+
+    act(() => mockPendingWriteOnError?.(new Error('slot_consumed'), variables));
+
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('submit a new production change request')
+    );
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('request state refreshed; do not retry blindly')
+    );
+    expect(container.textContent).not.toContain('Blind write — value is sent once');
   });
 });

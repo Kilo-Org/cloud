@@ -2,6 +2,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
+import { policyIndex } from '../../src/policy';
+import {
+  LocalWorkloadOverridesSchema,
+  buildLocalWorkloads,
+  localPolicySources,
+  localScopeRegistry,
+} from '../../src/policy/local';
+import { loadPolicies } from '../../src/policy/load';
 import { repoRoot, serviceRoot } from './repo';
 import { parseWorkerConfig } from './worker-configs';
 
@@ -49,5 +57,31 @@ describe('local STS entrypoint', () => {
       .filter(binding => !exported.has(binding.class_name))
       .map(binding => `${binding.name} binds ${binding.class_name}`);
     expect(missing).toEqual([]);
+  });
+});
+
+describe('local policies', () => {
+  const overrides: unknown = JSON.parse(
+    readFileSync(join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
+  );
+  const workloads = buildLocalWorkloads(policyIndex.all(), overrides);
+
+  // A GitHub policy serves a CI job's `/ci/<workload>` bundle and no local Worker can assume its
+  // identity. Rewriting one as a Worker-binding policy refused the local STS bundle, so the local
+  // sources must never carry one, nor a `/workloads/ci-*` fixture nothing reads.
+  it('serves no GitHub policy as a local workload', () => {
+    expect(Object.keys(workloads).filter(workload => workload.startsWith('ci-'))).toEqual([]);
+  });
+
+  it('loads every local policy and grants the local cloud-agent-next sandbox scopes', () => {
+    const policies = loadPolicies(localPolicySources(workloads), {
+      scopeRegistry: localScopeRegistry(LocalWorkloadOverridesSchema.parse(overrides)),
+    });
+    expect(policies.all().map(policy => policy.workload)).toEqual(
+      Object.keys(workloads).sort((left, right) => left.localeCompare(right))
+    );
+    expect(workloads['cloud-agent-next']?.scopes).toEqual(
+      expect.arrayContaining(['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'])
+    );
   });
 });

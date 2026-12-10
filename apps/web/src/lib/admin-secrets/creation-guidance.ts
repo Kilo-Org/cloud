@@ -207,10 +207,13 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
   axiom_unavailable:
     'The usage check behind this decision is unavailable. Wait a moment and retry, or ask a super-admin if it keeps failing.',
   slot_expired:
-    'The blind-write slot expired before the value was submitted. Open a new slot and submit the value again.',
+    'The approval for this blind write expired before the value was submitted. Submit a new production change request and have it approved again.',
   slot_consumed:
-    'This blind-write slot was already used. Open a new slot if the value still needs to be written.',
-  slot_invalid: 'This blind-write slot is not valid. Open a new slot and submit the value again.',
+    'This approval already carried its blind write. If the value still needs to be written, submit a new production change request and have it approved again.',
+  slot_invalid:
+    'This approval can no longer carry a blind write. Submit a new production change request and have it approved again.',
+  not_requester:
+    'Only the staff member who submitted this request can enter its value. Ask the requester to submit it; this form cannot complete someone else\u2019s request.',
   request_not_pending:
     'This request is no longer pending. Refresh the page and check its current state before retrying.',
   request_not_awaiting_write:

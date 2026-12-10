@@ -5,16 +5,12 @@ import {
   type Secrets,
   type SecretsValues,
 } from '@kilocode/secrets-client';
-import { type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { waitUntil } from '@vercel/functions';
 import { deploymentStsIdentity } from './sts-deployment-identity';
-import {
-  stsEnvironmentOfRuntime,
-  stsIssuerOfDeployment as stsIssuerOfDeploymentPure,
-} from './sts-deployment';
+import { stsIssuerOfDeployment } from './sts-deployment';
 
 /**
  * The STS transport of the internal API secret read of `apps/web` and `apps/ai-gateway`.
@@ -65,32 +61,6 @@ function bundleClientFor(issuer: string): Secrets {
 /** Test-only: forget the memoized clients so a test starts from an empty bundle cache. */
 export function resetStsSecretClientsForTest(): void {
   bundleClients.clear();
-}
-
-/**
- * The STS environment whose bundle this deployment may read, from the deployment's own runtime
- * variables (design 6.2, `services/sts/policy/web.yaml` and `ai-gateway.yaml`): Vercel production
- * reads production, and the `staging` custom environment, a preview and a process outside Vercel
- * all read staging. Any other pair has no STS environment.
- */
-export function stsEnvironmentOfDeployment(runtime: VercelRuntime): StsEnvironment {
-  const environment = stsEnvironmentOfRuntime(runtime);
-  if (environment !== null) return environment;
-  throw new StsSecretReadConfigError(
-    'This deployment environment has no STS environment to read secrets from'
-  );
-}
-
-/**
- * The STS issuer this deployment presents its identity to, named by its own `STS_URL`: `STS_ISSUERS`
- * of the deployment's environment, or, outside Vercel, the loopback issuer `sts-local` serves
- * (`LOCAL_STS_ISSUER`, which no deployed environment names). `null`: `STS_URL` is empty or names an
- * issuer this deployment may not use, so its reads and token checks refuse instead of reaching the
- * wrong STS.
- */
-export function stsIssuerOfDeployment(runtime: VercelRuntime, stsUrl: string): string | null {
-  stsEnvironmentOfDeployment(runtime);
-  return stsIssuerOfDeploymentPure(runtime, stsUrl);
 }
 
 /**

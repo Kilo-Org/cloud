@@ -20,6 +20,18 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://app.example.test',
 }));
 
+// The route's admission is STS-only; `internal-api-auth.sts.test.ts` proves its token checks
+// against a real verifier, including the scope each body kind needs. These tests cover the
+// route's own work after admission: the scope it admits names the body kind it accepts.
+jest.mock('@/lib/internal-api-auth', () => ({
+  ...jest.requireActual('@/lib/internal-api-auth'),
+  authorizeInternalStsOnlyRequest: async () =>
+    admittedRefusal ?? { credential: 'sts', scope: admittedScope },
+}));
+
+let admittedScope = 'web:security-notifications.dispatch';
+let admittedRefusal: Response | null = null;
+
 jest.mock('@kilocode/web-shared/lib/email', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/email');
   return {
@@ -66,25 +78,19 @@ async function drainAfterCallbacks(): Promise<void> {
   await Promise.all(batch);
 }
 
-function createRequest(notificationId: string, secret = 'security-notification-secret') {
+function createRequest(notificationId: string) {
   return new NextRequest('http://localhost:3000/api/internal/security-agent/notifications', {
     method: 'POST',
     body: JSON.stringify({ notificationId }),
-    headers: {
-      'content-type': 'application/json',
-      'X-Internal-Secret': secret,
-    },
+    headers: { 'content-type': 'application/json' },
   });
 }
 
-function createRawRequest(body: unknown, secret = 'security-notification-secret') {
+function createRawRequest(body: unknown) {
   return new NextRequest('http://localhost:3000/api/internal/security-agent/notifications', {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: {
-      'content-type': 'application/json',
-      'X-Internal-Secret': secret,
-    },
+    headers: { 'content-type': 'application/json' },
   });
 }
 
@@ -192,21 +198,12 @@ async function insertOrganizationNotification(params: {
   return { organization, recipient, notification };
 }
 
-const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
-
-beforeEach(() => {
-  process.env.INTERNAL_API_SECRET = 'security-notification-secret';
-});
-
-afterEach(() => {
-  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
-  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
-});
-
 describe('POST /api/internal/security-agent/notifications', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSendEmail.mockResolvedValue({ sent: true });
+    admittedScope = 'web:security-notifications.dispatch';
+    admittedRefusal = null;
   });
 
   afterEach(async () => {
@@ -218,10 +215,11 @@ describe('POST /api/internal/security-agent/notifications', () => {
     await db.delete(kilocode_users).where(sql`true`);
   });
 
-  it('returns 401 when internal secret is wrong', async () => {
+  it('returns the admission refusal before reading the body', async () => {
+    admittedRefusal = Response.json({ error: 'Unauthorized' }, { status: 401 });
     const { notification } = await insertPersonalNotification({});
 
-    const response = await POST(createRequest(notification.id, 'wrong-secret'));
+    const response = await POST(createRequest(notification.id));
 
     expect(response.status).toBe(401);
     expect(mockSendEmail).not.toHaveBeenCalled();
@@ -487,6 +485,7 @@ describe('POST /api/internal/security-agent/notifications', () => {
   });
 
   it('dispatches lifecycle push only: no email and no notification-row read', async () => {
+    admittedScope = 'web:security-notifications.lifecycle';
     const findingId = crypto.randomUUID();
     const response = await POST(
       createRawRequest({
@@ -518,6 +517,7 @@ describe('POST /api/internal/security-agent/notifications', () => {
   });
 
   it('keeps sent response when lifecycle push dispatch rejects', async () => {
+    admittedScope = 'web:security-notifications.lifecycle';
     mockDispatchSecurityLifecyclePush.mockRejectedValueOnce(new Error('push worker down'));
     const findingId = crypto.randomUUID();
     const response = await POST(
@@ -544,6 +544,7 @@ describe('POST /api/internal/security-agent/notifications', () => {
   });
 
   it('dispatches lifecycle push for the minimal analysis event shape', async () => {
+    admittedScope = 'web:security-notifications.lifecycle';
     const findingId = crypto.randomUUID();
     const response = await POST(
       createRawRequest({

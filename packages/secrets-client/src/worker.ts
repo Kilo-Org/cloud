@@ -66,7 +66,9 @@ export function secretsSource(env: SecretsSourceEnv): SecretsSource | undefined 
   if (env.WORKER_ENV !== undefined) {
     if (env.WORKER_ENV === 'production') return 'sts';
     if (env.WORKER_ENV !== 'development') return undefined;
-    return env.SECRETS_SOURCE === 'sts' ? 'sts' : 'secrets-store';
+    return env.SECRETS_SOURCE === undefined
+      ? 'secrets-store'
+      : validSecretsSource(env.SECRETS_SOURCE);
   }
   if (env.ENVIRONMENT === 'production') return 'sts';
   if (env.ENVIRONMENT === 'development') {

@@ -662,14 +662,20 @@ function ProdTab({
       },
       onError: (error, variables) => {
         const message = errorMessage(error);
-        // Every failure refreshes the request: only `reference_not_allowed` refuses before the
-        // claim, so every other error settles the request and must close its blind-write form.
+        // `reference_not_allowed` refuses before the claim and `not_requester` writes nothing, so
+        // the form stays usable for both. Every other error settles the request and closes it.
+        const keepsForm = message === 'reference_not_allowed' || message === 'not_requester';
         onChanged();
-        if (message !== 'reference_not_allowed') {
+        if (!keepsForm) {
           // A late error from an older form must not close the form another request opened.
           setSelectedRequestId(current => (current === variables.requestId ? null : current));
         }
-        toast.error(`${message} — request state refreshed; do not retry blindly`);
+        const targetFolder =
+          allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
+        const guidance = formatSecretCrudRefusal(message, targetFolder);
+        toast.error(
+          keepsForm ? guidance : `${guidance} — request state refreshed; do not retry blindly`
+        );
       },
     })
   );
@@ -719,6 +725,16 @@ function ProdTab({
       r.status !== 'pending_approvals' &&
       r.status !== 'approved_awaiting_write' &&
       r.status !== 'executing'
+  );
+  // STS accepts a blind write only from the request's requester, so the page offers the form to
+  // that staff member alone. An unknown viewer (the list has not loaded) offers nothing.
+  const viewerSub = requests.data?.viewerSub ?? null;
+  const selectedWriteRequest = pending.find(
+    request =>
+      request.id === selectedRequestId &&
+      request.status === 'approved_awaiting_write' &&
+      request.operation !== 'delete' &&
+      request.requesterSub === viewerSub
   );
 
   return (
@@ -913,7 +929,9 @@ function ProdTab({
                 </Button>
               </>
             ) : null}
-            {request.status === 'approved_awaiting_write' && request.operation !== 'delete' ? (
+            {request.status === 'approved_awaiting_write' &&
+            request.operation !== 'delete' &&
+            request.requesterSub === viewerSub ? (
               <Button size="sm" onClick={() => setSelectedRequestId(request.id)}>
                 Enter secret value
               </Button>
@@ -953,13 +971,7 @@ function ProdTab({
             {loadingMore ? 'Loading…' : 'Load more active requests'}
           </Button>
         ) : null}
-        {selectedRequestId !== null &&
-        pending.some(
-          request =>
-            request.id === selectedRequestId &&
-            request.status === 'approved_awaiting_write' &&
-            request.operation !== 'delete'
-        ) ? (
+        {selectedWriteRequest !== undefined ? (
           <form
             className="ph-no-capture flex flex-col gap-2 rounded-md border border-red-600 p-3"
             data-ph-no-capture
@@ -967,7 +979,7 @@ function ProdTab({
               event.preventDefault();
               const valueToSubmit = resolveSecretValueForSubmit(blindValue, keepExactWhitespace);
               executeWrite.mutate({
-                requestId: selectedRequestId,
+                requestId: selectedWriteRequest.id,
                 value: valueToSubmit,
                 acknowledgeDuplicateOfShared: ackDuplicate,
               });
@@ -977,14 +989,11 @@ function ProdTab({
               Blind write — value is sent once to STS and never stored or shown again.
             </strong>
             <p className="font-mono text-sm">
-              Target:{' '}
-              {pending.find(request => request.id === selectedRequestId) !== undefined
-                ? `${pending.find(request => request.id === selectedRequestId)?.folder}/${pending.find(request => request.id === selectedRequestId)?.key}`
-                : 'unknown'}{' '}
-              · request {selectedRequestId}
+              Target: {selectedWriteRequest.folder}/{selectedWriteRequest.key} · request{' '}
+              {selectedWriteRequest.id}
             </p>
             <MaskedSecretTextarea
-              key={selectedRequestId}
+              key={selectedWriteRequest.id}
               value={blindValue}
               onChange={setBlindValue}
               placeholder="Paste the secret value"

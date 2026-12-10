@@ -454,9 +454,13 @@ describe('export service and user credentials', () => {
       send('dispatch', webDispatch, undefined),
       send('dispatch', webDispatch, webDispatch),
       send('dispatch', undefined, user, { legacy: true }),
-      send('dispatch', webDispatch, user, { legacy: true }),
     ]);
-    expect(refused.map(response => response.status)).toEqual([403, 403, 401, 500, 401, 400]);
+    expect(refused.map(response => response.status)).toEqual([403, 403, 401, 500, 401]);
+    // Two credentials are malformed, never decided by the weaker one.
+    const mixed = await send('dispatch', webDispatch, user, { legacy: true });
+    expect(mixed.status).toBe(400);
+    expect(mixed.headers.get('www-authenticate')).toContain('error="invalid_request"');
+    expect(await mixed.json()).toEqual({ error: 'invalid_request' });
     expect(legacyRead).not.toHaveBeenCalled();
   });
 

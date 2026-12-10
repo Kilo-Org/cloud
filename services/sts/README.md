@@ -2687,12 +2687,14 @@ and `MANAGER_ENVIRONMENT_SLUG` are `staging`, and it logs in as the `sts-staging
 issuer and its own key set, served at `http://localhost:8825/.well-known/jwks.json`, so a local
 receiver loads the keys it actually signed with.
 
-Local policies are not checked in. `src/local.ts` derives every real workload's grants from
+Local policies are not checked in. `src/local.ts` derives every Worker workload's grants from
 `policy/<workload>.yaml` (the union of its environment grants, under the `worker-binding` identity
 and `staging` environment the local block serves) and overlays `dev/local/auth/workloads.json` for
 the local-only drivers (`dev-stack`, `git-token-service-dev`, `kilo-chat-local`) and the extra
-secrets a local Worker reads beside its bundle. The local manager serves fixtures for the same
-derived set, so a policy change reaches local development without a copy to update.
+scopes and secrets a local Worker reads beside its bundle. A GitHub policy is skipped: it serves a
+CI job's `/ci/<workload>` bundle, which no local Worker can assume. The local manager serves
+fixtures for the same derived set, so a policy change reaches local development without a copy to
+update.
 
 A local manager (Infisical) login has one real limitation. The `sts-staging` identity's JWT Auth
 trusts only the hosted staging key set

@@ -59,6 +59,17 @@ describe('rewriteModelResponse_Fim', () => {
     expect(upstreamIds).toEqual([]);
   });
 
+  test('forwards a last stream event that has no trailing blank line', async () => {
+    const rewritten = await rewriteModelResponse_Fim({
+      response: stream('data: {"id":"cmpl-1","n":1}\n\ndata: {"id":"cmpl-1","n":2}'),
+      responseIds,
+    });
+    expect(await rewritten.text()).toBe(
+      `data: {"id":"${responseIds.usageId}","n":1}\n\n` +
+        `data: {"id":"${responseIds.usageId}","n":2}\n\n`
+    );
+  });
+
   test('rewrites stream events, keeping event lines, multi-line data and the end marker', async () => {
     const rewritten = await rewriteModelResponse_Fim({
       response: stream(

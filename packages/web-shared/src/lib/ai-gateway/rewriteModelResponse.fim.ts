@@ -53,6 +53,10 @@ function rewriteEventStream(body: ReadableStream<Uint8Array>, responseIds: Respo
       transform(chunk) {
         parser.feed(decoder.decode(chunk, { stream: true }));
       },
+      flush() {
+        // An event left without its trailing blank line when the stream ends is still forwarded.
+        parser.feed(decoder.decode() + '\n\n');
+      },
     })
   );
 }

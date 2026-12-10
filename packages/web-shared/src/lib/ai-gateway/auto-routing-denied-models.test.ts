@@ -477,9 +477,7 @@ describe('deniedAutoRoutingCandidates with providers Kilo does not route to', ()
   });
 });
 
-function nonTrainingIndexOf(
-  entries: Record<string, string[]>
-): Map<string, ReadonlySet<string>> {
+function nonTrainingIndexOf(entries: Record<string, string[]>): Map<string, ReadonlySet<string>> {
   return new Map(Object.entries(entries).map(([modelId, slugs]) => [modelId, new Set(slugs)]));
 }
 
@@ -666,11 +664,11 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
         'minimax/minimax-m4': [],
       })
     );
-    jest.mocked(getDirectByokCatalogServing).mockResolvedValue(
-      new Map([
-        ['minimax/minimax-m4', [{ chatApis: ['messages'], clientApi: 'messages' }]],
-      ])
-    );
+    jest
+      .mocked(getDirectByokCatalogServing)
+      .mockResolvedValue(
+        new Map([['minimax/minimax-m4', [{ chatApis: ['messages'], clientApi: 'messages' }]]])
+      );
     const orgPolicy = policy({ memberGrant: { mode: 'organization_baseline' } });
 
     // Rescued when request API matches the key's supported APIs.
@@ -825,9 +823,11 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
     jest
       .mocked(getConfiguredUnavailableModelIdSet)
       .mockResolvedValue(new Set(['minimax/minimax-m4']));
-    jest.mocked(getDirectByokModel).mockImplementation(async modelId =>
-      modelId === 'synthetic/minimax-m4' ? ({ provider: { id: 'synthetic' } } as never) : null
-    );
+    jest
+      .mocked(getDirectByokModel)
+      .mockImplementation(async modelId =>
+        modelId === 'synthetic/minimax-m4' ? ({ provider: { id: 'synthetic' } } as never) : null
+      );
     jest.mocked(supportsCatalogMode).mockReturnValue(true);
     jest.mocked(getStoredByokKeys).mockResolvedValue({
       keys: [

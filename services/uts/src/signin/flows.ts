@@ -8,6 +8,7 @@ import {
   UTS_SIGNED_IN_PATH,
   UTS_SIGNUP_PATH,
   UTS_SSO_CALLBACK_PATH,
+  firstPartyClient,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -200,14 +201,23 @@ export function returnPathOf(value: string | null): string {
 }
 
 /**
- * Where a completed sign-in returns: the request's sign-in hint (`sso`, `domain`) — and a named
- * SSO connection's forced-confirmation `prompt` — are spent, so they are dropped. Only completion
- * does this; a failed or cancelled start keeps the original request, so its form or confirmation
- * card shows again instead of silently reusing an older browser session.
+ * Where a completed sign-in returns: the request's sign-in hint (`sso`, `domain`) is spent, so it
+ * is dropped. For a verified named WorkOS flow completing a `confidential_web` authorization, the
+ * forced-confirmation `prompt` is spent too; third-party requests and other sign-in methods keep
+ * `prompt=consent` intact so they still review consent after signing in. Only completion does this;
+ * a failed or cancelled start keeps the original request.
  */
-export function completedReturnPath(path: string): string {
+export function completedReturnPath(
+  path: string,
+  completedWorkosConnectionId?: string | null
+): string {
   const url = new URL(path, 'https://issuer.invalid');
-  const dropPrompt = url.searchParams.has('connection_id') && url.searchParams.has('prompt');
+  const dropPrompt =
+    completedWorkosConnectionId !== undefined &&
+    completedWorkosConnectionId !== null &&
+    url.searchParams.get('connection_id') === completedWorkosConnectionId &&
+    url.searchParams.has('prompt') &&
+    firstPartyClient(url.searchParams.get('client_id') ?? '')?.kind === 'confidential_web';
   if (!url.searchParams.has('sso') && !url.searchParams.has('domain') && !dropPrompt) return path;
   url.searchParams.delete('sso');
   url.searchParams.delete('domain');
@@ -1276,10 +1286,11 @@ export async function finishFlow(
         );
       }
       const back = continuedReturnPath(result.returnTo);
-      return signedInRedirect(sessionToken, completedReturnPath(back.returnTo), provider, [
-        cleared,
-        ...back.cookies,
-      ]);
+      const completed = completedReturnPath(
+        back.returnTo,
+        provider === 'workos' ? identity.identity.workosConnectionId : null
+      );
+      return signedInRedirect(sessionToken, completed, provider, [cleared, ...back.cookies]);
     }
     case 'linked': {
       const back = continuedReturnPath(result.returnTo);

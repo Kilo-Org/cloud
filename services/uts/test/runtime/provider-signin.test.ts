@@ -1998,8 +1998,12 @@ describe('IdP-initiated SSO', () => {
     );
     expect(cancelled.status).toBe('interaction');
 
-    // Completion redirects through completedReturnPath, which drops prompt so the new session approves.
-    const completed = completedReturnPath(stored);
+    // Completion of a verified named WorkOS flow drops prompt for confidential_web, while a
+    // third-party retry (even with an ignored connection_id) or non-WorkOS sign-in keeps prompt=consent.
+    expect(completedReturnPath(stored)).toContain('prompt=consent');
+    const thirdPartyWithIgnoredConn = `/authorize?client_id=https%3A%2F%2Fclient.example.test%2Foauth&connection_id=${encodeURIComponent(CONNECTION)}&prompt=consent`;
+    expect(completedReturnPath(thirdPartyWithIgnoredConn, CONNECTION)).toContain('prompt=consent');
+    const completed = completedReturnPath(stored, CONNECTION);
     expect(completed).toContain('connection_id=');
     expect(completed).not.toContain('prompt=');
     const resumed = handoffWith(

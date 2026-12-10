@@ -1232,6 +1232,17 @@ origin-derived default; snapshots use its owner, so capture and restore do not w
   answers `shutdown { reason: 'sandbox_runtime_outdated' }`, and closes 1008, so an old wrapper
   never runs a partially supported workspace. The hello fallback ladder drops `sandboxV1` before
   the older capability sets, so an old Worker still accepts a new wrapper.
+- Diagnostic capability: a wrapper that can report the bounded native subtype of an unattributed
+  assistant failure advertises `assistantOutcomeSubtype: true` in `hello`. The DO echoes it in
+  `welcome`, and the wrapper adds the field to `session.outcome` only after the echo. The Sandbox
+  DO probes the Session DO (`supportsAssistantOutcomeSubtype`) and forwards the field only when
+  the Session DO answers; otherwise it strips the field, so an older strict Session DO still
+  settles the turn. A failed or timed-out probe, or a Session DO without the method, emits
+  `assistant_outcome_subtype_unavailable` with the reason and `result: dropped`, so lost
+  diagnostic coverage is visible. The fallback ladder carries the capability in the full hello
+  only, and its first retry keeps `sandboxV1` and the process inventory: a rollback to an older
+  Worker accepts the wrapper and settles without the diagnostic. The capability never changes a
+  turn's reason, responsibility or report.
 - `sandbox.prepare` carries the workspace id, the reserved `workspace_<uuid>` first-chat identity,
   the directory, `/workspace` alias, mode, spec revision, repositories or snapshot, env, and
   setup/start commands. It carries git credentials only: no Kilo token, because no chat holds

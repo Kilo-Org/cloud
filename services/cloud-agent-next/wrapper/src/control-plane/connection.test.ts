@@ -70,6 +70,29 @@ const preSigningWorkerHelloSchema = z
   })
   .strict();
 
+/** The hello accepted by a Worker before `assistantOutcomeSubtype` was added. */
+const preOutcomeSubtypeWorkerHelloSchema = z
+  .object({
+    type: z.literal('hello'),
+    wrapperId: z.string(),
+    allocationId: z.string(),
+    protocolVersion: z.literal(CONTROL_PLANE_PROTOCOL_VERSION),
+    heartbeatAck: z.literal(true).optional(),
+    workspaceSnapshots: z.literal(true).optional(),
+    redactsNamedSecrets: z.literal(true).optional(),
+    installsSkillsSh: z.literal(true).optional(),
+    startCommands: z.literal(true).optional(),
+    worktreeGit: z.literal(true).optional(),
+    transferGrants: z.literal(true).optional(),
+    previewTunnel: z.literal(true).optional(),
+    supportsGitSigning: z.literal(true).optional(),
+    sandboxV1: z.literal(true).optional(),
+    processes: z
+      .array(z.object({ processId: z.string(), status: z.enum(['running', 'exited']) }))
+      .optional(),
+  })
+  .strict();
+
 const legacyWorkerHelloSchema = z
   .object({
     type: z.literal('hello'),
@@ -174,7 +197,8 @@ async function withTestSocket(
     connection: ControlPlaneConnection,
     socket: TestSocket,
     disconnected: string[]
-  ) => Promise<void>
+  ) => Promise<void>,
+  overrides: Partial<ControlPlaneConnectionOptions> = {}
 ): Promise<void> {
   const original = globalThis.WebSocket;
   Object.assign(globalThis, { WebSocket: TestSocket });
@@ -194,6 +218,7 @@ async function withTestSocket(
     random: () => 0,
     onDisconnected: reason => disconnected.push(reason),
     getHeartbeat: () => ({ active: false, degraded: false, workspaceBusy: true }),
+    ...overrides,
   });
   try {
     connection.start();
@@ -261,6 +286,7 @@ it('advertises worktree support without changing the strict legacy hello', () =>
       heartbeatAck: true,
       workspaceSnapshots: true,
       redactsNamedSecrets: true,
+      assistantOutcomeSubtype: true,
       installsSkillsSh: true,
       startCommands: true,
       worktreeGit: true,
@@ -271,6 +297,22 @@ it('advertises worktree support without changing the strict legacy hello', () =>
     });
     socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
     expect(connection.supportsTransferGrants()).toBe(true);
+  });
+});
+
+it.each([false, true])('enables the outcome subtype only after the welcome echo: %s', supported => {
+  withControlledConnection(({ connection }) => {
+    connection.start();
+    const socket = TestSocket.instances[0];
+    socket.onopen?.();
+    expect(socket.frames[0]).toMatchObject({ assistantOutcomeSubtype: true });
+    expect(connection.supportsAssistantOutcomeSubtype()).toBe(false);
+    socket.receive({
+      type: 'welcome',
+      protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+      ...(supported ? { assistantOutcomeSubtype: true } : {}),
+    });
+    expect(connection.supportsAssistantOutcomeSubtype()).toBe(supported);
   });
 });
 
@@ -413,45 +455,92 @@ describe('acknowledged heartbeat', () => {
     expect(scaled.sandbox.heartbeatMs).toBe(450);
     expect(scaled.sandbox.reconnectMs).toBe(900);
   });
-  it('falls back through the capability hello before the bare legacy hello', async () => {
-    await withTestSocket(async (connection, socket, disconnected) => {
-      expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[0]).success).toBe(
-        false
-      );
-      await waitFor(() => socket.frames.length === 2);
-      expect(socket.frames[1]).toMatchObject({ supportsGitSigning: true });
-      expect(socket.frames[1]).not.toHaveProperty('sandboxV1');
-      // The next retry keeps capabilities that predate signing.
-      await waitFor(() => socket.frames.length === 3);
-      expect(preSigningWorkerHelloSchema.safeParse(socket.frames[2]).success).toBe(true);
-      expect(socket.frames[2]).toMatchObject({
-        startCommands: true,
-        worktreeGit: true,
-        transferGrants: true,
-        previewTunnel: true,
-      });
-      await waitFor(() => socket.frames.length === 4);
-      expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(
-        true
-      );
-      expect(socket.frames[3]).toMatchObject({ workspaceSnapshots: true });
-      expect(socket.frames[3]).not.toHaveProperty('startCommands');
-      await waitFor(() => socket.frames.length === 5);
-      expect(previousWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(true);
-      await waitFor(() => socket.frames.length === 6);
-      expect(socket.frames[5]).toEqual({
-        type: 'hello',
-        wrapperId: socket.frames[0].type === 'hello' ? socket.frames[0].wrapperId : '',
-        allocationId: 'alloc-1',
+  it('falls back to the base-compatible hello before older capability sets', async () => {
+    const processes = [{ processId: 'proc_1', status: 'running' as const }];
+    await withTestSocket(
+      async (connection, socket, disconnected) => {
+        expect(socket.frames[0]).toMatchObject({
+          assistantOutcomeSubtype: true,
+          sandboxV1: true,
+          processes,
+        });
+        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[0]).success).toBe(false);
+        // The first retry is exactly the release before this one: every
+        // capability and the process inventory stay, only the new field goes.
+        await waitFor(() => socket.frames.length === 2);
+        expect(preOutcomeSubtypeWorkerHelloSchema.safeParse(socket.frames[1]).success).toBe(true);
+        expect(socket.frames[1]).toMatchObject({
+          sandboxV1: true,
+          supportsGitSigning: true,
+          processes,
+        });
+        expect(socket.frames[1]).not.toHaveProperty('assistantOutcomeSubtype');
+        // Older Workers drop sandboxV1 and its process inventory together.
+        await waitFor(() => socket.frames.length === 3);
+        expect(socket.frames[2]).toMatchObject({ supportsGitSigning: true });
+        expect(socket.frames[2]).not.toHaveProperty('sandboxV1');
+        expect(socket.frames[2]).not.toHaveProperty('processes');
+        await waitFor(() => socket.frames.length === 4);
+        expect(preSigningWorkerHelloSchema.safeParse(socket.frames[3]).success).toBe(true);
+        await waitFor(() => socket.frames.length === 5);
+        expect(startCommandsPredatingWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(
+          true
+        );
+        await waitFor(() => socket.frames.length === 6);
+        expect(previousWorkerHelloSchema.safeParse(socket.frames[5]).success).toBe(true);
+        await waitFor(() => socket.frames.length === 7);
+        expect(socket.frames[6]).toEqual({
+          type: 'hello',
+          wrapperId: socket.frames[0].type === 'hello' ? socket.frames[0].wrapperId : '',
+          allocationId: 'alloc-1',
+          protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        });
+        expect(legacyWorkerHelloSchema.safeParse(socket.frames[6]).success).toBe(true);
+        socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+        await Bun.sleep(120);
+        expect(connection.snapshot().phase).toBe('connected');
+        expect(connection.supportsTransferGrants()).toBe(false);
+        expect(connection.supportsAssistantOutcomeSubtype()).toBe(false);
+        expect(disconnected).toEqual([]);
+        expect(TestSocket.instances).toHaveLength(1);
+      },
+      { getProcesses: () => processes }
+    );
+  });
+
+  it('drops the buffered outcome subtype when the reconnect lacks the echo', async () => {
+    await withTestSocket(async (connection, socket) => {
+      socket.receive({
+        type: 'welcome',
         protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        assistantOutcomeSubtype: true,
       });
-      expect(legacyWorkerHelloSchema.safeParse(socket.frames[5]).success).toBe(true);
-      socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
-      await Bun.sleep(120);
-      expect(connection.snapshot().phase).toBe('connected');
-      expect(connection.supportsTransferGrants()).toBe(false);
-      expect(disconnected).toEqual([]);
-      expect(TestSocket.instances).toHaveLength(1);
+      await waitFor(() => connection.snapshot().phase === 'connected');
+      expect(connection.supportsAssistantOutcomeSubtype()).toBe(true);
+
+      socket.failSendAt = socket.sendCalls + 1;
+      connection.send({
+        type: 'session.outcome',
+        sessionId: 'workspace_buffered',
+        status: 'failed',
+        reason: 'Assistant request failed',
+        assistantReason: 'unknown',
+        assistantUnknownSubtype: 'provider.future-error',
+        lastMessageId: 'm1',
+      });
+
+      await waitFor(() => TestSocket.instances.length === 2);
+      const next = TestSocket.instances[1];
+      if (!next) throw new Error('Missing reconnect socket');
+      next.onopen?.();
+      await waitFor(() => next.frames.some(frame => frame.type === 'hello'));
+      next.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+
+      await waitFor(() => next.frames.some(frame => frame.type === 'session.outcome'));
+      const replayed = next.frames.find(frame => frame.type === 'session.outcome');
+      expect(replayed).toMatchObject({ assistantReason: 'unknown' });
+      expect(replayed).not.toHaveProperty('assistantUnknownSubtype');
+      expect(connection.supportsAssistantOutcomeSubtype()).toBe(false);
     });
   });
 
@@ -475,18 +564,18 @@ describe('acknowledged heartbeat', () => {
 
   it('keeps prior capabilities when the peer only predates workspaceSnapshots', async () => {
     await withTestSocket(async (connection, socket, disconnected) => {
-      await waitFor(() => socket.frames.length === 5);
-      expect(previousWorkerHelloSchema.safeParse(socket.frames[4]).success).toBe(true);
-      expect(socket.frames[4]).toMatchObject({
+      await waitFor(() => socket.frames.length === 6);
+      expect(previousWorkerHelloSchema.safeParse(socket.frames[5]).success).toBe(true);
+      expect(socket.frames[5]).toMatchObject({
         heartbeatAck: true,
         redactsNamedSecrets: true,
         installsSkillsSh: true,
       });
-      expect(socket.frames[4]).not.toHaveProperty('workspaceSnapshots');
+      expect(socket.frames[5]).not.toHaveProperty('workspaceSnapshots');
       socket.receive({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
       await Bun.sleep(120);
       expect(connection.snapshot().phase).toBe('connected');
-      expect(socket.frames.filter(frame => frame.type === 'hello')).toHaveLength(5);
+      expect(socket.frames.filter(frame => frame.type === 'hello')).toHaveLength(6);
       expect(disconnected).toEqual([]);
       expect(TestSocket.instances).toHaveLength(1);
     });
@@ -1157,6 +1246,7 @@ describe('createControlPlaneConnection', () => {
         previewTunnel: true,
         supportsGitSigning: true,
         sandboxV1: true,
+        assistantOutcomeSubtype: true,
       });
       expect(connection.supportsSandboxV1()).toBe(true);
       expect(sandbox.authorizations[0]).toBe('Bearer secret-credential');

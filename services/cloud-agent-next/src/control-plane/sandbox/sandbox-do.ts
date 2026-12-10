@@ -1001,6 +1001,12 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
   }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
   onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
+  /**
+   * Version probe for the outcome's native subtype. A Session DO from before
+   * the field answers by not having the method; the Sandbox DO then forwards the
+   * legacy outcome, so the older strict parser never drops settlement.
+   */
+  supportsAssistantOutcomeSubtype?(): Promise<boolean>;
   /** False when the session no longer reads the worktree, so it is not notified again. */
   onWorktreeChangesReady(notification: WorktreeChangesReady): Promise<boolean>;
   onWorkspaceArtifactsChanged(notification: WorkspaceArtifactsChanged): Promise<void>;
@@ -1447,6 +1453,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private provider: ProviderAdapter;
   private providerPin: StoredProviderPin | null = null;
+  /** Cached Session DO support for the outcome's native subtype; undefined until probed. */
+  private assistantOutcomeSubtypeSupported: boolean | undefined;
   private readonly egressIdentities = createEgressIdentityCache();
   private createInFlight = false;
   /**
@@ -6544,13 +6552,59 @@ export class SandboxControlV2 extends DurableObject<Env> {
     fenceWorkspaceSnapshot(this.db, reason, sessionId);
   }
 
-  private forwardOutcome(
+  private async forwardOutcome(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
     current: boolean
-  ): void {
+  ): Promise<void> {
     if (!current) return;
     const { type: _type, ...outcome } = frame;
+    if (
+      outcome.assistantUnknownSubtype !== undefined &&
+      !(await this.sessionSupportsAssistantOutcomeSubtype(outcome.sessionId))
+    ) {
+      // A Session DO from before the field has a strict outcome schema. Keep the
+      // legacy shape so settlement never depends on the diagnostic.
+      delete outcome.assistantUnknownSubtype;
+    }
     this.notifications.enqueue(outcome.sessionId, { kind: 'outcome', payload: outcome });
+  }
+
+  /**
+   * One probe per Sandbox DO lifetime: the Session DO class is part of the same
+   * Worker release, so support cannot change while this sandbox lives. A missing
+   * method or a failed probe reads as unsupported and strips the field.
+   */
+  private async sessionSupportsAssistantOutcomeSubtype(sessionId: string): Promise<boolean> {
+    if (this.assistantOutcomeSubtypeSupported !== undefined)
+      return this.assistantOutcomeSubtypeSupported;
+    let reason: 'method_missing' | 'unsupported' | 'probe_failed' = 'probe_failed';
+    try {
+      const ownerId = await this.requireOwner();
+      const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, sessionId);
+      if (peer?.supportsAssistantOutcomeSubtype === undefined) {
+        reason = 'method_missing';
+        this.assistantOutcomeSubtypeSupported = false;
+      } else {
+        this.assistantOutcomeSubtypeSupported = await withTimeout(
+          peer.supportsAssistantOutcomeSubtype(),
+          1_000,
+          'Assistant outcome subtype probe timed out'
+        );
+        if (!this.assistantOutcomeSubtypeSupported) reason = 'unsupported';
+      }
+    } catch {
+      this.assistantOutcomeSubtypeSupported = false;
+    }
+    if (!this.assistantOutcomeSubtypeSupported) {
+      // Coverage loss is observable: settlement still succeeds, but operators
+      // can tell a lost diagnostic apart from a day with no unknown failures.
+      logControlDiagnostic(
+        'assistant_outcome_subtype_unavailable',
+        { sessionId, reason, result: 'dropped' },
+        'warn'
+      );
+    }
+    return this.assistantOutcomeSubtypeSupported;
   }
 
   /**
@@ -9871,6 +9925,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
       ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
+      ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
     });
     if (frame.processes !== undefined) {
       const reconciliation = reconcileSandboxProcesses(
@@ -10321,7 +10376,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.forwardEvents(frame, current);
         return;
       case 'session.outcome':
-        this.forwardOutcome(frame, current);
+        await this.forwardOutcome(frame, current);
         return;
       case 'events_dropped':
         if (current) this.notifications.wrapperDropped(frame.dropped);

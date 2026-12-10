@@ -56,6 +56,7 @@ import { waitFor } from './wait-for.js';
 
 const SANDBOX_ID = 'sbx__control_v2_routes';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
+const outcomeMessageId = `msg_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
 const SESSION_NEXT = 'workspace_22222222-2222-2222-2222-222222222222';
 const SESSION_THIRD = 'workspace_33333333-3333-3333-3333-333333333333';
 const SHARED_DIRECTORY = '/workspace/shared';
@@ -564,6 +565,86 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
     await stub.status({ sessionId: SESSION });
     expect(peer.outcomes).toHaveLength(deliveredBeforeReconstruction);
+    wrapper.close();
+  });
+
+  it('echoes the assistant outcome subtype capability only when the wrapper advertises it', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const launchEnv = provider.launchEnvs[0];
+    if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID)
+      throw new Error('Missing launch identity');
+    const wrapper = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
+    });
+    const welcome = await wrapper.hello({
+      wrapperId: 'wr_echo',
+      allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
+      assistantOutcomeSubtype: true,
+    });
+    expect(welcome).toEqual({
+      type: 'welcome',
+      protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+      assistantOutcomeSubtype: true,
+    });
+    wrapper.close();
+  });
+
+  it('strips the assistant outcome subtype for a Session DO that does not support it', async () => {
+    using logs = vi.spyOn(console, 'log');
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({
+      type: 'session.outcome',
+      sessionId: SESSION,
+      status: 'failed',
+      reason: 'Assistant request failed',
+      assistantReason: 'unknown',
+      assistantUnknownSubtype: 'provider.future-error',
+      lastMessageId: outcomeMessageId,
+    });
+    await waitFor(() => expect(peer.outcomes).toHaveLength(1));
+    expect(peer.outcomes[0]).not.toHaveProperty('assistantUnknownSubtype');
+    expect(
+      logs.mock.calls
+        .map(([entry]) => entry as { diagnosticEvent?: string; reason?: string; result?: string })
+        .find(entry => entry?.diagnosticEvent === 'assistant_outcome_subtype_unavailable')
+    ).toMatchObject({ reason: 'method_missing', result: 'dropped' });
+    wrapper.close();
+  });
+
+  it('forwards the assistant outcome subtype to a supporting Session DO', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    await runInDurableObject(stub, instance => {
+      instance.sessionPeerFor = (_owner, sessionId) => ({
+        ...peer.forSession(sessionId),
+        supportsAssistantOutcomeSubtype: async () => true,
+      });
+    });
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({
+      type: 'session.outcome',
+      sessionId: SESSION,
+      status: 'failed',
+      reason: 'Assistant request failed',
+      assistantReason: 'unknown',
+      assistantUnknownSubtype: 'provider.future-error',
+      lastMessageId: outcomeMessageId,
+    });
+    await waitFor(() => expect(peer.outcomes).toHaveLength(1));
+    expect(peer.outcomes[0]).toMatchObject({
+      assistantReason: 'unknown',
+      assistantUnknownSubtype: 'provider.future-error',
+    });
     wrapper.close();
   });
 

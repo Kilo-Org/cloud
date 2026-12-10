@@ -1442,6 +1442,13 @@ const controlPlaneHelloFrameSchema = z
      */
     redactsNamedSecrets: z.literal(true).optional(),
     /**
+     * Optional capability: the wrapper reports the bounded native subtype of an
+     * unattributed assistant failure in `session.outcome`. The Worker echoes it
+     * in `welcome` only when the wrapper advertised it, so a Worker that predates
+     * the field never receives it and a rollback keeps settling the turn.
+     */
+    assistantOutcomeSubtype: z.literal(true).optional(),
+    /**
      * Optional capability: the wrapper installs skills.sh `{name, source}`
      * references during setup. A prepare containing a source reference is not
      * sent to a wrapper that did not advertise it.
@@ -1480,6 +1487,12 @@ const controlPlaneWelcomeFrameSchema = z
     workspaceSnapshots: z.literal(true).optional(),
     /** The Worker advertises the sandbox-v1 runtime; the wrapper sends its frames only then. */
     sandboxV1: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `assistantOutcomeSubtype` capability. The wrapper
+     * sends the subtype only after this echo, so an older Worker never reads a
+     * field its strict outcome schema rejects.
+     */
+    assistantOutcomeSubtype: z.literal(true).optional(),
   })
   .strict();
 

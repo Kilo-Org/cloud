@@ -4578,6 +4578,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * Version probe for the Sandbox DO: this Session DO accepts the outcome's
+   * bounded native subtype and records it at settlement. A Session DO from an
+   * older release has no method, so the Sandbox DO strips the field and keeps
+   * the legacy outcome shape.
+   */
+  supportsAssistantOutcomeSubtype(): boolean {
+    return true;
+  }
+
   async onOutcome(outcome: ControlPlaneOutcome): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;

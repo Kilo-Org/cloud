@@ -324,6 +324,63 @@ describe('Session Sync internal client', () => {
     ).resolves.toMatchObject({ ok: false, status: 200, code: 'invalid_response' });
   });
 
+  it('classifies real AbortSignal.timeout aborts in both fetch and body phases as timeout', async () => {
+    const fetchTimeout = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      timeoutMs: 15,
+      fetch: ((_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted by signal')), {
+            once: true,
+          });
+        })) as unknown as typeof fetch,
+    });
+    await expect(
+      fetchTimeout.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync request timed out',
+    });
+
+    const bodyTimeout = createSessionSyncInternalClient({
+      origin: ORIGIN,
+      token: 'service-token',
+      timeoutMs: 15,
+      fetch: (async (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener(
+                'abort',
+                () => controller.error(new Error('body aborted by signal')),
+                { once: true }
+              );
+            },
+          }),
+          { status: 200 }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      bodyTimeout.getSessionSummaries('user-1', {
+        version: 1,
+        tenant: principal.tenant,
+        sessionIds: ['ses_1'],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: null,
+      code: 'timeout',
+      message: 'The Session Sync response timed out',
+    });
+  });
+
   it('refuses a redirect without reading its body or forwarding the token', async () => {
     let cancelled = false;
     const body = new ReadableStream({

@@ -2361,6 +2361,172 @@ describe('secret-crud serve flow', () => {
     ).resolves.toMatchObject({ status: 'ok', request: { status: 'pending_approvals' } });
   });
 
+  it('omits rejectedBySub from reject and list views without the opt-in header (legacy strict-object compatibility)', async () => {
+    const d = deps([]);
+    const submit = async (ticketRef: string): Promise<string> => {
+      const submitted = await serveSecretCrud(
+        STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+        {
+          environment: 'production',
+          operation: 'update',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          reasonCode: 'key_rotation',
+          ticketRef,
+        },
+        staff('requester-serve'),
+        d
+      );
+      if (submitted.status !== 'ok' || submitted.request === undefined) {
+        throw new Error(`submit failed: ${JSON.stringify(submitted)}`);
+      }
+      return submitted.request.id;
+    };
+    const rejectVia = async (sub: string, requestId: string) => {
+      const challenge = await serveSecretCrud(
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId, decision: 'reject' },
+        staff(sub),
+        d
+      );
+      if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+        throw new Error(`reject challenge refused: ${JSON.stringify(challenge)}`);
+      }
+      const nonce = challenge.approvalNonce;
+      return serveSecretCrud(
+        STS_SECRET_CRUD_REJECT_PATH,
+        { requestId, approvalNonce: nonce },
+        {
+          ...staff(sub, 'sts:secret-crud.approve'),
+          decisionBinding: { action: 'secret_crud_reject', request_id: requestId, nonce },
+        },
+        d
+      );
+    };
+    const listRequests = async () => {
+      const listed = await serveSecretCrud(
+        STS_SECRET_CRUD_LIST_REQUESTS_PATH,
+        {},
+        staff('requester-serve'),
+        d
+      );
+      if (listed.status !== 'ok') throw new Error(`list failed: ${JSON.stringify(listed)}`);
+      return listed.requests ?? [];
+    };
+
+    const pendingId = await submit('PR#20001');
+    const rejected = await rejectVia('admin-2', pendingId);
+    if (rejected.status !== 'ok' || rejected.request === undefined) {
+      throw new Error(`reject failed: ${JSON.stringify(rejected)}`);
+    }
+    expect(rejected.request.status).toBe('rejected');
+    expect('rejectedBySub' in rejected.request).toBe(false);
+
+    const approvedId = await submit('PR#20002');
+    await approveVia(d, 'admin-1', approvedId);
+    const revoked = await rejectVia('admin-2', approvedId);
+    if (revoked.status !== 'ok' || revoked.request === undefined) {
+      throw new Error(`revoke failed: ${JSON.stringify(revoked)}`);
+    }
+    expect(revoked.request.status).toBe('rejected');
+    expect(revoked.request.approver1Sub).toBe('admin-1');
+    expect('rejectedBySub' in revoked.request).toBe(false);
+
+    const listed = await listRequests();
+    for (const id of [pendingId, approvedId]) {
+      const row = listed.find(request => request.id === id);
+      if (row === undefined) throw new Error(`request ${id} missing from list`);
+      expect('rejectedBySub' in row).toBe(false);
+    }
+  });
+
+  it('includes rejectedBySub in reject and list views with the opt-in header', async () => {
+    const d = deps([]);
+    d.includeRejectedBy = true;
+    const submit = async (ticketRef: string): Promise<string> => {
+      const submitted = await serveSecretCrud(
+        STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+        {
+          environment: 'production',
+          operation: 'update',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          reasonCode: 'key_rotation',
+          ticketRef,
+        },
+        staff('requester-serve'),
+        d
+      );
+      if (submitted.status !== 'ok' || submitted.request === undefined) {
+        throw new Error(`submit failed: ${JSON.stringify(submitted)}`);
+      }
+      return submitted.request.id;
+    };
+    const rejectVia = async (sub: string, requestId: string) => {
+      const challenge = await serveSecretCrud(
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId, decision: 'reject' },
+        staff(sub),
+        d
+      );
+      if (challenge.status !== 'ok' || challenge.approvalNonce === undefined) {
+        throw new Error(`reject challenge refused: ${JSON.stringify(challenge)}`);
+      }
+      const nonce = challenge.approvalNonce;
+      return serveSecretCrud(
+        STS_SECRET_CRUD_REJECT_PATH,
+        { requestId, approvalNonce: nonce },
+        {
+          ...staff(sub, 'sts:secret-crud.approve'),
+          decisionBinding: { action: 'secret_crud_reject', request_id: requestId, nonce },
+        },
+        d
+      );
+    };
+    const listRequests = async () => {
+      const listed = await serveSecretCrud(
+        STS_SECRET_CRUD_LIST_REQUESTS_PATH,
+        {},
+        staff('requester-serve'),
+        d
+      );
+      if (listed.status !== 'ok') throw new Error(`list failed: ${JSON.stringify(listed)}`);
+      return listed.requests ?? [];
+    };
+
+    const pendingId = await submit('PR#20011');
+    const pendingRow = (await listRequests()).find(request => request.id === pendingId);
+    if (pendingRow === undefined) throw new Error('pending request missing from list');
+    expect('rejectedBySub' in pendingRow).toBe(true);
+    expect(pendingRow.rejectedBySub).toBeNull();
+
+    const rejected = await rejectVia('admin-2', pendingId);
+    if (rejected.status !== 'ok' || rejected.request === undefined) {
+      throw new Error(`reject failed: ${JSON.stringify(rejected)}`);
+    }
+    expect('rejectedBySub' in rejected.request).toBe(true);
+    expect(rejected.request.rejectedBySub).toBe('admin-2');
+
+    const approvedId = await submit('PR#20012');
+    await approveVia(d, 'admin-1', approvedId);
+    const revoked = await rejectVia('admin-2', approvedId);
+    if (revoked.status !== 'ok' || revoked.request === undefined) {
+      throw new Error(`revoke failed: ${JSON.stringify(revoked)}`);
+    }
+    expect(revoked.request.approver1Sub).toBe('admin-1');
+    expect('rejectedBySub' in revoked.request).toBe(true);
+    expect(revoked.request.rejectedBySub).toBe('admin-2');
+
+    const listed = await listRequests();
+    const listedRejected = listed.find(request => request.id === pendingId);
+    const listedRevoked = listed.find(request => request.id === approvedId);
+    if (listedRejected === undefined || listedRevoked === undefined) {
+      throw new Error('rejected or revoked request missing from list');
+    }
+    expect(listedRejected.rejectedBySub).toBe('admin-2');
+    expect(listedRevoked.rejectedBySub).toBe('admin-2');
+  });
+
   it('list fails a stuck execution 15 minutes after its claim, long before its slot ends', async () => {
     const d = deps([entry('/workloads/fly-app', 'STUCK_KEY', 'stale-value')]);
     const requestId = await approvedDelete(d, '/workloads/fly-app', 'STUCK_KEY');

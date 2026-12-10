@@ -65,21 +65,26 @@ class RuntimeToolCancelledError extends Error {
   }
 }
 
+type BoundedToolResult =
+  | { ok: true; stdout: string }
+  | { ok: false; code?: string; status: number | null; signal: NodeJS.Signals | null };
+
 /** Runs a command in its own process group and terminates the whole group on timeout or cancellation. */
 async function runBoundedTool(
   command: string,
   args: string[],
   cwd: string,
   timeoutMs: number,
-  signal: AbortSignal
-): Promise<string> {
+  signal: AbortSignal,
+  input?: string
+): Promise<BoundedToolResult> {
   if (signal.aborted) {
     throw signal.reason instanceof Error ? signal.reason : new Error('Interrupted');
   }
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const { promise, resolve, reject } = Promise.withResolvers<BoundedToolResult>();
   const child = spawn(command, args, {
     cwd,
-    stdio: ['ignore', 'pipe', 'ignore'],
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
     detached: true,
   });
   let stdout = '';
@@ -95,45 +100,56 @@ async function runBoundedTool(
       }
     }
   };
-  const finish = (error?: Error, output?: string) => {
+  const settle = (result: BoundedToolResult) => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
-    if (error) reject(error);
-    else resolve(output ?? '');
+    resolve(result);
+  };
+  const abortWith = (error: Error) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+    reject(error);
   };
   const onAbort = () => {
     killGroup();
-    finish(signal.reason instanceof Error ? signal.reason : new Error('Interrupted'));
+    abortWith(signal.reason instanceof Error ? signal.reason : new Error('Interrupted'));
   };
   signal.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => {
     killGroup();
-    finish(new Error(command + ' runtime publication command failed'));
+    settle({ ok: false, code: 'ETIMEDOUT', status: null, signal: 'SIGKILL' });
   }, timeoutMs);
-  child.on('error', () => {
+  child.on('error', error => {
     killGroup();
-    finish(new Error(command + ' runtime publication command failed'));
+    const code = 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+    settle({ ok: false, ...(code === undefined ? {} : { code }), status: null, signal: null });
   });
-  child.on('close', code => {
-    if (code === 0) finish(undefined, stdout.trim());
-    else finish(new Error(command + ' runtime publication command failed'));
+  child.on('close', (code, exitSignal) => {
+    if (code === 0) settle({ ok: true, stdout: stdout.trim() });
+    else settle({ ok: false, status: code, signal: exitSignal });
   });
-  if (!child.stdout) {
+  if (!child.stdout || (input !== undefined && !child.stdin)) {
     killGroup();
-    finish(new Error(command + ' runtime publication command failed'));
+    settle({ ok: false, status: null, signal: null });
     return await promise;
   }
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
     if (stdout.length + chunk.length > 1024 * 1024) {
       killGroup();
-      finish(new Error(command + ' runtime publication command failed'));
+      settle({ ok: false, code: 'ENOBUFS', status: null, signal: 'SIGKILL' });
       return;
     }
     stdout += chunk;
   });
+  if (input !== undefined && child.stdin) {
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  }
   return await promise;
 }
 
@@ -345,26 +361,24 @@ export async function withRuntimeRegistry<T>(
         }
         const credTimeoutMs = Math.min(commandTimeoutMs, remainingMs);
         let credentials: { username: string; password: string } | undefined;
-        try {
-          const raw = await runBoundedTool(
-            'pnpm',
-            ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
-            packageRoot,
-            credTimeoutMs,
-            cancel.signal
-          );
+        const credResult = await runBoundedTool(
+          'pnpm',
+          ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
+          packageRoot,
+          credTimeoutMs,
+          cancel.signal
+        );
+        if (!credResult.ok) {
+          lastError = new Error('pnpm runtime publication command failed');
+        } else {
           try {
             credentials = z
               .object({ username: z.string().min(1), password: z.string().min(1) })
-              .parse(JSON.parse(raw));
+              .parse(JSON.parse(credResult.stdout));
           } catch {
             // Never forward JSON/Zod parse errors: raw stdout may contain the registry password.
             lastError = new Error('Runtime registry credentials response was invalid');
           }
-        } catch (error) {
-          if (error instanceof RuntimeToolCancelledError) throw error;
-          lastError =
-            error instanceof Error ? error : new Error('Runtime registry credential fetch failed');
         }
         if (credentials !== undefined) {
           const loginRemainingMs = deadline - Date.now();
@@ -372,7 +386,7 @@ export async function withRuntimeRegistry<T>(
             lastError = new Error('Runtime registry authentication deadline exceeded');
             break;
           }
-          const login = spawnSync(
+          const login = await runBoundedTool(
             'docker',
             [
               'login',
@@ -381,22 +395,18 @@ export async function withRuntimeRegistry<T>(
               credentials.username,
               '--password-stdin',
             ],
-            {
-              input: credentials.password,
-              encoding: 'utf8',
-              cwd: packageRoot,
-              timeout: Math.min(commandTimeoutMs, loginRemainingMs),
-              killSignal: 'SIGKILL',
-            }
+            packageRoot,
+            Math.min(commandTimeoutMs, loginRemainingMs),
+            cancel.signal,
+            credentials.password
           );
-          if (!login.error && login.status === 0) {
+          if (login.ok) {
+            if (cancel.signal.aborted) throw cancel.signal.reason;
             lastError = undefined;
             break;
           }
           const detail = [
-            login.error && 'code' in login.error && typeof login.error.code === 'string'
-              ? `code=${login.error.code}`
-              : undefined,
+            login.code ? `code=${login.code}` : undefined,
             login.status !== null ? `status=${login.status}` : undefined,
             login.signal !== null ? `signal=${login.signal}` : undefined,
           ]
@@ -425,6 +435,7 @@ export async function withRuntimeRegistry<T>(
       process.off('SIGINT', onSignal);
       process.off('SIGTERM', onSignal);
     }
+    if (cancel.signal.aborted) throw cancel.signal.reason;
     if (lastError) throw lastError;
     return await run();
   } finally {

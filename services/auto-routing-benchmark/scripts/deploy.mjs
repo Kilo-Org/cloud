@@ -336,6 +336,15 @@ async function deploy() {
       } catch (error) {
         const remainingRetryMs = effectiveRetryUntil - Date.now();
         if (
+          retryAttempt > 0 &&
+          lastAuthError !== undefined &&
+          error instanceof DeploymentError &&
+          error.code === 'command_timeout' &&
+          remainingRetryMs <= 0
+        ) {
+          throw lastAuthError;
+        }
+        if (
           d1Ready ||
           signal.aborted ||
           !isD1AuthPropagationError(error) ||

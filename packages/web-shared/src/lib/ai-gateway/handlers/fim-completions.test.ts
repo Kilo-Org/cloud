@@ -1143,6 +1143,23 @@ describe('POST /api/fim/completions', () => {
       });
     });
 
+    it('answers an upstream error stream with the usage id and archives its id', async () => {
+      const { response, text } = await fim(
+        new Response(sseChunk({ error: { message: 'Upstream request failed' } }), {
+          status: 429,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+        true
+      );
+
+      const usageId = recordedUsageId();
+      expect(response.status).toBe(429);
+      expect(text).toBe(sseChunk({ id: usageId, error: { message: 'Upstream request failed' } }));
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        upstream_id: 'cmpl-upstream',
+      });
+    });
+
     it('passes an upstream error body without an id through', async () => {
       const { response, text } = await fim(
         Response.json({ error: { message: 'Upstream request failed' } }, { status: 429 })

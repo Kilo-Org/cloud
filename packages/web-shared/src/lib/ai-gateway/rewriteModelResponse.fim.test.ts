@@ -46,7 +46,6 @@ describe('rewriteModelResponse_Fim', () => {
 
   test.each([
     ['an error JSON body without an id', Response.json({ error: 'x' }, { status: 500 })],
-    ['an error stream', stream('data: {"id":"cmpl-1"}\n\n', 500)],
     [
       'another content type',
       new Response('{"id":"cmpl-1"}', { headers: { 'content-type': 'text/plain' } }),
@@ -73,6 +72,26 @@ describe('rewriteModelResponse_Fim', () => {
     });
     expect(await rewritten.json()).toEqual({ error: { message: 'x' } });
     expect(upstreamIds).toEqual(['gen-vercel']);
+  });
+
+  test('rewrites the events of an error stream, keeping status and headers', async () => {
+    const response = stream(
+      ': keep-alive\n\n' +
+        'event: error\ndata: {"id":"cmpl-1","generationId":"gen-vercel","error":{"message":"x"}}\n\n' +
+        'data: [DONE]\n\n',
+      429
+    );
+    response.headers.set('retry-after', '3');
+    const rewritten = await rewriteModelResponse_Fim({ response, responseIds });
+    expect(rewritten.status).toBe(429);
+    expect(rewritten.headers.get('retry-after')).toBe('3');
+    expect(rewritten.headers.get('content-type')).toContain('text/event-stream');
+    expect(await rewritten.text()).toBe(
+      ': KILO PROCESSING\n\n' +
+        `event: error\ndata: {"id":"${responseIds.usageId}","error":{"message":"x"}}\n\n` +
+        'data: [DONE]\n\n'
+    );
+    expect(upstreamIds).toEqual(['cmpl-1']);
   });
 
   test('replaces only the id of an error JSON body', async () => {

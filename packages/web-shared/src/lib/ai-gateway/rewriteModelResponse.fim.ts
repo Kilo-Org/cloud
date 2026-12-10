@@ -8,6 +8,7 @@ import {
 import {
   forwardErrorResponse,
   KEEP_ALIVE_COMMENT,
+  rewriteErrorBodyIds,
   rewriteJsonResponse,
   rewriteResponseId,
   type ResponseIdRewrite,
@@ -25,7 +26,13 @@ function serializeEvent(event: EventSourceMessage, data: string) {
   );
 }
 
-function rewriteEvent(event: EventSourceMessage, responseIds: ResponseIdRewrite) {
+type RewriteBodyIds = typeof rewriteResponseId | typeof rewriteErrorBodyIds;
+
+function rewriteEvent(
+  event: EventSourceMessage,
+  responseIds: ResponseIdRewrite,
+  rewriteBodyIds: RewriteBodyIds
+) {
   if (event.data === '[DONE]') return serializeEvent(event, event.data);
   let json: unknown;
   try {
@@ -34,12 +41,16 @@ function rewriteEvent(event: EventSourceMessage, responseIds: ResponseIdRewrite)
     return serializeEvent(event, event.data);
   }
   if (!isRecord(json)) return serializeEvent(event, event.data);
-  rewriteResponseId(json, responseIds);
+  rewriteBodyIds(json, responseIds);
   return serializeEvent(event, JSON.stringify(json));
 }
 
 /** Rewrites the events as they arrive, without buffering the stream. */
-function rewriteEventStream(body: ReadableStream<Uint8Array>, responseIds: ResponseIdRewrite) {
+function rewriteEventStream(
+  body: ReadableStream<Uint8Array>,
+  responseIds: ResponseIdRewrite,
+  rewriteBodyIds: RewriteBodyIds
+) {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let parser: ReturnType<typeof createParser>;
@@ -47,7 +58,8 @@ function rewriteEventStream(body: ReadableStream<Uint8Array>, responseIds: Respo
     new TransformStream<Uint8Array, Uint8Array>({
       start(controller) {
         parser = createParser({
-          onEvent: event => controller.enqueue(encoder.encode(rewriteEvent(event, responseIds))),
+          onEvent: event =>
+            controller.enqueue(encoder.encode(rewriteEvent(event, responseIds, rewriteBodyIds))),
           onComment: () => controller.enqueue(encoder.encode(KEEP_ALIVE_COMMENT)),
         });
       },
@@ -65,8 +77,10 @@ function rewriteEventStream(body: ReadableStream<Uint8Array>, responseIds: Respo
 /**
  * Answers a FIM completion with the usage id as the response id instead of the upstream
  * provider's. A JSON body that is not valid JSON or not an object, a stream event whose data is
- * not a JSON object, and any other content type pass through unchanged. An error response keeps
- * its body but for the response id.
+ * not a JSON object, and any other content type pass through unchanged. An error response, JSON or
+ * stream, keeps its status, headers and body but for the response id and the Vercel copies of it
+ * (see `rewriteErrorBodyIds`). The content type decides, so an error stream is rewritten event by
+ * event like a successful one.
  */
 export async function rewriteModelResponse_Fim({
   response,
@@ -75,9 +89,9 @@ export async function rewriteModelResponse_Fim({
   response: Response;
   responseIds: ResponseIdRewrite;
 }): Promise<NextResponse> {
-  if (!response.ok) return forwardErrorResponse(response, responseIds);
   const contentType = response.headers.get('content-type');
   if (contentType?.includes('application/json')) {
+    if (!response.ok) return forwardErrorResponse(response, responseIds);
     return rewriteJsonResponse({
       response,
       headers: getOutputHeaders(response),
@@ -88,11 +102,18 @@ export async function rewriteModelResponse_Fim({
     });
   }
   if (contentType?.includes('text/event-stream') && response.body) {
-    return new NextResponse(rewriteEventStream(response.body, responseIds), {
-      status: response.status,
-      statusText: response.statusText,
-      headers: getOutputHeaders(response),
-    });
+    return new NextResponse(
+      rewriteEventStream(
+        response.body,
+        responseIds,
+        response.ok ? rewriteResponseId : rewriteErrorBodyIds
+      ),
+      {
+        status: response.status,
+        statusText: response.statusText,
+        headers: getOutputHeaders(response),
+      }
+    );
   }
   return wrapInSafeNextResponse(response);
 }

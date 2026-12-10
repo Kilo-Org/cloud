@@ -771,6 +771,7 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
     jest.mocked(getDirectByokModel).mockResolvedValue(null);
     jest.mocked(supportsCatalogMode).mockReturnValue(false);
     jest.mocked(createDirectByokReferenceResolver).mockReturnValue(async modelId => modelId);
+    jest.mocked(getStoredByokKeys).mockClear();
   });
 
   it('applies the organization deny list to a baseline grant', async () => {
@@ -896,7 +897,7 @@ describe('deniedAutoRoutingModelIdsForMember', () => {
       })
     ).resolves.toEqual(['synthetic/minimax-m4']);
     const byokCalls = jest.mocked(getStoredByokKeys).mock.calls;
-    expect(byokCalls).toHaveLength(1);
+    expect(byokCalls.length).toBe(1);
     expect(byokCalls[0]?.[0]).toBe(readDb);
     expect(byokCalls[0]?.[1]).toEqual({ type: 'organization', id: member.organizationId });
     expect(createDirectByokReferenceResolver).toHaveBeenCalledWith([
